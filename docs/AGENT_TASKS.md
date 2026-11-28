@@ -12,6 +12,35 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
+## [~] T11 — remove the dependency-admission blockers
+
+**Claimed:** Codex, branch `codex/dependency-admission-20261128`.
+**Authorization:** the owner explicitly asked to resolve the reported blocker on
+2026-11-28. Deliver the preserved T10 configuration fix together with the narrow
+dependency remediation through reviewed PR/merge and post-merge checks.
+**Result:** backend and host no longer resolve unmaintained humantime/chrono;
+all existing advisory/ban/license/source policy remains unchanged.
+**Scope:** retain exact Slint 1.17.1 and STT 0.3.12 / ORT rc12 interfaces. Use
+checksum-verified published sources, retain their licenses and provenance, and
+document a small Cargo source patch for STT dependency metadata and Slint's
+date/calendar implementation. Avoid a framework upgrade, renamed advisory shim,
+disabled calendar implementation, or version-only workaround.
+**Compatibility:** preserve configuration bytes/path behavior and the T10 tests;
+preserve real Gregorian dates, leap/century rules, Sunday-based calendar offsets,
+date formatting/parsing and system-local today, including no_std calendar support.
+The replacement library's year range and strftime dialect are material unknowns:
+resolve them with source inspection and boundary/regression tests before claiming
+compatibility. Invalid dates/formats must not introduce production panics.
+**Verification:** record baseline UI before framework edits; exact-SHA native
+Windows/macOS targeted gates and backend/host tests; focused calendar/date tests,
+no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret scan,
+applicable live Slint MCP before/after and hotkey smoke, independent DeepSeek
+review of the complete candidate, required PR checks, expected-head merge and
+post-merge main CI. Build only on homelab workers and retain lease/job receipts.
+**Research:** DeepSeek independently investigates the STT metadata patch; the
+lead owns Slint migration, integration and acceptance. No production or release
+action, no upstream posting, no foreign working-copy/index changes.
+
 ## [~] T10 — make the configuration directory owner-only
 
 **Claimed:** Codex, branch `codex/private-config-directory-20261118`;

@@ -159,3 +159,12 @@ tempfile = "3"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# transcribe-rs 0.3.12 declares env_logger as a normal dependency although its
+# library never uses it; env_logger 0.10 pulls unmaintained humantime
+# (RUSTSEC-2026-0542). Use the licensed local copy whose manifest moves
+# env_logger to dev-dependencies. This crate has no committed lockfile and is
+# audited/built standalone, so the patch is declared here as well as in the
+# slint-experiment root.
+[patch.crates-io]
+transcribe-rs = { path = "../vendor/transcribe-rs" }
