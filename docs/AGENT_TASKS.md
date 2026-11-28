@@ -12,7 +12,13 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
-## [~] T11 — remove the dependency-admission blockers
+## [x] T11 — remove the dependency-admission blockers
+
+**Delivered:** PR #345, master `4e3f53c66f6888c446b70ee2b188b527a3e18f80`.
+Complete post-merge CI
+46151028388 (attempt 2) and security 46151028411 passed on this SHA.
+Windows/macOS native and live UI qualification bound candidate 0f180054; the
+merge tree is identical. No production/release action.
 
 **Claimed:** Codex, branch `codex/dependency-admission-20261128`.
 **Authorization:** the owner explicitly asked to resolve the reported blocker on
@@ -52,22 +58,32 @@ no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret sc
 applicable live Slint MCP before/after and hotkey smoke, independent DeepSeek
 review of the complete candidate, required PR checks, expected-head merge and
 post-merge main CI. Build only on homelab workers and retain lease/job receipts.
-**Candidate:** PR #345 contains the reviewed implementation. Source/manifests/locks
-are frozen at `6af986e689245dbf924758c7a15aba28baf033fa`; both physical native
-targets, all three admission graphs and required live UI/hotkey smoke passed.
-Windows original profile was restored and QA processes stopped. Final-head PR
-checks, expected-head merge and post-merge main CI remain delivery requirements.
-Evidence is in the task audit folder until its post-merge history archival.
-**Research:** DeepSeek independently investigates the STT metadata patch; the
+**Accepted evidence:** independent DeepSeek source/manifests/locks approval at
+`6af986e689245dbf924758c7a15aba28baf033fa`; final candidate
+`0f1800545fec550efd5be1a45f7cfedf1269b3c0` differs only in documentation.
+Both physical native targets, all admission graphs and live UI/hotkey smoke passed.
+The actual final Windows binary was requalified after its hash changed. Original
+profile restored, QA processes stopped and worker lease released. The initial
+hosted Linux run received a shutdown signal (143); the targeted retry completed
+green with no source/check/policy changes. Completed evidence lives in git;
+see HISTORY-INDEX.md under the 2026-11-28 dependency-admission closeout.
+**Research:** DeepSeek independently investigated the STT metadata patch; the
 lead owns Slint migration, integration and acceptance. No production or release
 action, no upstream posting, no foreign working-copy/index changes.
 
-## [~] T10 — make the configuration directory owner-only
+## [x] T10 — make the configuration directory owner-only
+
+**Delivered:** PR #345, master `4e3f53c66f6888c446b70ee2b188b527a3e18f80`.
+Complete post-merge CI
+46151028388 (attempt 2) and security 46151028411 passed on this SHA.
+Windows/macOS native and live UI qualification bound candidate 0f180054; the
+merge tree is identical. No production/release action.
 
 **Claimed:** Codex, branch `codex/private-config-directory-20261118`;
 scheduled bot maintenance authorizes delivery through merge.
 **Problem:** `config_path` uses ordinary directory creation. PR #328's backup
-portion is delivered by #344; its config-directory boundary remains missing.
+portion was delivered by #344; its remaining config-directory boundary is now
+delivered by #345.
 **Scope:** wire the existing `ensure_private_dir` into a path-injected config
 entrypoint; preserve path resolution, file bytes, Windows behavior and the
 helper's existing nonfatal chmod policy. Keep its warning free of local paths.
@@ -76,14 +92,14 @@ no human branch is changed or duplicated. Dependency remediation is owned by T11
 **Accept:** synthetic production-seam tests cover fresh directories and existing
 0755/0777 directories, mode 0700 on Unix, unchanged config/backup bytes and no
 creation of config contents. Exact-SHA Windows targeted gate, physical macOS
-backend/security checks, independent Codex review and required CI pass before
+backend/security checks, independent review under the current owner route and
+required CI pass before
 expected-head merge; verify main CI afterwards. No live config/secrets are read.
-**Blocker resolved in candidate:** T11 / PR #345 preserves this directory fix
-and removes the STT/Slint admission edges with checksum-verified source patches;
-it also fixes the subsequently issued URL advisory. Independent DeepSeek review
-approved the final implementation, native Windows/macOS checks and live UI
-passed. Keep source #328 open until #345 is merged; mark T10 delivered only
-after the replacement and post-merge main CI pass. No security policy was relaxed.
+**Delivered with T11:** PR #345 includes the configuration boundary and reviewed
+STT/Slint graph remediation, plus the URL advisory and SHA-2 ARM64 repair.
+All native/live qualification and complete post-merge CI passed. Source #328 was
+closed as replaced after acceptance; the backup portion remains delivered by #344.
+No security policy was relaxed and human branches were not changed.
 
 ## [x] T9 — preserve corrupt configuration with private permissions
 
