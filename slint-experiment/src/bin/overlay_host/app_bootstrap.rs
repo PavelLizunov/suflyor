@@ -71,3 +71,30 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         first_run,
     }))
 }
+
+/// Winit can discover a missing GPU entry point only when the first window
+/// opens. At that point Slint has installed its process-wide platform.
+pub fn window_start_failed(error: slint::PlatformError) -> Result<(), slint::PlatformError> {
+    #[cfg(windows)]
+    {
+        let detail = error.to_string().to_ascii_lowercase();
+        if std::env::var_os("SLINT_BACKEND").is_none()
+            && (detail.contains("opengl") || detail.contains("could not create gl context"))
+        {
+            let Ok(exe) = std::env::current_exe() else {
+                return Err(error);
+            };
+            log::warn!("OpenGL unavailable; reopening the first window with the software renderer");
+            std::process::Command::new(exe)
+                .args(std::env::args_os().skip(1))
+                .arg("--relaunch")
+                .env("SLINT_BACKEND", "winit-software")
+                .spawn()
+                .map_err(|io| {
+                    slint::PlatformError::Other(format!("software renderer launch: {io}"))
+                })?;
+            return Ok(());
+        }
+    }
+    Err(error)
+}

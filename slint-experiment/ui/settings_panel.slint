@@ -473,10 +473,10 @@ export component SettingsWindow inherits Window {
     property <bool> row-custom-visible: root.ai-local-custom-active
         && (root.model-search == "" || root.model-matches(@tr("Your GGUF file"), root.model-search) || root.model-matches(root.ai-local-custom-model-name, root.model-search));
     // Managed Inkling row stays searchable by its visible title and detail.
-    property <bool> row-strata-visible: (!root.models-installed-only || root.strata-installed)
+    property <bool> row-strata-visible: ((!root.models-installed-only || root.strata-installed)
         && (root.model-search == ""
             || root.model-matches(@tr("Managed Strata model"), root.model-search)
-            || root.model-matches(root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Inkling 2 Mini · SQ-10 or SQ-15 for this computer"), root.model-search))
+            || root.model-matches(root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Inkling 2 Mini · SQ-10 or SQ-15 for this computer"), root.model-search)))
         || (root.strata-busy && root.local-strata-job == 0);
     // 26B vision projector row: searchable, and pinned while downloading.
     property <bool> row-vision-visible: (root.llama-installed && root.quality-model-present
@@ -2595,22 +2595,15 @@ export component SettingsWindow inherits Window {
                                     cancel-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                                 if root.row-vision-visible && (group == 0 ? root.quality-vision-present : !root.quality-vision-present) : LocalModelRow {
-                                title: @tr("Install Vision for 26B (~1.1 GiB)");
-                                detail: root.vision12b-status;
-                                action: root.vision12b-downloading ? @tr("Installing Vision…") : root.quality-vision-present ? @tr("Installed") : @tr("Download model");
-                                action-enabled: !root.quality-vision-present && !root.builtin-busy && !root.strata-busy;
-                                busy: root.vision12b-downloading;
-                                progress-visible: true;
-                                progress: root.quality-progress;
-                                action-clicked => { root.download-vision12b-clicked(); }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            // Full card width, like the other Settings buttons.
-                            Button {
-                                text: @tr("Use for answers");
-                                enabled: root.llama-installed && (root.legacy-model-present || root.fallback-model-present || root.quality-model-present) && !root.builtin-busy && !root.strata-busy;
-                                clicked => {
-                                    root.builtin-model-use(root.fallback-model-present ? 1 : root.legacy-model-present ? 0 : 2);
+                                    title: @tr("Install Vision for 26B (~1.1 GiB)");
+                                    detail: root.vision12b-status;
+                                    action: root.vision12b-downloading ? @tr("Installing Vision…") : root.quality-vision-present ? @tr("Installed") : @tr("Download model");
+                                    action-enabled: !root.quality-vision-present && !root.builtin-busy && !root.strata-busy;
+                                    busy: root.vision12b-downloading;
+                                    progress-visible: true;
+                                    progress: root.quality-progress;
+                                    action-clicked => { root.download-vision12b-clicked(); }
+                                    cancel-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                                 if group == 0 && root.row-custom-visible : LocalModelRow {
                                     title: @tr("Your GGUF file");

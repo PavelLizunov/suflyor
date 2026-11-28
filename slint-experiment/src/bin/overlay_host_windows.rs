@@ -787,7 +787,10 @@ fn main() -> Result<(), slint::PlatformError> {
         // Unlike the creation hook, the public application id survives Wayland remaps.
         slint::set_xdg_app_id("suflyor")?;
     }
-    let overlay = OverlayBarWindow::new()?;
+    let overlay = match OverlayBarWindow::new() {
+        Ok(overlay) => overlay,
+        Err(error) => return app_bootstrap::window_start_failed(error),
+    };
     overlay.set_tile_idle_seconds(cfg.read().omarchy_tile_idle_seconds.min(600) as i32);
     // Seed the process-global colour scheme from config, then apply to the bar's
     // Theme global so the very first paint uses the user's choice (default
@@ -5314,7 +5317,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // hidden. Hidden-to-tray deliberately has no visible Slint window, so keep
     // the UI thread pumping our native tray message window until an explicit
     // Quit action calls `slint::quit_event_loop()`.
-    overlay.show()?;
+    if let Err(error) = overlay.show() {
+        return app_bootstrap::window_start_failed(error);
+    }
     let result = slint::run_event_loop_until_quit();
     // — remove the tray icon on the clean shutdown path (icon gone before
     // the process exits; a relaunch child adds its own, never a duplicate).
