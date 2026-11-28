@@ -52,6 +52,12 @@ no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret sc
 applicable live Slint MCP before/after and hotkey smoke, independent DeepSeek
 review of the complete candidate, required PR checks, expected-head merge and
 post-merge main CI. Build only on homelab workers and retain lease/job receipts.
+**Candidate:** PR #345 contains the reviewed implementation. Source/manifests/locks
+are frozen at `6af986e689245dbf924758c7a15aba28baf033fa`; both physical native
+targets, all three admission graphs and required live UI/hotkey smoke passed.
+Windows original profile was restored and QA processes stopped. Final-head PR
+checks, expected-head merge and post-merge main CI remain delivery requirements.
+Evidence is in the task audit folder until its post-merge history archival.
 **Research:** DeepSeek independently investigates the STT metadata patch; the
 lead owns Slint migration, integration and acceptance. No production or release
 action, no upstream posting, no foreign working-copy/index changes.
@@ -66,22 +72,18 @@ portion is delivered by #344; its config-directory boundary remains missing.
 entrypoint; preserve path resolution, file bytes, Windows behavior and the
 helper's existing nonfatal chmod policy. Keep its warning free of local paths.
 Human #313 changes helper visibility/tests but does not wire this config caller;
-no human branch is changed or duplicated. No dependency or advisory edits.
+no human branch is changed or duplicated. Dependency remediation is owned by T11.
 **Accept:** synthetic production-seam tests cover fresh directories and existing
 0755/0777 directories, mode 0700 on Unix, unchanged config/backup bytes and no
 creation of config contents. Exact-SHA Windows targeted gate, physical macOS
 backend/security checks, independent Codex review and required CI pass before
 expected-head merge; verify main CI afterwards. No live config/secrets are read.
-**Blocked (D-100):** backend/host cargo-deny rejects newly issued unmaintained
-humantime and chrono advisories (RUSTSEC-2026-0542/0543), both without patched
-versions. TTS audit passes. env_logger is unused by the STT library itself and
-could become a development dependency, but Slint's non-optional chrono edge
-remains even in published i-slint-core 1.19.0. Removing it requires a separate
-GUI date/calendar migration and native/live UI qualification; no drop-in version
-or feature-only correction was found. No policy changes or dependency patches
-were made. Preserve the directory candidate and keep source #328 open.
-**Investigation verdict:** Extend — Slint/STT integration — separate compatible
-graph remediation is required, rather than an unverified package bump.
+**Blocker resolved in candidate:** T11 / PR #345 preserves this directory fix
+and removes the STT/Slint admission edges with checksum-verified source patches;
+it also fixes the subsequently issued URL advisory. Independent DeepSeek review
+approved the final implementation, native Windows/macOS checks and live UI
+passed. Keep source #328 open until #345 is merged; mark T10 delivered only
+after the replacement and post-merge main CI pass. No security policy was relaxed.
 
 ## [x] T9 — preserve corrupt configuration with private permissions
 
