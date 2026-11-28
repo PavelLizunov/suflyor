@@ -36,6 +36,10 @@ extended range. Suflyor has no calendar/date builtin callers; reject outside
 that range explicitly and document it in the source patch. Regression tests
 cover leap/century rules, aliases, BCE year formatting and the 69/70 pivot.
 Independent review must assess this product compatibility boundary.
+**New acceptance findings (2026-11-28):** current audit also reports url 2.5.8
+RUSTSEC-2026-0592 in all three graphs; include the upstream 2.5.9 security fix.
+Strict native macOS Clippy exposes two pre-existing unused platform bindings;
+correct cfg/argument use without suppressing checks or changing runtime behavior.
 **Verification:** record baseline UI before framework edits; exact-SHA native
 Windows/macOS targeted gates and backend/host tests; focused calendar/date tests,
 no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret scan,

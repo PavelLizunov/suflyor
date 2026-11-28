@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-101 URL origin recursion in current locked dependency graphs   Severity: P2   Status: Open
+Evidence: native cargo-deny on candidate 1b18f59e reports RUSTSEC-2026-0592 for url 2.5.8 in the host, backend and TTS build graph. RustSec and upstream servo/rust-url#1186 identify unbounded nested blob-origin recursion; url 2.5.9 removes it. No exploit against user inputs was attempted and product reachability is not asserted.
+Fix in progress: retain the upstream security release, update both committed locks and set the backend's transitive resolution floor; verify all three graphs and affected native gates. No advisory/policy suppression.
+
 ### D-100 Current dependency graph fails newly issued maintenance advisories   Severity: P2   Status: Open
 Evidence: exact 0ebef239 native macOS audits: backend exits 1 for RUSTSEC-2026-0542 (humantime 2.4.0 via env_logger 0.10.2/transcribe-rs 0.3.12); locked host exits 1 for that advisory and RUSTSEC-2026-0543 (chrono 0.4.44 via i-slint-core 1.17.1). TTS audit exits 0. Both advisories were issued 2026-11-17, cover all versions and have no patched versions; they are unmaintained notices, not a demonstrated exploit. Directory fmt/regressions/backend tests and Windows targeted gate pass, but admission fails security policy.
 Investigation: transcribe-rs 0.3.12 uses env_logger only in tests/examples, yet declares it as a normal dependency; a development-only correction could remove that product edge. Upstream main still has that declaration. This alone cannot fix host admission: chrono is a non-optional Slint dependency (also used by its no_std calendar helpers), with more features pulled by std. Published i-slint-core 1.19.0 still requires chrono 0.4. A feature switch or patch-version bump does not remove the edge. The existing STT/ORT exact pins must also remain compatible.

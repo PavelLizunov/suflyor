@@ -2230,7 +2230,7 @@ fn is_known_executable_basename(name: &str) -> bool {
     KNOWN.contains(&bare)
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn is_so_library(name: &str) -> bool {
     if !name.starts_with("lib") {
         return false;
@@ -3710,10 +3710,10 @@ fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
 /// culture-invariant integer — fsutil / dir print localized grouped numbers that
 /// break parsing on a non-English Windows. None when the query fails, so the
 /// caller skips the pre-check rather than blocking a possibly-valid install.
-fn free_bytes_on_volume(path: &Path) -> Option<u64> {
+fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
     #[cfg(windows)]
     {
-        let root = path.ancestors().last().unwrap_or(path);
+        let root = _path.ancestors().last().unwrap_or(_path);
         let script = format!(
             "[System.IO.DriveInfo]::new([string]'{}').AvailableFreeSpace",
             root.to_string_lossy()
@@ -3736,7 +3736,7 @@ fn free_bytes_on_volume(path: &Path) -> Option<u64> {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
 
-        let existing = path
+        let existing = _path
             .ancestors()
             .find(|a| a.exists())
             .unwrap_or_else(|| Path::new("/"));

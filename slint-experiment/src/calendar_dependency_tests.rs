@@ -45,7 +45,10 @@ fn legacy_format_aliases_and_literals() {
     assert_eq!(format_date("%C %y %Y", 1, 1, 1).as_str(), "00 01 0001");
     assert_eq!(format_date("%G-W%V-%u", 1, 1, 2021).as_str(), "2020-W53-5");
     assert_eq!(format_date("%Y %y %C", 1, 1, -1).as_str(), "-0001 99 I5");
-    assert_eq!(format_date("%x %v", 1, 1, -1).as_str(), "01/01/99  1-Jan--0001");
+    assert_eq!(
+        format_date("%x %v", 1, 1, -1).as_str(),
+        "01/01/99  1-Jan--0001"
+    );
     assert_eq!(format_date("%G %g", 1, 1, 0).as_str(), "-0001 99");
     assert_eq!(format_date("%", 1, 1, 2024).as_str(), "");
 }

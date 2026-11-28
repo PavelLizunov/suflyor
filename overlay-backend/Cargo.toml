@@ -32,6 +32,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 parking_lot = "0.12"
 
 # HTTP (stt + ai)
+# Keep standalone resolution above the url origin-recursion advisory floor.
+url = "2.5.9"
 reqwest = { version = "0.13", features = ["json", "multipart", "native-tls"], default-features = false }
 
 # Neural TTS (read-aloud) runs in the `suflyor-tts` SIDECAR process — sherpa-onnx
