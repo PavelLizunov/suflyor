@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Open
+Evidence: source bot #342 proposes sha2 0.11.1. Upstream RustCrypto/hashes#922 and the published 0.11.1 changelog fix AArch64 constant loads to satisfy Stacked Borrows; 0.11.0 passes a reference to one element into a four-word vector load. Suflyor's hash verification runs on physical ARM64 macOS. This is an upstream correctness/undefined-behavior repair, not a claim of an observed exploit or a new RustSec advisory.
+Fix in progress: require sha2 >=0.11.1 in the backend and update the host lock using the official archive checksum; APIs/dependency ranges are unchanged, and MSRV1.88 fits the native toolchains. Keep other optional #342 updates out of this candidate; qualify both native targets.
+
 ### D-101 URL origin recursion in current locked dependency graphs   Severity: P2   Status: Open
 Evidence: native cargo-deny on candidate 1b18f59e reports RUSTSEC-2026-0592 for url 2.5.8 in the host, backend and TTS build graph. RustSec and upstream servo/rust-url#1186 identify unbounded nested blob-origin recursion; url 2.5.9 removes it. No exploit against user inputs was attempted and product reachability is not asserted.
 Fix in progress: retain the upstream security release, update both committed locks and set the backend's transitive resolution floor; verify all three graphs and affected native gates. No advisory/policy suppression.

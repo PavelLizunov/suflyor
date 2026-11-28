@@ -54,7 +54,8 @@ anyhow = "1"
 # SHA-256 — verify the downloaded updater installer against the GitHub release
 # API digest before executing it (update.rs), and TeraTTSv2 model files
 # (teratts_install.rs).
-sha2 = "0.11"
+# 0.11.1 fixes ARM64 round-constant pointer provenance (RustCrypto/hashes#922).
+sha2 = "0.11.1"
 # SHA-1 — verify small non-LFS TeraTTSv2 files against their pinned git blob
 # hash (`sha1("blob <size>\0" ++ content)`), the only immutable digest the Hub
 # API exposes for regular files (teratts_install.rs).

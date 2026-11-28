@@ -41,6 +41,9 @@ no current product caller depends on those helpers. Independent review must
 assess this product compatibility boundary.
 **New acceptance findings (2026-11-28):** current audit also reports url 2.5.8
 RUSTSEC-2026-0592 in all three graphs; include the upstream 2.5.9 security fix.
+Also take only sha2 0.11.1 from bot #342: upstream #922 corrects ARM64
+round-constant loads (D-102), directly relevant to native macOS integrity checks.
+Its MSRV1.88 fits the existing toolchains; other optional group bumps are deferred.
 Strict native macOS Clippy exposes two pre-existing unused platform bindings;
 correct cfg/argument use without suppressing checks or changing runtime behavior.
 **Verification:** record baseline UI before framework edits; exact-SHA native
