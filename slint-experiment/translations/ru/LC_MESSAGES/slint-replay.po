@@ -2319,3 +2319,48 @@ msgstr "Обновить движок Strata"
 
 msgid "Strata release and engine versions differ. Checks use the latest official feed; updates replace only the engine. Model weights are kept. A running server restarts."
 msgstr "У релиза Strata и движка разные номера версий. Проверка использует последний официальный канал; обновляется только движок. Веса модели сохраняются. Работающий сервер перезапускается."
+
+msgid "Set up this computer"
+msgstr "Настроить этот компьютер"
+
+msgid "Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer."
+msgstr "Подберите локальную модель для быстрых ответов на созвоне. С подпиской vpnctl помощник подберёт профиль для вашего компьютера."
+
+msgid "vpnctl subscription link (if needed)"
+msgstr "Ссылка подписки vpnctl (при необходимости)"
+
+msgid "Check this computer"
+msgstr "Проверить компьютер"
+
+msgid "Apply and test model"
+msgstr "Применить и проверить модель"
+
+msgid "Connect a model server"
+msgstr "Подключить сервер модели"
+
+msgid "Choose providers manually"
+msgstr "Выбрать провайдеров вручную"
+
+msgid "What is the call about, and what do you want to achieve?"
+msgstr "О чём созвон и чего вы хотите добиться?"
+
+msgid "Preparing draft…"
+msgstr "Готовим черновик…"
+
+msgid "Draft a profile with vpnctl"
+msgstr "Подготовить профиль через vpnctl"
+
+msgid "Use this call profile"
+msgstr "Использовать этот профиль"
+
+msgid "Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers."
+msgstr "Опишите встречу для помощника по подписке. Черновик можно отредактировать перед использованием на созвоне."
+
+msgid "Managed Strata model"
+msgstr "Модель Strata"
+
+msgid "Inkling 2 Mini · SQ-10 or SQ-15 for this computer"
+msgstr "Inkling 2 Mini · SQ-10 или SQ-15 для этого компьютера"
+
+msgid "Check hardware"
+msgstr "Проверить железо"

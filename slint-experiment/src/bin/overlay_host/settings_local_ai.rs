@@ -2825,9 +2825,9 @@ pub(crate) fn wire_strata(
                     }
                     Err(e) if e.to_string().contains("not enough free disk space") => {
                         if ru {
-                            "Недостаточно места на диске: Strata нужно около 80 ГБ.".to_string()
+                            "Недостаточно места для выбранного профиля Strata.".to_string()
                         } else {
-                            "Not enough free disk space: Strata needs about 80 GB.".to_string()
+                            "Too little free disk space for this Strata profile.".to_string()
                         }
                     }
                     Err(_) if ru => {

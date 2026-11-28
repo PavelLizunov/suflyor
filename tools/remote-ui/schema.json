@@ -2624,6 +2624,19 @@
             "prim": "void"
           }
         },
+        "draft-call-profile": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "drag-moved": {
           "args": [],
           "ret": {
@@ -3633,6 +3646,25 @@
             "prim": "void"
           }
         },
+        "use-call-draft": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "vision-base-url-save": {
           "args": [
             {
@@ -4070,6 +4102,36 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "call-draft-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "call-draft-context": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-draft-name": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-draft-status": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-seed": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "coaching-debrief": {
@@ -7051,6 +7113,12 @@
             "prim": "void"
           }
         },
+        "apply-setup": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "cancelled": {
           "args": [],
           "ret": {
@@ -7118,6 +7186,12 @@
             "prim": "void"
           }
         },
+        "open-ai-settings": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "open-diagnostics": {
           "args": [],
           "ret": {
@@ -7139,6 +7213,19 @@
         },
         "stt-test-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "suggest-setup": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -7196,6 +7283,24 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "setup-action": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "setup-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "setup-detail": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "stealth-on": {

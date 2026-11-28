@@ -10,6 +10,7 @@ import "small" as Small
 Item {
   id: root
   property var win
+  property bool manualMode: false
   property var service
   function p(name, fallback) { return win ? win.prop(name, fallback) : fallback }
   function set(name, value) { if (win && service) service.client.set(win.winId, name, value) }
@@ -161,7 +162,19 @@ Item {
               width: Math.max(0, cardViewport.availableWidth - Commons.Style.spacing.lg)
               spacing: Commons.Style.spacing.lg
               ColumnLayout {
-                visible: root.step === 0
+                visible: root.step === 0 && !root.manualMode
+                Layout.fillWidth: true
+                Tile.Label { text: root.tr("Set up this computer"); font.pixelSize: Commons.Style.font.heading; font.bold: true }
+                Tile.Label { Layout.fillWidth: true; text: root.tr("Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer.") }
+                Small.Input { id: subscription; Layout.fillWidth: true; placeholderText: root.tr("vpnctl subscription link (if needed)"); echoMode: TextInput.Password; enabled: !root.p("setup-busy", false) }
+                Tile.Label { Layout.fillWidth: true; visible: text !== ""; text: root.p("setup-detail", "") }
+                Small.Action { text: root.tr("Check this computer"); enabled: !root.p("setup-busy", false); onClicked: { root.call("suggest-setup", [subscription.text]); subscription.clear() } }
+                Small.Action { text: root.tr("Apply and test model"); visible: root.p("setup-action", 0) > 0 && root.p("setup-action", 0) < 4; enabled: !root.p("setup-busy", false); onClicked: root.call("apply-setup") }
+                Small.Action { text: root.tr("Connect a model server"); visible: root.p("setup-action", 0) === 4; onClicked: root.openSettings(11) }
+                Small.Action { text: root.tr("Choose providers manually"); enabled: !root.p("setup-busy", false); onClicked: root.manualMode = true }
+              }
+              ColumnLayout {
+                visible: root.step === 0 && root.manualMode
                 Layout.fillWidth: true
                 spacing: Commons.Style.spacing.sm
                 Tile.Label {
@@ -222,9 +235,9 @@ Item {
                     }
                     Small.Action {
                       visible: checkPanel.modelData.step === 1
-                      text: root.tr("Install the built-in AI")
+                      text: root.tr("Set up this computer")
                       iconText: "\uf019"
-                      onClicked: root.call("install-local-clicked")
+                      onClicked: { root.manualMode = false; root.set("step", 0) }
                     }
                   }
                   Small.Action {
@@ -352,13 +365,14 @@ Item {
           Small.Action {
             text: root.tr("Back")
             iconText: "\uf060"
-            enabled: root.step > 0
+            enabled: root.step > 0 && !root.p("setup-busy", false)
             onClicked: root.call("nav-back")
           }
           Small.Action {
             visible: root.step < 6
             text: root.tr("Skip")
             iconText: "\uf051"
+            enabled: !root.p("setup-busy", false)
             onClicked: root.call("nav-skip")
           }
           Small.Action {
@@ -366,6 +380,7 @@ Item {
             text: root.tr("Next")
             iconText: "\uf061"
             selected: true
+            enabled: !root.p("setup-busy", false)
             onClicked: root.call("nav-next")
           }
           Small.Action {

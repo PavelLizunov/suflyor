@@ -494,9 +494,9 @@ Column {
             C.LocalModelRow {
               visible: modelGroup.index === 0 ? root.strataInstalled : !root.strataInstalled && !root.p("strata-external", false)
               service: root.service
-              title: root.tr("Qwen3.8-Flash-Next IQ2_XS")
-              detail: busy ? root.strataStatus : root.tr(root.strataInstalled ? "Strata engine · installed" : "Strata engine · ~72 GB download")
-              chip: !root.p("strata-hardware-fits", true) ? root.tr("needs 48 GB RAM") : ""
+              title: root.tr("Managed Strata model")
+              detail: busy ? root.strataStatus : root.tr(root.strataInstalled ? "Strata engine · installed" : "Inkling 2 Mini · SQ-10 or SQ-15 for this computer")
+              chip: !root.p("strata-hardware-fits", true) ? root.tr("Check hardware") : ""
               chipTone: 2
               active: root.strataActive && !root.strataAdopted && !root.p("strata-external", false) && root.strataInstalled
               action: root.tr(root.strataBusy ? "Working…" : active && root.strataRunning ? "In use" : active ? "Start" : root.strataInstalled ? "Use" : "Download model")

@@ -7,6 +7,8 @@ import "controls" as C
 // SettingsWindow tab 10. Remote state is authoritative, including async dictation/AI results.
 Column {
   id: root
+  function p(key, fallback) { return win ? win.prop(key, fallback) : fallback }
+  function tr(key) { return service ? service.tr(key, []) : "" }
   property var win: null
   property var service: null
   readonly property var profileNames: win ? win.prop("profile-names", []) : []
@@ -25,10 +27,20 @@ Column {
     objectName: "profile-card"
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Persistent context sent with every AI request — your role, focus areas, vocabulary. Saved to config; applied to new AI calls immediately.", []) : ""
+      text: root.service ? root.service.tr("Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers.", []) : ""
       font.pixelSize: Style.font.body
     }
     // The empty-state hint keeps a full row instead of squeezing the name field.
+    C.SettingsLineEdit { text: root.win ? root.p("call-seed", "") : ""; placeholderText: root.tr("What is the call about, and what do you want to achieve?"); enabled: !root.p("call-draft-busy", false); onTextEdited: root.service.client.set(root.win.winId, "call-seed", text) }
+    C.SettingsButton { text: root.tr(root.p("call-draft-busy", false) ? "Preparing draft…" : "Draft a profile with vpnctl"); enabled: !root.p("call-draft-busy", false) && root.p("call-seed", "") !== ""; onClicked: root.service.client.call(root.win.winId, "draft-call-profile", [root.p("call-seed", "")]) }
+    C.StatusLine { text: root.p("call-draft-status", ""); visible: text !== "" }
+    ColumnLayout {
+      visible: root.p("call-draft-name", "") !== "" || root.p("call-draft-context", "") !== ""
+      width: parent.width
+      C.SettingsLineEdit { Layout.fillWidth: true; text: root.p("call-draft-name", ""); placeholderText: root.tr("profile name"); onTextEdited: root.service.client.set(root.win.winId, "call-draft-name", text) }
+      C.SettingsTextEdit { Layout.fillWidth: true; text: root.p("call-draft-context", ""); onEdited: value => { if (value !== root.p("call-draft-context", "")) root.service.client.set(root.win.winId, "call-draft-context", value) } }
+      C.SettingsButton { text: root.tr("Use this call profile"); enabled: !root.p("call-draft-busy", false) && root.p("call-draft-name", "") !== "" && root.p("call-draft-context", "") !== ""; onClicked: root.service.client.call(root.win.winId, "use-call-draft", [root.p("call-draft-name", ""),root.p("call-draft-context", "")]) }
+    }
     RowLayout {
       objectName: "profile-picker-row"
       width: parent.width
@@ -57,7 +69,7 @@ Column {
         Layout.fillWidth: true
         Layout.preferredWidth: Style.space(150)
         Layout.minimumWidth: 0
-        placeholderText: root.service ? root.service.tr("profile name", []) : ""
+        placeholderText: root.service ? root.tr("profile name") : ""
         text: root.profileName
         onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "profile-name-input", text)
       }

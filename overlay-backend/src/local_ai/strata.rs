@@ -1,16 +1,23 @@
-//! Strata: the optional local engine for Qwen3.8-Flash-Next (ADR-003, phase P4).
+//! Strata: the optional local engine for Inkling 2 Mini (ADR-003, phase P4).
 //!
 //! Strata is not one binary. Its own `START-HERE.bat` installs Python for the
-//! user, a private `.venv`, the engine build that fits the GPU, and about 70 GB
-//! of model files. Suflyor pins one source release (size + SHA-256), runs that
-//! setup without questions and without starting the server, and then launches
-//! the server itself on its own port, so it never collides with the managed
+//! user, a private `.venv`, the engine build that fits the GPU, and the model
+//! files (about 11 GB for SQ-10, about 15 GB for SQ-15, plus the DFlash 2
+//! drafter). Suflyor pins one source release (size + SHA-256), runs that setup
+//! without questions and without starting the server, and then launches the
+//! server itself on its own port, so it never collides with the managed
 //! llama.cpp on :8080. Only one of the two engines runs at a time: both want
 //! the whole GPU.
 //!
 //! Strata keeps its model files in `Strata-data` next to its folder, or in the
 //! data folder an earlier Strata install remembered in
 //! `%APPDATA%\Strata\settings.json`, so an existing download is reused.
+//!
+//! 0.2.23 moved the Terminal's sources below `terminal/`: the venv, the server
+//! and the run configs live there now. The profile run configs are named
+//! `strata-inkling-2-mini-sq-10.json` / `...-sq-15.json` and name the separate
+//! `component:strata-inkling` engine (in the component store, under
+//! `shapes/inkling2/engine/`).
 
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -35,34 +42,112 @@ use super::{
     wait_for_nvidia_vram_release, Progress, GIB,
 };
 
-/// New installs include the official component updater (Strata release 0.2.7).
-pub const STRATA_VERSION: &str = "0.2.7";
-const STRATA_SOURCE_REV: &str = "5e8a4cca7d690ac60ca37eb09e7d0e010099ad6d";
+/// New installs include the official component updater (Strata release 0.2.23).
+pub const STRATA_VERSION: &str = "0.2.23";
+const STRATA_SOURCE_REV: &str = "4560d03793482ef367294cfbd86a4df8d5679e72";
 const STRATA_SOURCE_URL: &str =
-    "https://codeload.github.com/Niko1221/Strata/zip/5e8a4cca7d690ac60ca37eb09e7d0e010099ad6d";
-const STRATA_SOURCE_SIZE: u64 = 34_717_597;
+    "https://codeload.github.com/Niko1221/Strata/zip/4560d03793482ef367294cfbd86a4df8d5679e72";
+/// Size and SHA-256 of the exact codeload archive of `STRATA_SOURCE_REV`; the
+/// extracted tree was also compared file-for-file with the release checkout.
+const STRATA_SOURCE_SIZE: u64 = 50_747_167;
 const STRATA_SOURCE_SHA256: &str =
-    "9d96a10585d581f21f545dc7f2aa9f64cd8d8ef195c0c72b7eb93b676eedc404";
+    "7f830affca28ea0416f719cd7f27605a80573328d6d3f74a34d0a9bdfb32e3f3";
 
 /// Strata's own default is :8080, the managed llama.cpp port (ADR-003, decision 3).
 pub const STRATA_PORT: &str = "8090";
 pub const STRATA_BASE_URL: &str = "http://127.0.0.1:8090/v1";
 const STRATA_HEALTH_URL: &str = "http://127.0.0.1:8090/health";
 
-/// The original model in the size Strata recommends for 48-64 GB of RAM.
-/// Fine-tunes (Swift and others) carry their own licences and stay out until
-/// those are checked (ADR-003, decision 5).
-#[cfg(any(windows, target_os = "linux"))]
-const STRATA_FAMILY: &str = "qwen";
-const STRATA_SIZE: &str = "IQ2_XS";
-pub const STRATA_MODEL_LICENSE_URL: &str = "https://huggingface.co/Qwen/Qwen3.8-Flash-Next";
+/// The two fixed Inkling 2 Mini profiles: 8 GiB VRAM + 32 GiB RAM -> SQ-10,
+/// 16 GiB VRAM + 64 GiB RAM -> SQ-15, at 8192 context tokens, one slot, no
+/// vision and no thinking. Both are native `.strata` builds of Thinking
+/// Machines' model; fine-tunes carry their own licences (ADR-003, decision 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrataSetupProfile {
+    Sq10,
+    Sq15,
+}
 
-/// ~66 GB of model files, ~6 GB MTP draft layer, the engine and the venv.
-const STRATA_DISK_BYTES: u64 = 76 * GIB;
-/// Strata keeps the experts in RAM: 35.5 GB for IQ2_XS plus ~10 GB for Windows.
-pub const STRATA_MIN_RAM_GIB: u64 = 48;
-/// 8 GB cards start, slowly; Strata's documentation asks for 12 GB.
-pub const STRATA_MIN_VRAM_GIB: u64 = 12;
+impl StrataSetupProfile {
+    #[must_use]
+    pub const fn model(self) -> &'static str {
+        match self {
+            Self::Sq10 => "SQ-10",
+            Self::Sq15 => "SQ-15",
+        }
+    }
+
+    /// The run config setup writes below `terminal/`.
+    #[must_use]
+    pub const fn config_name(self) -> &'static str {
+        match self {
+            Self::Sq10 => "strata-inkling-2-mini-sq-10.json",
+            Self::Sq15 => "strata-inkling-2-mini-sq-15.json",
+        }
+    }
+
+    /// The model id the server reports on `/v1/models`.
+    #[must_use]
+    pub const fn model_name(self) -> &'static str {
+        match self {
+            Self::Sq10 => "inkling-2-mini-sq-10",
+            Self::Sq15 => "inkling-2-mini-sq-15",
+        }
+    }
+
+    #[must_use]
+    pub const fn min_vram_gib(self) -> u64 {
+        match self {
+            Self::Sq10 => 8,
+            Self::Sq15 => 16,
+        }
+    }
+
+    #[must_use]
+    pub const fn min_ram_gib(self) -> u64 {
+        match self {
+            Self::Sq10 => 32,
+            Self::Sq15 => 64,
+        }
+    }
+
+    /// Conservative first-install budget: the model file, the DFlash 2 drafter,
+    /// the tokenizer, the shape engine, the venv and the source tree. Strata's
+    /// setup still checks the exact free space for its own downloads.
+    #[must_use]
+    pub const fn install_disk_bytes(self) -> u64 {
+        match self {
+            Self::Sq10 => 20 * GIB,
+            Self::Sq15 => 26 * GIB,
+        }
+    }
+}
+
+/// A graphics backend Strata's own engine packages use. There is no CPU
+/// inference engine for Inkling 2 Mini in 0.2.23: a CPU-only PC is never
+/// offered a managed Strata install (it gets the remote option instead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrataBackend {
+    Cuda,
+    Hip,
+}
+
+impl StrataBackend {
+    #[must_use]
+    pub const fn setup_flag(self) -> &'static str {
+        match self {
+            Self::Cuda => "cuda",
+            Self::Hip => "hip",
+        }
+    }
+}
+
+pub const STRATA_MODEL_LICENSE_URL: &str = "https://huggingface.co/thinkingmachines/Inkling-2-Mini";
+
+/// The two profile floors; the UI warns below them and never claims a CPU
+/// machine can run Strata's engine.
+pub const STRATA_MIN_RAM_GIB: u64 = 32;
+pub const STRATA_MIN_VRAM_GIB: u64 = 8;
 /// Prefix of the error when Strata's own setup stops on a check it prints as
 /// `[X] ...` (no NVIDIA driver, too little RAM): the UI shows that line.
 pub const STRATA_SETUP_STOPPED: &str = "Strata setup stopped: ";
@@ -87,55 +172,119 @@ pub fn abort_strata_start() {
 pub fn strata_dir(root: &Path) -> PathBuf {
     let base = root.join("strata");
     let current = base.join(format!("Strata-{STRATA_VERSION}"));
-    let legacy = base.join("Strata-0.1.44.1");
-    // Keep a completed older install usable instead of moving its weights.
-    if !current.join("START-HERE.bat").is_file()
-        && strata_python(&legacy).is_file()
-        && strata_config(&legacy).is_file()
-    {
-        legacy
-    } else {
-        current
+    if own_strata_installed_in(&current) {
+        return current;
     }
+    // Keep a completed older install usable instead of moving its weights.
+    let mut older: Vec<PathBuf> = std::fs::read_dir(&base)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+                .map(|entry| entry.path())
+                .filter(|dir| own_strata_installed_in(dir))
+                .collect()
+        })
+        .unwrap_or_default();
+    older.sort_by_key(|dir| {
+        std::fs::metadata(dir)
+            .and_then(|meta| meta.modified())
+            .unwrap_or(std::time::UNIX_EPOCH)
+    });
+    older.pop().unwrap_or(current)
+}
+
+fn strata_install_dir(root: &Path) -> PathBuf {
+    root.join("strata").join(format!("Strata-{STRATA_VERSION}"))
+}
+
+/// 0.2.23 keeps the Terminal's sources, venv and run configs below
+/// `terminal/`; an installed Terminal uses `terminal/current`. Older source
+/// installs keep everything in the folder itself.
+fn strata_runtime_dir(dir: &Path) -> PathBuf {
+    let terminal = dir.join("terminal");
+    let current = terminal.join("current");
+    let current = std::fs::read_to_string(current.join("current.txt"))
+        .ok()
+        .map(|text| PathBuf::from(text.trim()))
+        .filter(|path| path.is_absolute())
+        .unwrap_or(current);
+    if current.join("serve").join("server.py").is_file() {
+        return current;
+    }
+    if terminal.join("serve").join("server.py").is_file()
+        || terminal.join("setup.py").is_file()
+        || terminal.join("strata.py").is_file()
+    {
+        return terminal;
+    }
+    dir.to_path_buf()
+}
+
+/// Run configs: next to the Terminal, or the app's `install` folder beside an
+/// installed `terminal/current`.
+fn strata_configs_dir(dir: &Path) -> PathBuf {
+    let runtime = strata_runtime_dir(dir);
+    if runtime != dir
+        && runtime
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("current"))
+    {
+        return dir.join("install");
+    }
+    runtime
+}
+
+fn strata_config_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for folder in [
+        strata_configs_dir(dir),
+        strata_runtime_dir(dir),
+        dir.to_path_buf(),
+    ] {
+        if !dirs.contains(&folder) {
+            dirs.push(folder);
+        }
+    }
+    dirs
 }
 
 fn strata_python(dir: &Path) -> PathBuf {
+    let runtime = strata_runtime_dir(dir);
+    let mut bases = vec![runtime.clone()];
+    if runtime != dir {
+        bases.push(dir.to_path_buf());
+    }
+    for base in &bases {
+        if cfg!(windows) {
+            let bundled = base.join("python").join("python.exe");
+            if bundled.is_file() {
+                return bundled;
+            }
+            let venv = base.join(".venv").join("Scripts").join("python.exe");
+            if venv.is_file() {
+                return venv;
+            }
+        } else {
+            let bundled = base.join("python").join("bin").join("python3");
+            if bundled.is_file() {
+                return bundled;
+            }
+            let venv = base.join(".venv").join("bin").join("python");
+            if venv.is_file() {
+                return venv;
+            }
+        }
+    }
     if cfg!(windows) {
-        let bundled = dir.join("python").join("python.exe");
-        if bundled.is_file() {
-            bundled
-        } else {
-            dir.join(".venv").join("Scripts").join("python.exe")
-        }
+        runtime.join(".venv").join("Scripts").join("python.exe")
     } else {
-        let bundled = dir.join("python").join("bin").join("python3");
-        if bundled.is_file() {
-            bundled
-        } else {
-            dir.join(".venv").join("bin").join("python")
-        }
+        runtime.join(".venv").join("bin").join("python")
     }
 }
 
-// A component reference is a released Strata install, not a literal filename.
-// This is a stat-only UI resolver; Strata verifies the package again at launch.
-fn strata_engine_path(dir: &Path, cfg: &serde_json::Value) -> Option<PathBuf> {
-    let exe = cfg["exe"].as_str()?;
-    if exe != "component:strata-engine" {
-        let path = PathBuf::from(exe);
-        let cwd = PathBuf::from(cfg["cwd"].as_str().unwrap_or("."));
-        let cwd = if cwd.is_absolute() {
-            cwd
-        } else {
-            dir.join(cwd)
-        };
-        return Some(if path.is_absolute() {
-            path
-        } else {
-            cwd.join(path)
-        });
-    }
-    let components = std::env::var_os("STRATA_COMPONENTS_DIR")
+fn components_dir() -> Option<PathBuf> {
+    std::env::var_os("STRATA_COMPONENTS_DIR")
         .map(PathBuf::from)
         .or_else(|| {
             dirs::data_local_dir().map(|path| {
@@ -145,43 +294,149 @@ fn strata_engine_path(dir: &Path, cfg: &serde_json::Value) -> Option<PathBuf> {
                     "strata/components"
                 })
             })
-        })?;
-    let state =
-        parse_json_file(&std::fs::read_to_string(components.join(".updates/state.json")).ok()?);
-    let active = std::path::Path::new(state["engine"]["active"].as_str()?);
-    if active.components().count() != 1
-        || !matches!(
-            active.components().next(),
-            Some(std::path::Component::Normal(_))
-        )
-    {
-        return None;
-    }
-    let package = components.join("engine").join(active);
-    let manifest =
-        parse_json_file(&std::fs::read_to_string(package.join("engine-component.json")).ok()?);
-    let entry = std::path::Path::new(manifest["entrypoint"].as_str()?);
-    if !entry
-        .components()
-        .all(|part| matches!(part, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    Some(package.join(entry))
+        })
 }
 
-/// Setup names the run config after the family tag and the size; the original
-/// model has an empty tag (`strata-iq2_xs.json`).
+fn version_key(text: &str) -> Vec<u64> {
+    text.split(|c: char| !c.is_ascii_digit())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse().ok())
+        .take(4)
+        .collect()
+}
+
+/// The newest installed package of a model-shape engine (`strata-inkling`
+/// lives under `shapes/inkling2/engine/<package>` in 0.2.23).
+fn newest_component_package(components: &Path, component: &str) -> Option<PathBuf> {
+    let shape = match component {
+        "strata-inkling" => "inkling2",
+        "strata-hy4" => "hy4",
+        _ => return None,
+    };
+    let engine_dir = components.join("shapes").join(shape).join("engine");
+    let mut found: Vec<(Vec<u64>, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(engine_dir).ok()?.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let package = entry.path();
+        let Ok(text) = std::fs::read_to_string(package.join("engine-component.json")) else {
+            continue;
+        };
+        let manifest = parse_json_file(&text);
+        if manifest["id"].as_str() != Some(component) {
+            continue;
+        }
+        let Some(entrypoint) = manifest["entrypoint"].as_str() else {
+            continue;
+        };
+        let entrypoint = Path::new(entrypoint);
+        if !entrypoint
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            continue;
+        }
+        let exe = package.join(entrypoint);
+        if exe.is_file() {
+            found.push((
+                version_key(manifest["version"].as_str().unwrap_or_default()),
+                exe,
+            ));
+        }
+    }
+    found
+        .into_iter()
+        .max_by(|left, right| left.0.cmp(&right.0))
+        .map(|(_, exe)| exe)
+}
+
+// A component reference is a released Strata install, not a literal filename.
+// This is a stat-only UI resolver; Strata verifies the package again at launch.
+fn strata_engine_path(dir: &Path, cfg: &serde_json::Value) -> Option<PathBuf> {
+    let exe = cfg["exe"].as_str()?;
+    if let Some(component) = exe.strip_prefix("component:") {
+        let components = components_dir()?;
+        if component.is_empty() || component == "strata-engine" {
+            let state = parse_json_file(
+                &std::fs::read_to_string(components.join(".updates/state.json")).ok()?,
+            );
+            let active = std::path::Path::new(state["engine"]["active"].as_str()?);
+            if active.components().count() != 1
+                || !matches!(
+                    active.components().next(),
+                    Some(std::path::Component::Normal(_))
+                )
+            {
+                return None;
+            }
+            let package = components.join("engine").join(active);
+            let manifest = parse_json_file(
+                &std::fs::read_to_string(package.join("engine-component.json")).ok()?,
+            );
+            let entry = std::path::Path::new(manifest["entrypoint"].as_str()?);
+            if !entry
+                .components()
+                .all(|part| matches!(part, std::path::Component::Normal(_)))
+            {
+                return None;
+            }
+            return Some(package.join(entry));
+        }
+        return newest_component_package(&components, component);
+    }
+    let path = PathBuf::from(exe);
+    let cwd = PathBuf::from(cfg["cwd"].as_str().unwrap_or("."));
+    let cwd = if cwd.is_absolute() {
+        cwd
+    } else {
+        dir.join(cwd)
+    };
+    Some(if path.is_absolute() {
+        path
+    } else {
+        cwd.join(path)
+    })
+}
+
+/// The newest usable run config of one Strata folder. 0.2.23 names the two
+/// Inkling profiles `strata-inkling-2-mini-sq-10.json` / `...-sq-15.json`;
+/// older installs keep their `strata-<size>.json`.
+fn newest_model_config(folder: &Path) -> Option<PathBuf> {
+    std::fs::read_dir(folder)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| model_config_name(path).is_some())
+        .max_by_key(|path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH)
+        })
+}
+
 fn strata_config(dir: &Path) -> PathBuf {
-    dir.join(format!("strata-{}.json", STRATA_SIZE.to_ascii_lowercase()))
+    for folder in strata_config_dirs(dir) {
+        if let Some(path) = newest_model_config(&folder) {
+            return path;
+        }
+    }
+    strata_configs_dir(dir).join(StrataSetupProfile::Sq10.config_name())
+}
+
+fn profile_config(dir: &Path, profile: StrataSetupProfile) -> PathBuf {
+    strata_configs_dir(dir).join(profile.config_name())
+}
+
+fn own_strata_installed_in(dir: &Path) -> bool {
+    strata_python(dir).is_file() && strata_config(dir).is_file()
 }
 
 /// Stat-only: Suflyor's own install has the venv and the run config that
 /// setup writes last.
 #[must_use]
 pub fn own_strata_installed(root: &Path) -> bool {
-    let dir = strata_dir(root);
-    strata_python(&dir).is_file() && strata_config(&dir).is_file()
+    own_strata_installed_in(&strata_dir(root))
 }
 
 /// The Strata that starts: a folder the user installed and chose, while it
@@ -271,42 +526,35 @@ fn parse_json_file(text: &str) -> serde_json::Value {
 /// The usable model configs of one Strata folder, newest first.
 #[must_use]
 pub fn strata_in_folder(dir: &Path) -> Vec<FoundStrata> {
-    let current = dir.join("terminal/current");
-    // Windows installers use a launcher pointer when the drive cannot hold a junction.
-    let terminal = std::fs::read_to_string(current.join("current.txt"))
-        .ok()
-        .map(|text| PathBuf::from(text.trim()))
-        .filter(|path| path.is_absolute())
-        .unwrap_or(current);
-    let (runtime, configs) = if terminal.join("serve/server.py").is_file() {
-        (terminal.as_path(), dir.join("install"))
-    } else {
-        (dir, dir.to_path_buf())
-    };
-    let Ok(entries) = std::fs::read_dir(configs) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(std::time::SystemTime, FoundStrata)> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter_map(|config| {
-            let model = model_config_name(&config)?;
+    let runtime = strata_runtime_dir(dir);
+    let mut found: Vec<(std::time::SystemTime, FoundStrata)> = Vec::new();
+    for configs in strata_config_dirs(dir) {
+        let Ok(entries) = std::fs::read_dir(configs) else {
+            continue;
+        };
+        for config in entries.flatten().map(|entry| entry.path()) {
+            let Some(model) = model_config_name(&config) else {
+                continue;
+            };
             let at = std::fs::metadata(&config)
-                .and_then(|m| m.modified())
+                .and_then(|meta| meta.modified())
                 .unwrap_or(std::time::UNIX_EPOCH);
-            Some((
-                at,
-                FoundStrata {
-                    dir: runtime.to_path_buf(),
-                    config,
-                    model,
-                },
-            ))
-        })
-        .filter(|(_, f)| f.usable())
-        .collect();
+            let found_item = FoundStrata {
+                dir: runtime.clone(),
+                config,
+                model,
+            };
+            if found_item.usable()
+                && !found
+                    .iter()
+                    .any(|(_, existing)| existing.config == found_item.config)
+            {
+                found.push((at, found_item));
+            }
+        }
+    }
     found.sort_by_key(|entry| std::cmp::Reverse(entry.0));
-    found.into_iter().map(|(_, f)| f).collect()
+    found.into_iter().map(|(_, found)| found).collect()
 }
 
 /// Strata's per-user file: the folders this user ran Strata from, and where
@@ -357,6 +605,12 @@ fn looks_like_strata(path: &Path) -> bool {
     path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
         n.to_ascii_lowercase().starts_with("strata") && !n.eq_ignore_ascii_case("strata-data")
     }) || path.join("serve").join("server.py").is_file()
+        || path
+            .join("terminal")
+            .join("serve")
+            .join("server.py")
+            .is_file()
+        || path.join("terminal").join("setup.py").is_file()
 }
 
 /// Strata-looking folders in `base` and, with `depth` 2, one level below
@@ -486,31 +740,134 @@ pub fn is_managed_strata_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, STRATA_PORT)
 }
 
+/// The largest AMD card's dedicated VRAM, read without ROCm: the kernel's
+/// amdgpu sysfs on Linux, the display-class registry on Windows. A card whose
+/// size cannot be read is not offered a managed install (conservative).
+#[cfg(target_os = "linux")]
+fn detect_amd_vram_gib() -> Option<u64> {
+    let mut best = 0_u64;
+    for entry in std::fs::read_dir("/sys/class/drm").ok()?.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("card") {
+            continue;
+        }
+        let device = entry.path().join("device");
+        let Ok(vendor) = std::fs::read_to_string(device.join("vendor")) else {
+            continue;
+        };
+        if !vendor.trim().eq_ignore_ascii_case("0x1002") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(device.join("mem_info_vram_total")) else {
+            continue;
+        };
+        let Ok(bytes) = text.trim().parse::<u64>() else {
+            continue;
+        };
+        best = best.max(bytes);
+    }
+    (best > 0).then(|| best.div_ceil(GIB))
+}
+
+#[cfg(windows)]
+fn detect_amd_vram_gib() -> Option<u64> {
+    // AdapterRAM in Win32_VideoController stops at 4 GB; the display-class
+    // registry keeps the full 64-bit size (the same source Strata's setup uses).
+    const SCRIPT: &str = r#"$ErrorActionPreference='SilentlyContinue'
+$k='HKLM:\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}'
+$best=[uint64]0
+Get-ChildItem $k | ForEach-Object {
+  $p=Get-ItemProperty $_.PSPath
+  $d=[string]$p.DriverDesc
+  if ($d -match 'AMD|Radeon|Advanced Micro') {
+    $v=$p.'HardwareInformation.qwMemorySize'
+    if ($v -is [byte[]]) { if ($v.Length -ge 8) { $v=[BitConverter]::ToUInt64($v,0) } else { $v=0 } }
+    try { $n=[uint64]$v } catch { $n=[uint64]0 }
+    if ($n -gt $best) { $best=$n }
+  }
+}
+$best"#;
+    let out = super::run_capture(
+        "powershell",
+        &["-NoProfile", "-NonInteractive", "-Command", SCRIPT],
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let bytes = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u64>()
+        .ok()?;
+    (bytes > 0).then(|| bytes.div_ceil(GIB))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn detect_amd_vram_gib() -> Option<u64> {
+    None
+}
+
 /// What this PC has against Strata's needs. Detection runs PowerShell and
 /// nvidia-smi, so callers keep it off the UI thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StrataHardware {
     pub ram_gib: Option<u64>,
     pub vram_gib: Option<u64>,
+    /// `None` means no graphics backend Strata's engine packages can use;
+    /// Inkling 2 Mini has no CPU engine, so this PC gets no managed profile.
+    pub backend: Option<StrataBackend>,
 }
 
 impl StrataHardware {
     #[must_use]
     pub fn detect() -> Self {
+        let ram_gib = super::detect_system_ram_gib();
+        if let Some((_, total)) = detect_nvidia_memory_mib().filter(|(_, total)| *total > 0) {
+            return Self {
+                ram_gib,
+                vram_gib: Some(total.div_ceil(1024)),
+                backend: Some(StrataBackend::Cuda),
+            };
+        }
+        if let Some(vram_gib) = detect_amd_vram_gib() {
+            return Self {
+                ram_gib,
+                vram_gib: Some(vram_gib),
+                backend: Some(StrataBackend::Hip),
+            };
+        }
         Self {
-            ram_gib: super::detect_system_ram_gib(),
-            vram_gib: detect_nvidia_memory_mib().map(|(_, total)| total.div_ceil(1024)),
+            ram_gib,
+            vram_gib: None,
+            backend: None,
         }
     }
 
-    /// Below either limit Strata may still run (low-RAM mode, 8 GB cards), only
-    /// slowly; the UI warns and leaves the choice to the user.
+    /// The fixed profile this PC may install, if any. 0.2.23's estimator picks
+    /// SQ-10 at 8 GiB VRAM + 32 GiB RAM and SQ-15 at 16 GiB VRAM + 64 GiB RAM
+    /// for 8192 tokens, one slot, pictures off. Never returns a profile for a
+    /// CPU-only machine: Strata's Inkling engine is a GPU engine only.
+    #[must_use]
+    pub fn setup_profile(self) -> Option<StrataSetupProfile> {
+        self.backend?;
+        let vram = self.vram_gib?;
+        let ram = self.ram_gib?;
+        if vram >= StrataSetupProfile::Sq15.min_vram_gib()
+            && ram >= StrataSetupProfile::Sq15.min_ram_gib()
+        {
+            Some(StrataSetupProfile::Sq15)
+        } else if vram >= StrataSetupProfile::Sq10.min_vram_gib()
+            && ram >= StrataSetupProfile::Sq10.min_ram_gib()
+        {
+            Some(StrataSetupProfile::Sq10)
+        } else {
+            None
+        }
+    }
+
     #[must_use]
     pub fn meets_recommendation(self) -> bool {
-        self.ram_gib.is_some_and(|ram| ram >= STRATA_MIN_RAM_GIB)
-            && self
-                .vram_gib
-                .is_some_and(|vram| vram >= STRATA_MIN_VRAM_GIB)
+        self.setup_profile().is_some()
     }
 
     /// Compact Settings caption; call on the hardware-discovery thread.
@@ -519,34 +876,43 @@ impl StrataHardware {
         let ram = self
             .ram_gib
             .map_or_else(|| "?".to_string(), |v| v.to_string());
-        let name = self.vram_gib.and_then(|_| {
-            let out = super::run_capture(
-                "nvidia-smi",
-                &[
-                    "--query-gpu=name,memory.total",
-                    "--format=csv,noheader,nounits",
-                ],
-            )
-            .ok()?;
-            if !out.status.success() {
-                return None;
+        let name = match self.backend {
+            Some(StrataBackend::Cuda) => self.vram_gib.and_then(|_| {
+                let out = super::run_capture(
+                    "nvidia-smi",
+                    &[
+                        "--query-gpu=name,memory.total",
+                        "--format=csv,noheader,nounits",
+                    ],
+                )
+                .ok()?;
+                if !out.status.success() {
+                    return None;
+                }
+                String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .filter_map(|line| {
+                        let (name, memory) = line.rsplit_once(',')?;
+                        Some((name.trim().to_string(), memory.trim().parse::<u64>().ok()?))
+                    })
+                    .max_by_key(|(_, memory)| *memory)
+                    .map(|(name, _)| name)
+            }),
+            Some(StrataBackend::Hip) | None => None,
+        };
+        let gpu = match (self.vram_gib, self.backend, ru) {
+            (Some(vram), Some(StrataBackend::Hip), true) => {
+                format!("видеокарта AMD с {vram} ГБ")
             }
-            String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .filter_map(|line| {
-                    let (name, memory) = line.rsplit_once(',')?;
-                    Some((name.trim().to_string(), memory.trim().parse::<u64>().ok()?))
-                })
-                .max_by_key(|(_, memory)| *memory)
-                .map(|(name, _)| name)
-        });
-        let gpu = match (self.vram_gib, ru) {
-            (Some(vram), true) => format!("{} с {vram} ГБ", name.as_deref().unwrap_or("NVIDIA")),
-            (Some(vram), false) => {
+            (Some(vram), Some(StrataBackend::Hip), false) => {
+                format!("AMD GPU with {vram} GB")
+            }
+            (Some(vram), _, true) => format!("{} с {vram} ГБ", name.as_deref().unwrap_or("NVIDIA")),
+            (Some(vram), _, false) => {
                 format!("{} with {vram} GB", name.as_deref().unwrap_or("NVIDIA GPU"))
             }
-            (None, true) => "нет видеокарты NVIDIA".to_string(),
-            (None, false) => "no NVIDIA graphics card".to_string(),
+            (None, _, true) => "нет видеокарты NVIDIA".to_string(),
+            (None, _, false) => "no NVIDIA graphics card".to_string(),
         };
         if ru {
             format!("Этот ПК: {ram} ГБ RAM, {gpu}")
@@ -560,20 +926,24 @@ impl StrataHardware {
         let ram = self
             .ram_gib
             .map_or_else(|| "?".to_string(), |v| v.to_string());
-        let gpu = match (self.vram_gib, ru) {
-            (Some(vram), true) => format!("видеокарта NVIDIA {vram} ГБ"),
-            (Some(vram), false) => format!("NVIDIA GPU {vram} GB"),
-            (None, true) => "видеокарта NVIDIA не найдена".to_string(),
-            (None, false) => "no NVIDIA GPU found".to_string(),
+        let gpu = match (self.vram_gib, self.backend, ru) {
+            (Some(vram), Some(StrataBackend::Hip), true) => {
+                format!("видеокарта AMD {vram} ГБ")
+            }
+            (Some(vram), Some(StrataBackend::Hip), false) => format!("AMD GPU {vram} GB"),
+            (Some(vram), _, true) => format!("видеокарта NVIDIA {vram} ГБ"),
+            (Some(vram), _, false) => format!("NVIDIA GPU {vram} GB"),
+            (None, _, true) => "видеокарта NVIDIA не найдена".to_string(),
+            (None, _, false) => "no NVIDIA GPU found".to_string(),
         };
         match (ru, self.meets_recommendation()) {
             (true, true) => format!("Этот ПК: {ram} ГБ RAM, {gpu} — подходит."),
             (true, false) => format!(
-                "Этот ПК: {ram} ГБ RAM, {gpu}. Нужно от {STRATA_MIN_RAM_GIB} ГБ RAM и от {STRATA_MIN_VRAM_GIB} ГБ VRAM: модель может не запуститься или работать очень медленно."
+                "Этот ПК: {ram} ГБ RAM, {gpu}. Нужно от {STRATA_MIN_RAM_GIB} ГБ RAM и от {STRATA_MIN_VRAM_GIB} ГБ VRAM: у Inkling 2 Mini нет процессорного движка, поэтому без поддерживаемой видеокарты Strata не запустится."
             ),
             (false, true) => format!("This PC: {ram} GB RAM, {gpu} — fits."),
             (false, false) => format!(
-                "This PC: {ram} GB RAM, {gpu}. Strata needs {STRATA_MIN_RAM_GIB} GB RAM and {STRATA_MIN_VRAM_GIB} GB VRAM or more: the model may not start or may run very slowly."
+                "This PC: {ram} GB RAM, {gpu}. Strata needs {STRATA_MIN_RAM_GIB} GB RAM and {STRATA_MIN_VRAM_GIB} GB VRAM or more: Inkling 2 Mini has no CPU engine, so without a supported graphics card Strata cannot run."
             ),
         }
     }
@@ -581,17 +951,45 @@ impl StrataHardware {
 
 // ---- install ---------------------------------------------------------------
 
-/// Download the pinned Strata source, check it, and run its setup without
-/// questions and without starting the server. Resumable: a second run reuses
-/// the unpacked source, and Strata's setup resumes its own downloads.
-pub fn install_strata(root: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<()> {
+/// Download the pinned Strata source, check it, and install one fixed Inkling
+/// profile without questions and without starting the server. Resumable: a
+/// second run reuses the unpacked source, and Strata's setup resumes its own
+/// downloads. Older completed Strata folders are left untouched.
+pub fn install_strata_profile(
+    root: &Path,
+    profile: StrataSetupProfile,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<()> {
+    let hardware = StrataHardware::detect();
+    let Some(backend) = hardware.backend else {
+        bail!(
+            "Strata needs a supported NVIDIA or AMD graphics card: Inkling 2 Mini has no CPU engine"
+        );
+    };
+    if hardware.vram_gib.unwrap_or(0) < profile.min_vram_gib()
+        || hardware.ram_gib.unwrap_or(0) < profile.min_ram_gib()
+    {
+        bail!(
+            "Strata {} needs {} GB VRAM and {} GB RAM; this PC reports {} GB VRAM and {} GB RAM",
+            profile.model(),
+            profile.min_vram_gib(),
+            profile.min_ram_gib(),
+            hardware
+                .vram_gib
+                .map_or_else(|| "?".to_string(), |vram| vram.to_string()),
+            hardware
+                .ram_gib
+                .map_or_else(|| "?".to_string(), |ram| ram.to_string()),
+        );
+    }
     let base = root.join("strata");
     std::fs::create_dir_all(&base).with_context(|| format!("create {}", base.display()))?;
-    let dir = strata_dir(root);
+    let dir = strata_install_dir(root);
     if !dir.join("START-HERE.bat").is_file() {
         // Only a fresh install: a resumed one already holds part of the model
         // files, possibly in a data folder on another drive.
-        ensure_disk_space(&base, STRATA_DISK_BYTES, on)?;
+        ensure_disk_space(&base, profile.install_disk_bytes(), on)?;
         let zip = base.join(format!("strata-{STRATA_VERSION}.zip"));
         on(Progress::Step(format!(
             "Downloading Strata {STRATA_VERSION}"
@@ -610,23 +1008,75 @@ pub fn install_strata(root: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -
         }
         extract_zip(&zip, &base)?;
         let unpacked = base.join(format!("Strata-{STRATA_SOURCE_REV}"));
-        if unpacked.is_dir() {
-            std::fs::rename(unpacked, &dir)?;
+        if !unpacked.is_dir() {
+            let _ = std::fs::remove_file(&zip);
+            bail!("the Strata archive did not contain its source folder");
         }
+        if dir.exists() {
+            // Only this version's own folder: an earlier extraction that never
+            // reached setup. A completed install of another version is never
+            // touched.
+            std::fs::remove_dir_all(&dir)
+                .with_context(|| format!("replace incomplete {}", dir.display()))?;
+        }
+        std::fs::rename(&unpacked, &dir)
+            .with_context(|| format!("unpack into {}", dir.display()))?;
         let _ = std::fs::remove_file(&zip);
-        if !dir.join("START-HERE.bat").is_file() {
-            bail!("the Strata archive did not contain START-HERE.bat");
+        if !dir.join("terminal").join("setup.py").is_file() {
+            bail!("the Strata archive did not contain terminal/setup.py");
         }
     }
-    run_setup(&dir, cancel, on)?;
-    if !own_strata_installed(root) {
+    run_setup(&dir, profile, backend, cancel, on)?;
+    let config = profile_config(&dir, profile);
+    if !config.is_file() {
+        bail!(
+            "Strata setup finished without the {} run config",
+            profile.model()
+        );
+    }
+    apply_profile_defaults(&config)?;
+    if !own_strata_installed_in(&dir) {
         bail!("Strata setup finished without an installed model");
     }
     Ok(())
 }
 
+/// The existing install action reuses the hardware selection.
+pub fn install_strata(root: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<()> {
+    let hardware = StrataHardware::detect();
+    let Some(profile) = hardware.setup_profile() else {
+        bail!(
+            "this PC has no supported Strata profile: {}",
+            hardware.describe(false)
+        );
+    };
+    install_strata_profile(root, profile, cancel, on)
+}
+
+/// The managed profile is text-only, one request, no thinking: the request
+/// default goes in the run config (`reasoning_effort` is what Strata's server
+/// reads for requests that name no level). Setup already wrote one slot and no
+/// Vision shard.
+fn apply_profile_defaults(config: &Path) -> Result<()> {
+    let mut json = parse_json_file(
+        &std::fs::read_to_string(config).with_context(|| format!("read {}", config.display()))?,
+    );
+    if !json.is_object() {
+        bail!("the Strata run config is not a JSON object");
+    }
+    json["reasoning_effort"] = serde_json::json!("none");
+    crate::paths::replace_private(config, &serde_json::to_vec_pretty(&json)?)
+        .context("write the Strata profile defaults")
+}
+
 #[cfg(any(windows, target_os = "linux"))]
-fn run_setup(dir: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<()> {
+fn run_setup(
+    dir: &Path,
+    profile: StrataSetupProfile,
+    backend: StrataBackend,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<()> {
     use std::io::Write;
     use std::process::{Command, Stdio};
     use std::sync::mpsc;
@@ -651,9 +1101,17 @@ fn run_setup(dir: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<(
     cmd.args([
         "--yes",
         "--family",
-        STRATA_FAMILY,
+        "inkling-2-mini",
         "--model",
-        STRATA_SIZE,
+        profile.model(),
+        "--context",
+        "8192",
+        "--parallel",
+        "1",
+        "--vision",
+        "no",
+        "--backend",
+        backend.setup_flag(),
         "--no-start",
         "--no-browser",
         "--port",
@@ -741,7 +1199,13 @@ fn run_setup(dir: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<(
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn run_setup(_dir: &Path, _cancel: &AtomicBool, _on: &dyn Fn(Progress)) -> Result<()> {
+fn run_setup(
+    _dir: &Path,
+    _profile: StrataSetupProfile,
+    _backend: StrataBackend,
+    _cancel: &AtomicBool,
+    _on: &dyn Fn(Progress),
+) -> Result<()> {
     bail!("the Strata engine is installed from the Windows app only")
 }
 
@@ -960,6 +1424,47 @@ fn active_location(root: &Path) -> (PathBuf, PathBuf) {
     }
 }
 
+fn config_is_inkling(cfg: &serde_json::Value) -> bool {
+    if cfg["arch"].as_str() == Some("inkling2_loop") {
+        return true;
+    }
+    if cfg["model_name"]
+        .as_str()
+        .is_some_and(|name| name.starts_with("inkling-2-mini-"))
+    {
+        return true;
+    }
+    cfg["exe"]
+        .as_str()
+        .is_some_and(|exe| exe == "component:strata-inkling" || exe.contains("strata-inkling"))
+}
+
+/// Which engine component a run config starts. Inkling 2 Mini uses its own
+/// signed component (`strata-inkling`) in 0.2.23; older configs use the Qwen
+/// `strata-engine`.
+fn config_engine_component(cfg: &serde_json::Value) -> String {
+    if let Some(exe) = cfg["exe"].as_str() {
+        if let Some(component) = exe.strip_prefix("component:") {
+            if !component.is_empty() && component != "strata-engine" {
+                return component.to_string();
+            }
+        }
+        let base = exe
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if base.starts_with("strata-inkling") {
+            return "strata-inkling".to_string();
+        }
+    }
+    if config_is_inkling(cfg) {
+        return "strata-inkling".to_string();
+    }
+    "strata-engine".to_string()
+}
+
 fn launch_strata(root: &Path) -> Result<Child> {
     use std::process::{Command, Stdio};
 
@@ -968,51 +1473,58 @@ fn launch_strata(root: &Path) -> Result<Child> {
     let config = {
         // The automatic expert cache otherwise consumes the VRAM needed by
         // local ASR, diarization and TTS. Preserve the user's source config.
+        // Inkling's `strata-inkling` engine has its own flags and must not be
+        // given the Qwen engine's VRAM reserve or its image-helper settings.
         let mut json = parse_json_file(&std::fs::read_to_string(&config)?);
-        let args = json["args"].as_array_mut().context("Strata args missing")?;
-        const RESERVE: &str = "--vram-reserve-mib";
-        if let Some(index) = args.iter().position(|arg| arg.as_str() == Some(RESERVE)) {
-            let reserve = args
-                .get(index + 1)
-                .and_then(|value| value.as_str())
-                .and_then(|value| value.parse::<u64>().ok())
-                .unwrap_or(0)
-                .max(4096);
-            if index + 1 < args.len() {
-                args[index + 1] = serde_json::json!(reserve.to_string());
-            } else {
-                args.push(serde_json::json!(reserve.to_string()));
-            }
+        if config_is_inkling(&json) {
+            config
         } else {
-            args.extend([serde_json::json!(RESERVE), serde_json::json!("4096")]);
-        }
-        // Prefer CUDA for the image helper when the installed package declares
-        // it. Strata itself retries the same helper without --gpu on failure.
-        if let Some(engine) = strata_engine_path(&dir, &json) {
-            if let Some(package) = engine.parent() {
-                let build = std::fs::read_to_string(package.join("BUILD.json"))
-                    .map(|text| parse_json_file(&text))
-                    .unwrap_or_default();
-                if build["vision"]
-                    .as_str()
-                    .is_some_and(|kind| kind.starts_with("cuda"))
-                {
-                    let helper = package.join(if cfg!(windows) {
-                        "strata-vision.exe"
-                    } else {
-                        "strata-vision"
-                    });
-                    if helper.is_file() && json["vision"].is_object() {
-                        json["vision"]["exe"] = serde_json::json!(helper);
-                        json["vision"]["cpu_exe"] = serde_json::json!(helper);
-                        json["vision"]["gpu"] = serde_json::json!(true);
+            let args = json["args"].as_array_mut().context("Strata args missing")?;
+            const RESERVE: &str = "--vram-reserve-mib";
+            if let Some(index) = args.iter().position(|arg| arg.as_str() == Some(RESERVE)) {
+                let reserve = args
+                    .get(index + 1)
+                    .and_then(|value| value.as_str())
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .unwrap_or(0)
+                    .max(4096);
+                if index + 1 < args.len() {
+                    args[index + 1] = serde_json::json!(reserve.to_string());
+                } else {
+                    args.push(serde_json::json!(reserve.to_string()));
+                }
+            } else {
+                args.extend([serde_json::json!(RESERVE), serde_json::json!("4096")]);
+            }
+            // Prefer CUDA for the image helper when the installed package
+            // declares it. Strata itself retries the same helper without --gpu
+            // on failure.
+            if let Some(engine) = strata_engine_path(&dir, &json) {
+                if let Some(package) = engine.parent() {
+                    let build = std::fs::read_to_string(package.join("BUILD.json"))
+                        .map(|text| parse_json_file(&text))
+                        .unwrap_or_default();
+                    if build["vision"]
+                        .as_str()
+                        .is_some_and(|kind| kind.starts_with("cuda"))
+                    {
+                        let helper = package.join(if cfg!(windows) {
+                            "strata-vision.exe"
+                        } else {
+                            "strata-vision"
+                        });
+                        if helper.is_file() && json["vision"].is_object() {
+                            json["vision"]["exe"] = serde_json::json!(helper);
+                            json["vision"]["cpu_exe"] = serde_json::json!(helper);
+                            json["vision"]["gpu"] = serde_json::json!(true);
+                        }
                     }
                 }
             }
+            let runtime = dir.join("suflyor-speech-gpu.json");
+            std::fs::write(&runtime, serde_json::to_vec_pretty(&json)?)?;
+            runtime
         }
-        let runtime = dir.join("suflyor-speech-gpu.json");
-        std::fs::write(&runtime, serde_json::to_vec_pretty(&json)?)?;
-        runtime
     };
     let log = std::fs::File::create(dir.join("suflyor-server.log")).context("server log")?;
     let log_err = log.try_clone().context("server log")?;
@@ -1248,25 +1760,103 @@ mod tests {
     }
 
     #[test]
+    fn hardware_profiles_follow_the_upstream_estimator() {
+        let sq10 = StrataHardware {
+            ram_gib: Some(32),
+            vram_gib: Some(8),
+            backend: Some(StrataBackend::Cuda),
+        };
+        assert_eq!(sq10.setup_profile(), Some(StrataSetupProfile::Sq10));
+        assert!(sq10.meets_recommendation());
+        let sq15 = StrataHardware {
+            ram_gib: Some(64),
+            vram_gib: Some(16),
+            backend: Some(StrataBackend::Cuda),
+        };
+        assert_eq!(sq15.setup_profile(), Some(StrataSetupProfile::Sq15));
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(64),
+                vram_gib: Some(16),
+                backend: Some(StrataBackend::Hip),
+            }
+            .setup_profile(),
+            Some(StrataSetupProfile::Sq15)
+        );
+        // Conservative: 16 GiB with 32 GiB stays on the smaller profile.
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(32),
+                vram_gib: Some(16),
+                backend: Some(StrataBackend::Cuda),
+            }
+            .setup_profile(),
+            Some(StrataSetupProfile::Sq10)
+        );
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(31),
+                vram_gib: Some(8),
+                backend: Some(StrataBackend::Cuda),
+            }
+            .setup_profile(),
+            None
+        );
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(32),
+                vram_gib: Some(4),
+                backend: Some(StrataBackend::Cuda),
+            }
+            .setup_profile(),
+            None
+        );
+        // No CPU engine: a large CPU-only PC gets no managed profile.
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(128),
+                vram_gib: Some(16),
+                backend: None,
+            }
+            .setup_profile(),
+            None
+        );
+        assert_eq!(StrataSetupProfile::Sq10.model(), "SQ-10");
+        assert_eq!(
+            StrataSetupProfile::Sq10.config_name(),
+            "strata-inkling-2-mini-sq-10.json"
+        );
+        assert_eq!(
+            StrataSetupProfile::Sq15.model_name(),
+            "inkling-2-mini-sq-15"
+        );
+    }
+
+    #[test]
     fn hardware_recommendation() {
         let fits = StrataHardware {
             ram_gib: Some(64),
             vram_gib: Some(16),
+            backend: Some(StrataBackend::Cuda),
         };
         assert!(fits.meets_recommendation());
         assert!(!StrataHardware {
             ram_gib: Some(32),
-            vram_gib: Some(16)
+            vram_gib: Some(16),
+            backend: Some(StrataBackend::Cuda),
         }
-        .meets_recommendation());
+        .setup_profile()
+        .is_some_and(|profile| profile == StrataSetupProfile::Sq15));
         assert!(!StrataHardware {
             ram_gib: Some(64),
-            vram_gib: None
+            vram_gib: None,
+            backend: None,
         }
         .meets_recommendation());
         let no_gpu = StrataHardware {
             ram_gib: Some(16),
             vram_gib: None,
+            backend: None,
         };
         assert_eq!(
             no_gpu.describe_short(false),
@@ -1279,10 +1869,71 @@ mod tests {
         assert!(fits.describe(false).contains("fits"));
         assert!(StrataHardware {
             ram_gib: Some(16),
-            vram_gib: None
+            vram_gib: None,
+            backend: None,
         }
         .describe(false)
         .contains("no NVIDIA GPU found"));
+    }
+
+    #[test]
+    fn new_terminal_layout_is_found_and_started() {
+        let dir =
+            std::env::temp_dir().join(format!("suflyor-terminal-strata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let terminal = dir.join("terminal");
+        std::fs::create_dir_all(terminal.join("serve")).unwrap();
+        std::fs::write(terminal.join("serve").join("server.py"), b"").unwrap();
+        let python = strata_python(&dir);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        let config = terminal.join("strata-inkling-2-mini-sq-10.json");
+        std::fs::write(
+            &config,
+            serde_json::to_vec(&serde_json::json!({
+                "exe": "component:strata-inkling",
+                "args": ["--native", "Inkling-2-Mini-SQ-10.strata", "--max-context", "8192", "--draft", "off"],
+                "model_name": "inkling-2-mini-sq-10",
+                "arch": "inkling2_loop",
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(strata_runtime_dir(&dir), terminal);
+        assert!(own_strata_installed_in(&dir));
+        let found = strata_in_folder(&dir);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].model, "inkling-2-mini-sq-10");
+        assert_eq!(found[0].config, config);
+        assert_eq!(strata_config(&dir), config);
+        assert!(config_is_inkling(&parse_json_file(
+            &std::fs::read_to_string(&config).unwrap()
+        )));
+        assert_eq!(
+            config_engine_component(&parse_json_file(&std::fs::read_to_string(&config).unwrap())),
+            "strata-inkling"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_older_completed_install_stays_usable() {
+        let root = std::env::temp_dir().join(format!("suflyor-old-strata-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old = root.join("strata").join("Strata-0.2.7");
+        std::fs::create_dir_all(old.join("serve")).unwrap();
+        std::fs::write(old.join("serve").join("server.py"), b"").unwrap();
+        let python = strata_python(&old);
+        std::fs::create_dir_all(python.parent().unwrap()).unwrap();
+        std::fs::write(&python, b"").unwrap();
+        std::fs::write(
+            old.join("strata-iq2_xs.json"),
+            br#"{"exe":"strata.exe","args":[],"model_name":"qwen3.8-flash-next-iq2_xs"}"#,
+        )
+        .unwrap();
+        assert_eq!(strata_dir(&root), old);
+        assert!(own_strata_installed(&root));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -1294,9 +1945,9 @@ mod tests {
             ai_local_prep_model: "x".to_string(),
             ..Default::default()
         };
-        apply_strata_choice(&mut cfg, "qwen3.8-flash-next-iq2_xs");
+        apply_strata_choice(&mut cfg, "inkling-2-mini-sq-10");
         assert_eq!(cfg.ai_local_base_url, STRATA_BASE_URL);
-        assert_eq!(cfg.ai_local_model, "qwen3.8-flash-next-iq2_xs");
+        assert_eq!(cfg.ai_local_model, "inkling-2-mini-sq-10");
         assert!(!cfg.ai_local_vision);
         assert!(!cfg.ai_local_quality);
         assert!(cfg.ai_local_prep_model.is_empty());

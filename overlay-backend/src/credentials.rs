@@ -12,6 +12,10 @@ use anyhow::{anyhow, Result};
 pub enum SecretSlot {
     OpenAi,
     Anthropic,
+    /// The full VPNRouter subscription or device link entered in guided
+    /// setup. It is stored only after the assistant accepts it and is never
+    /// logged or exported.
+    Subscription,
 }
 
 impl SecretSlot {
@@ -20,6 +24,7 @@ impl SecretSlot {
         match self {
             Self::OpenAi => "suflyor/ai/openai/v1",
             Self::Anthropic => "suflyor/ai/anthropic/v1",
+            Self::Subscription => "suflyor/assistant/subscription/v1",
         }
     }
 }
@@ -234,7 +239,21 @@ mod tests {
     fn provider_slots_are_stable_and_distinct() {
         assert_eq!(SecretSlot::OpenAi.target(), "suflyor/ai/openai/v1");
         assert_eq!(SecretSlot::Anthropic.target(), "suflyor/ai/anthropic/v1");
-        assert_ne!(SecretSlot::OpenAi.target(), SecretSlot::Anthropic.target());
+        assert_eq!(
+            SecretSlot::Subscription.target(),
+            "suflyor/assistant/subscription/v1"
+        );
+        let targets = [
+            SecretSlot::OpenAi.target(),
+            SecretSlot::Anthropic.target(),
+            SecretSlot::Subscription.target(),
+        ];
+        for (index, target) in targets.iter().enumerate() {
+            assert!(
+                !targets[..index].contains(target),
+                "credential targets must be distinct"
+            );
+        }
     }
 
     #[cfg(unix)]

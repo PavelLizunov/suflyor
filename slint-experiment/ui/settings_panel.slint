@@ -678,6 +678,13 @@ export component SettingsWindow inherits Window {
     in-out property <[string]> profile-names: [];
     in-out property <int> active-profile-index: -1;
     in-out property <string> profile-name-input: "";
+    in-out property <string> call-seed;
+    in-out property <string> call-draft-name;
+    in-out property <string> call-draft-context;
+    in-out property <bool> call-draft-busy;
+    in-out property <string> call-draft-status;
+    callback draft-call-profile(string);
+    callback use-call-draft(string, string);
     callback profile-selected(int);
     callback profile-add(string);
     callback profile-rename(string);
@@ -2245,11 +2252,20 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                         Text {
-                            text: @tr("Persistent context sent with every AI request — your role, focus areas, vocabulary. Saved to config; applied to new AI calls immediately.");
+                            text: @tr("Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                             vertical-stretch: 0;
+                        }
+                        SettingsLineEdit { text <=> root.call-seed; placeholder-text: @tr("What is the call about, and what do you want to achieve?"); enabled: !root.call-draft-busy; }
+                        Button { text: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(root.call-seed); } }
+                        if root.call-draft-status != "": Text { text: root.call-draft-status; wrap: word-wrap; color: Theme.text-secondary; }
+                        if root.call-draft-context != "" || root.call-draft-name != "": VerticalLayout {
+                            spacing: Metrics.space-sm;
+                            SettingsLineEdit { text <=> root.call-draft-name; placeholder-text: @tr("profile name"); }
+                            TextEdit { text <=> root.call-draft-context; wrap: word-wrap; min-height: 96px; }
+                            Button { text: @tr("Use this call profile"); enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != ""; clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); } }
                         }
                         // Phase F — multi-profile picker. Row 1: select; row 2:
                         // add/rename/delete (split rows so the buttons never clip).
@@ -3099,9 +3115,9 @@ export component SettingsWindow inherits Window {
                                             action-clicked => { root.choose-custom-gguf-clicked(); }
                                         }
                                         if (group == 0 ? root.strata-installed : !root.strata-installed) : LocalModelRow {
-                                            title: @tr("Qwen3.8-Flash-Next IQ2_XS");
-                                            detail: root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Strata engine · ~72 GB download");
-                                            chip: !root.strata-hardware-fits ? @tr("needs 48 GB RAM") : "";
+                                            title: @tr("Managed Strata model");
+                                            detail: root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Inkling 2 Mini · SQ-10 or SQ-15 for this computer");
+                                            chip: !root.strata-hardware-fits ? @tr("Check hardware") : "";
                                             chip-tone: 2;
                                             active: root.strata-active && !root.strata-adopted && !root.strata-external && root.strata-installed;
                                             action: root.strata-busy ? @tr("Working…") : self.active && root.strata-running ? @tr("In use") : self.active ? @tr("Start") : root.strata-installed ? @tr("Use") : @tr("Download model");

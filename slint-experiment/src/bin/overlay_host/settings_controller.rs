@@ -44,6 +44,9 @@
 // `set_global_stealth`, `populate_diagnostics` / `build_diag_report`,
 // `open_wizard`, `try_acquire_mic` / `release_mic`, and `active_stack_label`
 // through it). That is intentional for the move; imports narrow in a later pass.
+#[path = "call_profile.rs"]
+mod call_profile;
+
 mod settings_mlx {
     include!("settings_mlx.rs");
 }
@@ -903,6 +906,7 @@ pub(crate) fn open_settings(
             }
         });
     }
+    call_profile::wire(&win, cfg);
     // Phase F — multi-profile picker handlers. Each mutates cfg, persists, and
     // refreshes the picker + editor from cfg so the UI mirrors config exactly.
     {
@@ -2086,6 +2090,12 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
+    call_profile::invalidate();
+    win.set_call_draft_busy(false);
+    win.set_call_draft_status("".into());
+    win.set_call_draft_name("".into());
+    win.set_call_draft_context("".into());
+    win.set_call_seed("".into());
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);

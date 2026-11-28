@@ -32,6 +32,9 @@ use super::{
     WindowRegistry, WizardWindow,
 };
 
+#[path = "wizard/guided.rs"]
+mod guided;
+
 /// Refill the step-7 summary rows. Renders ONLY secret-free values: the live
 /// check detail a step already painted (plain words, secret-free, same as the
 /// Diagnostics tab) or a status WORD from `readiness().configured`. NEVER the
@@ -525,6 +528,24 @@ pub(crate) fn open_wizard(
     apply_scheme_wizard(&win, global_scheme());
     win.set_stealth_on(global_stealth());
     wire_wizard_steps(&win, cfg, state, overlay_weak, settings_ref, registry);
+    let cancellation = guided::wire(&win, cfg, state);
+    {
+        let weak = win.as_weak();
+        let ow = overlay_weak.clone();
+        let settings = settings_ref.clone();
+        win.on_open_ai_settings(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_cancelled();
+            }
+            if let Some(o) = ow.upgrade() {
+                o.invoke_open_settings_clicked();
+            }
+            if let Some(w) = settings.borrow().as_ref() {
+                w.set_active_tab(11);
+                w.invoke_tab_selected(11);
+            }
+        });
+    }
     {
         let weak = win.as_weak();
         let slot = slot_ref.clone();
@@ -539,6 +560,7 @@ pub(crate) fn open_wizard(
         let weak = win.as_weak();
         let slot = slot_ref.clone();
         win.on_cancelled(move || {
+            cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
                 let _ = w.hide();
             }
