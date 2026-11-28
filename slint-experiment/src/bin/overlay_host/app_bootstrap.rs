@@ -72,14 +72,17 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
     }))
 }
 
-/// Winit can discover a missing GPU entry point only when the first window
-/// opens. At that point Slint has installed its process-wide platform.
-pub fn window_start_failed(error: slint::PlatformError) -> Result<(), slint::PlatformError> {
+/// Winit may initialize OpenGL during the first RedrawRequested event. Its
+/// error reaches main after the host releases the singleton and native resources.
+pub fn recover_renderer_initialization(
+    error: slint::PlatformError,
+) -> Result<(), slint::PlatformError> {
     #[cfg(windows)]
     {
         let detail = error.to_string().to_ascii_lowercase();
         if std::env::var_os("SLINT_BACKEND").is_none()
-            && (detail.contains("opengl") || detail.contains("could not create gl context"))
+            && (detail.contains("failed to initialize opengl")
+                || detail.contains("could not create gl context"))
         {
             let Ok(exe) = std::env::current_exe() else {
                 return Err(error);
