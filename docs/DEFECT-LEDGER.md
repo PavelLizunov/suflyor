@@ -8,10 +8,32 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
-### D-098 Corrupt configuration backup retains broad source permissions   Severity: P2   Status: Open
+### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Open
+Evidence: source bot #342 proposes sha2 0.11.1. Upstream RustCrypto/hashes#922 and the published 0.11.1 changelog fix AArch64 constant loads to satisfy Stacked Borrows; 0.11.0 passes a reference to one element into a four-word vector load. Suflyor's hash verification runs on physical ARM64 macOS. This is an upstream correctness/undefined-behavior repair, not a claim of an observed exploit or a new RustSec advisory.
+Candidate #345: require sha2 >=0.11.1 in the backend and update the host lock using the official archive checksum; APIs/dependency ranges are unchanged, and MSRV1.88 fits the native toolchains. Keep other optional #342 updates out of this candidate; both native targets pass. The whole upstream patch also includes RISC-V/MSRV and internal backend refactors; public APIs/features/dependencies remain unchanged.
+
+### D-101 URL origin recursion in current locked dependency graphs   Severity: P2   Status: Open
+Evidence: native cargo-deny on candidate 1b18f59e reports RUSTSEC-2026-0592 for url 2.5.8 in the host, backend and TTS build graph. RustSec and upstream servo/rust-url#1186 identify unbounded nested blob-origin recursion; url 2.5.9 removes it. No exploit against user inputs was attempted and product reachability is not asserted.
+Candidate #345: retain the upstream security release, update both committed locks and set the backend's transitive resolution floor; verify all three graphs and affected native gates. No advisory/policy suppression.
+
+### D-100 Current dependency graph fails newly issued maintenance advisories   Severity: P2   Status: Open
+Evidence: exact 0ebef239 native macOS audits: backend exits 1 for RUSTSEC-2026-0542 (humantime 2.4.0 via env_logger 0.10.2/transcribe-rs 0.3.12); locked host exits 1 for that advisory and RUSTSEC-2026-0543 (chrono 0.4.44 via i-slint-core 1.17.1). TTS audit exits 0. Both advisories were issued 2026-11-17, cover all versions and have no patched versions; they are unmaintained notices, not a demonstrated exploit. Directory fmt/regressions/backend tests and Windows targeted gate pass, but admission fails security policy.
+Investigation: transcribe-rs 0.3.12 uses env_logger only in tests/examples, yet declares it as a normal dependency; a development-only correction could remove that product edge. Upstream main still has that declaration. This alone cannot fix host admission: chrono is a non-optional Slint dependency (also used by its no_std calendar helpers), with more features pulled by std. Published i-slint-core 1.19.0 still requires chrono 0.4. A feature switch or patch-version bump does not remove the edge. The existing STT/ORT exact pins must also remain compatible.
+Original decision: preserve the narrow configuration fix; no ignores, fake-version shims, unsupported feature removal or unreviewed GUI-runtime fork. A separate Slint calendar/date API migration (or a corrected upstream framework release), plus the STT logging graph correction and native/live UI qualification, is required before admission can pass. Do not open a replacement PR while mandatory evidence fails.
+Sources: https://rustsec.org/advisories/RUSTSEC-2026-0542.html ; https://rustsec.org/advisories/RUSTSEC-2026-0543.html ; https://docs.rs/crate/i-slint-core/1.19.0/source/Cargo.toml ; https://raw.githubusercontent.com/slint-ui/slint/master/internal/core/date_time.rs ; https://raw.githubusercontent.com/cjpais/transcribe-rs/main/Cargo.toml
+Closed by:
+
+Candidate review finding (2026-11-28): Jiff's parser overwrites repeated fields, including mixed full/two-digit years, instead of checking Chrono-style consistency. Reject ambiguous or redundant date-field formats explicitly; retain simple Gregorian, ordinal and ISO-week forms, document the narrower dialect and test symmetric/inconsistent inputs. No Suflyor UI/Rust caller uses these calendar helpers. Candidate #345 at 6af986e6 resolves this finding by fail-safe rejection, independently approved with native/live UI evidence. The entry remains open until the replacement is merged.
+
+### D-099 Configuration directory retains broad POSIX traversal permissions   Severity: P2   Status: Open
+Evidence: master 1e675d33 `config.rs::config_path` calls create_dir_all, which does not tighten an existing 0755/0777 directory. The owner-only directory helper already exists but is not used here. PR #328 at 2e5495da proposes this caller change without a directory regression; its backup portion is already delivered by #344. No real configuration or secret was inspected. Human #313's paths.rs changes do not include the config caller.
+Fix: use the existing private-directory helper through a path-injected config seam; test new and pre-existing broad directories without touching global user paths or file contents. Preserve its best-effort policy and remove local paths from its warning. No dependency or security-policy changes.
+Closed by:
+
+### D-098 Corrupt configuration backup retains broad source permissions   Severity: P2   Status: Closed
 Evidence: master 6f4287b0 `config.rs::preserve_corrupt_config` renames the source without restricting its mode. A pre-existing externally edited 0644/0664 malformed config therefore retains broad mode as a backup; its bytes can include private settings. Source PR #340 at 91f6738b restricts only after publishing the backup and tolerates restriction failure. No real user configuration or secret was inspected.
 Fix: restrict the source with the existing permission helper before rename. On restriction failure, retain the original untouched and do not create a wide-mode backup; keep existing nonfatal recovery behavior and generic logging. Cover both broad modes, verbatim preservation and deterministic injected failure with synthetic fixtures. Do not change policy or dependencies.
-Closed by:
+Closed by: #344 (master 1e675d33; complete post-merge CI passed, verified 2026-11-18).
 
 ### D-097 TTS sidecar logs allow broad POSIX read permissions   Severity: P2   Status: Closed
 Evidence: master 25b9f15f `overlay-backend/src/tts.rs::sidecar_stderr` opens both engine stderr logs with ordinary create/append options and no explicit mode. PR #335 at d916763d uses `paths::open_private_append`, but that helper only sets the creation mode and does not restrict an existing 0644/0664 file. Source confirms the missing privacy boundary; no private log or credential was read. The bot's fresh-file test does not cover upgrading existing installations.

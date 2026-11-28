@@ -12,8 +12,84 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
-## [~] T9 — preserve corrupt configuration with private permissions
+## [~] T11 — remove the dependency-admission blockers
 
+**Claimed:** Codex, branch `codex/dependency-admission-20261128`.
+**Authorization:** the owner explicitly asked to resolve the reported blocker on
+2026-11-28. Deliver the preserved T10 configuration fix together with the narrow
+dependency remediation through reviewed PR/merge and post-merge checks.
+**Result:** backend and host no longer resolve unmaintained humantime/chrono;
+all existing advisory/ban/license/source policy remains unchanged.
+**Scope:** retain exact Slint 1.17.1 and STT 0.3.12 / ORT rc12 interfaces. Use
+checksum-verified published sources, retain their licenses and provenance, and
+document a small Cargo source patch for STT dependency metadata and Slint's
+date/calendar implementation. Avoid a framework upgrade, renamed advisory shim,
+disabled calendar implementation, or version-only workaround.
+**Compatibility:** preserve configuration bytes/path behavior and the T10 tests;
+preserve real Gregorian dates, leap/century rules, Sunday-based calendar offsets,
+date formatting/parsing and system-local today, including no_std calendar support.
+The replacement library's year range and strftime dialect are material unknowns:
+resolve them with source inspection and boundary/regression tests before claiming
+compatibility. Invalid dates/formats must not introduce production panics.
+**Resolved boundary:** Jiff accepts years -9999..9999 rather than Chrono's
+extended range. Suflyor has no calendar/date builtin callers; reject outside
+that range explicitly and document it in the source patch. Regression tests
+cover leap/century rules, aliases, BCE year formatting and the 69/70 pivot.
+Reject redundant/mixed date fields rather than accept Jiff's last-writer-wins
+parsing. This and other narrower dialect/timezone limits are explicit in PATCHES;
+no current product caller depends on those helpers. Independent review must
+assess this product compatibility boundary.
+**New acceptance findings (2026-11-28):** current audit also reports url 2.5.8
+RUSTSEC-2026-0592 in all three graphs; include the upstream 2.5.9 security fix.
+Also take only sha2 0.11.1 from bot #342: upstream #922 corrects ARM64
+round-constant loads (D-102), directly relevant to native macOS integrity checks.
+Its MSRV1.88 fits the existing toolchains; other optional group bumps are deferred.
+Strict native macOS Clippy exposes two pre-existing unused platform bindings;
+correct cfg/argument use without suppressing checks or changing runtime behavior.
+**Verification:** record baseline UI before framework edits; exact-SHA native
+Windows/macOS targeted gates and backend/host tests; focused calendar/date tests,
+no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret scan,
+applicable live Slint MCP before/after and hotkey smoke, independent DeepSeek
+review of the complete candidate, required PR checks, expected-head merge and
+post-merge main CI. Build only on homelab workers and retain lease/job receipts.
+**Candidate:** PR #345 contains the reviewed implementation. Source/manifests/locks
+are frozen at `6af986e689245dbf924758c7a15aba28baf033fa`; both physical native
+targets, all three admission graphs and required live UI/hotkey smoke passed.
+Windows original profile was restored and QA processes stopped. Final-head PR
+checks, expected-head merge and post-merge main CI remain delivery requirements.
+Evidence is in the task audit folder until its post-merge history archival.
+**Research:** DeepSeek independently investigates the STT metadata patch; the
+lead owns Slint migration, integration and acceptance. No production or release
+action, no upstream posting, no foreign working-copy/index changes.
+
+## [~] T10 — make the configuration directory owner-only
+
+**Claimed:** Codex, branch `codex/private-config-directory-20261118`;
+scheduled bot maintenance authorizes delivery through merge.
+**Problem:** `config_path` uses ordinary directory creation. PR #328's backup
+portion is delivered by #344; its config-directory boundary remains missing.
+**Scope:** wire the existing `ensure_private_dir` into a path-injected config
+entrypoint; preserve path resolution, file bytes, Windows behavior and the
+helper's existing nonfatal chmod policy. Keep its warning free of local paths.
+Human #313 changes helper visibility/tests but does not wire this config caller;
+no human branch is changed or duplicated. Dependency remediation is owned by T11.
+**Accept:** synthetic production-seam tests cover fresh directories and existing
+0755/0777 directories, mode 0700 on Unix, unchanged config/backup bytes and no
+creation of config contents. Exact-SHA Windows targeted gate, physical macOS
+backend/security checks, independent Codex review and required CI pass before
+expected-head merge; verify main CI afterwards. No live config/secrets are read.
+**Blocker resolved in candidate:** T11 / PR #345 preserves this directory fix
+and removes the STT/Slint admission edges with checksum-verified source patches;
+it also fixes the subsequently issued URL advisory. Independent DeepSeek review
+approved the final implementation, native Windows/macOS checks and live UI
+passed. Keep source #328 open until #345 is merged; mark T10 delivered only
+after the replacement and post-merge main CI pass. No security policy was relaxed.
+
+## [x] T9 — preserve corrupt configuration with private permissions
+
+**Delivered:** PR #344, master `1e675d339001287d99d6595220494b21e4079aa8`.
+Complete post-merge CI run 44055970606 passed, including macOS; verified on
+2026-11-18. Source #340 was closed as superseded.
 **Claimed:** Codex, branch `codex/private-config-backup-20261117`; scheduled
 bot maintenance authorizes delivery through merge.
 **Problem:** a renamed malformed config retains its original POSIX mode. PR

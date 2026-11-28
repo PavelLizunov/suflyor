@@ -176,6 +176,8 @@ windows = { version = "0.62", features = [
 clipboard-win = "5"
 
 [dev-dependencies]
+# Exercise the actual patched calendar API in the host unit-test gate.
+i-slint-core = "=1.17.1"
 # i-slint-backend-testing is the OFFICIAL test framework (not
 # "slint-testing"). Enable Slint 1.17's MCP only for QA with
 # `--features ui-mcp`; SLINT_EMIT_DEBUG_INFO=1 + SLINT_MCP_PORT=N then
@@ -206,3 +208,11 @@ strip = "symbols"
 # Remove the archived pin-utils dependency from Slint build helpers.
 [patch.crates-io]
 spin_on = { path = "../vendor/spin_on" }
+# transcribe-rs 0.3.12's normal env_logger 0.10 edge pulls unmaintained
+# humantime (RUSTSEC-2026-0542); the local copy moves it to dev-dependencies.
+# overlay-backend is a path dependency, so this root patch is what applies to
+# the product lock; overlay-backend repeats it for standalone audits.
+transcribe-rs = { path = "../vendor/transcribe-rs" }
+
+# Retain Slint APIs while replacing its unmaintained calendar dependency.
+i-slint-core = { path = "../vendor/i-slint-core" }
