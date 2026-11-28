@@ -31,6 +31,11 @@ date formatting/parsing and system-local today, including no_std calendar suppor
 The replacement library's year range and strftime dialect are material unknowns:
 resolve them with source inspection and boundary/regression tests before claiming
 compatibility. Invalid dates/formats must not introduce production panics.
+**Resolved boundary:** Jiff accepts years -9999..9999 rather than Chrono's
+extended range. Suflyor has no calendar/date builtin callers; reject outside
+that range explicitly and document it in the source patch. Regression tests
+cover leap/century rules, aliases, BCE year formatting and the 69/70 pivot.
+Independent review must assess this product compatibility boundary.
 **Verification:** record baseline UI before framework edits; exact-SHA native
 Windows/macOS targeted gates and backend/host tests; focused calendar/date tests,
 no_std compile seam, fmt/affected Clippy, all three cargo-deny graphs, secret scan,

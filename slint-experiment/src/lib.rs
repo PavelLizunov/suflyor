@@ -23,3 +23,6 @@ pub mod slint_session;
 #[cfg(windows)]
 pub mod tray;
 pub mod win32;
+
+#[cfg(test)]
+mod calendar_dependency_tests;
