@@ -93,7 +93,15 @@ signal (exit 143). No Rust compilation error or test failure was reported in tha
 job; its backend test step had passed. Only interrupted job 140997531150 was
 requested again on the same master SHA. The GitHub app lacked Actions write
 permission (403); the already-authorized GitHub CLI accepted the targeted rerun.
-The retry is queued and its completion must be recorded before closeout. No
-source, check selection, timeout, lint level or security policy was changed.
+Workflow attempt 2 completed successfully on the same master SHA: Linux,
+Windows rust, macOS, validate, changes and gate all succeeded. Security run
+46151028411 also completed successfully at that SHA. No source, check selection,
+timeout, lint level or security policy was changed for the retry.
+
+Source #328 was closed after its replacement and complete main CI were accepted.
+Dependabot had already closed #342 automatically after the SHA-2 subset landed;
+its remaining log/Tokio/ksni/cc bumps were deferred for lack of a present product
+need. The SHA-2 upstream repair is delivered, not discarded. Human #313 remains
+untouched. The code fixes close D-099 through D-102 and complete T10/T11.
 
 No deployment, installer, release or production change was performed.
