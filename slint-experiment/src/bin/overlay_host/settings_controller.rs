@@ -174,6 +174,16 @@ pub(crate) fn open_settings(
             return;
         }
     };
+    win.on_model_matches(|text, query| text.to_lowercase().contains(&query.trim().to_lowercase()));
+    win.on_model_found_matches(|models, query| {
+        use slint::Model;
+        let query = query.trim().to_lowercase();
+        models.iter().any(|model| {
+            format!("{} {}", model.title, model.detail)
+                .to_lowercase()
+                .contains(&query)
+        })
+    });
     win.global::<ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
     win.global::<ui::Platform>()
@@ -653,6 +663,8 @@ pub(crate) fn open_settings(
             if let Some(w) = win_lang.upgrade() {
                 let codex_login_busy = w.get_codex_auth_busy();
                 invalidate_codex_snapshot_ui();
+                #[cfg(any(windows, target_os = "linux"))]
+                refresh_catalogue_hardware(&w, snap.ui_is_ru());
                 populate_tile_monitors(&w, &snap);
                 populate_component_rows(&w, &snap);
                 populate_tts_voices(&w, &snap);
@@ -2082,6 +2094,31 @@ fn populate_backup_status(win: &SettingsWindow, c: &overlay_backend::config::Con
     );
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn refresh_catalogue_hardware(win: &SettingsWindow, ru: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    let ticket = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    win.set_local_hardware_line("".into());
+    win.set_strata_hardware_note("".into());
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let hw = overlay_backend::local_ai::StrataHardware::detect();
+        let short = hw.describe_short(ru);
+        let note = hw.describe(ru);
+        let fits = hw.meets_recommendation();
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::Relaxed) == ticket {
+                if let Some(w) = weak.upgrade() {
+                    w.set_local_hardware_line(short.into());
+                    w.set_strata_hardware_note(note.into());
+                    w.set_strata_hardware_fits(fits);
+                }
+            }
+        });
+    });
+}
+
 /// Populate the Settings window's token-status display properties
 /// from the current `cfg`. Phase E6 — gives the user a way to SEE
 /// whether ai_bearer / groq_api_key are configured without leaking
@@ -2090,6 +2127,8 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
+    super::settings_ai::reset_server_form(win);
+    win.set_server_status("".into());
     win.set_call_draft_status("".into());
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
@@ -2305,29 +2344,15 @@ pub(crate) fn populate_token_status(
     refresh_local_engine_controls(win, &c);
     #[cfg(any(windows, target_os = "linux"))]
     super::search_found_models(win, cfg);
-    // RAM/VRAM discovery runs PowerShell and nvidia-smi: off the UI thread.
-    win.set_strata_hardware_note(SharedString::from(""));
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let ru = c.ui_is_ru();
-        let hardware_weak = win.as_weak();
+        refresh_catalogue_hardware(win, c.ui_is_ru());
+        let weak = win.as_weak();
         std::thread::spawn(move || {
             let running = overlay_backend::local_ai::strata_reachable();
-            let running_weak = hardware_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = running_weak.upgrade() {
+                if let Some(w) = weak.upgrade() {
                     w.set_strata_running(running);
-                }
-            });
-            let hw = overlay_backend::local_ai::StrataHardware::detect();
-            let note = hw.describe(ru);
-            let short = hw.describe_short(ru);
-            let fits = hw.meets_recommendation();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = hardware_weak.upgrade() {
-                    w.set_local_hardware_line(SharedString::from(short));
-                    w.set_strata_hardware_note(SharedString::from(note));
-                    w.set_strata_hardware_fits(fits);
                 }
             });
         });
@@ -2373,10 +2398,21 @@ pub(crate) fn populate_token_status(
     } else {
         c.ai_local_model.clone()
     };
-    win.set_ai_models(seed_one(&c.ai_model));
-    win.set_ai_model_index(0);
+    let advertised_bridge_seed = if cfg!(windows) { "" } else { &c.ai_model };
+    win.set_ai_models(seed_one(advertised_bridge_seed));
+    win.set_ai_model_input(c.ai_model.clone().into());
+    win.set_ai_model_index(if advertised_bridge_seed.is_empty() {
+        -1
+    } else {
+        0
+    });
+    win.set_server_model(c.ai_local_model.clone().into());
     win.set_ai_local_models(seed_one(&effective_local_model));
-    win.set_ai_local_model_index(0);
+    win.set_ai_local_model_index(if effective_local_model.is_empty() {
+        -1
+    } else {
+        0
+    });
     refresh_local_model_resource_warning(
         win,
         local_root.clone(),

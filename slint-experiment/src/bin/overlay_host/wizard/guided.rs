@@ -12,7 +12,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
-    time::Duration,
 };
 
 fn text(ru: bool, en: &'static str, russian: &'static str) -> &'static str {
@@ -69,15 +68,6 @@ fn caption(choice: Choice, ru: bool) -> &'static str {
     }
 }
 
-fn same_route(current: &config::Config, before: &config::Config) -> bool {
-    current.ai_provider == before.ai_provider
-        && current.ai_local_base_url == before.ai_local_base_url
-        && current.ai_local_model == before.ai_local_model
-        && current.ai_local_bearer == before.ai_local_bearer
-        && current.ai_strata_dir == before.ai_strata_dir
-        && current.ai_strata_config == before.ai_strata_config
-}
-
 fn short_answer(text: &str) -> String {
     let text = local_ai::visible_reply_text(text);
     let mut chars = text.chars();
@@ -88,36 +78,9 @@ fn short_answer(text: &str) -> String {
     short
 }
 
-/// A real, nonempty answer from the configured local route. The AI client now
-/// detects a local Inkling server on its first request itself, so no separate
-/// kind probe is needed here. 256 answer tokens keep upstream's
-/// hidden-thinking probe from returning only its synthetic "no answer" text.
 fn probe(rt: &tokio::runtime::Runtime, cfg: &config::Config) -> Option<String> {
-    let endpoint = cfg.ai_endpoint(false);
-    if !endpoint.is_local || endpoint.model.trim().is_empty() {
-        return None;
-    }
-    let inkling = endpoint
-        .model
-        .to_ascii_lowercase()
-        .starts_with("inkling-2-mini-");
-    let msg = ai::ChatMessage {
-        role: "user".into(),
-        content: ai::MessageContent::Text("Reply OK.".into()),
-    };
-    let answer = rt.block_on(async {
-        tokio::time::timeout(
-            Duration::from_secs(60),
-            ai::complete_endpoint(&endpoint, vec![msg], if inkling { 256 } else { 32 }),
-        )
-        .await
-    });
-    let Ok(Ok(answer)) = answer else {
-        return None;
-    };
-    let answer = local_ai::meaningful_reply_text(&answer)?;
-    let answer = short_answer(&answer);
-    (!answer.is_empty()).then_some(answer)
+    let answer = rt.block_on(ai::probe_local_answer(&cfg.ai_endpoint(false)))?;
+    Some(short_answer(&answer))
 }
 
 /// One safe status line for a download or setup step. Upstream's setup prints
@@ -448,7 +411,7 @@ fn restore_prior(
 ) {
     {
         let c = shared.read();
-        if c.deep_lock || !same_route(&c, before) {
+        if c.deep_lock || !c.same_local_route(before) {
             eprintln!(
                 "[overlay-host] guided setup: previous engine not restored (deep lock or settings changed)"
             );
@@ -487,7 +450,7 @@ fn restore_prior(
                     .local_ai_servers
                     .extend(children);
                 let mut c = shared.write();
-                if c.deep_lock || !same_route(&c, before) {
+                if c.deep_lock || !c.same_local_route(before) {
                     eprintln!(
                         "[overlay-host] guided setup: fallback state not saved (deep lock or settings changed)"
                     );
@@ -545,7 +508,7 @@ fn apply(
     );
     let check = || {
         let c = shared.read();
-        !c.deep_lock && same_route(&c, &plan.before) && !cancel.load(Ordering::Acquire)
+        !c.deep_lock && c.same_local_route(&plan.before) && !cancel.load(Ordering::Acquire)
     };
     if !check() {
         return Err(changed);
@@ -563,7 +526,10 @@ fn apply(
         if let Some(answer) = probe(&rt, &plan.before) {
             {
                 let mut c = shared.write();
-                if c.deep_lock || !same_route(&c, &plan.before) || cancel.load(Ordering::Acquire) {
+                if c.deep_lock
+                    || !c.same_local_route(&plan.before)
+                    || cancel.load(Ordering::Acquire)
+                {
                     return Err(changed);
                 }
                 let mut next = c.clone();
@@ -728,7 +694,7 @@ fn apply(
     // profiles and devices made during the download survive.
     {
         let mut c = shared.write();
-        if c.deep_lock || !same_route(&c, &plan.before) || cancel.load(Ordering::Acquire) {
+        if c.deep_lock || !c.same_local_route(&plan.before) || cancel.load(Ordering::Acquire) {
             drop(c);
             restore_prior(&prior, &root, shared, state, progress, &plan.before);
             return Err(changed);

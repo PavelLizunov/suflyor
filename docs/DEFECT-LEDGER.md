@@ -8,6 +8,29 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-104 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
+
+At `bec57305`, Settings displayed row zero for an empty model selection. A
+model-list reply could also replace a newer endpoint's list. The local Connect
+button saved an address before its test ran. The candidate keeps address,
+credential and model edits in a draft and applies them after a real answer.
+Regression checks cover selection, bearer scope, failure and request ordering.
+
+### D-103 Dependency fixes in the Windows product lockfiles   Severity: P2   Status: Candidate
+
+The 2026-11-29 OSV comparison found affected `event-listener` 5.4.1,
+`memmap2` 0.9.10, `rustix` 1.1.4 and `webpki-root-certs` 1.0.9 in the
+checked-in host or speech sidecar dependency graphs. The last ships a root
+store containing distrusted emSign intermediates. Dependency presence alone
+does not establish runtime reachability. The affected quick-xml 0.39.4
+parents in this lockfile are wayland-scanner and zbus_xml.
+
+[Event listener](https://rustsec.org/advisories/RUSTSEC-2026-0221.html) ·
+[Memory mapping](https://rustsec.org/advisories/RUSTSEC-2026-0186.html) ·
+[Rustix](https://rustsec.org/advisories/RUSTSEC-2026-0486.html) ·
+[Root certificates](https://rustsec.org/advisories/RUSTSEC-2026-0383.html)
+
+
 ### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Closed
 Evidence: source bot #342 proposes sha2 0.11.1. Upstream RustCrypto/hashes#922 and the published 0.11.1 changelog fix AArch64 constant loads to satisfy Stacked Borrows; 0.11.0 passes a reference to one element into a four-word vector load. Suflyor's hash verification runs on physical ARM64 macOS. This is an upstream correctness/undefined-behavior repair, not a claim of an observed exploit or a new RustSec advisory.
 Fix delivered in #345: require sha2 >=0.11.1 in the backend and update the host lock using the official archive checksum; APIs/dependency ranges are unchanged, and MSRV1.88 fits the native toolchains. Keep other optional #342 updates out of this candidate; both native targets pass. The whole upstream patch also includes RISC-V/MSRV and internal backend refactors; public APIs/features/dependencies remain unchanged.

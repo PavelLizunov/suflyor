@@ -2037,7 +2037,8 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
         }
         // A Strata on :8090 is in use through the chosen folder's row when
         // one is chosen.
-        let current = server.is_current(&cfg.ai_local_base_url, &cfg.ai_local_model)
+        let current = cfg.ai_provider == "local"
+            && server.is_current(&cfg.ai_local_base_url, &cfg.ai_local_model)
             && !(server.strata_ready && overlay_backend::local_ai::adopted_strata().is_some());
         external |= current && server.strata_ready;
         rows.push(super::FoundModel {
@@ -2655,6 +2656,31 @@ pub(crate) fn wire_strata(
             let Some(server) = listed_servers().get(index).cloned() else {
                 return;
             };
+            if cfg!(windows) {
+                // A discovered address can serve several models. Use the same draft
+                // and verification as a pasted address before changing the route.
+                let c = cfg_c.read();
+                let same_address =
+                    overlay_backend::ai::normalize_compatible_base_url(&c.ai_local_base_url)
+                        .ok()
+                        .as_deref()
+                        == Some(server.base_url.as_str());
+                let saved_model = if same_address {
+                    c.ai_local_model.clone()
+                } else {
+                    String::new()
+                };
+                drop(c);
+                w.invoke_server_edited(true);
+                w.set_ai_local_base_url_input(server.base_url.into());
+                w.set_ai_local_bearer_input("".into());
+                w.set_server_clear_key(false);
+                w.set_server_model(saved_model.into());
+                w.set_local_connect_open(true);
+                w.set_local_connect_auto(false);
+                w.invoke_server_request(false);
+                return;
+            }
             // A Strata the user started on :8090: use it as the Strata engine
             // (3 = the running one, nothing is started).
             if server.strata_ready
@@ -2963,6 +2989,11 @@ pub(crate) fn wire_strata(
                         let model = overlay_backend::local_ai::served_strata_model()
                             .unwrap_or_else(|| "strata".to_string());
                         let mut c = cfg_t.write();
+                        if !overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url) {
+                            c.ai_local_bearer.clear();
+                        }
+                        c.ai_provider = "local".into();
+                        overlay_backend::ai::set_local_no_think(!c.ai_local_thinking);
                         overlay_backend::local_ai::apply_strata_choice(&mut c, &model);
                         if let Err(e) = overlay_backend::config::save(&c) {
                             eprintln!("[overlay-host] Strata choice save failed: {e:#}");

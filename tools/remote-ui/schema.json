@@ -3092,6 +3092,46 @@
             "prim": "void"
           }
         },
+        "model-found-matches": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "array": {
+                  "ref": "FoundModel"
+                }
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "bool"
+          }
+        },
+        "model-matches": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "bool"
+          }
+        },
         "model-profile-changed": {
           "args": [
             {
@@ -3282,6 +3322,32 @@
               "name": "",
               "type": {
                 "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "server-edited": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "server-request": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
               }
             }
           ],
@@ -3988,6 +4054,12 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "ai-model-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "ai-models": {
@@ -5045,6 +5117,13 @@
             "prim": "string"
           }
         },
+        "model-search": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
         "model-speed-result": {
           "default": "",
           "dir": "in-out",
@@ -5092,6 +5171,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "models-installed-only": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "now-detail": {
@@ -5271,6 +5357,42 @@
             "prim": "string"
           }
         },
+        "server-busy": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-clear-key": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-index": {
+          "default": -1,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "server-model": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-options": {
+          "default": [],
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
         "server-preview-cloud": {
           "default": "",
           "dir": "in-out",
@@ -5308,6 +5430,12 @@
         },
         "server-preview-vision": {
           "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-status": {
           "dir": "in-out",
           "type": {
             "prim": "string"

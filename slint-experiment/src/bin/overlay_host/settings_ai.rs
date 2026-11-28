@@ -1,51 +1,15 @@
-//! AI Settings tab: cloud bridge + local-server provider config (P1 of
-//! `docs/overlay-host-gaps-and-next-checks.md` — splitting the
-//! `settings_controller.rs` god-function by domain, the same way Phase 2's
-//! `diagnostics.rs` and Wave 1/2's `settings_vision.rs` / `settings_stt.rs`
-//! were extracted).
-//!
-//! This module owns the AI wiring previously inlined in `open_settings`: the
-//! cloud-bridge token saves (`on_ai_bearer_save`, `on_groq_api_key_save`), the
-//! cloud base-url / model saves + dropdown refresh (`on_ai_base_url_save`,
-//! `on_ai_model_selected`, `on_ai_models_refresh`), the prompt-cache toggle
-//! (`on_ai_prompt_cache_changed`), the local provider switch + local-field
-//! saves + dropdown refresh + feature toggles (`on_ai_provider_changed`,
-//! `on_ai_local_base_url_save`, `on_ai_local_bearer_save`,
-//! `on_ai_local_model_selected`, `on_ai_local_models_refresh`,
-//! `on_ai_local_vision_changed`, `on_ai_local_thinking_changed`), and the two
-//! live connection tests (`on_ai_local_test_clicked`,
-//! `on_ai_bridge_test_clicked`). The blocks moved here VERBATIM — same captures
-//! (`cfg.clone()`, plus `win.as_weak()` for the tests / refreshes), same bodies,
-//! byte-for-byte identical behavior. `open_settings` now only CALLS
-//! `wire_ai_settings(&win, cfg)` where the main AI cluster was.
-//!
-//! Also moved here: `ModelTarget` + `fetch_models` (the `{base_url}/models`
-//! dropdown populate), which only the AI refresh closures + the on-open
-//! `populate_token_status` seed call use; both are `pub(crate)`, so
-//! `populate_token_status` (which STAYS in `settings_controller.rs` — it is
-//! also called OUTSIDE the AI closures, on every Settings open, to seed the
-//! token-status display) reaches them through the crate-root glob.
-//!
-//! NOT moved (different domain / separate later waves, left in
-//! `open_settings`): the install / updater closures
-//! (`on_install_local_ai_clicked`, `on_cancel_local_ai_clicked`,
-//! `on_check_updates_clicked`, `on_install_update_clicked`), and the STT /
-//! Vision blocks (already extracted to their own modules).
-//!
-//! SECURITY: the AI bridge / local tests keep generic messages so no `base_url` /
-//! LAN IP leaks into a screen-shared Settings window. `ai_base_url` saves log
-//! presence (char count) only, never the value.
-//!
-//! NOTE: this extraction imports the parent crate-root via `use super::*;`
-//! (reaching `SettingsWindow` / `SharedString` / `ModelRc` / `VecModel` / the
-//! `diag!` macro / `populate_token_status` / the `overlay_backend` config + ai
-//! helpers). That is intentional for the move; imports narrow in a later pass.
+//! AI providers, model selection and connection checks in Settings.
 use super::{
     active_stack_label, populate_token_status, refresh_local_engine_state, refresh_lock_chip,
     ComponentHandle, ModelRc, OverlayBarWindow, SettingsWindow, SharedString, VecModel,
 };
 use slint::Model;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[path = "settings_server.rs"]
+mod settings_server;
+
+pub(crate) use settings_server::reset_server_form;
 
 /// Monotonically invalidates older worker results for the reused Settings
 /// window. Hardware discovery for a 26B note can outlast a later model choice.
@@ -453,65 +417,99 @@ pub(crate) enum ModelTarget {
     Local,
 }
 
-/// Fetch a server's model list (`GET {base_url}/models`) off-thread and populate
-/// the matching Settings dropdown (cloud bridge or local), pre-selecting the
-/// saved model (kept in the list even if the server is down so it's never lost).
-/// Reuses the test-button pattern — a throwaway current-thread runtime +
-/// invoke_from_event_loop — because open_settings has no rt_handle. Reads cfg
-/// inside the worker thread so it never contends with a config lock held on the
-/// UI thread. No-op when the base URL is blank. (#E10.1)
+impl ModelTarget {
+    fn connection(self, c: &overlay_backend::config::Config) -> (&str, &str, &str) {
+        match self {
+            Self::Cloud => (&c.ai_base_url, &c.ai_bearer, &c.ai_model),
+            Self::Local => (&c.ai_local_base_url, &c.ai_local_bearer, &c.ai_local_model),
+        }
+    }
+
+    fn still_current(
+        self,
+        cfg: &overlay_backend::config::Config,
+        url: &str,
+        key: &str,
+        provider: &str,
+        ticket: u64,
+    ) -> bool {
+        let (current_url, current_key, _) = self.connection(cfg);
+        self.generation().load(Ordering::Relaxed) == ticket
+            && current_url == url
+            && current_key == key
+            && cfg.ai_provider == provider
+    }
+
+    fn generation(self) -> &'static AtomicU64 {
+        static CLOUD: AtomicU64 = AtomicU64::new(0);
+        static LOCAL: AtomicU64 = AtomicU64::new(0);
+        match self {
+            Self::Cloud => &CLOUD,
+            Self::Local => &LOCAL,
+        }
+    }
+}
+
+fn model_list_index(ids: &[String], selected: &str) -> i32 {
+    ids.iter()
+        .position(|id| !selected.is_empty() && id == selected)
+        .map_or(-1, |idx| idx as i32)
+}
+
+/// The picker contains advertised IDs. A manually configured ID remains in its editor.
 pub(crate) fn fetch_models(
     weak: slint::Weak<SettingsWindow>,
     cfg: overlay_backend::config::SharedConfig,
     target: ModelTarget,
 ) {
+    let ticket = target.generation().fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
-        let (base_url, bearer, saved) = {
+        let (base_url, bearer, provider) = {
             let c = cfg.read();
-            match target {
-                ModelTarget::Cloud => (
-                    c.ai_base_url.clone(),
-                    c.ai_bearer.clone(),
-                    c.ai_model.clone(),
-                ),
-                ModelTarget::Local => (
-                    c.ai_local_base_url.clone(),
-                    c.ai_local_bearer.clone(),
-                    c.ai_local_model.clone(),
-                ),
-            }
+            let (url, key, _) = target.connection(&c);
+            (url.to_owned(), key.to_owned(), c.ai_provider.clone())
         };
-        if base_url.trim().is_empty() {
-            return;
-        }
-        let models: Vec<String> = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .ok()
-            .and_then(|rt| {
-                rt.block_on(overlay_backend::ai::list_models(&base_url, &bearer))
-                    .ok()
-            })
-            .unwrap_or_default();
+        let ids = if base_url.trim().is_empty() {
+            Vec::new()
+        } else {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok()
+                .and_then(|rt| {
+                    rt.block_on(overlay_backend::ai::list_models(&base_url, &bearer))
+                        .ok()
+                })
+                .unwrap_or_default()
+        };
         let _ = slint::invoke_from_event_loop(move || {
-            let Some(w) = weak.upgrade() else {
+            let Some(w) = weak.upgrade() else { return };
+            let c = cfg.read();
+            if !target.still_current(&c, &base_url, &bearer, &provider, ticket) {
                 return;
-            };
-            let mut list = models;
-            if !saved.is_empty() && !list.iter().any(|m| m == &saved) {
-                list.insert(0, saved.clone());
             }
-            let idx = list.iter().position(|m| m == &saved).unwrap_or(0) as i32;
-            let shared: Vec<SharedString> = list.into_iter().map(SharedString::from).collect();
-            let model = ModelRc::new(VecModel::from(shared));
+            let (_, _, selected) = target.connection(&c);
+            // These frontends still expose a saved bridge ID through the combo.
+            #[cfg(not(windows))]
+            let ids = {
+                let mut merged = ids;
+                if !selected.is_empty() && !merged.iter().any(|id| id == selected) {
+                    merged.insert(0, selected.to_owned());
+                }
+                merged
+            };
+            let index = model_list_index(&ids, selected);
+            drop(c);
+            let values = ids.into_iter().map(SharedString::from).collect::<Vec<_>>();
+            let model = ModelRc::new(VecModel::from(values));
             match target {
                 ModelTarget::Cloud => {
                     w.set_ai_models(model);
-                    w.set_ai_model_index(idx);
+                    w.set_ai_model_index(index);
                 }
                 ModelTarget::Local => {
                     w.set_ai_local_models(model);
-                    w.set_ai_local_model_index(idx);
+                    w.set_ai_local_model_index(index);
                 }
             }
         });
@@ -544,18 +542,12 @@ pub(crate) fn refresh_local_model_resource_warning(
     });
 }
 
-/// Wire the AI-tab Settings callbacks onto the Settings window — both the cloud
-/// bridge and the local server. Moved VERBATIM out of `open_settings` (P1 domain
-/// split) — same captures, same behavior. Needs only `win` (for the closures +
-/// the tests' / refreshes' `as_weak()`) and `cfg` (cloned per closure); none of
-/// the AI blocks touch `state` / `overlay_weak` / `slint_rt` / `rt_handle` (the
-/// bar's active-stack readout is refreshed by the Settings close handler, which
-/// stays in `open_settings`), so no extra params are threaded through.
 pub(crate) fn wire_ai_settings(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
     overlay_weak: &slint::Weak<OverlayBarWindow>,
 ) {
+    settings_server::wire(win, cfg, overlay_weak);
     // Phase E6 — token + AI bridge config save wires.
     {
         let cfg_c = cfg.clone();
@@ -655,23 +647,44 @@ pub(crate) fn wire_ai_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_ai_base_url_save(move |new_value| {
-            let trimmed = new_value.trim().to_string();
-            {
+            let Ok(trimmed) =
+                overlay_backend::ai::normalize_compatible_base_url(new_value.as_str())
+            else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_ai_bridge_test_result(
+                        if cfg_c.read().ui_is_ru() {
+                            "Введите адрес HTTP или HTTPS без параметров."
+                        } else {
+                            "Enter an HTTP or HTTPS address without query parameters."
+                        }
+                        .into(),
+                    );
+                }
+                return;
+            };
+            let cleared = {
                 let mut c = cfg_c.write();
-                c.ai_base_url = trimmed.clone();
-                // Requests use the new address even when the save fails, so
-                // the reasoning table follows it either way.
-                overlay_backend::ai::set_reasoning_efforts(c.reasoning_efforts());
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_base_url save failed: {e:#}");
+                let mut next = c.clone();
+                let changed = overlay_backend::ai::normalize_compatible_base_url(&c.ai_base_url).ok().as_deref() != Some(trimmed.as_str());
+                let cleared = changed && !c.ai_bearer.is_empty();
+                if cleared { next.ai_bearer.clear(); }
+                next.ai_base_url = trimmed;
+                if overlay_backend::config::save(&next).is_err() {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_ai_bridge_test_result(if c.ui_is_ru() { "Не удалось сохранить адрес." } else { "Could not save the address." }.into());
+                    }
                     return;
                 }
+                *c = next;
+                overlay_backend::ai::set_reasoning_efforts(c.reasoning_efforts());
+                cleared
+            };
+            if let Some(w) = weak.upgrade() {
+                populate_token_status(&w, &cfg_c);
+                if cleared {
+                    w.set_ai_bridge_test_result(if cfg_c.read().ui_is_ru() { "Адрес сохранён. Если сервер требует токен, введите его для нового адреса." } else { "Address saved. Enter a token if the new bridge requires one." }.into());
+                }
             }
-            // Log presence only — ai_base_url often embeds the user's LAN
-            // IP / proxy port (network-topology leak). See ai.rs no-log note.
-            eprintln!("[overlay-host] ai_base_url saved ({} chars)", trimmed.len());
-            // #E10.1 — re-query the cloud model list against the new URL.
-            fetch_models(weak.clone(), cfg_c.clone(), ModelTarget::Cloud);
         });
     }
     {
@@ -743,20 +756,30 @@ pub(crate) fn wire_ai_settings(
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_ai_model_selected(move |new_value| {
-            let trimmed = new_value.trim().to_string();
-            if trimmed.is_empty() {
+            let trimmed = new_value.trim().to_owned();
+            if trimmed.is_empty() || trimmed.len() > 512 || trimmed.chars().any(char::is_control) {
                 return;
             }
             {
                 let mut c = cfg_c.write();
-                c.ai_model = trimmed.clone();
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_model save failed: {e:#}");
+                let mut next = c.clone();
+                next.ai_model.clone_from(&trimmed);
+                if overlay_backend::config::save(&next).is_err() {
                     return;
                 }
+                *c = next;
             }
-            eprintln!("[overlay-host] ai_model selected: {trimmed}");
+            if let Some(w) = weak.upgrade() {
+                w.set_ai_model_input(trimmed.clone().into());
+                let ids = w
+                    .get_ai_models()
+                    .iter()
+                    .map(|id| id.to_string())
+                    .collect::<Vec<_>>();
+                w.set_ai_model_index(model_list_index(&ids, &trimmed));
+            }
         });
     }
     {
@@ -905,7 +928,7 @@ pub(crate) fn wire_ai_settings(
                     w.set_ai_local_models(ModelRc::new(VecModel::from(vec![SharedString::from(
                         model.clone(),
                     )])));
-                    w.set_ai_local_model_index(0);
+                    w.set_ai_local_model_index(if model.trim().is_empty() { -1 } else { 0 });
                     w.set_ai_local_vision(local_vision);
                     w.set_vision_same_available(local_vision);
                     w.set_ai_local_vision_available(vision_available);
@@ -1658,5 +1681,39 @@ mod tests {
             codex_copy_status(CodexCopyResult::Failed, true),
             "Не удалось скопировать"
         );
+    }
+}
+
+#[cfg(test)]
+mod model_picker_tests {
+    use super::model_list_index;
+    #[test]
+    fn late_replies_cannot_replace_another_model_list_or_changed_credentials() {
+        use super::{ModelTarget, Ordering};
+        use overlay_backend::config::Config;
+        let target = ModelTarget::Cloud;
+        let mut c = Config {
+            ai_provider: "cloud".into(),
+            ai_base_url: "first".into(),
+            ai_bearer: "first-key".into(),
+            ..Config::default()
+        };
+        let ticket = target.generation().load(Ordering::Relaxed);
+        assert!(target.still_current(&c, "first", "first-key", "cloud", ticket));
+        assert!(!target.still_current(&c, "first", "first-key", "cloud", ticket.wrapping_sub(1)));
+        c.ai_bearer = "new-key".into();
+        assert!(!target.still_current(&c, "first", "first-key", "cloud", ticket));
+        c.ai_base_url = "second".into();
+        assert!(!target.still_current(&c, "first", "new-key", "cloud", ticket));
+        c.ai_provider = "local".into();
+        assert!(!target.still_current(&c, "second", "new-key", "cloud", ticket));
+    }
+    #[test]
+    fn only_an_advertised_explicit_id_selects_a_row() {
+        let ids = vec!["first".to_string(), "second".to_string()];
+        assert_eq!(model_list_index(&ids, ""), -1);
+        assert_eq!(model_list_index(&ids, "manual-id"), -1);
+        assert_eq!(model_list_index(&ids, "second"), 1);
+        assert_eq!(model_list_index(&[], "first"), -1);
     }
 }

@@ -780,6 +780,15 @@ pub struct ReadinessReport {
 }
 
 impl Config {
+    pub fn same_local_route(&self, before: &Self) -> bool {
+        self.ai_provider == before.ai_provider
+            && self.ai_local_base_url == before.ai_local_base_url
+            && self.ai_local_model == before.ai_local_model
+            && self.ai_local_bearer == before.ai_local_bearer
+            && self.ai_strata_dir == before.ai_strata_dir
+            && self.ai_strata_config == before.ai_strata_config
+    }
+
     /// Resolve which AI endpoint to use. `prep=true` selects the structuring
     /// model, else the live-answer model. Provider `"local"` uses the
     /// `ai_local_*` fields (a local prep model falls back to the local live
@@ -1525,6 +1534,14 @@ pub fn load() -> Config {
         }
     };
     let mut dirty = false;
+    for url in [&mut cfg.ai_base_url, &mut cfg.ai_local_base_url] {
+        if url.trim_end_matches('/').ends_with("/chat/completions") {
+            if let Ok(base) = crate::ai::normalize_compatible_base_url(url) {
+                *url = base;
+                dirty = true;
+            }
+        }
+    }
     // Heal an externally-mangled config: a non-UTF-8 tool (Notepad "ANSI" save,
     // PowerShell without -Encoding utf8, a cp1252 paste) can round-trip
     // config.json through Windows-1252, leaving the profile context as

@@ -64,12 +64,7 @@ fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
         .split_once("if Platform.is-macos : WrapBlock {")
         .unwrap();
     assert!(windows.contains("if !Platform.is-macos : WrapBlock {"));
-    for title in [
-        "Now answering",
-        "Choose a model",
-        "What the model can do",
-        "Show fine tuning",
-    ] {
+    for title in ["Now answering", "What the model can do", "Show fine tuning"] {
         assert!(windows.contains(&format!("@tr(\"{title}\")")));
         assert!(!macos
             .split_once("if root.active-tab == 17 : VerticalLayout")
@@ -120,8 +115,8 @@ fn local_model_cards_keep_jobs_actions_and_async_checks_reachable() {
     let controls = read("ui/settings_controls.slint");
     let local = read("src/bin/overlay_host/settings_local_ai.rs");
     let ai = read("src/bin/overlay_host/settings_ai.rs");
-    assert!(ui.contains("(!root.llama-installed || root.local-ai-installing)"));
-    assert!(ui.contains("root.ai-local-bearer-save(\"\")"));
+    assert!(ui.contains("row-engine-visible: root.local-ai-installing ||"));
+    assert!(ui.contains("checked <=> root.server-clear-key"));
     assert!(ui.contains("root.local-connect-auto = false"));
     for profile in 0..=2 {
         assert!(ui.contains(&format!("root.local-download-profile == {profile}")));
@@ -145,14 +140,26 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     let local = read("src/bin/overlay_host/settings_local_ai.rs");
     let backend = read("../overlay-backend/src/local_ai.rs");
     let controller = read("src/bin/overlay_host/settings_controller.rs");
-    let card = ui
-        .split_once("if !Platform.is-macos && root.ai-provider-index != 1 : SettingsCard {")
-        .expect("download card is visible with any non-local Windows provider")
-        .1
-        .split_once("// ============================ LOCAL")
+    let providers = ui
+        .split_once("if root.active-tab == 11 : VerticalLayout")
+        .unwrap()
+        .1;
+    let catalogue = providers
+        .split_once("text: @tr(\"Where answers come from\")")
         .unwrap()
         .0;
-    assert!(card.contains("title: @tr(\"Models on this PC\")"));
+    let card = catalogue
+        .split_once("if !Platform.is-macos : SettingsCard {")
+        .expect("shared Windows catalogue precedes the provider selector")
+        .1;
+    for content in [
+        "@tr(\"Models on this PC\")",
+        "@tr(\"Choose a model\")",
+        "for m[i] in root.found-models",
+        "root.row-engine-visible",
+    ] {
+        assert!(card.contains(content), "missing catalogue item: {content}");
+    }
     for callback in [
         "root.install-local-ai-clicked()",
         "root.cancel-local-ai-clicked()",
@@ -169,9 +176,9 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
             "missing shared callback: {callback}"
         );
     }
-    assert!(card.contains("text: @tr(\"Use for answers\")"));
+    assert!(card.contains("@tr(\"Use\")"));
     assert!(!card.contains("root.ai-provider-changed(1)"));
-    assert!(card.contains("root.builtin-model-use(root.fallback-model-present ? 1 : root.legacy-model-present ? 0 : 2)"));
+    assert!(card.contains("root.ai-provider-index == 1 && root.managed-local-server"));
     let activation = local
         .split_once("let activate_answers = requested_choice.is_some()")
         .unwrap()
@@ -181,9 +188,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     assert!(activation.contains("switch_commits_choice(outcome)"));
     assert!(activation.contains("ModelSwitch::FallbackStarted"));
     assert!(activation.contains("ManagedModel::Fallback12B"));
-    assert!(card.contains(
-        "root.legacy-model-present || root.fallback-model-present || root.quality-model-present"
-    ));
+    assert!(card.contains("root.models-installed-only"));
     let download = local
         .split_once("Ok(res) if download_only => {")
         .unwrap()
