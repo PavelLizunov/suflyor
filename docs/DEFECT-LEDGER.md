@@ -19,6 +19,8 @@ Decision: preserve the narrow configuration fix; no ignores, fake-version shims,
 Sources: https://rustsec.org/advisories/RUSTSEC-2026-0542.html ; https://rustsec.org/advisories/RUSTSEC-2026-0543.html ; https://docs.rs/crate/i-slint-core/1.19.0/source/Cargo.toml ; https://raw.githubusercontent.com/slint-ui/slint/master/internal/core/date_time.rs ; https://raw.githubusercontent.com/cjpais/transcribe-rs/main/Cargo.toml
 Closed by:
 
+Candidate compatibility refinement (2026-11-28): normalize `%D` as a two-digit-year alias and expand `%F` before detecting an explicit year. Otherwise Jiff's 69 pivot can differ from Chrono, including a mixed `%F %y` input. Add regression cases before final native verification; this candidate has not been merged.
+
 ### D-099 Configuration directory retains broad POSIX traversal permissions   Severity: P2   Status: Open
 Evidence: master 1e675d33 `config.rs::config_path` calls create_dir_all, which does not tighten an existing 0755/0777 directory. The owner-only directory helper already exists but is not used here. PR #328 at 2e5495da proposes this caller change without a directory regression; its backup portion is already delivered by #344. No real configuration or secret was inspected. Human #313's paths.rs changes do not include the config caller.
 Fix: use the existing private-directory helper through a path-injected config seam; test new and pre-existing broad directories without touching global user paths or file contents. Preserve its best-effort policy and remove local paths from its warning. No dependency or security-policy changes.

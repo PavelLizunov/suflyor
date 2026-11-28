@@ -40,7 +40,8 @@ fn compatible_format(format: &str, date: Option<Date>) -> String {
         }
         match chars.next() {
             Some('%') => out.push_str("%%"),
-            Some('x') => out.push_str(&compatible_format("%m/%d/%y", date)),
+            Some('x' | 'D') => out.push_str(&compatible_format("%m/%d/%y", date)),
+            Some('F') => out.push_str(&compatible_format("%Y-%m-%d", date)),
             Some('v') => out.push_str(&compatible_format("%e-%b-%Y", date)),
             Some('Y') if date.is_some_and(|d| d.year() < 0) => out.push_str("%05Y"),
             Some('G') if date.is_some_and(|d| d.iso_week_date().year() < 0) => out.push_str("%05G"),

@@ -15,7 +15,7 @@ source copyright and SPDX headers are retained. The license choice is unchanged.
   discovery and the JavaScript clock. No widget, FFI, renderer or other source
   is changed.
 - `date_time.rs` uses Jiff's Gregorian date and strftime implementation.
-  A small adapter retains Chrono's `%x`/`%v` aliases, century/year formatting
+  A small adapter retains Chrono's `%x`/`%D`/`%F`/`%v` aliases, century/year formatting
   and two-digit year pivot (69 means 2069). Invalid dates/formats return the
   existing empty/None/zero result rather than panic. The no_std today sentinel
   remains unchanged. The host's `calendar_dependency_tests` exercise this API.
