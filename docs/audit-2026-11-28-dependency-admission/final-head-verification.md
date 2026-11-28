@@ -87,7 +87,13 @@ physical native macOS/Windows qualification above was already complete.
 
 Post-merge master workflows: CI 46151028388 and security 46151028411, both
 bound to master `4e3f53c66f6888c446b70ee2b188b527a3e18f80`. Security completed
-successfully. CI completion is still pending at this evidence checkpoint and
-must be recorded before the maintenance closeout is accepted.
+successfully. CI attempt 1 completed with Windows, macOS and gate successful;
+Linux ended during host compilation after the hosted runner reported a shutdown
+signal (exit 143). No Rust compilation error or test failure was reported in that
+job; its backend test step had passed. Only interrupted job 140997531150 was
+requested again on the same master SHA. The GitHub app lacked Actions write
+permission (403); the already-authorized GitHub CLI accepted the targeted rerun.
+The retry is queued and its completion must be recorded before closeout. No
+source, check selection, timeout, lint level or security policy was changed.
 
 No deployment, installer, release or production change was performed.
