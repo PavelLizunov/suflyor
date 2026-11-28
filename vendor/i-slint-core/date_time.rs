@@ -1,14 +1,21 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
-use alloc::string::String;
 use crate::SharedString;
+use alloc::string::String;
 use jiff::{civil::Date, fmt::strtime::BrokenDownTime};
 
-pub fn use_24_hour_format() -> bool { true }
+pub fn use_24_hour_format() -> bool {
+    true
+}
 
 fn date_from_ymd(day: u32, month: u32, year: i32) -> Option<Date> {
-    Date::new(i16::try_from(year).ok()?, i8::try_from(month).ok()?, i8::try_from(day).ok()?).ok()
+    Date::new(
+        i16::try_from(year).ok()?,
+        i8::try_from(month).ok()?,
+        i8::try_from(day).ok()?,
+    )
+    .ok()
 }
 
 /// Returns the number of days in a given month.
@@ -27,18 +34,28 @@ fn compatible_format(format: &str, date: Option<Date>) -> String {
     let mut out = String::with_capacity(format.len());
     let mut chars = format.chars();
     while let Some(ch) = chars.next() {
-        if ch != '%' { out.push(ch); continue; }
+        if ch != '%' {
+            out.push(ch);
+            continue;
+        }
         match chars.next() {
             Some('%') => out.push_str("%%"),
-            Some('x') => out.push_str("%m/%d/%y"),
-            Some('v') => out.push_str("%e-%b-%Y"),
+            Some('x') => out.push_str(&compatible_format("%m/%d/%y", date)),
+            Some('v') => out.push_str(&compatible_format("%e-%b-%Y", date)),
             Some('Y') if date.is_some_and(|d| d.year() < 0) => out.push_str("%05Y"),
             Some('G') if date.is_some_and(|d| d.iso_week_date().year() < 0) => out.push_str("%05G"),
             Some('y') if date.is_some_and(|d| d.year() < 0) => {
-                if let Some(date) = date { out.push_str(&alloc::format!("{:02}", date.year().rem_euclid(100))); }
+                if let Some(date) = date {
+                    out.push_str(&alloc::format!("{:02}", date.year().rem_euclid(100)));
+                }
             }
             Some('g') if date.is_some_and(|d| d.iso_week_date().year() < 0) => {
-                if let Some(date) = date { out.push_str(&alloc::format!("{:02}", date.iso_week_date().year().rem_euclid(100))); }
+                if let Some(date) = date {
+                    out.push_str(&alloc::format!(
+                        "{:02}",
+                        date.iso_week_date().year().rem_euclid(100)
+                    ));
+                }
             }
             Some('C') if date.is_some_and(|d| d.year() < 0) => {
                 // Chrono's legacy century formatter casts to u8 before writing two digits.
@@ -50,7 +67,10 @@ fn compatible_format(format: &str, date: Option<Date>) -> String {
                 }
             }
             Some('C') => out.push_str("%02C"),
-            Some(ch) => { out.push('%'); out.push(ch); }
+            Some(ch) => {
+                out.push('%');
+                out.push(ch);
+            }
             None => out.push('%'),
         }
     }
@@ -60,17 +80,25 @@ fn compatible_format(format: &str, date: Option<Date>) -> String {
 fn has_directive(format: &str, wanted: char) -> bool {
     let mut chars = format.chars();
     while let Some(ch) = chars.next() {
-        if ch != '%' { continue; }
+        if ch != '%' {
+            continue;
+        }
         while let Some(ch) = chars.next() {
-            if ch == wanted { return true; }
-            if !(ch.is_ascii_digit() || matches!(ch, '-' | '_' | '^' | '#' | '.' | ':')) { break; }
+            if ch == wanted {
+                return true;
+            }
+            if !(ch.is_ascii_digit() || matches!(ch, '-' | '_' | '^' | '#' | '.' | ':')) {
+                break;
+            }
         }
     }
     false
 }
 
 pub fn format_date(format: &str, day: u32, month: u32, year: i32) -> SharedString {
-    let Some(date) = date_from_ymd(day, month, year) else { return SharedString::default(); };
+    let Some(date) = date_from_ymd(day, month, year) else {
+        return SharedString::default();
+    };
     match BrokenDownTime::from(date).to_string(compatible_format(format, Some(date))) {
         Ok(text) => SharedString::from(text.as_str()),
         Err(_) => SharedString::default(),
@@ -82,27 +110,42 @@ pub fn parse_date(date: &str, format: &str) -> Option<[i32; 3]> {
     let mut parsed = BrokenDownTime::parse(&format, date).ok()?;
     // Chrono's two-digit-year window ends at 2069; POSIX/Jiff ends at 2068.
     // Correct the fields before date/weekday consistency is validated.
-    if has_directive(&format, 'y') && !has_directive(&format, 'Y')
-        && !has_directive(&format, 'C') && parsed.year() == Some(1969) {
+    if has_directive(&format, 'y')
+        && !has_directive(&format, 'Y')
+        && !has_directive(&format, 'C')
+        && parsed.year() == Some(1969)
+    {
         parsed.set_year(Some(2069)).ok()?;
     }
-    if has_directive(&format, 'g') && !has_directive(&format, 'G')
-        && parsed.iso_week_year() == Some(1969) {
+    if has_directive(&format, 'g')
+        && !has_directive(&format, 'G')
+        && parsed.iso_week_year() == Some(1969)
+    {
         parsed.set_iso_week_year(Some(2069)).ok()?;
     }
     let date = parsed.to_date().ok()?;
-    Some([i32::from(date.day()), i32::from(date.month()), i32::from(date.year())])
+    Some([
+        i32::from(date.day()),
+        i32::from(date.month()),
+        i32::from(date.year()),
+    ])
 }
 
 #[cfg(feature = "std")]
 pub fn date_now() -> [i32; 3] {
     // Jiff also supplies the JavaScript clock for Slint's existing web target.
     let date = jiff::ZonedDateTime::now().date();
-    [i32::from(date.day()), i32::from(date.month()), i32::from(date.year())]
+    [
+        i32::from(date.day()),
+        i32::from(date.month()),
+        i32::from(date.year()),
+    ]
 }
 
 #[cfg(not(feature = "std"))]
-pub fn date_now() -> [i32; 3] { [-1, -1, -1] }
+pub fn date_now() -> [i32; 3] {
+    [-1, -1, -1]
+}
 
 #[cfg(feature = "ffi")]
 mod ffi {
