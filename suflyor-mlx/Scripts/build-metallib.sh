@@ -29,10 +29,26 @@ if [[ "$(git -C "$mlx_checkout" rev-parse HEAD)" != "$expected_mlx_swift_revisio
   exit 1
 fi
 component="$(xcodebuild -showComponent MetalToolchain -json 2>/dev/null || true)"
-if ! grep -q '"status" : "installed"' <<<"$component" \
-  || ! xcrun -f metal >/dev/null 2>&1 \
-  || ! xcrun -f metallib >/dev/null 2>&1; then
-  echo "Xcode Metal Toolchain is missing; install it with xcodebuild -downloadComponent MetalToolchain" >&2
+if ! grep -q '"status" : "installed"' <<<"$component"; then
+  # Command Line Tools cannot query Xcode components. macOS may already have
+  # mounted the signed Metal toolchain on its own sealed, read-only volume.
+  developer_dir="${DEVELOPER_DIR:-$(xcode-select -p)}"
+  mount_prefix=/private/var/run/com.apple.security.cryptexd/mnt/com.apple.MobileAsset.MetalToolchain-
+  metal_mount="$(/sbin/mount -t apfs | awk -v prefix="$mount_prefix" '
+    index($3, prefix) == 1 && substr($3, length(prefix) + 1) ~ /^[[:alnum:]._-]+$/ &&
+      /, sealed[,)]/ && /, read-only[,)]/ { print $3 }
+  ')"
+  metal_bin="$metal_mount/Metal.xctoolchain/usr/bin"
+  if [[ "${developer_dir%/}" != /Library/Developer/CommandLineTools ||
+        -z "$metal_mount" || "$metal_mount" == *$'\n'* ||
+        ! -x "$metal_bin/metal" || ! -x "$metal_bin/metallib" ]]; then
+    echo "Xcode Metal Toolchain is missing; install it with xcodebuild -downloadComponent MetalToolchain" >&2
+    exit 1
+  fi
+  export PATH="$metal_bin:$PATH"
+fi
+if ! xcrun -f metal >/dev/null 2>&1 || ! xcrun -f metallib >/dev/null 2>&1; then
+  echo "The installed Metal Toolchain does not provide metal and metallib through xcrun" >&2
   exit 1
 fi
 
