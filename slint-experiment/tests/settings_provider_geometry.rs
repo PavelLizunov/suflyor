@@ -8,39 +8,68 @@ mod ui {
     slint::include_modules!();
 }
 
-fn labelled(win: &ui::SettingsWindow, label: &str) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(win, label)
-        .next()
-        .unwrap_or_else(|| panic!("missing Settings element: {label}"))
-}
-
-fn count_labelled(win: &ui::SettingsWindow, label: &str) -> usize {
-    ElementHandle::find_by_accessible_label(win, label).count()
-}
-
-fn scroll_to_end(win: &ui::SettingsWindow, width: f32) {
+fn scroll(win: &ui::SettingsWindow, width: f32, delta: f32) {
     win.window()
         .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position: LogicalPosition::new(width - 40.0, 500.0),
             delta_x: 0.0,
-            delta_y: -100_000.0,
+            delta_y: delta,
         });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
     slint::platform::update_timers_and_animations();
 }
 
-fn card_for(win: &ui::SettingsWindow, title: &str) -> ElementHandle {
-    let title = labelled(win, title);
-    let pos = title.absolute_position();
-    ElementHandle::find_by_element_type_name(win, "SettingsCard")
-        .filter(|card| {
-            let origin = card.absolute_position();
-            let size = card.size();
-            pos.x >= origin.x
-                && pos.x < origin.x + size.width
-                && (pos.y - origin.y - 12.0).abs() < 1.0
-        })
-        .min_by(|a, b| a.size().width.total_cmp(&b.size().width))
-        .expect("card containing its title")
+// Slint's accessibility search returns only items intersecting the current
+// clip. Keep their handles as we scroll so positions from different viewports
+// can later be read at the same scroll offset.
+fn page_matches(win: &ui::SettingsWindow, width: f32, labels: &[&str]) -> Vec<Vec<ElementHandle>> {
+    scroll(win, width, 100_000.0);
+    let top = ElementHandle::find_by_element_type_name(win, "SettingsCard")
+        .next()
+        .expect("first visible settings card");
+    let mut found = vec![Vec::<ElementHandle>::new(); labels.len()];
+    for _ in 0..100 {
+        for (label, matches) in labels.iter().zip(&mut found) {
+            for item in ElementHandle::find_by_accessible_label(win, label) {
+                let y = item.absolute_position().y;
+                if !matches
+                    .iter()
+                    .any(|old| (old.absolute_position().y - y).abs() < 0.5)
+                {
+                    matches.push(item);
+                }
+            }
+        }
+        let y = top.absolute_position().y;
+        scroll(win, width, -250.0);
+        if (top.absolute_position().y - y).abs() < 0.5 {
+            return found;
+        }
+    }
+    panic!("scroll never reached the end of the settings page ({width}px)");
+}
+
+fn card_for(win: &ui::SettingsWindow, width: f32, title: &str) -> ElementHandle {
+    scroll(win, width, 100_000.0);
+    for _ in 0..100 {
+        if let Some(heading) = ElementHandle::find_by_accessible_label(win, title).next() {
+            let pos = heading.absolute_position();
+            if let Some(card) = ElementHandle::find_by_element_type_name(win, "SettingsCard")
+                .filter(|card| {
+                    let origin = card.absolute_position();
+                    let size = card.size();
+                    pos.x >= origin.x
+                        && pos.x < origin.x + size.width
+                        && (pos.y - origin.y - 12.0).abs() < 1.0
+                })
+                .min_by(|a, b| a.size().width.total_cmp(&b.size().width))
+            {
+                return card;
+            }
+        }
+        scroll(win, width, -250.0);
+    }
+    panic!("missing card containing its heading: {title} ({width}px)");
 }
 
 #[test]
@@ -86,57 +115,23 @@ fn provider_cards_contain_wrapped_content_in_both_languages() {
         for width in [720.0, 600.0, 480.0] {
             win.window().set_size(LogicalSize::new(width, 600.0));
 
-            // External server: exactly one catalogue, fully above the
-            // provider selector and both server connection forms.
-            win.set_ai_provider_index(2);
-            scroll_to_end(&win, width);
-            assert_eq!(
-                count_labelled(&win, download_catalog),
-                1,
-                "{language} {width}px: external-server catalogue is not shown exactly once"
-            );
-            assert_eq!(
-                count_labelled(&win, local_catalog),
-                0,
-                "{language} {width}px: the local catalogue also renders for an external server"
-            );
-            let card = card_for(&win, download_catalog);
-            let card_bottom = card.absolute_position().y + card.size().height;
-            for below in [answers_header, server_button, test] {
-                let element = labelled(&win, below);
-                assert!(
-                    element.absolute_position().y >= card_bottom + 8.0 - 0.5,
-                    "{language} {width}px: {below} is not below the model catalogue: card bottom={card_bottom}, element top={}",
-                    element.absolute_position().y
-                );
+            for (provider, title, other) in [(2, download_catalog, local_catalog), (1, local_catalog, download_catalog)] {
+                win.set_ai_provider_index(provider);
+                let labels = [title, other, answers_header, server_button, test];
+                let elements = page_matches(&win, width, &labels);
+                assert_eq!(elements[0].len(), 1, "{language} {width}px: expected one {title}");
+                assert!(elements[1].is_empty(), "{language} {width}px: also found {other}");
+                let catalog = card_for(&win, width, title);
+                let bottom = catalog.absolute_position().y + catalog.size().height;
+                for i in 2..(if provider == 2 { labels.len() } else { labels.len() - 1 }) {
+                    let element = elements[i].first().unwrap_or_else(|| panic!("missing {}", labels[i]));
+                    assert!(element.absolute_position().y >= bottom + 7.5,
+                        "{language} {width}px: {} overlaps {title}", labels[i]);
+                }
             }
-
-            // Local engine: the searchable catalogue swaps in, still exactly
-            // one card, above the provider selector.
-            win.set_ai_provider_index(1);
-            scroll_to_end(&win, width);
-            assert_eq!(
-                count_labelled(&win, local_catalog),
-                1,
-                "{language} {width}px: local catalogue is not shown exactly once"
-            );
-            assert_eq!(
-                count_labelled(&win, download_catalog),
-                0,
-                "{language} {width}px: the external catalogue also renders for the local engine"
-            );
-            let local_card = card_for(&win, local_catalog);
-            let header = labelled(&win, answers_header);
-            assert!(
-                local_card.absolute_position().y + local_card.size().height
-                    <= header.absolute_position().y - 8.0 + 0.5,
-                "{language} {width}px: local catalogue overlaps the provider selector: card bottom={}, header top={}",
-                local_card.absolute_position().y + local_card.size().height,
-                header.absolute_position().y
-            );
-
-            let card = card_for(&win, capabilities);
-            let caption = labelled(&win, caption);
+            let card = card_for(&win, width, capabilities);
+            let captions = page_matches(&win, width, &[caption]);
+            let caption = captions[0].first().expect("capability caption is reachable");
             let caption_bottom = caption.absolute_position().y + caption.size().height;
             let card_bottom = card.absolute_position().y + card.size().height;
             assert!(
@@ -152,14 +147,14 @@ fn provider_cards_contain_wrapped_content_in_both_languages() {
         } else {
             ("No models match this filter.", "Built-in engine + Gemma 4 12B", "Cancel")
         };
-        assert!(count_labelled(&win, no_matches) > 0);
+        assert!(!page_matches(&win, 480.0, &[no_matches])[0].is_empty());
         win.set_local_ai_installing(true);
-        assert_eq!(count_labelled(&win, no_matches), 0);
-        assert!(count_labelled(&win, engine) > 0);
-        assert!(count_labelled(&win, cancel) > 0);
+        let matches = page_matches(&win, 480.0, &[no_matches, engine, cancel]);
+        assert!(matches[0].is_empty());
+        assert!(!matches[1].is_empty() && !matches[2].is_empty());
         assert_eq!(win.get_ai_provider_index(), 2);
         win.set_local_ai_installing(false);
-        assert!(count_labelled(&win, no_matches) > 0);
+        assert!(!page_matches(&win, 480.0, &[no_matches])[0].is_empty());
         win.hide().expect("hide Settings");
     }
 }
