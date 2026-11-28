@@ -64,7 +64,6 @@ fn parsing_aliases_iso_weeks_ordinals_and_legacy_year_window() {
         ("2024-060", "%Y-%j", [29, 2, 2024]),
         ("01/01/69", "%x", [1, 1, 2069]),
         ("01/01/69", "%D", [1, 1, 2069]),
-        ("1969-01-01 69", "%F %y", [1, 1, 1969]),
         ("01/01/70", "%x", [1, 1, 1970]),
         ("Tue 01/01/69", "%a %x", [1, 1, 2069]),
     ] {
@@ -77,4 +76,23 @@ fn parsing_aliases_iso_weeks_ordinals_and_legacy_year_window() {
     assert_eq!(parse_date("Monday 2024-02-29", "%A %F"), None);
     assert_eq!(parse_date("2024-02-29 trailing", "%F"), None);
     assert_eq!(parse_date("whatever", "%"), None);
+}
+
+#[test]
+fn redundant_or_ambiguous_date_fields_are_rejected() {
+    for (text, format) in [
+        ("1969-01-01 69", "%F %y"),
+        ("2069-01-01 69", "%F %y"),
+        ("0005-01-01 05", "%F %y"),
+        ("2024-01-01 69", "%F %y"),
+        ("-0001-01-01 99", "%F %y"),
+        ("69 2069-01-01", "%y %F"),
+        ("20 24-01-01", "%C %y-%m-%d"),
+        ("20-01-01", "%C-%m-%d"),
+        ("2024-01-01 2025", "%F %Y"),
+        ("2024-01-01 02", "%F %m"),
+        ("2024-01-01 002", "%F %j"),
+    ] {
+        assert_eq!(parse_date(text, format), None, "{text} / {format}");
+    }
 }

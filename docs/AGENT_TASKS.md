@@ -35,7 +35,10 @@ compatibility. Invalid dates/formats must not introduce production panics.
 extended range. Suflyor has no calendar/date builtin callers; reject outside
 that range explicitly and document it in the source patch. Regression tests
 cover leap/century rules, aliases, BCE year formatting and the 69/70 pivot.
-Independent review must assess this product compatibility boundary.
+Reject redundant/mixed date fields rather than accept Jiff's last-writer-wins
+parsing. This and other narrower dialect/timezone limits are explicit in PATCHES;
+no current product caller depends on those helpers. Independent review must
+assess this product compatibility boundary.
 **New acceptance findings (2026-11-28):** current audit also reports url 2.5.8
 RUSTSEC-2026-0592 in all three graphs; include the upstream 2.5.9 security fix.
 Strict native macOS Clippy exposes two pre-existing unused platform bindings;

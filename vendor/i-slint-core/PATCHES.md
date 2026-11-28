@@ -15,7 +15,7 @@ source copyright and SPDX headers are retained. The license choice is unchanged.
   discovery and the JavaScript clock. No widget, FFI, renderer or other source
   is changed.
 - `date_time.rs` uses Jiff's Gregorian date and strftime implementation.
-  A small adapter retains Chrono's `%x`/`%D`/`%F`/`%v` aliases, century/year formatting
+  A small adapter retains Chrono's `%x`/`%D`/`%F`/`%v` aliases, bare century/year formatting
   and two-digit year pivot (69 means 2069). Invalid dates/formats return the
   existing empty/None/zero result rather than panic. The no_std today sentinel
   remains unchanged. The host's `calendar_dependency_tests` exercise this API.
@@ -34,6 +34,16 @@ helpers cover Gregorian dates from year -9999 through 9999; dates beyond that
 range are rejected. Chrono accepted -262143 through 262142. This limitation is
 explicit and must be reconsidered before adding a product date/calendar feature
 requiring extended years. It must not be described as full Chrono compatibility.
+The date parser accepts a single representation of each date field. Repeated
+fields, century-only or mixed full/century/two-digit years, and redundant month/day, ordinal or
+week representations return None, even when their values happen to agree.
+Jiff otherwise overwrites fields; rejecting them prevents silent wrong dates.
+Ordinary date, ordinal and ISO-week formats remain supported. Jiff's long-name
+parsers are stricter than Chrono's (%A/%B do not accept short names); %c and %+
+parsing are unsupported. Explicit padding variants for BCE year/century fields
+are Jiff's dialect, not full Chrono emulation. System-local today uses Jiff's
+platform mapping; custom Windows zones absent from CLDR fall back to UTC.
+Before adding a product calendar feature, qualify its formats and timezone needs.
 Framework native/no_std compilation and product runtime checks are required.
 
 Jiff 1.0.3 source archive SHA-256:

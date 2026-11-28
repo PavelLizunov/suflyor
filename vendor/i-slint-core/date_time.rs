@@ -106,8 +106,52 @@ pub fn format_date(format: &str, day: u32, month: u32, year: i32) -> SharedStrin
     }
 }
 
+// BrokenDownTime stores one value per field: repeated directives can overwrite
+// each other. Accept one representation per field instead of silently returning
+// a different date for a redundant or inconsistent format.
+fn unambiguous_date_fields(format: &str) -> bool {
+    let mut fields = 0u8;
+    let mut chars = format.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '%' {
+            continue;
+        }
+        let Some(mut ch) = chars.next() else {
+            return false;
+        };
+        if ch == '%' {
+            continue;
+        }
+        while ch.is_ascii_digit() || matches!(ch, '-' | '_' | '^' | '#' | '.' | ':') {
+            let Some(next) = chars.next() else {
+                return false;
+            };
+            ch = next;
+        }
+        let bit = match ch {
+            'Y' | 'y' | 'G' | 'g' => 1,
+            'C' => return false, // A century is not a complete year.
+            'm' | 'b' | 'h' | 'B' => 2,
+            'd' | 'e' => 4,
+            'a' | 'A' | 'u' | 'w' => 8,
+            'j' => 16,
+            'U' | 'W' | 'V' => 32,
+            _ => 0,
+        };
+        if fields & bit != 0 {
+            return false;
+        }
+        fields |= bit;
+    }
+    // Month/day, ordinal day and week number are alternate date representations.
+    !(fields & 16 != 0 && fields & (2 | 4 | 32) != 0 || fields & 32 != 0 && fields & (2 | 4) != 0)
+}
+
 pub fn parse_date(date: &str, format: &str) -> Option<[i32; 3]> {
     let format = compatible_format(format, None);
+    if !unambiguous_date_fields(&format) {
+        return None;
+    }
     let mut parsed = BrokenDownTime::parse(&format, date).ok()?;
     // Chrono's two-digit-year window ends at 2069; POSIX/Jiff ends at 2068.
     // Correct the fields before date/weekday consistency is validated.
