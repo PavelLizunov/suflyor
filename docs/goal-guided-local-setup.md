@@ -18,13 +18,13 @@
 - Return schema and result containing choice. Accept only one of the offered actions. Recheck eligibility in the client before applying.
 - Profile request fields are schema, locale, task (profile), and description (1–768 UTF-8 bytes). Only a description submitted by the user goes to the gateway.
 - Return schema and result containing name (1–96 UTF-8 bytes) and context (1–1536 UTF-8 bytes). Preserve existing saved profiles until the user applies a draft.
-- The gateway uses available OpenCode Zen free chat models in owner preference order, initially DeepSeek V4.1 Flash Free then Hy4 Flash Free. The client does not select the upstream URL or model.
+- Both assistant tasks use the owner's OpenCode Go subscription, with the same DeepSeek V4.1 Flash model as VPNRouter. The gateway makes one completion request. The client uses vpnctl subscription or device credentials and receives the retry interval when Go throttles a request.
 - Reuse vpnctl's no-store, authentication, quota and bounded response contracts. Keep model downloads and configuration changes in the local app.
 - Distinguish an inaccessible gateway, expired access, insufficient disk, unsupported hardware and a failed model probe.
 
 ## 3. Verification checklist
 
 - [ ] Check the profile selection at both target configurations against the upstream estimator and a first-answer probe where hardware permits.
-- [ ] Verify authorization, model rotation, rejected out-of-inventory choices and valid profile generation.
+- [ ] Verify authorization, Go quota handling, rejected out-of-inventory choices and valid profile generation.
 - [ ] Inspect first-run and call-profile flows in RU and EN and verify that the saved profile guides the next answer.
 - [ ] Check reuse of existing Strata installs, offline setup, cancellation, retries and persistence after a restart.
