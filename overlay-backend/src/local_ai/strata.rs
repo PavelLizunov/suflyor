@@ -57,8 +57,7 @@ pub const STRATA_PORT: &str = "8090";
 pub const STRATA_BASE_URL: &str = "http://127.0.0.1:8090/v1";
 const STRATA_HEALTH_URL: &str = "http://127.0.0.1:8090/health";
 
-/// The two fixed Inkling 2 Mini profiles: 8 GiB VRAM + 32 GiB RAM -> SQ-10,
-/// 16 GiB VRAM + 64 GiB RAM -> SQ-15, at 8192 context tokens, one slot, no
+/// The two fixed Inkling 2 Mini profiles, at 8192 context tokens, one slot, no
 /// vision and no thinking. Both are native `.strata` builds of Thinking
 /// Machines' model; fine-tunes carry their own licences (ADR-003, decision 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1055,18 +1054,18 @@ impl StrataHardware {
         }
     }
 
-    /// The fixed profile this PC may install, if any. 0.2.23's estimator picks
-    /// SQ-10 at 8 GiB VRAM + 32 GiB RAM and SQ-15 at 16 GiB VRAM + 64 GiB RAM
-    /// for 8192 tokens, one slot, pictures off. Never returns a profile for a
-    /// CPU-only machine: Strata's Inkling engine is a GPU engine only.
+    /// Strata 0.2.23 speed estimate at 8K, one slot and no vision. HIP keeps
+    /// the KV cache on the GPU, so a desktop Radeon needs one more GiB than
+    /// CUDA to keep SQ-15 resident. The wizard supports profiles up to SQ-15.
     #[must_use]
     pub fn setup_profile(self) -> Option<StrataSetupProfile> {
-        self.backend?;
+        let sq15_vram = match self.backend? {
+            StrataBackend::Cuda => StrataSetupProfile::Sq15.min_vram_gib(),
+            StrataBackend::Hip => 17,
+        };
         let vram = self.vram_gib?;
         let ram = self.ram_gib?;
-        if vram >= StrataSetupProfile::Sq15.min_vram_gib()
-            && ram >= StrataSetupProfile::Sq15.min_ram_gib()
-        {
+        if vram >= sq15_vram && ram >= StrataSetupProfile::Sq15.min_ram_gib() {
             Some(StrataSetupProfile::Sq15)
         } else if vram >= StrataSetupProfile::Sq10.min_vram_gib()
             && ram >= StrataSetupProfile::Sq10.min_ram_gib()
@@ -2362,6 +2361,15 @@ mod tests {
             StrataHardware {
                 ram_gib: Some(64),
                 vram_gib: Some(16),
+                backend: Some(StrataBackend::Hip),
+            }
+            .setup_profile(),
+            Some(StrataSetupProfile::Sq10)
+        );
+        assert_eq!(
+            StrataHardware {
+                ram_gib: Some(64),
+                vram_gib: Some(17),
                 backend: Some(StrataBackend::Hip),
             }
             .setup_profile(),

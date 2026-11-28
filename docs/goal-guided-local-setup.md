@@ -5,7 +5,7 @@
 - Guide a first-time user from a new install to a verified local answer.
 - Select Strata first for supported hardware. Reuse an already configured local server when it answers.
 - Use the speed profile from Strata 0.2.23. The target CUDA configurations are 8 GiB VRAM with 32 GiB RAM and 16 GiB VRAM with 64 GiB RAM.
-- Their candidate builds are Inkling 2 Mini SQ-10 and SQ-15 respectively. Start at 8K context, one request, text only, thinking disabled.
+- The CUDA builds are Inkling 2 Mini SQ-10 and SQ-15 respectively. The desktop speed estimator selects SQ-10 on supported discrete AMD GPUs at both target sizes because HIP keeps the KV cache in VRAM. Start at 8K context, one request, text only, thinking disabled.
 - A CPU-only machine with an unsupported GPU gets a remote Strata connection option. Estimates of residency and free disk are separate from a successful model reply.
 - The online setup assistant authenticates through the owner's vpnctl gateway. The model provider credential stays on the gateway.
 - A call profile starts from the user's description and stays editable until they choose to use it.
