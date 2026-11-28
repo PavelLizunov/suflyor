@@ -1,8 +1,10 @@
-//! Windows Credential Manager storage for direct cloud-provider API keys.
+//! Windows Credential Manager storage for direct cloud-provider API keys and
+//! the guided-setup VPNRouter subscription link.
 //!
 //! Legacy bridge/STT/Hermes secrets intentionally remain in the existing
-//! config format for compatibility. New OpenAI and Anthropic keys never enter
-//! `Config`, config exports, backups, or diagnostics.
+//! config format for compatibility. New OpenAI and Anthropic keys and the
+//! subscription link never enter `Config`, config exports, backups, or
+//! diagnostics.
 
 #[cfg(windows)]
 use anyhow::Context;
@@ -236,7 +238,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn provider_slots_are_stable_and_distinct() {
+    fn secret_slots_are_stable_and_distinct() {
         assert_eq!(SecretSlot::OpenAi.target(), "suflyor/ai/openai/v1");
         assert_eq!(SecretSlot::Anthropic.target(), "suflyor/ai/anthropic/v1");
         assert_eq!(

@@ -31,16 +31,24 @@ Column {
       font.pixelSize: Style.font.body
     }
     // The empty-state hint keeps a full row instead of squeezing the name field.
+    C.SettingsLineEdit { id: profileLink; password: true; placeholderText: root.tr("vpnctl subscription link (if needed)"); enabled: !root.p("call-draft-busy", false) }
     C.SettingsLineEdit { text: root.win ? root.p("call-seed", "") : ""; placeholderText: root.tr("What is the call about, and what do you want to achieve?"); enabled: !root.p("call-draft-busy", false); onTextEdited: root.service.client.set(root.win.winId, "call-seed", text) }
-    C.SettingsButton { text: root.tr(root.p("call-draft-busy", false) ? "Preparing draft…" : "Draft a profile with vpnctl"); enabled: !root.p("call-draft-busy", false) && root.p("call-seed", "") !== ""; onClicked: root.service.client.call(root.win.winId, "draft-call-profile", [root.p("call-seed", "")]) }
+    C.SettingsButton { text: root.tr(root.p("call-draft-busy", false) ? "Preparing draft…" : "Draft a profile with vpnctl"); enabled: !root.p("call-draft-busy", false) && root.p("call-seed", "") !== ""; onClicked: { root.service.client.call(root.win.winId, "draft-call-profile", [profileLink.text, root.p("call-seed", "")]); profileLink.clear() } }
     C.StatusLine { text: root.p("call-draft-status", ""); visible: text !== "" }
     ColumnLayout {
       visible: root.p("call-draft-name", "") !== "" || root.p("call-draft-context", "") !== ""
       width: parent.width
-      C.SettingsLineEdit { Layout.fillWidth: true; text: root.p("call-draft-name", ""); placeholderText: root.tr("profile name"); onTextEdited: root.service.client.set(root.win.winId, "call-draft-name", text) }
-      C.SettingsTextEdit { Layout.fillWidth: true; text: root.p("call-draft-context", ""); onEdited: value => { if (value !== root.p("call-draft-context", "")) root.service.client.set(root.win.winId, "call-draft-context", value) } }
-      C.SettingsButton { text: root.tr("Use this call profile"); enabled: !root.p("call-draft-busy", false) && root.p("call-draft-name", "") !== "" && root.p("call-draft-context", "") !== ""; onClicked: root.service.client.call(root.win.winId, "use-call-draft", [root.p("call-draft-name", ""),root.p("call-draft-context", "")]) }
+      C.SettingsCaption { Layout.fillWidth: true; text: root.tr("Assistant draft"); font.pixelSize: Style.font.body; font.bold: true }
+      C.SettingsLineEdit { Layout.fillWidth: true; text: root.p("call-draft-name", ""); placeholderText: root.tr("draft name"); onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "call-draft-name", text) }
+      C.SettingsTextEdit { Layout.fillWidth: true; text: root.p("call-draft-context", ""); placeholderText: root.tr("draft context"); onEdited: value => { if (root.win && root.service && value !== root.p("call-draft-context", "")) root.service.client.set(root.win.winId, "call-draft-context", value) } }
+      RowLayout {
+        Layout.fillWidth: true
+        spacing: Style.space(8)
+        C.SettingsButton { text: root.tr("Use this call profile"); enabled: !root.p("call-draft-busy", false) && root.p("call-draft-name", "") !== "" && root.p("call-draft-context", "") !== ""; onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "use-call-draft", [root.p("call-draft-name", ""),root.p("call-draft-context", "")]) }
+        C.SettingsButton { text: root.tr("Discard draft"); onClicked: { if (!root.win || !root.service) return; root.service.client.set(root.win.winId, "call-draft-name", ""); root.service.client.set(root.win.winId, "call-draft-context", ""); root.service.client.set(root.win.winId, "call-draft-status", ""); } }
+      }
     }
+    C.SettingsCaption { text: root.tr("Saved profiles"); font.pixelSize: Style.font.body; font.bold: true }
     RowLayout {
       objectName: "profile-picker-row"
       width: parent.width

@@ -150,7 +150,7 @@ Column {
         service: root.service
         title: root.tr(index === 0 ? "Fast (4B)" : index === 1 ? "Balanced (12B QAT)" : "Maximum (26B-A4B)")
         detail: busy ? root.qualityStatus : root.tr(index === 0 ? "Gemma 4 E4B · 4.6 GB" : index === 1 ? "Gemma 4 12B · 6.3 GB" : "Gemma 4 26B-A4B · 9.8 GB")
-        chip: index === 1 ? root.tr("recommended") : index === 2 && !root.p("quality-selection-allowed", false) ? root.tr("heavy for this PC") : ""
+        chip: index === 2 && !root.p("quality-selection-allowed", false) ? root.tr("heavy for this PC") : ""
         chipTone: index === 1 ? 1 : 2
         active: root.provider === 1 && root.managed && !root.customActive && root.modelProfile === index && present
         action: root.tr(active ? "In use" : present ? "Use" : "Download model")
@@ -166,6 +166,12 @@ Column {
         onCancelClicked: root.call("cancel-local-ai-clicked")
       }
     }
+  }
+
+  C.SettingsButton {
+    text: root.tr("Set up this computer")
+    enabled: root.idle
+    onClicked: root.call("open-wizard-clicked")
   }
 
   C.SettingsCard {
@@ -204,6 +210,10 @@ Column {
       model: [root.tr("Your server or bridge (OpenAI-compatible)"), root.tr("Model on this PC"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)")]
       currentIndex: root.provider
       onSelected: function(index) { root.choose("ai-provider-index", index, "ai-provider-changed") }
+    }
+    C.SettingsCaption {
+      visible: root.provider !== 1
+      text: root.tr("For a server on another computer, choose Model on this PC, then Connect by address…")
     }
     C.SettingsSeparator {}
 
@@ -479,6 +489,23 @@ Column {
               visible: modelGroup.index === 0 ? root.hasOnPc : root.hasDownload
               text: root.tr(modelGroup.index === 0 ? "On this PC" : "Available to download").toUpperCase()
             }
+            C.LocalModelRow {
+              visible: modelGroup.index === 0 ? root.strataInstalled : !root.strataInstalled && !root.p("strata-external", false)
+              service: root.service
+              title: root.tr("Managed Strata model")
+              detail: busy ? root.strataStatus : root.tr(root.strataInstalled ? "Strata engine · installed" : "Inkling 2 Mini · SQ-10 or SQ-15 for this computer")
+              chip: root.p("strata-hardware-fits", false) ? root.tr("recommended") : ""
+              chipTone: 1
+              active: root.strataActive && !root.strataAdopted && !root.p("strata-external", false) && root.strataInstalled
+              action: root.tr(root.strataBusy ? "Working…" : active && root.strataRunning ? "In use" : active ? "Start" : root.strataInstalled ? "Use" : "Download model")
+              actionEnabled: (root.strataInstalled || root.p("strata-hardware-fits", false)) && !(active && root.strataRunning) && root.idle
+              busy: root.strataBusy && root.p("local-strata-job", -1) === 0
+              onActionClicked: {
+                if (root.strataInstalled) root.call("strata-choose", [true])
+                else root.call("strata-install-clicked")
+              }
+              onCancelClicked: root.call("cancel-local-ai-clicked")
+            }
             EngineInstall { visible: modelGroup.index === 1 && (!root.llamaInstalled || root.installing) }
             BuiltinModels { group: modelGroup.index }
             C.LocalModelRow {
@@ -490,23 +517,6 @@ Column {
               action: root.tr("Choose GGUF…")
               actionEnabled: root.idle
               onActionClicked: root.call("choose-custom-gguf-clicked")
-            }
-            C.LocalModelRow {
-              visible: modelGroup.index === 0 ? root.strataInstalled : !root.strataInstalled && !root.p("strata-external", false)
-              service: root.service
-              title: root.tr("Managed Strata model")
-              detail: busy ? root.strataStatus : root.tr(root.strataInstalled ? "Strata engine · installed" : "Inkling 2 Mini · SQ-10 or SQ-15 for this computer")
-              chip: !root.p("strata-hardware-fits", true) ? root.tr("Check hardware") : ""
-              chipTone: 2
-              active: root.strataActive && !root.strataAdopted && !root.p("strata-external", false) && root.strataInstalled
-              action: root.tr(root.strataBusy ? "Working…" : active && root.strataRunning ? "In use" : active ? "Start" : root.strataInstalled ? "Use" : "Download model")
-              actionEnabled: !(active && root.strataRunning) && root.idle
-              busy: root.strataBusy && root.p("local-strata-job", -1) === 0
-              onActionClicked: {
-                if (root.strataInstalled) root.call("strata-choose", [true])
-                else root.call("strata-install-clicked")
-              }
-              onCancelClicked: root.call("cancel-local-ai-clicked")
             }
             C.WrapBlock {
               visible: modelGroup.index === 0
@@ -607,7 +617,7 @@ Column {
           }
         }
         C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
-        C.SettingsButton { text: root.tr("Model licence: Qwen. Open the model page"); onClicked: root.call("strata-license-clicked") }
+        C.SettingsButton { text: root.tr("Inkling 2 Mini model and licence"); onClicked: root.call("strata-license-clicked") }
       }
 
       C.SettingsCard {

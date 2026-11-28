@@ -284,7 +284,7 @@ pub(crate) async fn stream_plain(
         apply_prompt_cache(&mut body);
         apply_local_no_think(&mut body, no_think && endpoint.is_local);
         apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
-        super::local_server::apply_server_hints(&mut body, &endpoint);
+        super::local_server::apply_server_hints(&mut body, &endpoint).await;
     }
     let _done = super::local_server::request_started(&endpoint.base_url, &messages);
 

@@ -56,7 +56,7 @@ pub fn update_strata_engine(
     if check_only && component != "strata-engine" {
         let version = strata_engine_version(root).unwrap_or_else(|| "unknown".to_string());
         on(Progress::Step(
-            "The Inkling engine is checked by the update action".to_string(),
+            "Inkling engine updates are checked by Update Strata engine".to_string(),
         ));
         return Ok(StrataUpdate {
             version,
@@ -201,11 +201,11 @@ fn parse_report(
     check: bool,
     component: &str,
 ) -> Result<StrataUpdate> {
-    if !success || report["ok"].as_bool() != Some(true) {
-        log::warn!("Strata updater failed: {}", report["error"]);
-        bail!("Strata engine update failed; see suflyor-update.log");
-    }
     if check {
+        if !success || report["ok"].as_bool() != Some(true) {
+            log::warn!("Strata updater failed: {}", report["error"]);
+            bail!("Strata engine update failed; see suflyor-update.log");
+        }
         if component != "strata-engine" {
             bail!("this Strata release checks only the Qwen engine");
         }
@@ -231,13 +231,25 @@ fn parse_report(
             update_available: matches!(status, "available" | "install"),
         });
     }
-    let engine = report["results"]
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row["component"].as_str() == Some(component))
-        })
-        .with_context(|| format!("Strata updater returned no {component} result"))?;
+    // A failed sibling step (the Qwen base engine, Control) gives the whole
+    // update a non-zero exit code; the component we asked about still counts
+    // when its own row says it was installed, updated or is current.
+    let result_component = if component == "strata-engine" {
+        "engine"
+    } else {
+        component
+    };
+    let engine = report["results"].as_array().and_then(|rows| {
+        rows.iter()
+            .find(|row| row["component"].as_str() == Some(result_component))
+    });
+    let Some(engine) = engine else {
+        if !success || report["ok"].as_bool() != Some(true) {
+            log::warn!("Strata updater failed: {}", report["error"]);
+            bail!("Strata engine update failed; see suflyor-update.log");
+        }
+        bail!("Strata updater returned no {component} result");
+    };
     let status = engine["status"].as_str().unwrap_or_default();
     if !matches!(status, "installed" | "updated" | "current") {
         let note = engine["note"].as_str().or_else(|| engine["error"].as_str());
@@ -257,4 +269,65 @@ fn parse_report(
             .map(str::to_owned),
         update_available: matches!(status, "installed" | "updated"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn shape_engine_result_uses_its_own_component_row() {
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "results": [
+                {"component": "engine", "status": "failed", "error": "no base engine"},
+                {"component": "strata-inkling", "status": "updated",
+                 "installed_before": "0.1.69", "installed_after": "0.1.70"},
+            ],
+        });
+        let update = parse_report(true, &report, false, "strata-inkling").unwrap();
+        assert_eq!(update.version, "0.1.70");
+        assert!(update.update_available);
+    }
+
+    #[test]
+    fn qwen_engine_result_keeps_its_engine_row_and_object_version() {
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "results": [
+                {"component": "engine", "status": "current",
+                 "installed_before": {"version": "0.2.1"}},
+            ],
+        });
+        let update = parse_report(true, &report, false, "strata-engine").unwrap();
+        assert_eq!(update.version, "0.2.1");
+        assert!(!update.update_available);
+    }
+
+    #[test]
+    fn check_report_reads_the_offered_or_installed_version() {
+        let current = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "engine": {"status": "current", "installed": {"version": "0.2.1"}},
+        });
+        assert_eq!(
+            parse_report(true, &current, true, "strata-engine")
+                .unwrap()
+                .version,
+            "0.2.1"
+        );
+        let offered = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "engine": {"status": "available", "offered": {"version": "0.2.2"}},
+        });
+        let update = parse_report(true, &offered, true, "strata-engine").unwrap();
+        assert_eq!(update.version, "0.2.2");
+        assert!(update.update_available);
+    }
 }

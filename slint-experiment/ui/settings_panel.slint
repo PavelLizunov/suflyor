@@ -444,7 +444,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> strata-busy: false;
     in-out property <string> strata-status: "";
     in-out property <string> strata-hardware-note: "";
-    in-out property <bool> strata-hardware-fits: true;
+    in-out property <bool> strata-hardware-fits: false;
     callback local-engine-activate(int);
     callback strata-install-clicked();
     callback strata-license-clicked();
@@ -683,7 +683,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> call-draft-context;
     in-out property <bool> call-draft-busy;
     in-out property <string> call-draft-status;
-    callback draft-call-profile(string);
+    callback draft-call-profile(string, string);
     callback use-call-draft(string, string);
     callback profile-selected(int);
     callback profile-add(string);
@@ -2258,14 +2258,58 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                             vertical-stretch: 0;
                         }
-                        SettingsLineEdit { text <=> root.call-seed; placeholder-text: @tr("What is the call about, and what do you want to achieve?"); enabled: !root.call-draft-busy; }
-                        Button { text: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(root.call-seed); } }
+                        profile-link := SettingsLineEdit { input-type: password; placeholder-text: @tr("vpnctl subscription link (if needed)"); accessible-label: @tr("vpnctl subscription link (if needed)"); enabled: !root.call-draft-busy; }
+                        SettingsLineEdit { text <=> root.call-seed; placeholder-text: @tr("What is the call about, and what do you want to achieve?"); accessible-label: @tr("What is the call about, and what do you want to achieve?"); enabled: !root.call-draft-busy; }
+                        Button { text: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(profile-link.text, root.call-seed); profile-link.text = ""; } }
                         if root.call-draft-status != "": Text { text: root.call-draft-status; wrap: word-wrap; color: Theme.text-secondary; }
                         if root.call-draft-context != "" || root.call-draft-name != "": VerticalLayout {
                             spacing: Metrics.space-sm;
-                            SettingsLineEdit { text <=> root.call-draft-name; placeholder-text: @tr("profile name"); }
-                            TextEdit { text <=> root.call-draft-context; wrap: word-wrap; min-height: 96px; }
-                            Button { text: @tr("Use this call profile"); enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != ""; clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); } }
+                            Text {
+                                text: @tr("Assistant draft");
+                                font-size: Metrics.font-body;
+                                font-weight: 700;
+                                color: Theme.text-secondary;
+                            }
+                            SettingsLineEdit {
+                                text <=> root.call-draft-name;
+                                placeholder-text: @tr("draft name");
+                                accessible-label: @tr("draft name");
+                            }
+                            TextEdit {
+                                text <=> root.call-draft-context;
+                                wrap: word-wrap;
+                                min-height: 96px;
+                                placeholder-text: @tr("draft context");
+                                accessible-label: @tr("draft context");
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Button {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    text: @tr("Use this call profile");
+                                    enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != "";
+                                    clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); }
+                                }
+                                Button {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    text: @tr("Discard draft");
+                                    clicked => {
+                                        root.call-draft-name = "";
+                                        root.call-draft-context = "";
+                                        root.call-draft-status = "";
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: @tr("Saved profiles");
+                            font-size: Metrics.font-body;
+                            font-weight: 700;
+                            color: Theme.text-secondary;
                         }
                         // Phase F — multi-profile picker. Row 1: select; row 2:
                         // add/rename/delete (split rows so the buttons never clip).
@@ -2390,6 +2434,7 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 11 : VerticalLayout {
                         spacing: 10px;
+                        if !Platform.is-macos : Button { text: @tr("Set up this computer"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.open-wizard-clicked(); } }
                         SettingsCard {
                             title: @tr("Model storage");
                             Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
@@ -2429,6 +2474,12 @@ export component SettingsWindow inherits Window {
                                 root.ai-provider-index = self.current-index;
                                 root.ai-provider-changed(self.current-index);
                             }
+                        }
+                        if root.ai-provider-index != 1 : Text {
+                            text: @tr("For a server on another computer, choose Model on this PC, then Connect by address…");
+                            font-size: Metrics.font-caption;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
                         }
                         if Platform.is-macos && root.ai-provider-index < 0 : Text {
                             text: @tr("The saved Codex provider is unavailable on macOS. Choose a supported provider.");
@@ -2910,7 +2961,7 @@ export component SettingsWindow inherits Window {
                             if root.llama-installed : LocalModelRow {
                                 title: @tr("Balanced (12B QAT)");
                                 detail: root.quality-downloading && root.local-download-profile == 1 ? root.quality-status : @tr("Gemma 4 12B · 6.3 GB");
-                                chip: @tr("recommended");
+                                chip: "";
                                 chip-tone: 1;
                                 active: root.ai-provider-index == 1 && root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 1 && root.fallback-model-present;
                                 action: self.active ? @tr("In use") : root.fallback-model-present ? @tr("Use") : @tr("Download model");
@@ -3041,6 +3092,18 @@ export component SettingsWindow inherits Window {
                                     Text { text: root.local-hardware-line; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                                     for group in [0, 1] : WrapBlock {
                                         if group == 0 ? root.local-has-on-pc : root.local-has-download : Text { text: (group == 0 ? @tr("On this PC") : @tr("Available to download")).to-uppercase(); font-size: Metrics.font-label; font-weight: 700; color: Theme.text-secondary; }
+                                        if (group == 0 ? root.strata-installed : !root.strata-installed) : LocalModelRow {
+                                            title: @tr("Managed Strata model");
+                                            detail: root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Inkling 2 Mini · SQ-10 or SQ-15 for this computer");
+                                            chip: root.strata-hardware-fits ? @tr("recommended") : "";
+                                            chip-tone: 1;
+                                            active: root.strata-active && !root.strata-adopted && !root.strata-external && root.strata-installed;
+                                            action: root.strata-busy ? @tr("Working…") : self.active && root.strata-running ? @tr("In use") : self.active ? @tr("Start") : root.strata-installed ? @tr("Use") : @tr("Download model");
+                                            action-enabled: (root.strata-installed || root.strata-hardware-fits) && !(self.active && root.strata-running) && !root.strata-busy && !root.builtin-busy;
+                                            busy: root.strata-busy && root.local-strata-job == 0;
+                                            action-clicked => { if root.strata-installed { root.strata-choose(true); } else { root.strata-install-clicked(); } }
+                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
+                                        }
                                         if group == 1 && (!root.llama-installed || root.local-ai-installing) : LocalModelRow {
                                             title: @tr("Built-in engine + Gemma 4 12B");
                                             detail: root.local-ai-installing ? root.local-ai-status : @tr("llama.cpp · about 7 GB with speech components");
@@ -3073,7 +3136,7 @@ export component SettingsWindow inherits Window {
                                         if root.llama-installed && (group == 0 ? root.fallback-model-present : !root.fallback-model-present) : LocalModelRow {
                                             title: @tr("Balanced (12B QAT)");
                                             detail: root.quality-downloading && root.local-download-profile == 1 ? root.quality-status : @tr("Gemma 4 12B · 6.3 GB");
-                                            chip: @tr("recommended");
+                                            chip: "";
                                             chip-tone: 1;
                                             active: root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 1 && root.fallback-model-present;
                                             action: self.active ? @tr("In use") : root.fallback-model-present ? @tr("Use") : @tr("Download model");
@@ -3113,18 +3176,6 @@ export component SettingsWindow inherits Window {
                                             action: @tr("Choose GGUF…");
                                             action-enabled: !root.builtin-busy && !root.strata-busy;
                                             action-clicked => { root.choose-custom-gguf-clicked(); }
-                                        }
-                                        if (group == 0 ? root.strata-installed : !root.strata-installed) : LocalModelRow {
-                                            title: @tr("Managed Strata model");
-                                            detail: root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Inkling 2 Mini · SQ-10 or SQ-15 for this computer");
-                                            chip: !root.strata-hardware-fits ? @tr("Check hardware") : "";
-                                            chip-tone: 2;
-                                            active: root.strata-active && !root.strata-adopted && !root.strata-external && root.strata-installed;
-                                            action: root.strata-busy ? @tr("Working…") : self.active && root.strata-running ? @tr("In use") : self.active ? @tr("Start") : root.strata-installed ? @tr("Use") : @tr("Download model");
-                                            action-enabled: !(self.active && root.strata-running) && !root.strata-busy && !root.builtin-busy;
-                                            busy: root.strata-busy && root.local-strata-job == 0;
-                                            action-clicked => { if root.strata-installed { root.strata-choose(true); } else { root.strata-install-clicked(); } }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
                                         }
                                         if group == 0 : WrapBlock {
                                             for m[i] in root.found-models : LocalModelRow {
@@ -3193,7 +3244,7 @@ export component SettingsWindow inherits Window {
                                         }
                                     }
                                     if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
-                                    Text { text: @tr("Model licence: Qwen. Open the model page"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { mouse-cursor: pointer; clicked => { root.strata-license-clicked(); } } }
+                                    Text { text: @tr("Inkling 2 Mini model and licence"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { mouse-cursor: pointer; clicked => { root.strata-license-clicked(); } } }
                                 }
                                 SettingsCard {
                                     title: @tr("What the model can do");
@@ -3461,7 +3512,7 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        if !Platform.is-macos : SettingsCard {
+                        if !Platform.is-macos && (root.strata-vision-installable || root.strata-vision-job != 0) : SettingsCard {
                             title: @tr("Add Vision to Strata");
                             Text {
                                 text: @tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8.");
@@ -4138,7 +4189,10 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.stt-provider-index == 1 : VerticalLayout {
+                        // The install job can start from the wizard while another
+                        // provider is selected; keep its progress, Cancel and the
+                        // failure reason visible until the tab is reopened.
+                        if root.stt-provider-index == 1 || root.stt-gigaam-installing || root.stt-gigaam-install-failed || root.stt-gigaam-install-cancelled : VerticalLayout {
                             spacing: 6px;
                             Text {
                                 text: root.stt-gigaam-installing ? @tr("Downloading and verifying…")

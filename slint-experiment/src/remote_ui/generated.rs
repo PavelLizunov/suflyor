@@ -4304,7 +4304,7 @@ impl Default for SettingsWindowProps {
             strata_engine_version: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             strata_external: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            strata_hardware_fits: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
+            strata_hardware_fits: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_hardware_note: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             strata_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4462,7 +4462,7 @@ struct SettingsWindowCallbacks {
     diar_install_clicked: Handler<dyn FnMut() -> ()>,
     download_model_clicked: Handler<dyn FnMut(i32) -> ()>,
     download_vision12b_clicked: Handler<dyn FnMut() -> ()>,
-    draft_call_profile: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    draft_call_profile: Handler<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>,
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     export_profile_clicked: Handler<dyn FnMut() -> ()>,
@@ -7719,18 +7719,26 @@ impl SettingsWindow {
             .send_invoke("download-vision12b-clicked", vec![]);
         Default::default()
     }
-    pub fn on_draft_call_profile(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_draft_call_profile(
+        &self,
+        f: impl FnMut(slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>> =
+            Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().draft_call_profile = Handler(Some(f));
     }
-    pub fn invoke_draft_call_profile(&self, arg0: slint::SharedString) -> () {
+    pub fn invoke_draft_call_profile(
+        &self,
+        arg0: slint::SharedString,
+        arg1: slint::SharedString,
+    ) -> () {
         let handler = self.0.callbacks.borrow().draft_call_profile.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
         }
         self.0
             .base
-            .send_invoke("draft-call-profile", vec![arg0.to_json()]);
+            .send_invoke("draft-call-profile", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
     pub fn on_drag_moved(&self, f: impl FnMut() -> () + 'static) {
@@ -11298,13 +11306,15 @@ impl RemoteObject for SettingsWindowInner {
                     .unwrap_or(Value::Null))
             }
             "draft-call-profile" => {
-                let (a0,) = (
+                let (a0, a1) = (
                     <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
                         .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
                 );
                 let handler = self.callbacks.borrow().draft_call_profile.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -15113,6 +15123,7 @@ impl slint::ComponentHandle for TrayMenuWindow {
 struct WizardWindowProps {
     ai_detail: slint::SharedString,
     ai_level: i32,
+    gigaam_offer: bool,
     mic_detail: slint::SharedString,
     mic_level: i32,
     mode: i32,
@@ -15135,6 +15146,7 @@ impl Default for WizardWindowProps {
         Self {
             ai_detail: Default::default(),
             ai_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            gigaam_offer: Default::default(),
             mic_detail: Default::default(),
             mic_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -15162,14 +15174,14 @@ struct WizardWindowCallbacks {
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     finished: Handler<dyn FnMut() -> ()>,
-    install_local_clicked: Handler<dyn FnMut() -> ()>,
+    install_gigaam_clicked: Handler<dyn FnMut() -> ()>,
     mic_test_clicked: Handler<dyn FnMut() -> ()>,
     mode_selected: Handler<dyn FnMut(i32) -> ()>,
     nav_back: Handler<dyn FnMut() -> ()>,
     nav_next: Handler<dyn FnMut() -> ()>,
     nav_skip: Handler<dyn FnMut() -> ()>,
-    open_ai_settings: Handler<dyn FnMut() -> ()>,
     open_diagnostics: Handler<dyn FnMut() -> ()>,
+    open_setup_settings: Handler<dyn FnMut(i32) -> ()>,
     stealth_toggled: Handler<dyn FnMut(bool) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
     suggest_setup: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -15210,6 +15222,13 @@ impl WizardWindow {
     }
     pub fn get_ai_level(&self) -> i32 {
         self.0.props.borrow().ai_level.clone()
+    }
+    pub fn set_gigaam_offer(&self, value: bool) {
+        self.0.base.send_prop("gigaam-offer", value.to_json());
+        self.0.props.borrow_mut().gigaam_offer = value;
+    }
+    pub fn get_gigaam_offer(&self) -> bool {
+        self.0.props.borrow().gigaam_offer.clone()
     }
     pub fn set_mic_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("mic-detail", value.to_json());
@@ -15395,16 +15414,16 @@ impl WizardWindow {
         self.0.base.send_invoke("finished", vec![]);
         Default::default()
     }
-    pub fn on_install_local_clicked(&self, f: impl FnMut() -> () + 'static) {
+    pub fn on_install_gigaam_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
-        self.0.callbacks.borrow_mut().install_local_clicked = Handler(Some(f));
+        self.0.callbacks.borrow_mut().install_gigaam_clicked = Handler(Some(f));
     }
-    pub fn invoke_install_local_clicked(&self) -> () {
-        let handler = self.0.callbacks.borrow().install_local_clicked.clone();
+    pub fn invoke_install_gigaam_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().install_gigaam_clicked.clone();
         if handler.is_set() {
             return handler.call(|f| f()).unwrap_or_default();
         }
-        self.0.base.send_invoke("install-local-clicked", vec![]);
+        self.0.base.send_invoke("install-gigaam-clicked", vec![]);
         Default::default()
     }
     pub fn on_mic_test_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -15469,18 +15488,6 @@ impl WizardWindow {
         self.0.base.send_invoke("nav-skip", vec![]);
         Default::default()
     }
-    pub fn on_open_ai_settings(&self, f: impl FnMut() -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
-        self.0.callbacks.borrow_mut().open_ai_settings = Handler(Some(f));
-    }
-    pub fn invoke_open_ai_settings(&self) -> () {
-        let handler = self.0.callbacks.borrow().open_ai_settings.clone();
-        if handler.is_set() {
-            return handler.call(|f| f()).unwrap_or_default();
-        }
-        self.0.base.send_invoke("open-ai-settings", vec![]);
-        Default::default()
-    }
     pub fn on_open_diagnostics(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_diagnostics = Handler(Some(f));
@@ -15491,6 +15498,20 @@ impl WizardWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("open-diagnostics", vec![]);
+        Default::default()
+    }
+    pub fn on_open_setup_settings(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_setup_settings = Handler(Some(f));
+    }
+    pub fn invoke_open_setup_settings(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().open_setup_settings.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("open-setup-settings", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_stealth_toggled(&self, f: impl FnMut(bool) -> () + 'static) {
@@ -15561,6 +15582,7 @@ impl RemoteObject for WizardWindowInner {
         let mut m = serde_json::Map::new();
         m.insert("ai-detail".into(), p.ai_detail.to_json());
         m.insert("ai-level".into(), p.ai_level.to_json());
+        m.insert("gigaam-offer".into(), p.gigaam_offer.to_json());
         m.insert("mic-detail".into(), p.mic_detail.to_json());
         m.insert("mic-level".into(), p.mic_level.to_json());
         m.insert("mode".into(), p.mode.to_json());
@@ -15586,6 +15608,7 @@ impl RemoteObject for WizardWindowInner {
                 p.ai_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "ai-level" => p.ai_level = <i32>::from_json(value).ok_or("bad value")?,
+            "gigaam-offer" => p.gigaam_offer = <bool>::from_json(value).ok_or("bad value")?,
             "mic-detail" => {
                 p.mic_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -15666,8 +15689,8 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
-            "install-local-clicked" => {
-                let handler = self.callbacks.borrow().install_local_clicked.clone();
+            "install-gigaam-clicked" => {
+                let handler = self.callbacks.borrow().install_gigaam_clicked.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -15710,17 +15733,19 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
-            "open-ai-settings" => {
-                let handler = self.callbacks.borrow().open_ai_settings.clone();
+            "open-diagnostics" => {
+                let handler = self.callbacks.borrow().open_diagnostics.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
-            "open-diagnostics" => {
-                let handler = self.callbacks.borrow().open_diagnostics.clone();
+            "open-setup-settings" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().open_setup_settings.clone();
                 Ok(handler
-                    .call(|f| f())
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

@@ -4,10 +4,10 @@
 //! This module owns the 7-step setup wizard: `open_wizard` (created on demand
 //! like `open_text_ask` — centred + WDA-stealthed via
 //! `present_window_stealth_aware`), `wire_wizard_steps` (the per-step nav +
-//! live AI/STT/mic/sys checks, the "Install local AI" / "Open diagnostics"
-//! shortcuts, and the in-window stealth toggle routed through the shared
-//! `WindowRegistry`), and the wizard-only `refill_wizard_summary` (the step-7
-//! summary refill — secret-free, never the `ReadinessItem.detail`).
+//! live AI/STT/mic/sys checks, the "Open diagnostics" shortcut, and the
+//! in-window stealth toggle routed through the shared `WindowRegistry`), and
+//! the wizard-only `refill_wizard_summary` (the step-7 summary refill —
+//! secret-free, never the `ReadinessItem.detail`).
 //!
 //! The per-step live checks REUSE the backend test fns directly
 //! (`ai::test_connection` via the resolver, `stt::test_connection_backend`,
@@ -385,30 +385,9 @@ pub(crate) fn wire_wizard_steps(
         });
     }
 
-    // Steps 2/6: "Install local AI" / "Open diagnostics" — dismiss the wizard
-    // first (it's always-on-top, so otherwise the re-shown Settings opens BEHIND
-    // it and looks like nothing happened), then open Settings on the right tab.
-    {
-        let weak = win.as_weak();
-        let ow = overlay_weak.clone();
-        let set = settings_ref.clone();
-        win.on_install_local_clicked(move || {
-            if let Some(w) = weak.upgrade() {
-                w.invoke_cancelled();
-            }
-            if let Some(o) = ow.upgrade() {
-                o.invoke_open_settings_clicked();
-            }
-            // 🧠 AI bridge tab (index 11) — the local-AI installer lives there.
-            // Баг4 — actually START the install (mirrors "Open diagnostics" auto-
-            // running its check just below). The button previously only navigated,
-            // so the user landed in complex Settings with nothing installing.
-            if let Some(sw) = set.borrow().as_ref() {
-                sw.set_active_tab(11);
-                sw.invoke_install_local_ai_clicked();
-            }
-        });
-    }
+    // Step 6: "Open diagnostics" — dismiss the wizard first (it's always-on-top,
+    // so otherwise the re-shown Settings opens BEHIND it and looks like nothing
+    // happened), then open Settings on the right tab.
     {
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
@@ -527,22 +506,50 @@ pub(crate) fn open_wizard(
     };
     apply_scheme_wizard(&win, global_scheme());
     win.set_stealth_on(global_stealth());
+    // Offer the managed Russian speech download only where the wizard is wired
+    // and no GigaAM model (managed or a custom folder) is present yet.
+    let gigaam_offer = !cfg!(target_os = "macos")
+        && super::settings_stt::installed_gigaam_dir(&cfg.read().stt_gigaam_dir).is_none();
+    win.set_gigaam_offer(gigaam_offer);
     wire_wizard_steps(&win, cfg, state, overlay_weak, settings_ref, registry);
     let cancellation = guided::wire(&win, cfg, state);
     {
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
         let settings = settings_ref.clone();
-        win.on_open_ai_settings(move || {
-            if let Some(w) = weak.upgrade() {
-                w.invoke_cancelled();
-            }
+        win.on_open_setup_settings(move |tab| {
+            let Some(w) = weak.upgrade() else { return };
+            w.invoke_cancelled();
             if let Some(o) = ow.upgrade() {
                 o.invoke_open_settings_clicked();
             }
             if let Some(w) = settings.borrow().as_ref() {
-                w.set_active_tab(11);
-                w.invoke_tab_selected(11);
+                w.set_active_tab(tab);
+                w.invoke_tab_selected(tab);
+            }
+        });
+    }
+    {
+        // Same install job, progress and Cancel as the STT tab: open it for the
+        // progress, then start only when no GigaAM model is present. The job
+        // switches the saved provider after a verified install, never before.
+        let weak = win.as_weak();
+        let ow = overlay_weak.clone();
+        let settings = settings_ref.clone();
+        let cfg_c = cfg.clone();
+        win.on_install_gigaam_clicked(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.invoke_cancelled();
+            if let Some(o) = ow.upgrade() {
+                o.invoke_open_settings_clicked();
+            }
+            if let Some(w) = settings.borrow().as_ref() {
+                w.set_active_tab(12);
+                w.invoke_tab_selected(12);
+                if super::settings_stt::installed_gigaam_dir(&cfg_c.read().stt_gigaam_dir).is_none()
+                {
+                    w.invoke_stt_gigaam_install();
+                }
             }
         });
     }

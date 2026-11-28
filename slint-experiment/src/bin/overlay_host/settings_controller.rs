@@ -2090,12 +2090,7 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
-    call_profile::invalidate();
-    win.set_call_draft_busy(false);
     win.set_call_draft_status("".into());
-    win.set_call_draft_name("".into());
-    win.set_call_draft_context("".into());
-    win.set_call_seed("".into());
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);

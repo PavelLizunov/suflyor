@@ -18,19 +18,9 @@ Item {
   function tr(text, args) { return service ? service.tr(text, args || []) : "" }
   function openSettings(tab) {
     if (!root.win || !root.service) return
-    var client = root.service.client
-    var bar = client.first("OverlayBarWindow")
-    if (!bar) return
-    // Wait for the host to create Settings before selecting its tab. Keep this
-    // view alive until the reply, then dismiss it so it cannot cover Settings.
-    client.call(bar.winId, "open-settings-clicked", [], function(value, error) {
-      if (error) return
-      var settings = client.first("SettingsWindow")
-      if (!settings) return
-      client.set(settings.winId, "active-tab", tab)
-      client.call(settings.winId, "tab-selected", [tab])
-      root.call("cancelled")
-    })
+    // The host dismisses the wizard, opens Settings on this tab and keeps both
+    // frontends on one path.
+    root.call("open-setup-settings", [tab])
   }
   Accessible.name: root.tr("Setup wizard")
   readonly property int step: p("step", 0)
@@ -38,10 +28,10 @@ Item {
   readonly property var checks: [
     { step: 1, title: tr("AI"), level: p("ai-level", 3), detail: p("ai-detail", ""),
       summary: p("summary-ai", ""), button: tr("Test AI"), callback: "ai-test-clicked",
-      description: tr("The AI is chosen in Settings → AI providers. Here we only check that it answers.") },
+      description: tr("Test your model connection, or return to model setup.") },
     { step: 2, title: tr("Speech recognition (STT)"), level: p("stt-level", 3), detail: p("stt-detail", ""),
       summary: p("summary-stt", ""), button: tr("Test STT"), callback: "stt-test-clicked",
-      description: tr("Speech recognition is set up in Settings → STT. Here we only check the connection.") },
+      description: tr("Test speech recognition or choose a speech model for your call.") },
     { step: 3, title: tr("Microphone"), level: p("mic-level", 3), detail: p("mic-detail", ""),
       summary: p("summary-mic", ""), button: tr("Record test"), callback: "mic-test-clicked",
       description: tr("Records 3 seconds. Speak during the test to see your level.") },
@@ -166,11 +156,11 @@ Item {
                 Layout.fillWidth: true
                 Tile.Label { text: root.tr("Set up this computer"); font.pixelSize: Commons.Style.font.heading; font.bold: true }
                 Tile.Label { Layout.fillWidth: true; text: root.tr("Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer.") }
-                Small.Input { id: subscription; Layout.fillWidth: true; placeholderText: root.tr("vpnctl subscription link (if needed)"); echoMode: TextInput.Password; enabled: !root.p("setup-busy", false) }
+                Small.Input { id: subscription; Layout.fillWidth: true; placeholderText: root.tr("vpnctl subscription link (if needed)"); password: true; enabled: !root.p("setup-busy", false); Accessible.name: root.tr("vpnctl subscription link (if needed)") }
                 Tile.Label { Layout.fillWidth: true; visible: text !== ""; text: root.p("setup-detail", "") }
                 Small.Action { text: root.tr("Check this computer"); enabled: !root.p("setup-busy", false); onClicked: { root.call("suggest-setup", [subscription.text]); subscription.clear() } }
                 Small.Action { text: root.tr("Apply and test model"); visible: root.p("setup-action", 0) > 0 && root.p("setup-action", 0) < 4; enabled: !root.p("setup-busy", false); onClicked: root.call("apply-setup") }
-                Small.Action { text: root.tr("Connect a model server"); visible: root.p("setup-action", 0) === 4; onClicked: root.openSettings(11) }
+                Small.Action { text: root.tr("Connect a model server"); visible: root.p("setup-action", 0) === 4; enabled: !root.p("setup-busy", false); onClicked: root.openSettings(11) }
                 Small.Action { text: root.tr("Choose providers manually"); enabled: !root.p("setup-busy", false); onClicked: root.manualMode = true }
               }
               ColumnLayout {
@@ -242,9 +232,15 @@ Item {
                   }
                   Small.Action {
                     visible: checkPanel.modelData.step === 1 || checkPanel.modelData.step === 2
-                    text: root.tr("Open settings")
+                    text: root.tr(checkPanel.modelData.step === 2 ? "Set up speech" : "Open settings")
                     iconText: "\uf013"
                     onClicked: root.openSettings(checkPanel.modelData.step === 1 ? 11 : 12)
+                  }
+                  Small.Action {
+                    visible: checkPanel.modelData.step === 2 && root.p("gigaam-offer", false)
+                    text: root.tr("Install local Russian speech (GigaAM, 214 MiB)")
+                    iconText: "\uf019"
+                    onClicked: root.call("install-gigaam-clicked")
                   }
                   RowLayout {
                     Layout.fillWidth: true
@@ -365,8 +361,8 @@ Item {
           Small.Action {
             text: root.tr("Back")
             iconText: "\uf060"
-            enabled: root.step > 0 && !root.p("setup-busy", false)
-            onClicked: root.call("nav-back")
+            enabled: (root.step > 0 || root.manualMode) && !root.p("setup-busy", false)
+            onClicked: { if (root.step === 0) root.manualMode = false; else root.call("nav-back") }
           }
           Small.Action {
             visible: root.step < 6

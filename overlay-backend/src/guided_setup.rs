@@ -9,8 +9,9 @@
 //! `/api/v1/sub/<token>`) or a VPNRouter device URL
 //! (`/api/v1/app/config/<device_id>`). The link is a credential. It is stored
 //! only after the gateway accepts it, and this module never logs it. If the
-//! user has no link at hand, the sole enabled subscription in an installed
-//! VPNRouter `config.yaml` is used without copying it into Suflyor's store.
+//! user has no link at hand, a sole enabled or legacy subscription in an
+//! installed VPNRouter `config.yaml` is used without copying it into Suflyor's
+//! store.
 //!
 //! Discovery is best-effort: an ambiguous or unreadable VPNRouter config
 //! yields no identity and the UI keeps asking for a link. Offline handling,
@@ -93,6 +94,7 @@ pub enum Error {
     AccessDisabled,
     /// The per-account quota rejected this request.
     RateLimited,
+    RetryAfter(u32),
     /// The gateway rejected the request body.
     Rejected,
     /// The request or response exceeded its size bound.
@@ -160,11 +162,11 @@ impl Error {
                     "This VPNRouter account is disabled."
                 }
             }
-            Self::RateLimited => {
+            Self::RateLimited | Self::RetryAfter(_) => {
                 if ru {
-                    "Слишком много запросов. Повторите через минуту."
+                    "Лимит запросов исчерпан. Повторите позже."
                 } else {
-                    "Too many requests. Try again in a minute."
+                    "Request limit reached. Try again later."
                 }
             }
             Self::Rejected => {
@@ -203,6 +205,17 @@ impl Error {
                 }
             }
         }
+    }
+    #[must_use]
+    pub fn message(self, ru: bool) -> String {
+        if let Self::RetryAfter(seconds) = self {
+            let minutes = seconds.div_ceil(60);
+            if ru {
+                return format!("Лимит запросов исчерпан. Повторите через {minutes} мин.");
+            }
+            return format!("Request limit reached. Try again in {minutes} min.");
+        }
+        self.label(ru).into()
     }
 }
 
@@ -382,8 +395,8 @@ fn resolve_link(store: &dyn LinkStore, link: &str) -> Result<(Identity, bool), E
 }
 
 /// Accept the two subscription URL shapes and the VPNRouter device URL shape.
-/// Query strings (`?format=mihomo`) and fragments are ignored because only the
-/// identity token is used; they are removed from the value offered for saving.
+/// VPNRouter accepts identities only at the owner's HTTPS origin. A format
+/// query can accompany the subscription URL and is discarded before saving.
 fn parse_link(raw: &str) -> Option<Identity> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
@@ -393,23 +406,22 @@ fn parse_link(raw: &str) -> Option<Identity> {
         return None;
     }
     let mut url = Url::parse(trimmed).ok()?;
-    if !matches!(url.scheme(), "http" | "https")
+    if url.scheme() != "https"
+        || url.host_str() != Some("ninitux.com")
+        || url.port().is_some()
+        || url.fragment().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.host_str()?.is_empty()
     {
         return None;
     }
     let (kind, token) = {
-        let segments: Vec<&str> = url
-            .path_segments()?
-            .filter(|segment| !segment.is_empty())
-            .collect();
+        let segments: Vec<&str> = url.path_segments()?.collect();
         match segments.as_slice() {
             ["sub", token] | ["api", "v1", "sub", token] => {
-                (IdentityKind::Subscription, (*token).to_owned())
+                (IdentityKind::Subscription, token.to_string())
             }
-            ["api", "v1", "app", "config", token] => (IdentityKind::Device, (*token).to_owned()),
+            ["api", "v1", "app", "config", token] => (IdentityKind::Device, token.to_string()),
             _ => return None,
         }
     };
@@ -417,7 +429,6 @@ fn parse_link(raw: &str) -> Option<Identity> {
         return None;
     }
     url.set_query(None);
-    url.set_fragment(None);
     Some(Identity {
         kind,
         token,
@@ -590,17 +601,25 @@ async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<
         .post(endpoint)
         .header("x-vpnctl-identity", identity.kind.header())
         .bearer_auth(&identity.token)
-        .header(reqwest::header::ACCEPT, "application/json")
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .header(
-            reqwest::header::USER_AGENT,
-            concat!("Suflyor/", env!("CARGO_PKG_VERSION")),
-        )
+        .header("accept", "application/json")
+        .header("content-type", "application/json")
+        .header("user-agent", concat!("Suflyor/", env!("CARGO_PKG_VERSION")))
         .body(payload.to_owned())
         .send()
         .await
         .map_err(request_error)?;
     let status = response.status().as_u16();
+    if status == 429 {
+        if let Some(seconds) = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|v| *v > 0)
+        {
+            return Err(Error::RetryAfter(seconds));
+        }
+    }
     if status != 200 {
         return Err(status_error(status));
     }
@@ -813,7 +832,7 @@ fn discover_from_reader<R: BufRead>(reader: R) -> Option<String> {
 }
 
 fn apply_entry_key(key: &str, value: &str, entry: &mut Option<(Option<String>, bool)>) {
-    let Some((url, enabled)) = entry else {
+    let Some((url, enabled)) = entry.as_mut() else {
         return;
     };
     match key {
@@ -842,7 +861,7 @@ fn parse_bool(value: &str) -> Option<bool> {
 fn eligible_link(legacy: Option<&str>, entries: &[(Option<String>, bool)]) -> Option<String> {
     let mut links: Vec<String> = Vec::new();
     for (url, enabled) in entries {
-        if !enabled {
+        if !*enabled {
             continue;
         }
         let Some(url) = url.as_deref() else {
@@ -1018,7 +1037,7 @@ mod tests {
 
     fn captured_request(receiver: Receiver<Captured>) -> Captured {
         receiver
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_secs(5))
             .expect("request was sent")
     }
 
@@ -1029,10 +1048,10 @@ mod tests {
         assert_eq!(subscription.token, TOKEN);
         assert_eq!(subscription.link, LINK);
 
-        let short = test_identity("http://192.0.2.10:18402/sub/synthetic_token");
+        let short = test_identity("https://ninitux.com/sub/synthetic_token");
         assert_eq!(short.kind.header(), "subscription");
         assert_eq!(short.token, "synthetic_token");
-        assert_eq!(short.link, "http://192.0.2.10:18402/sub/synthetic_token");
+        assert_eq!(short.link, "https://ninitux.com/sub/synthetic_token");
 
         let device = test_identity(DEVICE_LINK);
         assert_eq!(device.kind.header(), "device");
@@ -1043,6 +1062,11 @@ mod tests {
     #[test]
     fn rejects_links_outside_the_vpnctl_shapes() {
         for link in [
+            "https://example.com/sub/synthetic_token",
+            "http://ninitux.com/sub/synthetic_token",
+            "https://ninitux.com:8443/sub/synthetic_token",
+            "https://ninitux.com/sub/synthetic_token#unexpected",
+            "https://ninitux.com/sub//synthetic_token",
             "synthetic_subscription_token",
             "ftp://ninitux.com/api/v1/sub/synthetic_subscription_token",
             "https://ninitux.com/api/v1/sub/",
@@ -1066,6 +1090,11 @@ mod tests {
 
         let store = TestStore::new(None, Some(DEVICE_LINK));
         let (identity, provided) = resolve_link(&store, "").expect("discovered link");
+        assert_eq!(identity.kind.header(), "device");
+        assert!(!provided);
+
+        let store = TestStore::new(Some("not a link"), Some(DEVICE_LINK));
+        let (identity, provided) = resolve_link(&store, "").expect("discovered fallback");
         assert_eq!(identity.kind.header(), "device");
         assert!(!provided);
 
@@ -1108,6 +1137,16 @@ mod tests {
         assert!(!valid_text("\u{202e}abc", MAX_NAME_BYTES, false));
         assert!(!valid_text(&"я".repeat(49), MAX_NAME_BYTES, false));
         assert!(valid_text(&"я".repeat(48), MAX_NAME_BYTES, false));
+        assert!(valid_text(
+            &"я".repeat(MAX_DESCRIPTION_BYTES / 2),
+            MAX_DESCRIPTION_BYTES,
+            true
+        ));
+        assert!(!valid_text(
+            &"я".repeat(MAX_DESCRIPTION_BYTES / 2 + 1),
+            MAX_DESCRIPTION_BYTES,
+            true
+        ));
     }
 
     #[test]
@@ -1173,7 +1212,13 @@ mod tests {
     }
 
     #[test]
+    fn endpoint_is_fixed() {
+        assert_eq!(ENDPOINT, "https://ninitux.com/api/v1/assistant/suflyor");
+    }
+
+    #[test]
     fn labels_are_localized() {
+        assert!(Error::RetryAfter(16_542).message(true).contains("276 мин"));
         assert_eq!(
             Error::MissingLink.label(false),
             "Add your VPNRouter subscription link to continue."
@@ -1227,6 +1272,37 @@ mod tests {
         assert_eq!(payload["vram_gib"], 8);
         assert_eq!(payload["choices"], json!(["strata_sq10", "connect_server"]));
         assert!(!captured.body.contains(TOKEN));
+    }
+
+    #[tokio::test]
+    async fn device_identity_uses_the_device_header() {
+        let (endpoint, receiver) = serve_once(
+            200,
+            json!({"schema":1,"result":{"choice":"use_installed"}}).to_string(),
+            None,
+        );
+        let choice = request_choice(
+            &endpoint,
+            &test_identity(DEVICE_LINK),
+            0,
+            0,
+            &[Choice::UseInstalled],
+            false,
+        )
+        .await
+        .expect("setup answer");
+        assert_eq!(choice, Choice::UseInstalled);
+
+        let captured = captured_request(receiver);
+        assert_eq!(
+            captured_header(&captured, "x-vpnctl-identity"),
+            Some("device")
+        );
+        let expected_authorization = format!("Bearer {DEVICE}");
+        assert_eq!(
+            captured_header(&captured, "authorization"),
+            Some(expected_authorization.as_str())
+        );
     }
 
     #[tokio::test]
@@ -1423,6 +1499,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_successful_new_link_replaces_the_saved_one() {
+        let (endpoint, _receiver) = serve_once(
+            200,
+            json!({"schema":1,"result":{"choice":"use_installed"}}).to_string(),
+            None,
+        );
+        let store = TestStore::new(
+            Some("https://ninitux.com/api/v1/sub/expired_saved_token"),
+            None,
+        );
+        let choice = choose_in(
+            &store,
+            &endpoint,
+            LINK_WITH_QUERY,
+            0,
+            0,
+            &[Choice::UseInstalled],
+            false,
+        )
+        .await
+        .expect("setup choice");
+        assert_eq!(choice, Choice::UseInstalled);
+        assert_eq!(store.written(), vec![LINK.to_string()]);
+    }
+
+    #[tokio::test]
     async fn failed_request_does_not_save_the_link() {
         let (endpoint, _receiver) = serve_once(401, "{}".to_string(), None);
         let store = TestStore::new(None, None);
@@ -1455,6 +1557,28 @@ mod tests {
         assert!(store.written().is_empty());
     }
 
+    #[tokio::test]
+    async fn successful_profile_saves_the_canonical_link() {
+        let (endpoint, _receiver) = serve_once(
+            200,
+            json!({"schema":1,"result":{"name":"Call notes","context":"Answer briefly."}})
+                .to_string(),
+            None,
+        );
+        let store = TestStore::new(None, None);
+        let draft = draft_profile_in(
+            &store,
+            &endpoint,
+            LINK_WITH_QUERY,
+            "A short customer call.",
+            false,
+        )
+        .await
+        .expect("profile draft");
+        assert_eq!(draft.name, "Call notes");
+        assert_eq!(store.written(), vec![LINK.to_string()]);
+    }
+
     #[test]
     fn discovers_a_legacy_subscription_url() {
         let config =
@@ -1479,7 +1603,7 @@ mod tests {
       server: 192.0.2.1
       port: 443
   - name: backup
-    url: https://example.com/api/v1/sub/other_token
+    url: https://ninitux.com/api/v1/sub/other_token
     enabled: false
 "
         );
@@ -1495,7 +1619,7 @@ mod tests {
             "app:
   subscriptions:
   - url: {LINK}
-  - url: https://example.com/api/v1/sub/other_token
+  - url: https://ninitux.com/api/v1/sub/other_token
 "
         );
         assert!(discover_from_reader(Cursor::new(ambiguous)).is_none());
@@ -1504,7 +1628,7 @@ mod tests {
             "app:
   subscription_url: {LINK}
   subscriptions:
-  - url: https://example.com/api/v1/sub/other_token
+  - url: https://ninitux.com/api/v1/sub/other_token
     enabled: false
 "
         );

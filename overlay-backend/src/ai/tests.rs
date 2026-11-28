@@ -1164,6 +1164,59 @@ fn server_kind_comes_from_the_servers_own_status_paths() {
     );
 }
 
+#[tokio::test]
+async fn first_inkling_completion_discovers_strata_before_sending_fast_request() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut endpoint = local_endpoint(format!("http://{}/v1", server.server_addr()));
+    endpoint.model = "inkling-2-mini-sq-10".into();
+    let worker = std::thread::spawn(move || loop {
+        let mut request = server
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        if *request.method() == tiny_http::Method::Post {
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            request
+                .respond(tiny_http::Response::from_string(
+                    r#"{"choices":[{"message":{"content":"OK"}}]}"#,
+                ))
+                .unwrap();
+            return serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        }
+        let response = if request.url() == "/health" {
+            tiny_http::Response::from_string(r#"{"service":"strata"}"#)
+        } else {
+            tiny_http::Response::from_string("").with_status_code(404)
+        };
+        request.respond(response).unwrap();
+    });
+    let answer = complete_endpoint(&endpoint, Vec::new(), 256).await.unwrap();
+    assert_eq!(answer, "OK");
+    let body = worker.join().unwrap();
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["reasoning_budget_tokens"], 1);
+}
+
+#[test]
+fn strata_fast_inkling_bounds_hidden_reasoning_only_for_fast_requests() {
+    use super::local_server::{apply_kind_hints, ServerKind};
+    for model in ["inkling-2-mini-sq-10", "inkling-2-mini-sq-15"] {
+        let mut fast = json!({"model":model,"chat_template_kwargs":{"enable_thinking":false}});
+        let mut other_server = fast.clone();
+        apply_kind_hints(&mut fast, ServerKind::Strata);
+        apply_kind_hints(&mut other_server, ServerKind::LlamaCpp);
+        assert_eq!(fast["reasoning_effort"], "none");
+        assert_eq!(fast["reasoning_budget_tokens"], 1);
+        assert!(other_server.get("reasoning_budget_tokens").is_none());
+        let mut thinking = json!({"model":model,"reasoning_effort":"high"});
+        apply_kind_hints(&mut thinking, ServerKind::Strata);
+        assert_eq!(thinking["reasoning_effort"], "high");
+        assert!(thinking.get("reasoning_budget_tokens").is_none());
+    }
+}
+
 #[test]
 fn strata_pins_the_system_prompt_and_keeps_one_shot_calls_out_of_its_cache() {
     use super::local_server::{apply_kind_hints, ServerKind};

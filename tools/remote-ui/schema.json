@@ -2631,6 +2631,12 @@
               "type": {
                 "prim": "string"
               }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
             }
           ],
           "ret": {
@@ -5364,7 +5370,7 @@
           }
         },
         "strata-hardware-fits": {
-          "default": true,
+          "default": false,
           "dir": "in-out",
           "type": {
             "prim": "bool"
@@ -7143,7 +7149,7 @@
             "prim": "void"
           }
         },
-        "install-local-clicked": {
+        "install-gigaam-clicked": {
           "args": [],
           "ret": {
             "prim": "void"
@@ -7186,14 +7192,21 @@
             "prim": "void"
           }
         },
-        "open-ai-settings": {
+        "open-diagnostics": {
           "args": [],
           "ret": {
             "prim": "void"
           }
         },
-        "open-diagnostics": {
-          "args": [],
+        "open-setup-settings": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -7263,6 +7276,12 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "gigaam-offer": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "mic-detail": {

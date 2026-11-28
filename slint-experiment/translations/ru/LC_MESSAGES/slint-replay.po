@@ -2338,6 +2338,9 @@ msgstr "Применить и проверить модель"
 msgid "Connect a model server"
 msgstr "Подключить сервер модели"
 
+msgid "For a server on another computer, choose Model on this PC, then Connect by address…"
+msgstr "Для сервера на другом компьютере выберите «Модель на этом ПК», затем «Подключить по адресу…»."
+
 msgid "Choose providers manually"
 msgstr "Выбрать провайдеров вручную"
 
@@ -2356,6 +2359,21 @@ msgstr "Использовать этот профиль"
 msgid "Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers."
 msgstr "Опишите встречу для помощника по подписке. Черновик можно отредактировать перед использованием на созвоне."
 
+msgid "Assistant draft"
+msgstr "Черновик помощника"
+
+msgid "draft name"
+msgstr "имя черновика"
+
+msgid "draft context"
+msgstr "контекст черновика"
+
+msgid "Discard draft"
+msgstr "Отклонить черновик"
+
+msgid "Saved profiles"
+msgstr "Сохранённые профили"
+
 msgid "Managed Strata model"
 msgstr "Модель Strata"
 
@@ -2364,3 +2382,21 @@ msgstr "Inkling 2 Mini · SQ-10 или SQ-15 для этого компьюте�
 
 msgid "Check hardware"
 msgstr "Проверить железо"
+
+msgid "Test your model connection, or return to model setup."
+msgstr "Проверьте подключение к модели или вернитесь к её настройке."
+
+msgid "Test speech recognition or choose a speech model for your call."
+msgstr "Проверьте распознавание речи или выберите речевую модель для созвона."
+
+msgid "Set up speech"
+msgstr "Настроить распознавание"
+
+msgid "Install local Russian speech (GigaAM, 214 MiB)"
+msgstr "Установить локальную русскую речь (GigaAM, 214 МиБ)"
+
+msgid "Open settings"
+msgstr "Открыть настройки"
+
+msgid "Inkling 2 Mini model and licence"
+msgstr "Модель Inkling 2 Mini и её лицензия"

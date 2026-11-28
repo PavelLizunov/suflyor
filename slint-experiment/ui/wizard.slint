@@ -10,9 +10,9 @@
 //
 // Created on demand by the Rust host (open_wizard), centred + WDA-stealthed via
 // present_window_stealth_aware, keyboard-focused. One step panel visible at a
-// time, driven by `step`. The rail is a pure INDICATOR — no new wiring; all
-// props/callbacks are unchanged from the pre-redesign wizard, so the Rust side
-// (open_wizard / wire_wizard_steps / refill_wizard_summary) is untouched.
+// time, driven by `step`. The rail is a pure INDICATOR; the Rust side
+// (open_wizard / wire_wizard_steps / guided / refill_wizard_summary) owns the
+// checks and the settings/activation callbacks.
 // Per-step checks reuse the existing Diagnostics backend fns; an error warns
 // (level 4) but never blocks Next.
 import { Button, Switch, Palette, LineEdit } from "std-widgets.slint";
@@ -147,16 +147,19 @@ export component WizardWindow inherits Window {
     in-out property <int> setup-action;
     in-out property <bool> setup-busy;
     in-out property <string> setup-detail;
+    // The host offers the managed GigaAM download only off macOS and only while
+    // no GigaAM model (managed or custom) is present.
+    in-out property <bool> gigaam-offer;
     callback suggest-setup(string);
     callback apply-setup();
-    callback open-ai-settings();
+    callback open-setup-settings(int);
+    callback install-gigaam-clicked();
     private property <bool> manual-mode;
     callback mode-selected(int);
     callback ai-test-clicked();
     callback stt-test-clicked();
     callback mic-test-clicked();
     callback sys-test-clicked();
-    callback install-local-clicked();
     callback stealth-toggled(bool);
     callback open-diagnostics();
     callback nav-back();
@@ -259,7 +262,7 @@ export component WizardWindow inherits Window {
                             Text { visible: root.setup-detail != ""; text: root.setup-detail; wrap: word-wrap; color: Theme.text-primary; }
                             Button { text: @tr("Check this computer"); enabled: !root.setup-busy; clicked => { root.suggest-setup(setup-link.text); setup-link.text = ""; } }
                             if root.setup-action > 0 && root.setup-action < 4: Button { text: @tr("Apply and test model"); primary: true; enabled: !root.setup-busy; clicked => { root.apply-setup(); } }
-                            if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-ai-settings(); } }
+                            if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-setup-settings(11); } }
                             Button { text: @tr("Choose providers manually"); enabled: !root.setup-busy; clicked => { root.manual-mode = true; } }
                         }
                         if root.step == 0 && root.manual-mode: VerticalLayout {
@@ -295,7 +298,7 @@ export component WizardWindow inherits Window {
                             spacing: 10px;
                             Text { text: @tr("AI"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                             Text {
-                                text: @tr("The AI is chosen in Settings → AI providers. Here we only check that it answers.");
+                                text: @tr("Test your model connection, or return to model setup.");
                                 color: Theme.text-secondary;
                                 font-size: Metrics.font-body;
                                 wrap: word-wrap;
@@ -305,6 +308,7 @@ export component WizardWindow inherits Window {
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test AI"); clicked => { root.ai-test-clicked(); } }
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up this computer"); clicked => { root.manual-mode = false; root.step = 0; } }
                             }
+                            Button { text: @tr("Open settings"); clicked => { root.open-setup-settings(11); } }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: root.level-text(root.ai-level); color: root.level-color(root.ai-level); font-weight: 700; vertical-alignment: top; }
@@ -317,14 +321,16 @@ export component WizardWindow inherits Window {
                             spacing: 10px;
                             Text { text: @tr("Speech recognition (STT)"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                             Text {
-                                text: @tr("Speech recognition is set up in Settings → STT. Here we only check the connection.");
+                                text: @tr("Test speech recognition or choose a speech model for your call.");
                                 color: Theme.text-secondary;
                                 font-size: Metrics.font-body;
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test STT"); clicked => { root.stt-test-clicked(); } }
+                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up speech"); clicked => { root.open-setup-settings(12); } }
                             }
+                            if root.gigaam-offer : Button { text: @tr("Install local Russian speech (GigaAM, 214 MiB)"); clicked => { root.install-gigaam-clicked(); } }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: root.level-text(root.stt-level); color: root.level-color(root.stt-level); font-weight: 700; vertical-alignment: top; }
@@ -444,11 +450,11 @@ export component WizardWindow inherits Window {
                 // Footer actions stay enabled; an error never blocks navigation.
                 HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    Button { text: @tr("Back"); enabled: root.step > 0 && !root.setup-busy; clicked => { root.nav-back(); } }
+                    Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; } else { root.nav-back(); } } }
                     Rectangle { horizontal-stretch: 1; }
                     Button { text: @tr("Skip"); visible: root.step < 6; enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
                     if root.step < 6: Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
-                    if root.step == 6: Button { text: @tr("Start working"); primary: true; enabled: !root.setup-busy; clicked => { root.finished(); } }
+                    if root.step == 6: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
                 }
             }
         }

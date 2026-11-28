@@ -198,8 +198,8 @@ pub(crate) async fn stream_agent(
         apply_prompt_cache(&mut body);
         apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
         apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
-        super::local_server::apply_server_hints(&mut body, &endpoint);
         apply_local_no_think(&mut body, no_think);
+        super::local_server::apply_server_hints(&mut body, &endpoint).await;
         log::info!(
             "AI agent step {step} (model={}, msgs={}, tools={offer_tools})",
             endpoint.model,

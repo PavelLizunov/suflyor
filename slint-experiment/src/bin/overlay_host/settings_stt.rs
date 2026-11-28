@@ -101,6 +101,10 @@ fn format_mebibytes(bytes: u64) -> String {
     format!("{:.0}", bytes as f64 / 1_048_576.0)
 }
 
+/// True while a GigaAM download/verification job runs, across Settings-window
+/// recreations. A second request would race the same files, so it is ignored.
+static GIGAAM_INSTALL_RUNNING: AtomicBool = AtomicBool::new(false);
+
 fn update_cloud_model<E>(
     config: &mut overlay_backend::config::Config,
     idx: i32,
@@ -130,6 +134,12 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         let cancel = gigaam_cancel.clone();
         win.on_stt_gigaam_install(move || {
             let Some(w) = weak.upgrade() else { return };
+            if GIGAAM_INSTALL_RUNNING
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
             cancel.store(false, Ordering::Release);
             w.set_stt_gigaam_installing(true);
             w.set_stt_gigaam_install_failed(false);
@@ -184,6 +194,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                 });
                 let cancelled = cancel_t.load(Ordering::Acquire);
                 let _ = slint::invoke_from_event_loop(move || {
+                    GIGAAM_INSTALL_RUNNING.store(false, Ordering::Release);
                     let Some(w) = weak_done.upgrade() else { return };
                     w.set_stt_gigaam_installing(false);
                     w.set_stt_gigaam_install_cancelled(cancelled);
