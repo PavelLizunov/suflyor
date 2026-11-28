@@ -2433,3 +2433,6 @@ msgstr "Загрузить список"
 
 msgid "Test and use this server"
 msgstr "Проверить и использовать сервер"
+
+msgid "Select a model…"
+msgstr "Выберите модель…"

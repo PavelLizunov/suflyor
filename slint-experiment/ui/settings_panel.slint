@@ -29,6 +29,23 @@ import {
 } from "settings_controls.slint";
 export { DarkCheck }
 
+// The native ComboBox clamps its index to zero on a model reset. Row zero
+// represents the prompt, while model-index addresses only advertised IDs.
+component OptionalModelPicker inherits SettingsComboBox {
+    in property <int> model-index: -1;
+    callback picked(int);
+    current-index: root.model-index + 1;
+    changed model-index => { root.current-index = root.model-index + 1; }
+    changed model => { root.current-index = root.model-index + 1; }
+    selected => {
+        if root.current-index > 0 {
+            root.picked(root.current-index - 1);
+        } else {
+            root.current-index = root.model-index + 1;
+        }
+    }
+}
+
 // Curated-memory row (Phase 3b.3) — a candidate OR an approved item rendered in
 // the 💭 Memory tab. `id` is the DB row id (passed back on approve/reject/
 // delete); `kind` is a glyph; `reason` is the heuristic hint (candidates) or
@@ -454,6 +471,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> models-installed-only: false;
     // Host-implemented case-insensitive substring match (text, query).
     pure callback model-matches(string, string) -> bool;
+    pure callback model-options-with-prompt([string], string) -> [string];
     // True when at least one found-server row matches the query.
     pure callback model-found-matches([FoundModel], string) -> bool;
     // A row whose download is in flight always stays visible with its
@@ -2714,12 +2732,12 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: Metrics.space-xs;
-                                SettingsComboBox {
+                                OptionalModelPicker {
                                     accessible-label: @tr("Available models");
-                                    model: root.server-options;
-                                    current-index: root.server-index;
+                                    model: root.model-options-with-prompt(root.server-options, @tr("Select a model…"));
+                                    model-index: root.server-index;
                                     horizontal-stretch: 1;
-                                    selected => { root.server-index = self.current-index; root.server-model = self.current-value; root.server-edited(false); }
+                                    picked(i) => { root.server-index = i; root.server-model = root.server-options[i]; root.server-edited(false); }
                                 }
                                 Button { text: @tr("Load models"); enabled: !root.server-busy && root.ai-local-base-url-input != ""; clicked => { root.server-request(false); } }
                             }
@@ -2887,7 +2905,14 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                SettingsComboBox {
+                                if !Platform.is-macos : OptionalModelPicker {
+                                    accessible-label: @tr("Available models");
+                                    model: root.model-options-with-prompt(root.ai-models, @tr("Select a model…"));
+                                    model-index: root.ai-model-index;
+                                    horizontal-stretch: 1;
+                                    picked(i) => { root.ai-model-index = i; root.ai-model-selected(root.ai-models[i]); }
+                                }
+                                if Platform.is-macos : SettingsComboBox {
                                     model: root.ai-models;
                                     current-index: root.ai-model-index;
                                     horizontal-stretch: 1;

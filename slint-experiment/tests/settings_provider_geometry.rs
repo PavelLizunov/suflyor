@@ -2,7 +2,9 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use i_slint_backend_testing::ElementHandle;
-use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
+};
 
 mod ui {
     slint::include_modules!();
@@ -110,6 +112,9 @@ fn provider_cards_contain_wrapped_content_in_both_languages() {
             slint::select_bundled_translation(language).expect("select interface language");
         }
         let win = ui::SettingsWindow::new().expect("create Settings");
+        win.on_model_options_with_prompt(|ids, prompt| {
+            ModelRc::new(VecModel::from(std::iter::once(prompt).chain(ids.iter()).collect::<Vec<_>>()))
+        });
         win.set_active_tab(11);
         win.show().expect("show Settings");
         for width in [720.0, 600.0, 480.0] {
@@ -155,6 +160,32 @@ fn provider_cards_contain_wrapped_content_in_both_languages() {
         assert_eq!(win.get_ai_provider_index(), 2);
         win.set_local_ai_installing(false);
         assert!(!page_matches(&win, 480.0, &[no_matches])[0].is_empty());
+
+        // Actual accessible values catch native ComboBox clamping to the first
+        // advertised ID even when the host has requested index -1.
+        win.set_local_connect_auto(false);
+        win.set_local_connect_open(true);
+        win.set_server_model("manual-alias".into());
+        win.set_server_index(-1);
+        win.set_server_options(ModelRc::from([
+            SharedString::from("listed-first"),
+            SharedString::from("listed-second"),
+        ]));
+        let (label, prompt) = if language == "ru" {
+            ("Доступные модели", "Выберите модель…")
+        } else {
+            ("Available models", "Select a model…")
+        };
+        let pickers = page_matches(&win, 480.0, &[label]);
+        let picker = pickers[0].first().expect("available models picker");
+        assert_eq!(picker.accessible_value().as_deref(), Some(prompt));
+        assert_eq!(win.get_server_model().as_str(), "manual-alias");
+        win.set_server_index(1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(picker.accessible_value().as_deref(), Some("listed-second"));
+        win.set_server_index(-1);
+        slint::platform::update_timers_and_animations();
+        assert_eq!(picker.accessible_value().as_deref(), Some(prompt));
         win.hide().expect("hide Settings");
     }
 }

@@ -174,6 +174,14 @@ pub(crate) fn open_settings(
             return;
         }
     };
+    win.on_model_options_with_prompt(|ids, prompt| {
+        use slint::Model;
+        ModelRc::new(VecModel::from(
+            std::iter::once(prompt)
+                .chain(ids.iter())
+                .collect::<Vec<_>>(),
+        ))
+    });
     win.on_model_matches(|text, query| text.to_lowercase().contains(&query.trim().to_lowercase()));
     win.on_model_found_matches(|models, query| {
         use slint::Model;

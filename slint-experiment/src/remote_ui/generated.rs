@@ -4534,6 +4534,12 @@ struct SettingsWindowCallbacks {
     model_found_matches:
         Handler<dyn FnMut(slint::ModelRc<FoundModel>, slint::SharedString) -> bool>,
     model_matches: Handler<dyn FnMut(slint::SharedString, slint::SharedString) -> bool>,
+    model_options_with_prompt: Handler<
+        dyn FnMut(
+            slint::ModelRc<slint::SharedString>,
+            slint::SharedString,
+        ) -> slint::ModelRc<slint::SharedString>,
+    >,
     model_profile_changed: Handler<dyn FnMut(i32) -> ()>,
     models_directory_browse: Handler<dyn FnMut() -> ()>,
     models_directory_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -8498,6 +8504,39 @@ impl SettingsWindow {
             .send_invoke("model-matches", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
+    pub fn on_model_options_with_prompt(
+        &self,
+        f: impl FnMut(
+                slint::ModelRc<slint::SharedString>,
+                slint::SharedString,
+            ) -> slint::ModelRc<slint::SharedString>
+            + 'static,
+    ) {
+        let f: Rc<
+            RefCell<
+                dyn FnMut(
+                    slint::ModelRc<slint::SharedString>,
+                    slint::SharedString,
+                ) -> slint::ModelRc<slint::SharedString>,
+            >,
+        > = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().model_options_with_prompt = Handler(Some(f));
+    }
+    pub fn invoke_model_options_with_prompt(
+        &self,
+        arg0: slint::ModelRc<slint::SharedString>,
+        arg1: slint::SharedString,
+    ) -> slint::ModelRc<slint::SharedString> {
+        let handler = self.0.callbacks.borrow().model_options_with_prompt.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "model-options-with-prompt",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_model_profile_changed(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().model_profile_changed = Handler(Some(f));
@@ -11941,6 +11980,21 @@ impl RemoteObject for SettingsWindowInner {
                         .ok_or("bad argument 1")?,
                 );
                 let handler = self.callbacks.borrow().model_matches.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "model-options-with-prompt" => {
+                let (a0, a1) = (
+                    <slint::ModelRc<slint::SharedString>>::from_json(
+                        args.get(0).unwrap_or(&Value::Null),
+                    )
+                    .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().model_options_with_prompt.clone();
                 Ok(handler
                     .call(|f| f(a0, a1))
                     .map(|v| v.to_json())

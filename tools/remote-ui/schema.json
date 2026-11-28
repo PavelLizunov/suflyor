@@ -3132,6 +3132,29 @@
             "prim": "bool"
           }
         },
+        "model-options-with-prompt": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "array": {
+                  "prim": "string"
+                }
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
         "model-profile-changed": {
           "args": [
             {
