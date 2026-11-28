@@ -2884,7 +2884,7 @@ pub(crate) fn wire_strata(
             if w.get_strata_busy() || w.get_model_switching() {
                 return;
             }
-            let ru = {
+            let before = {
                 let c = cfg_c.read();
                 if c.deep_lock {
                     w.set_strata_status(SharedString::from(
@@ -2892,8 +2892,9 @@ pub(crate) fn wire_strata(
                     ));
                     return;
                 }
-                c.ui_is_ru()
+                c.clone()
             };
+            let ru = before.ui_is_ru();
             let Some(busy_guard) = slint_replay::app_state::LocalAiBusyGuard::try_acquire({
                 let s = state_c.lock().unwrap_or_else(|p| p.into_inner());
                 s.local_ai_busy.clone()
@@ -2985,20 +2986,32 @@ pub(crate) fn wire_strata(
                         overlay_backend::local_ai::start_strata(&root, &cancel, &on)
                     };
                     strata_ready = outcome == overlay_backend::local_ai::StrataStart::Ready;
+                    let mut save_notice = None;
                     if strata_ready {
-                        let model = overlay_backend::local_ai::served_strata_model()
-                            .unwrap_or_else(|| "strata".to_string());
+                        let model = overlay_backend::local_ai::served_strata_model();
                         let mut c = cfg_t.write();
-                        if !overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url) {
-                            c.ai_local_bearer.clear();
+                        if c.deep_lock || !c.same_local_route(&before) || cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                            save_notice = Some(if ru { "За время запуска подключение изменилось. Текущий выбор сохранён." } else { "The connection changed during startup. Your selection was kept." });
+                        } else if let Some(model) = model {
+                            let mut next = c.clone();
+                            if !overlay_backend::local_ai::is_managed_strata_endpoint(&next.ai_local_base_url) {
+                                next.ai_local_bearer.clear();
+                            }
+                            overlay_backend::local_ai::apply_strata_choice(&mut next, &model);
+                            next.ai_provider = "local".into();
+                            if overlay_backend::config::save(&next).is_ok() {
+                                overlay_backend::ai::set_local_no_think(!next.ai_local_thinking);
+                                *c = next;
+                            } else {
+                                save_notice = Some(if ru { "Не удалось сохранить подключение к Strata." } else { "Could not save the Strata connection." });
+                            }
+                        } else {
+                            save_notice = Some(if ru { "Strata не вернула ID модели." } else { "Strata did not report a model ID." });
                         }
-                        c.ai_provider = "local".into();
-                        overlay_backend::ai::set_local_no_think(!c.ai_local_thinking);
-                        overlay_backend::local_ai::apply_strata_choice(&mut c, &model);
-                        if let Err(e) = overlay_backend::config::save(&c) {
-                            eprintln!("[overlay-host] Strata choice save failed: {e:#}");
-                        }
-                    } else if let Some(choice) = previous {
+                    } else if let Some(choice) = previous.filter(|_| {
+                        let c = cfg_t.read();
+                        !c.deep_lock && c.same_local_route(&before)
+                    }) {
                         // Strata stopped llama.cpp before it failed: bring the
                         // previous model back.
                         let (back, children) =
@@ -3009,37 +3022,38 @@ pub(crate) fn wire_strata(
                             overlay_backend::local_ai::terminate_servers(children);
                         }
                     }
-                    match (outcome, ru) {
-                        (overlay_backend::local_ai::StrataStart::Ready, true) => {
+                    match (save_notice, outcome, ru) {
+                        (Some(notice), _, _) => notice.to_owned(),
+                        (None, overlay_backend::local_ai::StrataStart::Ready, true) => {
                             "Готово: работает Strata.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::Ready, false) => {
+                        (None, overlay_backend::local_ai::StrataStart::Ready, false) => {
                             "Done: Strata is running.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::NotInstalled, true) => {
+                        (None, overlay_backend::local_ai::StrataStart::NotInstalled, true) => {
                             "Strata не установлена.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::NotInstalled, false) => {
+                        (None, overlay_backend::local_ai::StrataStart::NotInstalled, false) => {
                             "Strata is not installed.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::PortBusy, true) => {
+                        (None, overlay_backend::local_ai::StrataStart::PortBusy, true) => {
                             "Порт :8090 занят другим процессом — Strata не запущена.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::PortBusy, false) => {
+                        (None, overlay_backend::local_ai::StrataStart::PortBusy, false) => {
                             "Port :8090 is used by another program — Strata did not start."
                                 .to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::Cancelled, true) => {
+                        (None, overlay_backend::local_ai::StrataStart::Cancelled, true) => {
                             "Отменено.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::Cancelled, false) => {
+                        (None, overlay_backend::local_ai::StrataStart::Cancelled, false) => {
                             "Cancelled.".to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::FailedToStart, true) => {
+                        (None, overlay_backend::local_ai::StrataStart::FailedToStart, true) => {
                             "Strata не запустилась. Подробности — в suflyor-server.log в папке Strata."
                                 .to_string()
                         }
-                        (overlay_backend::local_ai::StrataStart::FailedToStart, false) => {
+                        (None, overlay_backend::local_ai::StrataStart::FailedToStart, false) => {
                             "Strata did not start. Details are in suflyor-server.log in the Strata folder."
                                 .to_string()
                         }
@@ -3108,7 +3122,6 @@ pub(crate) fn wire_strata(
                         .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
                     s.local_ai_servers.extend(started);
                 }
-                let saved_url = cfg_t.read().ai_local_base_url.clone();
                 let weak_done = weak_t.clone();
                 let cfg_done = cfg_t.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -3116,15 +3129,13 @@ pub(crate) fn wire_strata(
                         w.set_strata_busy(false);
                         w.set_local_strata_job(-1);
                         w.set_model_switching(false);
+                        super::populate_token_status(&w, &cfg_done);
                         w.set_strata_running(strata_ready);
                         if to_strata {
                             w.set_strata_status(SharedString::from(msg));
                         } else {
                             w.set_quality_status(SharedString::from(msg));
                         }
-                        // The URL save path refreshes the managed flag, the model
-                        // list, vision and the lock chip from the saved config.
-                        w.invoke_ai_local_base_url_save(SharedString::from(saved_url));
                         let c = cfg_done.read();
                         if c.ai_provider == "local" {
                             w.set_ai_provider_index(1);
