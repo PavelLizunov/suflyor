@@ -2680,8 +2680,12 @@ export component SettingsWindow inherits Window {
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                         }
-                        // ===== TYPE selector — gates everything below =====
+                        // The native combo writes its own current-index on a click or model reset.
+                        // A verified connection can also change the provider while Settings is open.
                         SettingsComboBox {
+                            accessible-label: @tr("Where answers come from");
+                            private property <int> configured-index: root.ai-provider-index;
+                            changed configured-index => { self.current-index = self.configured-index; }
                             model: Platform.is-macos ? [
                                 @tr("Your server or bridge (OpenAI-compatible)"),
                                 @tr("Model on this PC"),

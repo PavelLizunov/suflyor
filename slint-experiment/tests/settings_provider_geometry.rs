@@ -126,6 +126,15 @@ fn provider_cards_contain_wrapped_content_in_both_languages() {
                 let elements = page_matches(&win, width, &labels);
                 assert_eq!(elements[0].len(), 1, "{language} {width}px: expected one {title}");
                 assert!(elements[1].is_empty(), "{language} {width}px: also found {other}");
+                let display = elements[2].iter().filter_map(ElementHandle::accessible_value)
+                    .find(|value| !value.is_empty())
+                    .expect("the active provider is readable from its selector");
+                let expected = match (provider, language) {
+                    (1, "ru") => "Модель на этом ПК",
+                    (1, _) => "Model on this PC",
+                    _ => "OpenAI API (Responses)",
+                };
+                assert_eq!(display.as_str(), expected, "selected provider at {width}px");
                 let catalog = card_for(&win, width, title);
                 let bottom = catalog.absolute_position().y + catalog.size().height;
                 for i in 2..(if provider == 2 { labels.len() } else { labels.len() - 1 }) {
