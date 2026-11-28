@@ -161,3 +161,15 @@ These files stay in the tree but lost their historical part. The full earlier te
 |---|---|---|
 | docs/audit-2026-10-20-stable-0381/ | c38eafacd9357d09c849574ce8f7e251bcbddf5d | Stable v0.38.1 documentation closeout |
 | docs/goal-stable-0381.md | c38eafacd9357d09c849574ce8f7e251bcbddf5d | Stable v0.38.1 documentation closeout |
+
+## Dependency admission and private configuration directory (2026-11-28)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-11-28-dependency-admission/ | fb60312bb24260e75a253e4518854b867128f101 | Post-merge maintenance closeout |
+
+Source changes were delivered by #345 at master `4e3f53c66f6888c446b70ee2b188b527a3e18f80`.
+The retained folder includes exact-candidate native/UI receipts, independent
+source-review binding, before/after captures and complete post-merge CI success.
+Read it with `git show` / `git ls-tree` at the full revision above. The evidence
+commit is preserved in this closeout branch's ancestry and by its merge commit.
