@@ -31,6 +31,12 @@ use anyhow::{bail, Context, Result};
 mod catalogue;
 pub use catalogue::*;
 
+#[cfg(windows)]
+#[path = "strata_tune.rs"]
+mod tune;
+#[cfg(windows)]
+pub use tune::tuned_meeting_config;
+
 #[path = "strata_vision.rs"]
 mod vision;
 pub use vision::*;
@@ -2024,6 +2030,9 @@ fn config_engine_component(cfg: &serde_json::Value) -> String {
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
+        if base.starts_with("strata-hy4") || cfg["arch"] == "hy4flash" {
+            return "strata-hy4".to_owned();
+        }
         if base.starts_with("strata-inkling") {
             return "strata-inkling".to_string();
         }
@@ -2041,10 +2050,9 @@ fn launch_strata(dir: &Path, config: &Path) -> Result<Child> {
     let config = {
         // The automatic expert cache otherwise consumes the VRAM needed by
         // local ASR, diarization and TTS. Preserve the user's source config.
-        // Inkling's `strata-inkling` engine has its own flags and must not be
-        // given the Qwen engine's VRAM reserve or its image-helper settings.
+        // Shape-specific engines manage their own memory and image support.
         let mut json = parse_json_file(&std::fs::read_to_string(config)?);
-        if config_is_inkling(&json) {
+        if config_engine_component(&json) != "strata-engine" {
             config.to_path_buf()
         } else {
             let args = json["args"].as_array_mut().context("Strata args missing")?;

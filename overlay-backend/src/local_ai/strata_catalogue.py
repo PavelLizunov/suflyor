@@ -36,6 +36,25 @@ def engine_for(family, definition, engines):
     return engines[shape]
 
 
+def gguf_sources(setup, family, definition, model):
+    # Compare only published Hub files. A mirror or a private source from the
+    # environment must never become catalogue metadata.
+    if definition.get("hf") and definition.get("file"):
+        base = setup.model_hf(definition, model)
+        urls = [base + setup.model_file(definition, model, i)
+                for i in range(1, setup.model_shards(definition, model) + 1)]
+    elif family == "inkling-2-mini":
+        from strata_control import inkling_family
+        urls = [url for name in inkling_family.files_of(model, vision=False)
+                if name.lower().endswith(".gguf")
+                for source in inkling_family.sources_for(name, env={})
+                for url in inkling_family.urls_for(name, source)]
+    else:
+        return []
+    return [url for url in urls if url.startswith("https://huggingface.co/")
+            and url.endswith(".gguf") and "/resolve/" in url]
+
+
 def catalogue(terminal, tools):
     setup = terminal.setup_module()
     if setup is None:
@@ -77,7 +96,8 @@ def catalogue(terminal, tools):
             rows.append(dict(id=size["id"], title=group["title"], family=family,
                              model=size["model"], gb=size["download_gb"],
                              fit=size.get("on_this_pc") or "", compatible=compatible,
-                             recommended=recommended, gpu=card.get("index") if card else None,
+                             recommended=recommended, hub_files=gguf_sources(setup, family, definition, size["model"]),
+                             gpu=card.get("index") if card else None,
                              backend=(engine.backend if engine else backend) if compatible else ""))
     return dict(feed=feed.via, rows=rows)
 

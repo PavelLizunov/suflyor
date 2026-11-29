@@ -151,6 +151,9 @@ export component WizardWindow inherits Window {
     // no GigaAM model (managed or custom) is present.
     in-out property <bool> gigaam-offer;
     in-out property <bool> automatic-available;
+    in-out property <int> strata-tune-minutes;
+    in-out property <bool> automatic-tune;
+    private property <bool> automatic-page: root.automatic-available && root.step == 0 && !root.manual-mode;
     private property <string> setup-goal;
     in-out property <int> automatic-phase;
     in-out property <bool> find-online-model;
@@ -206,7 +209,7 @@ export component WizardWindow inherits Window {
         }
         HorizontalLayout {
             // ===================== Progress rail =====================
-            Rectangle {
+            if !root.automatic-page: Rectangle {
                 width: 196px;
                 horizontal-stretch: 0;
                 // 1px divider hugging the content side of the rail
@@ -244,7 +247,7 @@ export component WizardWindow inherits Window {
                 // Header: the shared WindowHeader; the step counter is its note.
                 WindowHeader {
                     title: @tr("Setup wizard");
-                    note: @tr("Step {} of 7", root.step + 1);
+                    note: root.automatic-page ? "" : @tr("Step {} of 7", root.step + 1);
                     drag-start => { root.drag-start-requested(); }
                     drag-move => { root.drag-moved(); }
                     close => { root.cancelled(); }
@@ -263,7 +266,7 @@ export component WizardWindow inherits Window {
                         spacing: 10px;
 
                         // Step 1 — mode
-                        if root.step == 0 && !root.manual-mode && root.automatic-available: VerticalLayout {
+                        if root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
                             Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                             if root.automatic-phase == 0: VerticalLayout {
@@ -277,7 +280,8 @@ export component WizardWindow inherits Window {
                             }
                             if root.setup-detail != "": Text { text: root.setup-detail; wrap: word-wrap; overflow: elide; color: Theme.text-primary; vertical-stretch: 1; }
                             if root.automatic-phase == 2: Button { text: @tr("Install and test"); primary: true; clicked => { root.automatic-continue(); } }
-                            if root.automatic-phase == 3: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.automatic-continue(); } }
+                            if root.automatic-phase == 3: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.automatic-tune = false; root.automatic-continue(); } }
+                            if root.automatic-phase == 3 && root.strata-tune-minutes > 0: Button { text: @tr("Record the phrase and tune Strata (about {} min)", root.strata-tune-minutes); clicked => { root.automatic-tune = true; root.automatic-continue(); } }
                             if root.automatic-phase == 4: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
                             if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
                             if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
@@ -477,13 +481,13 @@ export component WizardWindow inherits Window {
                     }
                 }
 
-                // Footer actions stay enabled; an error never blocks navigation.
-                HorizontalLayout {
+                // Manual navigation. The automatic flow presents its current action in the card.
+                if !root.automatic-page: HorizontalLayout {
                     spacing: Metrics.space-sm;
                     Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; } else { root.nav-back(); } } }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: @tr("Skip"); visible: root.step < 6 && !(root.automatic-available && root.step == 0 && !root.manual-mode); enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
-                    if root.step < 6 && !(root.automatic-available && root.step == 0 && !root.manual-mode): Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
+                    Button { text: @tr("Skip"); visible: root.step < 6; enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
+                    if root.step < 6: Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
                     if root.step == 6: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
                 }
             }

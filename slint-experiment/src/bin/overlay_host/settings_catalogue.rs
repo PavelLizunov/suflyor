@@ -776,6 +776,7 @@ mod tests {
                     fit: String::new(),
                     compatible: false,
                     recommended: false,
+                    hub_files: Vec::new(),
                 }],
                 runtime: None,
             },

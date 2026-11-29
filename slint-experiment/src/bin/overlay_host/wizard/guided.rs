@@ -164,7 +164,11 @@ fn step_caption(step: &str, ru: bool) -> Option<String> {
             step.to_string()
         });
     }
+    if matches!(step, "Starting whisper-server :8081" | "Waiting for whisper-server") {
+        return Some(text(ru, "Loading the Whisper speech model…", "Загружаем речевую модель Whisper в память…").into());
+    }
     let speech = match step {
+        "Verifying the Whisper download" => Some("Проверяем загруженные файлы Whisper"),
         "Preparing local English speech recognition" => Some("Готовим распознавание английской речи"),
         "Speak the verification phrase now" => Some("Произнесите проверочную фразу сейчас"),
         "Checking the selected output device" => Some("Проверяем системный звук"),

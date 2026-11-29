@@ -13,6 +13,8 @@ pub struct StrataVariant {
     pub compatible: bool,
     #[serde(default)]
     pub recommended: bool,
+    #[serde(default)]
+    pub hub_files: Vec<String>,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -24,7 +26,7 @@ pub struct StrataCatalogue {
     pub runtime: Option<PathBuf>,
 }
 
-fn supported_runtime(dir: &Path) -> bool {
+pub(super) fn supported_runtime(dir: &Path) -> bool {
     std::fs::read_to_string(dir.join("strata_cli/__init__.py")).is_ok_and(|source| {
         source
             .lines()
@@ -45,6 +47,14 @@ fn command_json<T: serde::de::DeserializeOwned>(
     command: &mut std::process::Command,
     cancel: &std::sync::atomic::AtomicBool,
 ) -> anyhow::Result<T> {
+    command_json_with_timeout(command, cancel, std::time::Duration::from_secs(45))
+}
+
+pub(super) fn command_json_with_timeout<T: serde::de::DeserializeOwned>(
+    command: &mut std::process::Command,
+    cancel: &std::sync::atomic::AtomicBool,
+    timeout: std::time::Duration,
+) -> anyhow::Result<T> {
     use std::io::{Read, Seek};
     use std::process::Stdio;
     let mut output = tempfile::tempfile()?;
@@ -55,13 +65,18 @@ fn command_json<T: serde::de::DeserializeOwned>(
     let mut child = super::spawn_owned(command)?;
     let started = std::time::Instant::now();
     loop {
-        if let Some(status) = child.try_wait()? {
+        let status = match child.try_wait() {
+            Ok(status) => status,
+            Err(error) => {
+                super::terminate_child_tree(child);
+                return Err(error.into());
+            }
+        };
+        if let Some(status) = status {
             anyhow::ensure!(status.success(), "Strata command failed");
             break;
         }
-        if cancel.load(std::sync::atomic::Ordering::Acquire)
-            || started.elapsed() > std::time::Duration::from_secs(45)
-        {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) || started.elapsed() > timeout {
             super::terminate_child_tree(child);
             anyhow::bail!("Strata check interrupted");
         }
@@ -117,7 +132,7 @@ fn read_catalogue(dir: &Path) -> anyhow::Result<StrataCatalogue> {
 fn cache_name(source: &Path) -> String {
     use sha2::{Digest, Sha256};
     let key = crate::download::hex(&Sha256::digest(source.as_os_str().as_encoded_bytes()));
-    format!("strata-catalogue-{STRATA_VERSION}-{key}.json")
+    format!("strata-catalogue-hub-{STRATA_VERSION}-{key}.json")
 }
 
 /// Only a selected or managed Terminal is executed. Storage selection is

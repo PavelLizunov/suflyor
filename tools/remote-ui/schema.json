@@ -7605,6 +7605,12 @@
             "prim": "int"
           }
         },
+        "automatic-tune": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "find-online-model": {
           "dir": "in-out",
           "type": {
@@ -7688,6 +7694,12 @@
         },
         "stt-level": {
           "default": 3.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "strata-tune-minutes": {
           "dir": "in-out",
           "type": {
             "prim": "int"

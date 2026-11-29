@@ -2505,3 +2505,6 @@ msgstr "Записать проверочную фразу"
 
 msgid "Choose another model"
 msgstr "Выбрать другую модель"
+
+msgid "Record the phrase and tune Strata (about {} min)"
+msgstr "Записать фразу и оптимизировать Strata (около {} мин)"

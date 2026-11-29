@@ -632,6 +632,7 @@ pub fn install(
                 on,
             )?;
         }
+        on(Progress::Step("Verifying the Whisper download".into()));
         verify_sha256(&whisper_dest, WHISPER_SHA256, "Whisper model")?;
     }
 

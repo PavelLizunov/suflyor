@@ -15726,6 +15726,7 @@ struct WizardWindowProps {
     ai_level: i32,
     automatic_available: bool,
     automatic_phase: i32,
+    automatic_tune: bool,
     find_online_model: bool,
     gigaam_offer: bool,
     manual_mode: bool,
@@ -15740,6 +15741,7 @@ struct WizardWindowProps {
     step: i32,
     stt_detail: slint::SharedString,
     stt_level: i32,
+    strata_tune_minutes: i32,
     summary_ai: slint::SharedString,
     summary_mic: slint::SharedString,
     summary_stt: slint::SharedString,
@@ -15754,6 +15756,7 @@ impl Default for WizardWindowProps {
             ai_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             automatic_available: Default::default(),
             automatic_phase: Default::default(),
+            automatic_tune: Default::default(),
             find_online_model: Default::default(),
             gigaam_offer: Default::default(),
             manual_mode: Default::default(),
@@ -15768,6 +15771,7 @@ impl Default for WizardWindowProps {
             step: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_detail: Default::default(),
             stt_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            strata_tune_minutes: Default::default(),
             summary_ai: Default::default(),
             summary_mic: Default::default(),
             summary_stt: Default::default(),
@@ -15854,6 +15858,13 @@ impl WizardWindow {
     }
     pub fn get_automatic_phase(&self) -> i32 {
         self.0.props.borrow().automatic_phase.clone()
+    }
+    pub fn set_automatic_tune(&self, value: bool) {
+        self.0.base.send_prop("automatic-tune", value.to_json());
+        self.0.props.borrow_mut().automatic_tune = value;
+    }
+    pub fn get_automatic_tune(&self) -> bool {
+        self.0.props.borrow().automatic_tune.clone()
     }
     pub fn set_find_online_model(&self, value: bool) {
         self.0.base.send_prop("find-online-model", value.to_json());
@@ -15952,6 +15963,15 @@ impl WizardWindow {
     }
     pub fn get_stt_level(&self) -> i32 {
         self.0.props.borrow().stt_level.clone()
+    }
+    pub fn set_strata_tune_minutes(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("strata-tune-minutes", value.to_json());
+        self.0.props.borrow_mut().strata_tune_minutes = value;
+    }
+    pub fn get_strata_tune_minutes(&self) -> i32 {
+        self.0.props.borrow().strata_tune_minutes.clone()
     }
     pub fn set_summary_ai(&self, value: slint::SharedString) {
         self.0.base.send_prop("summary-ai", value.to_json());
@@ -16301,6 +16321,7 @@ impl RemoteObject for WizardWindowInner {
             p.automatic_available.to_json(),
         );
         m.insert("automatic-phase".into(), p.automatic_phase.to_json());
+        m.insert("automatic-tune".into(), p.automatic_tune.to_json());
         m.insert("find-online-model".into(), p.find_online_model.to_json());
         m.insert("gigaam-offer".into(), p.gigaam_offer.to_json());
         m.insert("manual-mode".into(), p.manual_mode.to_json());
@@ -16315,6 +16336,10 @@ impl RemoteObject for WizardWindowInner {
         m.insert("step".into(), p.step.to_json());
         m.insert("stt-detail".into(), p.stt_detail.to_json());
         m.insert("stt-level".into(), p.stt_level.to_json());
+        m.insert(
+            "strata-tune-minutes".into(),
+            p.strata_tune_minutes.to_json(),
+        );
         m.insert("summary-ai".into(), p.summary_ai.to_json());
         m.insert("summary-mic".into(), p.summary_mic.to_json());
         m.insert("summary-stt".into(), p.summary_stt.to_json());
@@ -16334,6 +16359,7 @@ impl RemoteObject for WizardWindowInner {
                 p.automatic_available = <bool>::from_json(value).ok_or("bad value")?
             }
             "automatic-phase" => p.automatic_phase = <i32>::from_json(value).ok_or("bad value")?,
+            "automatic-tune" => p.automatic_tune = <bool>::from_json(value).ok_or("bad value")?,
             "find-online-model" => {
                 p.find_online_model = <bool>::from_json(value).ok_or("bad value")?
             }
@@ -16358,6 +16384,9 @@ impl RemoteObject for WizardWindowInner {
                 p.stt_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "stt-level" => p.stt_level = <i32>::from_json(value).ok_or("bad value")?,
+            "strata-tune-minutes" => {
+                p.strata_tune_minutes = <i32>::from_json(value).ok_or("bad value")?
+            }
             "summary-ai" => {
                 p.summary_ai = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }

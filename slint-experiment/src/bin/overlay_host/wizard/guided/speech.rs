@@ -1,66 +1,8 @@
-//! Guided-setup speech and output verification.
-//!
-//! This module answers one question for the setup agent: can this computer
-//! carry system audio to the selected output, hear the user, and recognize a
-//! known phrase with the app's real speech recognizer?
-//!
-//! ## Public API
-//!
-//! - [`button`] / [`phrase`] / [`prompt`] — the exact localized instruction the
-//!   screen shows BEFORE the user presses the record button.
-//! - [`verify`] — one blocking call for a worker thread. `Ok(transcript)` means
-//!   the output probe passed, speech was captured, and the selected speech
-//!   recognizer returned at least two of the expected keywords. `Err(message)`
-//!   is a ready, localized, path-free sentence for the setup screen.
-//!
-//! ## Progress
-//!
-//! [`verify`] reports [`Progress`] through the same type the wizard's model
-//! flow already uses. `Progress::Step` values are fixed English labels (no
-//! device names, paths or user text) and `Progress::Bytes` is forwarded
-//! unchanged from the optional GigaAM download. The UI localizes the labels.
-//! The exact `Step` values are:
-//!
-//! - `Speak the verification phrase now`
-//! - `Recognizing the verification phrase`
-//! - `Downloading the Russian speech model`
-//! - `Loading the Russian speech model`
-//! - `Checking the selected output device`
-//!
-//! ## One recording
-//!
-//! The microphone is recorded once. That single PCM buffer is measured for a
-//! speech-level signal and then handed to the real recognizer, so the check
-//! cannot pass on a recording the app could not transcribe.
-//!
-//! ## Russian fallback
-//!
-//! The selected recognizer is always tried first. When it is not configured at
-//! all (no Groq key, no GigaAM model files, no local-server URL) and the check
-//! is in Russian, a GigaAM model is installed with the existing STT-only
-//! [`InstallOptions`], the SAME recording is transcribed with it, and the
-//! provider is saved only after the phrase verifies. A configured recognizer
-//! that fails while a complete GigaAM model is already installed falls back to
-//! that local model without downloading anything. English never installs or
-//! selects the Russian-only model.
-//!
-//! ## Configuration safety
-//!
-//! Devices and speech settings are read once into a snapshot. The config lock
-//! is never held while recording, transcribing or downloading, and the result
-//! is not saved when the user changed those settings during the check or the
-//! deep lock is active. On success the check saves the devices it actually
-//! recorded and probed, so a stale saved device is replaced by the working
-//! default instead of breaking the next session.
-//!
-//! ## System audio
-//!
-//! On Windows the check plays a fixed two-tone pattern on the selected output
-//! and detects that exact ordered pattern in the same endpoint's loopback
-//! audio (see [`overlay_backend::audio::verify_output_device`]). A level check
-//! alone is never used: room noise or another app's audio cannot pass it. The
-//! non-Windows audio seams expose no loopback probe, so the fallback branch in
-//! this module keeps the existing cue-plus-level check for those targets.
+//! Record one verification phrase, check the selected output using loopback, and
+//! recognize that recording with the configured speech provider. On Windows,
+//! repair uses local GigaAM for Russian or Whisper for English. Only a verified
+//! device and recognizer reach the saved configuration. Optional Strata tuning
+//! reuses the same in-memory phrase to test the candidate under speech load.
 
 use crate::try_acquire_mic;
 use overlay_backend::{
@@ -107,6 +49,31 @@ pub fn prompt(ru: bool) -> &'static str {
     }
 }
 
+pub(super) struct VerifiedSpeech {
+    pub words: String,
+    pcm: Vec<i16>,
+}
+
+impl VerifiedSpeech {
+    // The optional tuner reuses the explicitly recorded phrase. It never opens
+    // the microphone again or stores the recording on disk.
+    pub(super) fn recheck(&self, cfg: &Config) -> anyhow::Result<()> {
+        let ru = cfg.ui_is_ru();
+        let words = transcribe(
+            &cfg.stt_backend(),
+            &self.pcm,
+            if ru { "ru" } else { "en" },
+            ru,
+        )
+        .map_err(|_| anyhow::anyhow!("speech recognizer did not answer"))?;
+        anyhow::ensure!(
+            matched_phrase(&words, ru).is_some(),
+            "phrase was not recognized"
+        );
+        Ok(())
+    }
+}
+
 /// Verify output audio, microphone capture and real speech recognition.
 ///
 /// Blocking; call it from a worker thread. Returns the recognized phrase on
@@ -114,13 +81,13 @@ pub fn prompt(ru: bool) -> &'static str {
 /// between phases, the single-microphone guard, the saved device selection
 /// (falling back to a working default), the selected recognizer first, and the
 /// deep lock for any install or settings write.
-pub fn verify(
+pub(super) fn verify(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
     cancel: &AtomicBool,
     ru: bool,
     progress: &dyn Fn(Progress),
-) -> Result<String, String> {
+) -> Result<VerifiedSpeech, String> {
     let snapshot = Snapshot::read(cfg);
     let language = if ru { "ru" } else { "en" };
     if cancel.load(Ordering::Acquire) {
@@ -169,40 +136,81 @@ pub fn verify(
     ));
     let chosen = if backend_available(&snapshot.backend) {
         transcribe(&snapshot.backend, &pcm, language, ru).ok()
-    } else { None };
-    if cancel.load(Ordering::Acquire) { return Err(cancelled(ru)); }
-    if let Some(words) = chosen {
-        let verified=verified_or_retry(&words,ru)?;
-        save_verified(cfg,&snapshot,&mic,&system,None,false,cancel,ru)?;
-        return Ok(verified);
-    }
-    if cfg.read().deep_lock || deep_lock::deep_lock_active() {return Err(deep_lock::lifecycle_guard_notice(ru).into());}
-    let (busy, lifecycle) = {
-        let app = state.lock().unwrap_or_else(|err|err.into_inner());
-        (app.local_ai_busy.clone(),app.local_ai_lock.clone())
+    } else {
+        None
     };
-    let _busy=slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy).ok_or_else(|| model_install_failed(ru))?;
-    let _lifecycle=local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
-    if cancel.load(Ordering::Acquire) || changed_settings(&cfg.read(), &snapshot) { return Err(settings_changed(ru)); }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if let Some(words) = chosen {
+        let verified = verified_or_retry(&words, ru)?;
+        save_verified(cfg, &snapshot, &mic, &system, None, false, cancel, ru)?;
+        return Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        });
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).into());
+    }
+    let (busy, lifecycle) = {
+        let app = state.lock().unwrap_or_else(|err| err.into_inner());
+        (app.local_ai_busy.clone(), app.local_ai_lock.clone())
+    };
+    let _busy = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy)
+        .ok_or_else(|| model_install_failed(ru))?;
+    let _lifecycle =
+        local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
+    if cancel.load(Ordering::Acquire) || changed_settings(&cfg.read(), &snapshot) {
+        return Err(settings_changed(ru));
+    }
     if ru {
-        let (verified,dir)=repair_russian_speech(cfg,&snapshot,&pcm,ru,progress,cancel)?;
-        save_verified(cfg,&snapshot,&mic,&system,Some(&dir),false,cancel,ru)?;
-        return Ok(verified);
+        let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
+        save_verified(cfg, &snapshot, &mic, &system, Some(&dir), false, cancel, ru)?;
+        return Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        });
     }
     // Keep Whisper and its process handles only once it recognized the same recording.
-    progress(Progress::Step("Preparing local English speech recognition".into()));
-    let options=InstallOptions{skip_llama:true,skip_gigaam:true,force_cpu:true,..Default::default()};
-    let installed=local_ai::install(&options,cancel,progress).map_err(|_|model_install_failed(ru))?;
-    let whisper=SttBackendCfg::Whisper{base_url:local_ai::WHISPER_BASE_URL.into(), bearer:String::new(), model:local_ai::WHISPER_MODEL_ID.into()};
-    let outcome=(|| {
-        if cancel.load(Ordering::Acquire) {return Err(cancelled(ru));}
-        let words=transcribe(&whisper,&pcm,language,ru)?;
-        let verified=verified_or_retry(&words,ru)?;
-        save_verified(cfg,&snapshot,&mic,&system,None,true,cancel,ru)?;
-        Ok(verified)
+    progress(Progress::Step(
+        "Preparing local English speech recognition".into(),
+    ));
+    let options = InstallOptions {
+        skip_llama: true,
+        skip_gigaam: true,
+        force_cpu: true,
+        ..Default::default()
+    };
+    let installed =
+        local_ai::install(&options, cancel, progress).map_err(|_| model_install_failed(ru))?;
+    let whisper = SttBackendCfg::Whisper {
+        base_url: local_ai::WHISPER_BASE_URL.into(),
+        bearer: String::new(),
+        model: local_ai::WHISPER_MODEL_ID.into(),
+    };
+    let outcome = (|| {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled(ru));
+        }
+        progress(Progress::Step("Recognizing the verification phrase".into()));
+        let words = transcribe(&whisper, &pcm, language, ru)?;
+        let verified = verified_or_retry(&words, ru)?;
+        save_verified(cfg, &snapshot, &mic, &system, None, true, cancel, ru)?;
+        Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        })
     })();
-    if outcome.is_err() {local_ai::terminate_servers(installed.servers);}
-    else {state.lock().unwrap_or_else(|err|err.into_inner()).local_ai_servers.extend(installed.servers);}
+    if outcome.is_err() {
+        local_ai::terminate_servers(installed.servers);
+    } else {
+        state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .local_ai_servers
+            .extend(installed.servers);
+    }
     outcome
 }
 
@@ -303,7 +311,7 @@ fn check_output(
 }
 
 /// True when the configured recognizer has what it needs to run at all.
-/// A configured-but-broken backend is tried and reported, never replaced.
+/// A configured recognizer gets the first attempt before local repair.
 fn backend_available(backend: &SttBackendCfg) -> bool {
     match backend {
         SttBackendCfg::Cloud { api_key, .. } => !api_key.trim().is_empty(),
@@ -494,12 +502,16 @@ fn save_verified(
     system: &Option<String>,
     gigaam_dir: Option<&str>,
     whisper: bool,
-    cancel:&AtomicBool,
+    cancel: &AtomicBool,
     ru: bool,
 ) -> Result<(), String> {
     let mut current = cfg.write();
-    if cancel.load(Ordering::Acquire) {return Err(cancelled(ru));}
-    if changed_settings(&current,snapshot) {return Err(settings_changed(ru));}
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if changed_settings(&current, snapshot) {
+        return Err(settings_changed(ru));
+    }
     let mut next = current.clone();
     let mut changed = false;
     if next.mic_device.as_deref() != mic.as_deref() {
@@ -518,11 +530,11 @@ fn save_verified(
         }
     }
     if whisper {
-        next.stt_provider="whisper".into();
-        next.stt_whisper_url=local_ai::WHISPER_BASE_URL.into();
+        next.stt_provider = "whisper".into();
+        next.stt_whisper_url = local_ai::WHISPER_BASE_URL.into();
         next.stt_whisper_bearer.clear();
-        next.stt_whisper_model=local_ai::WHISPER_MODEL_ID.into();
-        changed=true;
+        next.stt_whisper_model = local_ai::WHISPER_MODEL_ID.into();
+        changed = true;
     }
     if !changed {
         return Ok(());
