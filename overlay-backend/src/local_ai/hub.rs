@@ -97,7 +97,7 @@ pub fn parse_hub_target(input: &str) -> Result<HubTarget> {
 }
 
 async fn metadata<T: serde::de::DeserializeOwned>(url: Url) -> Result<T> {
-    let mut reply = crate::ai::http_client()
+    let mut reply = crate::ai::control::http_client()
         .get(url)
         .timeout(Duration::from_secs(12))
         .send()
