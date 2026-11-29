@@ -143,12 +143,13 @@ component TileIdleControl inherits HorizontalLayout {
     horizontal-stretch: 0;
     spacing: Metrics.space-xs;
 
-    if root.save-failed : Text {
-        text: @tr("Could not save the tile timer.");
-        font-size: Metrics.font-label;
-        color: Theme.danger;
-        overflow: elide;
-        vertical-alignment: center;
+    Chip {
+        height: 24px;
+        label: @tr("Tiles: {}", root.current-value);
+        a11y: @tr("Tile auto-close: {}", root.current-value);
+        active: root.expanded;
+        checkable: true;
+        clicked => { root.expanded = !root.expanded; }
     }
     for preset in (root.expanded ? [5, 10, 15, 30, 60, 0] : []) : Chip {
         height: 24px;
@@ -162,13 +163,12 @@ component TileIdleControl inherits HorizontalLayout {
             }
         }
     }
-    Chip {
-        height: 24px;
-        label: @tr("Tiles: {}", root.current-value);
-        a11y: @tr("Tile auto-close: {}", root.current-value);
-        active: root.expanded;
-        checkable: true;
-        clicked => { root.expanded = !root.expanded; }
+    if root.save-failed : Text {
+        text: @tr("Could not save the tile timer.");
+        font-size: Metrics.font-label;
+        color: Theme.danger;
+        overflow: elide;
+        vertical-alignment: center;
     }
 }
 
@@ -1169,6 +1169,12 @@ export component OverlayBarWindow inherits Window {
             padding-left: Metrics.space-xs;
             padding-right: Metrics.space-xs;
             spacing: 6px;
+            if root.windows-tile-idle : TileIdleControl {
+                seconds: root.tile-idle-seconds;
+                save-failed: root.tile-idle-save-failed;
+                expanded <=> root.tile-idle-presets-visible;
+                preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
+            }
             // Session name (v0.22.0) — relocated here from the top chip row so it
             // no longer pushes the action chips; a small 10px left anchor with a
             // muted dot before the model-stack readout.
@@ -1276,12 +1282,6 @@ export component OverlayBarWindow inherits Window {
                 }
             }
             if root.tile-idle-presets-visible : Rectangle { horizontal-stretch: 1; }
-            if root.windows-tile-idle : TileIdleControl {
-                seconds: root.tile-idle-seconds;
-                save-failed: root.tile-idle-save-failed;
-                expanded <=> root.tile-idle-presets-visible;
-                preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
-            }
         }
         }
 
@@ -1471,6 +1471,12 @@ export component OverlayBarWindow inherits Window {
                 padding-left: Metrics.space-xs;
                 padding-right: Metrics.space-xs;
                 spacing: 6px;
+                if root.windows-tile-idle : TileIdleControl {
+                    seconds: root.tile-idle-seconds;
+                    save-failed: root.tile-idle-save-failed;
+                    expanded <=> root.tile-idle-presets-visible;
+                    preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
+                }
                 if !root.tile-idle-presets-visible : Text {
                     text: root.active-stack + root.tok-per-sec;
                     font-size: Metrics.font-caption;
@@ -1500,12 +1506,6 @@ export component OverlayBarWindow inherits Window {
                     horizontal-stretch: 1;
                 }
                 if root.tile-idle-presets-visible : Rectangle { horizontal-stretch: 1; }
-                if root.windows-tile-idle : TileIdleControl {
-                    seconds: root.tile-idle-seconds;
-                    save-failed: root.tile-idle-save-failed;
-                    expanded <=> root.tile-idle-presets-visible;
-                    preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
-                }
             }
         }
 
