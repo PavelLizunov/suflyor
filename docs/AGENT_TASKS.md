@@ -12,7 +12,20 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
-## [~] T12 — redact prefixed credential labels in diagnostic exports
+## [x] T12 — redact prefixed credential labels in diagnostic exports
+
+**Delivered:** PR #350, master `43b3d3ec903bec947b51e197b4683f0743af5b26`.
+Complete post-merge CI 46251598725 and security 46251598721 passed on this SHA.
+The merge tree equals the independently approved and native-qualified candidate
+`b6175993ac1e1aea18b3a35f5e4f59ff4b847478`: Windows 337 tests and macOS 258 tests
+passed, with two existing ignored tests on each platform. Host fmt/compile seams,
+affected Clippy, all three admission graphs and the redacted secret scan passed.
+A native baseline harness reproduces the missing assignment masking using only
+synthetic values. No visible UI changed; live UI checks were not triggered.
+Source bot #322 and subset #311 were closed as replaced after master CI passed;
+human #313 is untouched. The Windows lease was released and no owned native
+build/app processes remain. Completed evidence is indexed in HISTORY-INDEX.md.
+No release, deployment or production action.
 
 **Claimed:** Codex, branch `codex/diagnostic-label-redaction-20261129`.
 **Authorization:** daily bot-PR maintenance, 2026-11-29; source bot #322 at
