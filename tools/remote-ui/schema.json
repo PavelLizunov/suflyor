@@ -7617,6 +7617,12 @@
             "prim": "bool"
           }
         },
+        "manual-mode": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "mic-detail": {
           "dir": "in-out",
           "type": {

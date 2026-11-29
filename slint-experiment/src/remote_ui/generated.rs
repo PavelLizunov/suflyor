@@ -15728,6 +15728,7 @@ struct WizardWindowProps {
     automatic_phase: i32,
     find_online_model: bool,
     gigaam_offer: bool,
+    manual_mode: bool,
     mic_detail: slint::SharedString,
     mic_level: i32,
     mode: i32,
@@ -15755,6 +15756,7 @@ impl Default for WizardWindowProps {
             automatic_phase: Default::default(),
             find_online_model: Default::default(),
             gigaam_offer: Default::default(),
+            manual_mode: Default::default(),
             mic_detail: Default::default(),
             mic_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -15866,6 +15868,13 @@ impl WizardWindow {
     }
     pub fn get_gigaam_offer(&self) -> bool {
         self.0.props.borrow().gigaam_offer.clone()
+    }
+    pub fn set_manual_mode(&self, value: bool) {
+        self.0.base.send_prop("manual-mode", value.to_json());
+        self.0.props.borrow_mut().manual_mode = value;
+    }
+    pub fn get_manual_mode(&self) -> bool {
+        self.0.props.borrow().manual_mode.clone()
     }
     pub fn set_mic_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("mic-detail", value.to_json());
@@ -16294,6 +16303,7 @@ impl RemoteObject for WizardWindowInner {
         m.insert("automatic-phase".into(), p.automatic_phase.to_json());
         m.insert("find-online-model".into(), p.find_online_model.to_json());
         m.insert("gigaam-offer".into(), p.gigaam_offer.to_json());
+        m.insert("manual-mode".into(), p.manual_mode.to_json());
         m.insert("mic-detail".into(), p.mic_detail.to_json());
         m.insert("mic-level".into(), p.mic_level.to_json());
         m.insert("mode".into(), p.mode.to_json());
@@ -16328,6 +16338,7 @@ impl RemoteObject for WizardWindowInner {
                 p.find_online_model = <bool>::from_json(value).ok_or("bad value")?
             }
             "gigaam-offer" => p.gigaam_offer = <bool>::from_json(value).ok_or("bad value")?,
+            "manual-mode" => p.manual_mode = <bool>::from_json(value).ok_or("bad value")?,
             "mic-detail" => {
                 p.mic_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }

@@ -163,7 +163,7 @@ export component WizardWindow inherits Window {
     callback open-setup-settings(int);
     callback open-model-server();
     callback install-gigaam-clicked();
-    private property <bool> manual-mode;
+    in-out property <bool> manual-mode;
     callback mode-selected(int);
     callback ai-test-clicked();
     callback stt-test-clicked();
