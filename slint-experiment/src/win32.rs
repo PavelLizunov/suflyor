@@ -46,6 +46,7 @@ mod windows_impl {
     const STEALTH_CURSOR_SUBCLASS_ID: usize = 0x55F1_0001;
     const STEALTH_CURSOR_TIMER_ID: usize = 0x55F1_0002;
     const CAPTION_GUARD_SUBCLASS_ID: usize = 0x55F1_0003;
+    const DROPDOWN_OWNER_SUBCLASS_ID: usize = 0x55F1_0005;
 
     fn strip_caption_buttons(style: u32) -> u32 {
         style & !(WS_SYSMENU.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0)
@@ -455,6 +456,57 @@ mod windows_impl {
         unsafe {
             let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner.0 as isize);
         }
+    }
+
+    unsafe extern "system" fn dropdown_owner_subclass_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        popup: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, IsWindowVisible, HTCLIENT, MA_NOACTIVATE, WM_LBUTTONDOWN,
+            WM_MOUSEACTIVATE,
+        };
+
+        if message == WM_MOUSEACTIVATE {
+            let hit = (lparam.0 as usize & 0xffff) as u32;
+            let trigger = ((lparam.0 as usize >> 16) & 0xffff) as u32;
+            let popup = HWND(popup as *mut _);
+            // MA_NOACTIVATE preserves the mouse message while the dropdown keeps focus.
+            // Hiding on deactivation here would interrupt the owner's pending button press.
+            if hit == HTCLIENT
+                && trigger == WM_LBUTTONDOWN
+                && unsafe {
+                    GetForegroundWindow() == popup
+                        && IsWindowVisible(popup).as_bool()
+                        && GetWindowLongPtrW(popup, GWLP_HWNDPARENT) == hwnd.0 as isize
+                }
+            {
+                #[cfg(debug_assertions)]
+                crate::logging::line("[overlay-host] lock-menu event=owner-click-preserve-focus");
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// Keep an active owned dropdown focused while the bar handles a client-area left click.
+    pub fn preserve_dropdown_during_owner_click(
+        owner: HWND,
+        popup: HWND,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            SetWindowSubclass(
+                owner,
+                Some(dropdown_owner_subclass_proc),
+                DROPDOWN_OWNER_SUBCLASS_ID,
+                popup.0 as usize,
+            )
+        }
+        .ok()
     }
 
     /// Pure ex-style transition behind `set_skip_taskbar` (I2), shared by every

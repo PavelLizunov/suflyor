@@ -4173,6 +4173,45 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 EventResult::Propagate
             });
         }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        {
+            use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
+            use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+            let menu_weak = Rc::downgrade(&menu);
+            let focus_for_release = menu_focus.clone();
+            overlay.window().on_winit_window_event(move |_, event| {
+                if let WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } = event
+                {
+                    let (_, generation) = focus_for_release.borrow().diagnostic_snapshot();
+                    if focus_for_release.borrow().is_current_open(generation) {
+                        let menu_weak = menu_weak.clone();
+                        let focus = focus_for_release.clone();
+                        // The filter runs before Slint dispatches clicked. Give that
+                        // dispatch the same input turn to close or switch the menu.
+                        Timer::single_shot(Duration::ZERO, move || {
+                            if !focus.borrow().is_current_open(generation) {
+                                return;
+                            }
+                            focus.borrow_mut().close();
+                            diag!(
+                                "[overlay-host] lock-menu event=dismiss reason=owner-click-outside generation={generation}"
+                            );
+                            if let Some(menu) = menu_weak.upgrade() {
+                                if let Err(e) = menu.hide() {
+                                    diag!("[overlay-host] lock-menu event=error stage=hide-owner-click error={e}");
+                                }
+                            }
+                        });
+                    }
+                }
+                EventResult::Propagate
+            });
+        }
         {
             let menu = menu.clone();
             let menu_for_callback = menu.clone();
@@ -4394,6 +4433,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             }
                         };
                         set_window_owner(hwnd, bar_hwnd);
+                        #[cfg(all(windows, not(feature = "remote-ui")))]
+                        if let Err(e) = slint_replay::win32::preserve_dropdown_during_owner_click(
+                            bar_hwnd, hwnd,
+                        ) {
+                            diag!("[overlay-host] lock-menu event=error stage=owner-input-guard error={e}");
+                        }
                         if let Err(e) = set_skip_taskbar(hwnd, true) {
                             *error_for_reveal.borrow_mut() = Some(format!("skip-taskbar: {e}"));
                             return false;
