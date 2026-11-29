@@ -8,10 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
-### D-103 Diagnostic export filter misses prefixed credential assignments   Severity: P2   Status: Open
+### D-103 Diagnostic export filter misses prefixed credential assignments   Severity: P2   Status: Closed
 Evidence: master 03da0e54 `diagnostics.rs::labelled_secret` recognizes generic bearer/API-key labels and groq_api_key, but not seven existing prefixed config fields. While scanning `vision_local_bearer=synthetic_value`, the suffix starts mid-identifier and is skipped, so the public export redactor retains the assigned value. Both report and log exports call this filter. This is a confirmed filter-contract gap; no real credential/log/config was read or observed leaking. Source #322 is Jules-authored. Human #313 covers only three labels and its branch remains unchanged.
 Fix plan: recognize the seven config field names at identifier boundaries with explicit colon/equal assignments; preserve legacy whitespace-only masking and non-secret status/error text. Use only synthetic regressions. Do not take the source PR's global delimiter restriction or unrelated lockfile updates.
-Closed by:
+Closed by: #350 (master 43b3d3ec903bec947b51e197b4683f0743af5b26; complete CI 46251598725 and security 46251598721 passed, verified 2026-11-29). Independent DeepSeek review approved the exact b6175993 candidate; physical Windows/macOS tests passed with synthetic fixtures. Existing generic whitespace-only masking and readable status messages remain covered. Source #322 and subset #311 were closed as replaced; no advisory exception was added. Completed evidence is indexed in HISTORY-INDEX.md.
 
 
 ### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Closed
