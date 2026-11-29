@@ -7,10 +7,8 @@
 //!   unwrap. Must be called AFTER the first event-loop tick, otherwise
 //!   slint returns `HandleError::NotSupported`.
 //! - `make_transparent_overlay(hwnd)` — applies WS_EX_TRANSPARENT +
-//!   WS_EX_TOOLWINDOW + DWM frame extension + DWM blur-behind region.
-//!   Result on Windows 11: window background composites with per-pixel
-//!   alpha, click events pass through, no taskbar entry. Confirmed
-//!   visually 2026-05-27 in commit e46df21.
+//!   WS_EX_TOOLWINDOW and enables DWM blur-behind for per-pixel alpha
+//!   with zero frame margins.
 //! - `set_always_on_top(hwnd, bool)` — toggles HWND_TOPMOST.
 //! - `set_stealth(hwnd, bool)` — toggles WDA_EXCLUDEFROMCAPTURE; window
 //!   becomes invisible to Print Screen + Teams/Meet screen-share.
@@ -185,19 +183,10 @@ mod windows_impl {
         }
     }
 
-    /// Apply the overlay flag combination + DWM transparency wiring.
-    ///
-    /// After this call:
-    /// - WS_EX_TRANSPARENT — mouse/touch events pass through to underlying windows
-    /// - WS_EX_TOOLWINDOW — no taskbar / Alt-Tab entry
-    /// - DwmExtendFrameIntoClientArea with margins=-1 — DWM frame covers whole client area
-    /// - DwmEnableBlurBehindWindow with empty region — flags window for per-pixel alpha compositing
-    ///
-    /// Combined with Slint's `Window { background: transparent; }` declaration,
-    /// this yields a true transparent overlay on Windows 11. Confirmed
-    /// visually 2026-05-27.
+    /// Apply the bar's overlay styles and per-pixel alpha. Zero frame margins
+    /// keep the full-client DWM backdrop out of the bar's rounded corners.
     pub fn make_transparent_overlay(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ true, -1)
+        apply_transparency(hwnd, /* click_through */ true, 0)
     }
 
     /// Apply full-frame DWM transparency to interactive windows such as Settings.
