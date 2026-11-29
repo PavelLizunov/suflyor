@@ -1,6 +1,8 @@
 #[cfg(windows)]
+#[path = "guided/automatic.rs"]
 mod automatic;
 #[cfg(windows)]
+#[path = "guided/speech.rs"]
 mod speech;
 use super::{config, ComponentHandle, SharedString, WizardWindow};
 use overlay_backend::{

@@ -8,6 +8,7 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[path = "automatic/models.rs"]
 mod models;
 use models::Model;
 
