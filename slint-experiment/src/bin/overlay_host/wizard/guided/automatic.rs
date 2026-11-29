@@ -56,10 +56,9 @@ fn checkpoint_path() -> Option<std::path::PathBuf> {
     Some(overlay_backend::paths::data_root()?.join("setup-awaiting-speech"))
 }
 fn route_fingerprint(cfg:&config::Config)->String {
-    use sha2::{Digest,Sha256};
     let target=cfg.ai_endpoint(false);
     let fields=serde_json::json!([cfg.ai_provider,target.base_url,target.model,target.bearer,cfg.ai_local_custom_gguf,cfg.ai_strata_config,cfg.active_profile,cfg.meeting_context,cfg.vision_provider]);
-    format!("{:x}",Sha256::digest(fields.to_string().as_bytes()))
+    guided_setup::setup_fingerprint(fields.to_string().as_bytes())
 }
 fn resume_speech(cfg:&config::Config)->bool {
     !cfg.deep_lock && checkpoint_path().and_then(|p|std::fs::read_to_string(p).ok()).is_some_and(|key|key==route_fingerprint(cfg))

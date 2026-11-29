@@ -28,6 +28,12 @@ use crate::credentials::{self, SecretSlot};
 
 /// The only assistant endpoint. Callers cannot redirect it through config or a
 /// pasted link; the link is used for credentials only.
+/// Stable, opaque identity for a local setup checkpoint.
+pub fn setup_fingerprint(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    crate::download::hex(&Sha256::digest(bytes))
+}
+
 const ENDPOINT: &str = "https://ninitux.com/api/v1/assistant/suflyor";
 
 const SCHEMA: u8 = 1;
