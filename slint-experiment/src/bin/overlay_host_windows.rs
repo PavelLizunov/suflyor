@@ -792,6 +792,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         slint::set_xdg_app_id("suflyor")?;
     }
     let overlay = OverlayBarWindow::new()?;
+    #[cfg(target_os = "macos")]
+    overlay.global::<ui::Platform>().set_is_macos(true);
+    #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
+    overlay.global::<ui::Platform>().set_is_linux(true);
     overlay.set_tile_idle_seconds(cfg.read().omarchy_tile_idle_seconds.min(600) as i32);
     // Seed the process-global colour scheme from config, then apply to the bar's
     // Theme global so the very first paint uses the user's choice (default
@@ -2747,6 +2751,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         }
         Err(e) => eprintln!("[overlay-host] F8 capture overlay pre-create failed: {e}"),
     }
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    configure_windows_tile_idle(&cfg, &capture_overlay);
 
     // ===== Global hotkeys (Phase D2 + B3 extra) =====
     //
@@ -3759,6 +3765,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let question_for_task = question.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if let Some(tile) = weak_for_ai.upgrade() {
+                tile.set_followup_busy(true);
+            }
             let tile_spawn_handle = rt.spawn(async move {
                 let messages = vec![ai::ChatMessage {
                     role: "user".to_string(),
@@ -3771,6 +3781,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let Some(tile) = weak_for_ai.upgrade() else {
                         return;
                     };
+                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    tile.set_followup_busy(false);
                     match result {
                         Ok((response, usage)) => {
                             // Local, Codex and the owner's remote P100
@@ -4013,13 +4025,31 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_idle = cfg.clone();
         let weak_bar = overlay.as_weak();
         let settings_idle = settings.clone();
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        let tiles_idle = tiles.clone();
         overlay.on_tile_idle_seconds_changed(move |seconds| {
-            let saved = save_tile_idle_seconds(&cfg_idle, seconds);
+            let result = save_tile_idle_seconds(&cfg_idle, seconds);
+            let (Ok(saved) | Err(saved)) = result;
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                bar.set_tile_idle_save_failed(result.is_err());
             }
             if let Some(win) = settings_idle.borrow().as_ref() {
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                if result.is_ok() {
+                    if win.get_tile_idle_seconds_input().as_str()
+                        == win.get_tile_idle_seconds().to_string()
+                    {
+                        win.set_tile_idle_seconds_input(saved.to_string().into());
+                    }
+                    win.set_tile_idle_save_failed(false);
+                }
                 win.set_tile_idle_seconds(saved);
+            }
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if result.is_ok() {
+                apply_tile_idle_seconds(&tiles_idle, saved);
             }
         });
     }

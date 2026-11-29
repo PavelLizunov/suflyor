@@ -556,7 +556,8 @@ pub struct Config {
     #[serde(default = "default_tile_body_opacity")]
     pub tile_body_opacity: f32,
 
-    /// Omarchy tile inactivity timeout in seconds; zero disables automatic closing.
+    /// Windows and Omarchy tile inactivity timeout in seconds. Zero disables automatic closing.
+    /// The persisted field keeps its original name for compatibility.
     #[serde(default = "default_omarchy_tile_idle_seconds")]
     pub omarchy_tile_idle_seconds: u32,
 }

@@ -23,16 +23,25 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, MapVirtualKeyW, MAPVK_VSC_TO_VK_EX, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT,
 };
 
-/// Wire the layout-independent shortcut filter onto a Slint window. Idempotent — Slint
-/// stores a single per-window filter, so re-installing replaces it (nothing else uses it).
+/// Wire the layout-independent shortcut filter onto a Slint window. Slint
+/// stores one filter per window, so tiles install their input observer here too.
 #[cfg(windows)]
 pub(crate) fn install(win: &slint::Window) {
+    install_with_observer(win, |_, _| {});
+}
+
+#[cfg(windows)]
+pub(super) fn install_with_observer(
+    win: &slint::Window,
+    observer: impl Fn(&slint::Window, &slint::winit_030::winit::event::WindowEvent) + 'static,
+) {
     use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
     use winit::event::{ElementState, WindowEvent};
     use winit::keyboard::Key;
     use winit::platform::scancode::PhysicalKeyExtScancode;
 
-    win.on_winit_window_event(|slint_win, ev| {
+    win.on_winit_window_event(move |slint_win, ev| {
+        observer(slint_win, ev);
         let WindowEvent::KeyboardInput {
             event,
             is_synthetic: false,

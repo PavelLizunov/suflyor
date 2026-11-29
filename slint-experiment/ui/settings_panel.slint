@@ -789,9 +789,21 @@ export component SettingsWindow inherits Window {
     callback open-groq-keys-clicked();
     in-out property <bool> auto-tiles-enabled: true;
     callback auto-tiles-enabled-changed(bool);
-    // Omarchy-only setting; persisted by the shared controller.
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
+    in-out property <string> tile-idle-seconds-input;
+    in property <bool> tile-idle-save-failed: false;
+    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <int> tile-idle-input-value: root.tile-idle-seconds-input.to-float();
+    property <bool> tile-idle-input-valid: root.tile-idle-seconds-input == "\{root.tile-idle-input-value}"
+        && root.tile-idle-input-value >= 0 && root.tile-idle-input-value <= 600;
+    property <bool> can-save-tile-idle: root.tile-idle-input-valid
+        && root.tile-idle-input-value != root.tile-idle-seconds;
+    function save-tile-idle-input() {
+        if root.can-save-tile-idle {
+            root.tile-idle-seconds-changed(root.tile-idle-input-value);
+        }
+    }
     in-out property <bool> fast-answers: true;
     callback fast-answers-changed(bool);
     // "Listening mode" — mute auto-detected AI tiles (TileKind::Ai) so the user
@@ -2245,6 +2257,44 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
+                        if root.windows-tile-idle : SettingsCard {
+                            title: @tr("Tile auto-close");
+                            Text {
+                                text: @tr("Inactivity (seconds)");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Metrics.space-sm;
+                                SettingsLineEdit {
+                                    width: 72px;
+                                    input-type: number;
+                                    accessible-label: @tr("Inactivity (seconds)");
+                                    text <=> root.tile-idle-seconds-input;
+                                    accepted => { root.save-tile-idle-input(); }
+                                }
+                                Button {
+                                    text: @tr("Save");
+                                    enabled: root.can-save-tile-idle;
+                                    clicked => { root.save-tile-idle-input(); }
+                                }
+                            }
+                            Text {
+                                text: @tr("Enter 1–600 seconds, or 0 to turn off.");
+                                font-size: Metrics.font-label;
+                                color: root.tile-idle-seconds-input != "" && !root.tile-idle-input-valid
+                                    ? Theme.danger : Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                            if root.tile-idle-save-failed : Text {
+                                text: @tr("Could not save the tile timer.");
+                                font-size: Metrics.font-label;
+                                color: Theme.danger;
+                                wrap: word-wrap;
+                            }
+                        }
                         SettingsCard {
                             Text {
                                 text: @tr("Trigger words in the transcript create answer tiles.");

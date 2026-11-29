@@ -265,6 +265,11 @@ export component TileWindow inherits Window {
     in-out property <int> tile-id: -1;
     // True while an answer is streaming — disables the follow-up input.
     in-out property <bool> followup-busy: false;
+    in-out property <int> tile-idle-seconds: 0;
+    // Set by the Windows lifetime controller. A negative value means paused.
+    in property <int> tile-idle-deciseconds: -1;
+    callback tile-idle-setting-updated();
+    changed tile-idle-seconds => { root.tile-idle-setting-updated(); }
     // V5 — true while the 🎤 voice follow-up is recording the mic (toggles the
     // send-row glyph to ⏹). Driven from Rust (wire_voice_followup).
     in-out property <bool> voice-recording: false;
@@ -1322,6 +1327,21 @@ export component TileWindow inherits Window {
                         root.do-submit();
                     }
                 }
+            }
+
+            if root.tile-idle-seconds > 0 : Text {
+                property <int> whole-seconds: floor(root.tile-idle-deciseconds / 10);
+                property <int> tenths: root.tile-idle-deciseconds - self.whole-seconds * 10;
+                property <bool> urgent: root.tile-idle-deciseconds >= 0 && root.tile-idle-deciseconds <= 50;
+                text: root.tile-idle-deciseconds < 0 ? @tr("Auto-close paused")
+                    : @tr("Closes in {}.{} s", self.whole-seconds, self.tenths);
+                height: 14px;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                font-family: Theme.font-mono;
+                font-size: Metrics.font-caption;
+                font-weight: self.urgent ? 700 : 400;
+                color: self.urgent ? Theme.danger : Theme.text-muted;
             }
         }
     }

@@ -99,7 +99,7 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
 pub(crate) fn save_tile_idle_seconds(
     cfg: &overlay_backend::config::SharedConfig,
     seconds: i32,
-) -> i32 {
+) -> Result<i32, i32> {
     let seconds = seconds.clamp(0, 600) as u32;
     let mut c = cfg.write();
     let previous = c.omarchy_tile_idle_seconds;
@@ -107,8 +107,16 @@ pub(crate) fn save_tile_idle_seconds(
     if let Err(error) = config::save(&c) {
         c.omarchy_tile_idle_seconds = previous;
         eprintln!("[overlay-host] tile inactivity setting save failed: {error:#}");
+        return Err(previous.min(600) as i32);
     }
-    c.omarchy_tile_idle_seconds.min(600) as i32
+    Ok(seconds as i32)
+}
+
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
+    for tile in tiles.borrow().iter() {
+        tile.set_tile_idle_seconds(seconds);
+    }
 }
 
 fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
@@ -1250,13 +1258,31 @@ pub(crate) fn open_settings(
         let cfg_c = cfg.clone();
         let weak_settings = win.as_weak();
         let weak_bar = overlay_weak.clone();
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        let tiles = tiles_ref.clone();
         win.on_tile_idle_seconds_changed(move |seconds| {
-            let saved = save_tile_idle_seconds(&cfg_c, seconds);
+            let result = save_tile_idle_seconds(&cfg_c, seconds);
+            let (Ok(saved) | Err(saved)) = result;
             if let Some(w) = weak_settings.upgrade() {
                 w.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                {
+                    w.set_tile_idle_save_failed(result.is_err());
+                    if result.is_ok() {
+                        w.set_tile_idle_seconds_input(saved.to_string().into());
+                    }
+                }
             }
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                if result.is_ok() {
+                    bar.set_tile_idle_save_failed(false);
+                }
+            }
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if result.is_ok() {
+                apply_tile_idle_seconds(&tiles, saved);
             }
         });
     }
@@ -2303,7 +2329,13 @@ pub(crate) fn populate_token_status(
     // Phase E6 v20 — load tile opacity from config so the slider
     // reflects the saved value on Settings re-open.
     win.set_tile_body_opacity(c.tile_body_opacity);
-    win.set_tile_idle_seconds(c.omarchy_tile_idle_seconds.min(600) as i32);
+    let tile_idle_seconds = c.omarchy_tile_idle_seconds.min(600) as i32;
+    win.set_tile_idle_seconds(tile_idle_seconds);
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    {
+        win.set_tile_idle_seconds_input(tile_idle_seconds.to_string().into());
+        win.set_tile_idle_save_failed(false);
+    }
     // I1 — Stealth-tab EFFECTIVE-state line, reseeded on every open (reused-
     // window rule): a stale failure / active state from a previous session
     // must not survive the reopen. The Slint `@tr` ternary renders the line

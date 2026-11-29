@@ -1852,6 +1852,13 @@
             "prim": "bool"
           }
         },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "tile-idle-seconds": {
           "default": 30.0,
           "dir": "in-out",
@@ -5921,11 +5928,24 @@
             "prim": "float"
           }
         },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "tile-idle-seconds": {
           "default": 30.0,
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "tile-idle-seconds-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "tile-monitor-index": {

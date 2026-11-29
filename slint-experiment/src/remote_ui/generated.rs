@@ -1981,6 +1981,7 @@ struct OverlayBarWindowProps {
     suppress_tiles: bool,
     sys_active: bool,
     sys_recording: bool,
+    tile_idle_save_failed: bool,
     tile_idle_seconds: i32,
     tiles_spawned: i32,
     timer_active: bool,
@@ -2033,6 +2034,7 @@ impl Default for OverlayBarWindowProps {
             suppress_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             sys_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             sys_recording: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
             tiles_spawned: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             timer_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -2351,6 +2353,15 @@ impl OverlayBarWindow {
     }
     pub fn get_sys_recording(&self) -> bool {
         self.0.props.borrow().sys_recording.clone()
+    }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
     }
     pub fn set_tile_idle_seconds(&self, value: i32) {
         self.0.base.send_prop("tile-idle-seconds", value.to_json());
@@ -2834,6 +2845,10 @@ impl RemoteObject for OverlayBarWindowInner {
         m.insert("suppress-tiles".into(), p.suppress_tiles.to_json());
         m.insert("sys-active".into(), p.sys_active.to_json());
         m.insert("sys-recording".into(), p.sys_recording.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
         m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
         m.insert("tiles-spawned".into(), p.tiles_spawned.to_json());
         m.insert("timer-active".into(), p.timer_active.to_json());
@@ -3996,7 +4011,9 @@ struct SettingsWindowProps {
     tera_installing: bool,
     tera_model_status: slint::SharedString,
     tile_body_opacity: f32,
+    tile_idle_save_failed: bool,
     tile_idle_seconds: i32,
+    tile_idle_seconds_input: slint::SharedString,
     tile_monitor_index: i32,
     tile_monitors: slint::ModelRc<slint::SharedString>,
     trigger_keywords_input: slint::SharedString,
@@ -4470,7 +4487,9 @@ impl Default for SettingsWindowProps {
             tera_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tera_model_status: Default::default(),
             tile_body_opacity: <f32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
+            tile_idle_seconds_input: Default::default(),
             tile_monitor_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tile_monitors: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
@@ -6931,12 +6950,30 @@ impl SettingsWindow {
     pub fn get_tile_body_opacity(&self) -> f32 {
         self.0.props.borrow().tile_body_opacity.clone()
     }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
+    }
     pub fn set_tile_idle_seconds(&self, value: i32) {
         self.0.base.send_prop("tile-idle-seconds", value.to_json());
         self.0.props.borrow_mut().tile_idle_seconds = value;
     }
     pub fn get_tile_idle_seconds(&self) -> i32 {
         self.0.props.borrow().tile_idle_seconds.clone()
+    }
+    pub fn set_tile_idle_seconds_input(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("tile-idle-seconds-input", value.to_json());
+        self.0.props.borrow_mut().tile_idle_seconds_input = value;
+    }
+    pub fn get_tile_idle_seconds_input(&self) -> slint::SharedString {
+        self.0.props.borrow().tile_idle_seconds_input.clone()
     }
     pub fn set_tile_monitor_index(&self, value: i32) {
         self.0.base.send_prop("tile-monitor-index", value.to_json());
@@ -10306,7 +10343,15 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tera-installing".into(), p.tera_installing.to_json());
         m.insert("tera-model-status".into(), p.tera_model_status.to_json());
         m.insert("tile-body-opacity".into(), p.tile_body_opacity.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
         m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
+        m.insert(
+            "tile-idle-seconds-input".into(),
+            p.tile_idle_seconds_input.to_json(),
+        );
         m.insert("tile-monitor-index".into(), p.tile_monitor_index.to_json());
         m.insert("tile-monitors".into(), p.tile_monitors.to_json());
         m.insert(
@@ -11207,6 +11252,10 @@ impl RemoteObject for SettingsWindowInner {
             }
             "tile-idle-seconds" => {
                 p.tile_idle_seconds = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "tile-idle-seconds-input" => {
+                p.tile_idle_seconds_input =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "tile-monitor-index" => {
                 p.tile_monitor_index = <i32>::from_json(value).ok_or("bad value")?

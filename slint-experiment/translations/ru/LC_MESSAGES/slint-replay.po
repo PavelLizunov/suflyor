@@ -67,6 +67,18 @@ msgstr "Перезапустить?"
 msgid "Hide to tray"
 msgstr "Скрыть в трей"
 
+msgid "{} s"
+msgstr "{} с"
+
+msgid "Tiles: {}"
+msgstr "Плитки: {}"
+
+msgid "Tile auto-close: {}"
+msgstr "Автозакрытие плиток: {}"
+
+msgid "Could not save the tile timer."
+msgstr "Не удалось сохранить таймер плиток."
+
 # === tile.slint ===
 
 msgid "#{}  {}"
@@ -75,6 +87,12 @@ msgstr "№{}  {}"
 # Phase E6 v45 — in-tile continue-dialog follow-up input placeholder.
 msgid "Continue the dialog…"
 msgstr "Продолжить диалог…"
+
+msgid "Closes in {}.{} s"
+msgstr "Закроется через {},{} с"
+
+msgid "Auto-close paused"
+msgstr "Автозакрытие приостановлено"
 
 # === palette.slint ===
 
@@ -99,6 +117,15 @@ msgstr "Нет результатов: «{}»."
 
 msgid "suflyor settings (Slint)"
 msgstr "Настройки suflyor (Slint)"
+
+msgid "Tile auto-close"
+msgstr "Автозакрытие плиток"
+
+msgid "Inactivity (seconds)"
+msgstr "Бездействие (секунды)"
+
+msgid "Enter 1–600 seconds, or 0 to turn off."
+msgstr "Введите 1–600 секунд или 0 для отключения."
 
 # === transcript.slint (ТЗ1 — transcript viewer) ===
 
