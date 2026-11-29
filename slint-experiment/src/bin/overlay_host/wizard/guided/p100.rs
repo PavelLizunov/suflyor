@@ -762,7 +762,7 @@ fn start_poll(
                                     &state,
                                     &rt,
                                     &global,
-                                    &link,
+                                    link,
                                     generation,
                                     ru,
                                 );
@@ -1236,7 +1236,7 @@ fn start_gigaam(
     }
     let saved = cfg.read().stt_gigaam_dir.clone();
     if gigaam_present(&saved) {
-        post(&weak, |w| {
+        post(&weak, move |w| {
             w.set_p100_speech_busy(false);
             w.set_p100_speech_detail(
                 text(
@@ -1251,7 +1251,7 @@ fn start_gigaam(
         return;
     }
     rt.gigaam_running.store(true, Ordering::Release);
-    post(&weak, |w| {
+    post(&weak, move |w| {
         w.set_p100_speech_busy(true);
         w.set_p100_speech_detail(
             text(
@@ -1342,7 +1342,7 @@ fn start_speech(
     ru: bool,
 ) {
     if rt.gigaam_running.load(Ordering::Acquire) {
-        post(&weak, |w| {
+        post(&weak, move |w| {
             w.set_p100_speech_detail(
                 text(
                     ru,
