@@ -665,6 +665,16 @@ pub(super) fn skip_plan_for_verified_route(models: &[Model], goal: &str) -> bool
             .any(|model| matches!(model, Model::Current { .. }))
 }
 
+/// The offline path never contacts the planner. The description is applied to
+/// the profile only after the selected local route is activated.
+pub(super) fn local_only_notice(ru: bool) -> &'static str {
+    super::super::text(
+        ru,
+        "Local setup does not contact the online planner. The call description will be added to your profile after setup. Answer length and screenshots are not derived from it.",
+        "При локальной настройке онлайн-помощник не вызывается. После настройки добавим описание созвона в профиль. Длину ответа и скриншоты из него не настраиваем.",
+    )
+}
+
 /// Keep the user's description and name the next real button after a planner
 /// failure. The local list stays intact in `Run`; only answer-style and
 /// screenshot preferences could not be derived from the description.
@@ -676,10 +686,16 @@ pub(super) fn plan_failure_notice(
 ) -> String {
     let kept = if goal.trim().is_empty() {
         ""
+    } else if first.is_some() {
+        if ru {
+            " После настройки добавим описание созвона в профиль. Длину ответа и скриншоты помощник сейчас не настроил."
+        } else {
+            " The call description will be added to your profile after setup. Answer length and screenshots were not applied from it."
+        }
     } else if ru {
-        " Описание созвона сохранено; длину ответа и скриншоты помощник сейчас не настроил."
+        " Описание созвона остаётся только в поле до закрытия мастера. Настройка не применялась."
     } else {
-        " Your call description is kept; answer length and screenshots were not applied from it."
+        " The call description remains only in the field until the wizard is closed. No setup was applied."
     };
     let action = match first {
         Some(Model::Current { .. }) => super::super::text(
@@ -1145,18 +1161,39 @@ mod tests {
             None,
         );
         assert!(no_model.contains("The setup assistant could not use this request."));
-        assert!(no_model.contains("Your call description is kept"));
+        assert!(no_model.contains("remains only in the field until the wizard is closed"));
+        assert!(no_model.contains("No setup was applied"));
+        assert!(!no_model.contains("will be added to your profile after setup"));
         assert!(no_model.contains("Connect a working model server"));
+        let no_model_ru = plan_failure_notice("Нет связи.", true, "Собеседование", None);
+        assert!(no_model_ru.contains("остаётся только в поле до закрытия мастера"));
         let server = plan_failure_notice(
             "Offline.",
             true,
             "Собеседование",
             Some(&Model::Current { local: false }),
         );
-        assert!(server.contains("Описание созвона сохранено"));
+        assert!(server.contains("После настройки добавим описание созвона в профиль"));
         assert!(server.contains("Записать проверочную фразу"));
+        let server_en = plan_failure_notice(
+            "Offline.",
+            false,
+            "Interview",
+            Some(&Model::Current { local: false }),
+        );
+        assert!(server_en.contains("will be added to your profile after setup"));
         let local = plan_failure_notice("Offline.", false, "", None);
-        assert!(!local.contains("call description is kept"));
+        assert!(!local.contains("will be added to your profile"));
+        assert!(!local.contains("remains only in the field"));
+    }
+
+    #[test]
+    fn the_offline_notice_promises_only_the_later_profile_write() {
+        assert!(local_only_notice(false).contains("will be added to your profile after setup"));
+        assert!(
+            local_only_notice(true).contains("После настройки добавим описание созвона в профиль")
+        );
+        assert!(!local_only_notice(false).contains("is kept"));
     }
 
     #[test]

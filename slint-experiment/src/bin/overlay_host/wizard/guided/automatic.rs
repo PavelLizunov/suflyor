@@ -667,14 +667,7 @@ pub(super) fn wire(
                     );
                 }
                 if local_only && !goal.is_empty() && notice.is_empty() {
-                    notice = format!(
-                        "{} ",
-                        text(
-                            ru,
-                            "Fully local setup: the online planner is not contacted. Your call description is kept; answer length and screenshots are not derived from it.",
-                            "Полностью локальная настройка: онлайн-помощник не вызывается. Описание созвона сохранено; длина ответа и скриншоты из него не настраиваются.",
-                        )
-                    );
+                    notice = format!("{} ", models::local_only_notice(ru));
                 }
                 let choices = order
                     .into_iter()
