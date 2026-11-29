@@ -53,6 +53,30 @@ fn tile_timer_uses_its_own_menu_callback_and_preserves_live_status() {
         assert!(!footer.contains("tile-idle"));
     }
     assert_eq!(bar.matches(" : TileIdleMenuChip {").count(), 2);
+    for (start, end) in [
+        (
+            "if !root.compact-bar && !root.bootstrap-mode : VerticalLayout {",
+            "// ===== Live status row =====",
+        ),
+        ("// ===== Compact bar", "// ── Live-status footer"),
+    ] {
+        let actions = bar
+            .split_once(start)
+            .and_then(|(_, suffix)| suffix.split_once(end))
+            .map(|(actions, _)| actions)
+            .expect("find bar actions");
+        let after_clock = actions
+            .split_once(" : TileIdleMenuChip {")
+            .map(|(_, suffix)| suffix)
+            .expect("find clock chip");
+        let next_control = after_clock
+            .lines()
+            .map(str::trim)
+            .skip_while(|line| *line != "}")
+            .skip(1)
+            .find(|line| !line.is_empty() && !line.starts_with("//"));
+        assert_eq!(next_control, Some("LockChip {"));
+    }
     assert!(menu.contains("[5, 10, 15, 30, 60, 0]"));
     assert!(menu.contains("root.tile-idle-selected(preset);"));
     let selection = host

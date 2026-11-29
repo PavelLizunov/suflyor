@@ -949,6 +949,10 @@ export component OverlayBarWindow inherits Window {
                 accent: #fb923c;
                 clicked => { root.aggressive-toggle-clicked(); }
             }
+            if root.windows-tile-idle && !root.confirming : TileIdleMenuChip {
+                seconds: root.tile-idle-seconds;
+                menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
+            }
             // 🔒 Lock tiles (listening mode) — stop auto AI tiles popping (e.g. over a game).
             // Trembles while active so their absence is obviously ON PURPOSE. For the
             // app-managed local server the SAME chip runs a third state (deep lock,
@@ -1023,10 +1027,6 @@ export component OverlayBarWindow inherits Window {
                 a11y: @tr("+ tile ({})", root.open-tiles);
                 accent: #f472b6;
                 clicked => { root.spawn-tile-clicked(); }
-            }
-            if root.windows-tile-idle && !root.confirming : TileIdleMenuChip {
-                seconds: root.tile-idle-seconds;
-                menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
             }
             if !root.confirming : Chip {
                 icon: @image-url("../assets/icons/camera.svg");
@@ -1405,6 +1405,10 @@ export component OverlayBarWindow inherits Window {
                     accent: #fbbf24;
                     clicked => { root.pause-toggle-clicked(); }
                 }
+                if root.windows-tile-idle : TileIdleMenuChip {
+                    seconds: root.tile-idle-seconds;
+                    menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
+                }
                 // 🔒 Lock tiles (listening mode) — same toggle as the full bar; trembles
                 // while active, turns red + still in the deep-lock state (v0.37).
                 LockChip {
@@ -1417,10 +1421,6 @@ export component OverlayBarWindow inherits Window {
                     mode: root.deep-lock ? 2 : (root.suppress-tiles ? 1 : 0);
                     mode-selected(mode) => { root.lock-mode-selected(mode); }
                     menu-opened(x, y) => { root.lock-menu-opened(x, y); }
-                }
-                if root.windows-tile-idle : TileIdleMenuChip {
-                    seconds: root.tile-idle-seconds;
-                    menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
                 }
                 // Spring — absorbs the slack so the status pill stays natural-
                 // width (identical to the full bar) and Expand sits at the right
