@@ -186,19 +186,12 @@ mod windows_impl {
     /// Apply the bar's overlay styles and per-pixel alpha. Zero frame margins
     /// keep the full-client DWM backdrop out of the bar's rounded corners.
     pub fn make_transparent_overlay(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ true, 0)
+        apply_transparency(hwnd, /* click_through */ true)
     }
 
-    /// Apply full-frame DWM transparency to interactive windows such as Settings.
+    /// Apply per-pixel DWM transparency while retaining mouse input for tiles and Settings.
     pub fn make_transparent_tile(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ false, -1)
-    }
-
-    /// Keep Slint's per-pixel alpha on answer tiles. A full-client DWM
-    /// frame can introduce a white backdrop under their rounded edges on
-    /// Windows 10. Zero margins remove it while retaining blur-behind.
-    pub fn make_transparent_answer_tile(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ false, 0)
+        apply_transparency(hwnd, /* click_through */ false)
     }
 
     /// True if DWM desktop composition is active. Per-pixel-alpha transparency
@@ -221,7 +214,6 @@ mod windows_impl {
     fn apply_transparency(
         hwnd: HWND,
         click_through: bool,
-        frame_margin: i32,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // A top-level window can reach this shared path with WS_EX_APPWINDOW.
         // Merely OR-ing TOOLWINDOW leaves both bits set, so Explorer keeps a taskbar button.
@@ -286,13 +278,9 @@ mod windows_impl {
 
         install_caption_guard(hwnd);
 
-        let margins = MARGINS {
-            cxLeftWidth: frame_margin,
-            cxRightWidth: frame_margin,
-            cyTopHeight: frame_margin,
-            cyBottomHeight: frame_margin,
-        };
-        unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins)? };
+        // Full-client frame extension places a white backdrop beneath Slint's
+        // transparent corners on Windows 10. Keep blur-behind for pixel alpha.
+        unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default())? };
 
         let h_rgn = unsafe { CreateRectRgn(0, 0, -1, -1) };
         let bb = DWM_BLURBEHIND {

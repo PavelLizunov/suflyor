@@ -853,11 +853,13 @@ export component SettingsWindow inherits Window {
     callback check-updates-clicked();
     callback install-update-clicked();
 
-    // Phase E6 v26 — rounded root. clip:true so the square-cornered
-    // sidebar + content get masked to the 12px radius. Border + bg
-    // moved here from the Window (which is now transparent).
     Rectangle {
-        background: Theme.bg-surface;
+        // Paint both panes in the rounded surface so their fills share its
+        // antialiased outline. The two stops meet at the sidebar's right edge.
+        property <float> sidebar-edge: sidebar.width / max(self.width, 1px);
+        background: @linear-gradient(90deg,
+            Theme.bg-base 0%, Theme.bg-base self.sidebar-edge,
+            Theme.bg-surface self.sidebar-edge, Theme.bg-surface 100%);
         border-radius: Metrics.radius-panel;
         border-width: Metrics.border-thin;
         border-color: Theme.border;
@@ -870,9 +872,6 @@ export component SettingsWindow inherits Window {
         // ----- Sidebar tab list -----
         sidebar := Rectangle {
             width: 200px;
-            background: Theme.bg-base;
-            border-color: Theme.border;
-            border-width: 0px;
 
             VerticalLayout {
                 padding: Metrics.space-sm;
@@ -1065,7 +1064,6 @@ export component SettingsWindow inherits Window {
         // ----- Content area -----
         Rectangle {
             horizontal-stretch: 1;
-            background: Theme.bg-surface;
             clip: true;
             // Only short tabs leave enough clear space for the watermark.
             if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 9 : Image {

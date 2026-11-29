@@ -20,7 +20,7 @@
 //! - the per-spawn slot counters `TILE_SLOT_COUNTER` (grid index) and
 //!   `TILE_DISPLAY_SEQ` (the tile-title #N badge).
 //!
-//! These reach the win32 helpers (`grab_hwnd`, `make_transparent_answer_tile`,
+//! These reach the win32 helpers (`grab_hwnd`, `make_transparent_tile`,
 //! `set_always_on_top`, `set_stealth`, `get_window_rect`, `enum_monitors`,
 //! `pick_monitor`, `move_window_pos_only`, `work_area_for_window`,
 //! `drag_begin`/`drag_update`), `window_lifecycle`'s process-global stealth /
@@ -33,9 +33,10 @@
 //! explicitly below.
 use super::{
     apply_scheme_tile, drag_begin, drag_update, enum_monitors, get_window_rect, global_scheme,
-    global_stealth, global_tile_monitor, global_tile_opacity, grab_hwnd, move_window_pos_only,
-    pick_monitor, set_always_on_top, set_platform_window_position, set_skip_taskbar, set_stealth,
-    work_area_for_window, ComponentHandle, TileWindow, TILE_DEFAULT_H, TILE_DEFAULT_W,
+    global_stealth, global_tile_monitor, global_tile_opacity, grab_hwnd, make_transparent_tile,
+    move_window_pos_only, pick_monitor, set_always_on_top, set_platform_window_position,
+    set_skip_taskbar, set_stealth, work_area_for_window, ComponentHandle, TileWindow,
+    TILE_DEFAULT_H, TILE_DEFAULT_W,
 };
 
 #[cfg(all(windows, not(feature = "remote-ui")))]
@@ -320,10 +321,7 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
 
         // Answer tiles need per-pixel alpha and receive mouse input for
         // the chrome buttons and title-row drag.
-        #[cfg(windows)]
-        let _ = slint_replay::win32::make_transparent_answer_tile(hwnd);
-        #[cfg(not(windows))]
-        let _ = super::make_transparent_tile(hwnd);
+        let _ = make_transparent_tile(hwnd);
         let _ = set_skip_taskbar(hwnd, true);
 
         // Phase E6 v5 — Slint's `always-on-top: true` declaration is
