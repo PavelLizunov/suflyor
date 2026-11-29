@@ -70,9 +70,6 @@ msgstr "Скрыть в трей"
 msgid "{} s"
 msgstr "{} с"
 
-msgid "Tiles: {}"
-msgstr "Плитки: {}"
-
 msgid "Tile auto-close: {}"
 msgstr "Автозакрытие плиток: {}"
 

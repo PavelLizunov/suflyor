@@ -4097,6 +4097,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     {
         // The menu must be its own native window: PopupWindow is clipped by the
         // intentionally 64px-high overlay bar on winit/Win32.
+        enum BarMenu {
+            Lock,
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            TileIdle,
+        }
+
+        const MENU_WIDTH: f32 = 210.0;
+        const TILE_IDLE_ERROR_HEIGHT: f32 = 32.0;
         let menu = match LockModeMenuWindow::new() {
             Ok(menu) => Rc::new(menu),
             Err(e) => {
@@ -4171,6 +4179,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let focus_for_callback = menu_focus.clone();
             let weak = overlay.as_weak();
             menu.on_mode_selected(move |mode| {
+                if menu_for_callback.get_show_tile_idle() {
+                    return;
+                }
                 focus_for_callback.borrow_mut().close();
                 diag!("[overlay-host] lock-menu event=select mode={mode}");
                 if let Err(e) = menu_for_callback.hide() {
@@ -4180,6 +4191,33 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     bar.invoke_lock_mode_selected(mode);
                 } else {
                     diag!("[overlay-host] lock-menu event=error stage=select reason=bar-dropped");
+                }
+            });
+        }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        {
+            let menu_weak = Rc::downgrade(&menu);
+            let focus_for_callback = menu_focus.clone();
+            let bar_weak = overlay.as_weak();
+            menu.on_tile_idle_selected(move |seconds| {
+                let (Some(menu), Some(bar)) = (menu_weak.upgrade(), bar_weak.upgrade()) else {
+                    return;
+                };
+                if !menu.get_show_tile_idle() {
+                    return;
+                }
+                bar.invoke_tile_idle_seconds_changed(seconds);
+                menu.set_tile_idle_seconds(bar.get_tile_idle_seconds());
+                let failed = bar.get_tile_idle_save_failed();
+                menu.set_tile_idle_save_failed(failed);
+                if failed {
+                    menu.window()
+                        .set_size(slint::LogicalSize::new(MENU_WIDTH, menu.get_menu_height()));
+                } else {
+                    focus_for_callback.borrow_mut().close();
+                    if let Err(e) = menu.hide() {
+                        diag!("[overlay-host] lock-menu event=error stage=hide-tile-idle-selection error={e}");
+                    }
                 }
             });
         }
@@ -4200,8 +4238,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let weak = overlay.as_weak();
             let cfg_for_menu = cfg.clone();
             let focus_for_open = menu_focus.clone();
-            overlay.on_lock_menu_opened(move |anchor_x, anchor_y| {
-                if focus_for_open.borrow_mut().consume_suppressed_open() {
+            let open_menu = Rc::new(move |kind: BarMenu, anchor_x: f32, anchor_y: f32| {
+                let show_tile_idle = match kind {
+                    BarMenu::Lock => false,
+                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    BarMenu::TileIdle => true,
+                };
+                let was_tile_idle = menu.get_show_tile_idle();
+                let same_menu = show_tile_idle == was_tile_idle;
+                if focus_for_open.borrow_mut().consume_suppressed_open() && same_menu {
                     diag!(
                         "[overlay-host] lock-menu event=dismiss reason=chip-toggle-after-owner-focus"
                     );
@@ -4215,9 +4260,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     focus_for_open.borrow_mut().close();
                     diag!("[overlay-host] lock-menu event=dismiss reason=chip-toggle");
                     if let Err(e) = menu.hide() {
-                        diag!("[overlay-host] lock-menu event=error stage=hide-chip-toggle error={e}");
+                        diag!(
+                            "[overlay-host] lock-menu event=error stage=hide-chip-toggle error={e}"
+                        );
+                        return;
                     }
-                    return;
+                    if same_menu {
+                        return;
+                    }
                 }
                 let Some(bar) = weak.upgrade() else {
                     diag!("[overlay-host] lock-menu event=error stage=open reason=bar-dropped");
@@ -4234,12 +4284,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 };
                 menu.set_managed(managed);
                 menu.set_mode(mode);
+                menu.set_show_tile_idle(show_tile_idle);
+                if show_tile_idle {
+                    menu.set_tile_idle_seconds(bar.get_tile_idle_seconds());
+                    menu.set_tile_idle_save_failed(bar.get_tile_idle_save_failed());
+                }
                 menu.global::<ui::Theme>()
                     .set_scheme(clamp_scheme(snap.color_scheme));
                 drop(snap);
-                diag!(
-                    "[overlay-host] lock-menu event=prepared mode={mode} managed={managed}"
-                );
+                diag!("[overlay-host] lock-menu event=prepared mode={mode} managed={managed}");
 
                 {
                     let bar_hwnd = match grab_hwnd(bar.window()) {
@@ -4257,16 +4310,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         } else {
                             get_window_rect(bar_hwnd)
                                 .map(|(l, t, _, _)| (l, t))
-                            .unwrap_or((pos.x, pos.y))
+                                .unwrap_or((pos.x, pos.y))
                         }
                     };
                     #[cfg(not(windows))]
                     let (bar_left, bar_top) = match get_window_rect(bar_hwnd) {
                         Ok((left, top, _, _)) => (left, top),
                         Err(e) => {
-                            diag!(
-                                "[overlay-host] lock-menu event=error stage=bar-rect error={e}"
-                            );
+                            diag!("[overlay-host] lock-menu event=error stage=bar-rect error={e}");
                             return;
                         }
                     };
@@ -4274,8 +4325,21 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let scale = bar.window().scale_factor().max(0.1);
                     #[cfg(not(windows))]
                     let scale = 1.0_f32;
-                    let menu_width = (210.0 * scale).round() as i32;
-                    let menu_height = ((if managed { 106.0 } else { 74.0 }) * scale).round() as i32;
+                    let menu_width = (MENU_WIDTH * scale).round() as i32;
+                    let logical_height = if show_tile_idle {
+                        menu.get_menu_height()
+                    } else if managed {
+                        106.0
+                    } else {
+                        74.0
+                    };
+                    // Leave room for the error row if saving a preset fails while the menu is open.
+                    let error_room = if show_tile_idle && !menu.get_tile_idle_save_failed() {
+                        TILE_IDLE_ERROR_HEIGHT
+                    } else {
+                        0.0
+                    };
+                    let menu_height = ((logical_height + error_room) * scale).round() as i32;
                     let anchor_x = bar_left + (anchor_x * scale) as i32;
                     let anchor_y = bar_top + (anchor_y * scale) as i32;
                     let monitor = enum_monitors()
@@ -4291,7 +4355,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] lock-menu event=error stage=monitor reason=none");
                         return;
                     };
-                    let x = (anchor_x - menu_width).clamp(monitor.left, monitor.right - menu_width);
+                    let max_x = (monitor.right - menu_width).max(monitor.left);
+                    let x = (anchor_x - menu_width).clamp(monitor.left, max_x);
                     let below = anchor_y + (4.0 * scale) as i32;
                     let y = if below + menu_height <= monitor.bottom {
                         below
@@ -4303,6 +4368,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // always available immediately after show(), hence the shared
                     // retry helper rather than a best-effort one-shot grab.
                     set_platform_window_position(menu.window(), -32000, -32000);
+                    if show_tile_idle || was_tile_idle {
+                        menu.window()
+                            .set_size(slint::LogicalSize::new(MENU_WIDTH, logical_height));
+                    }
                     let generation = focus_for_open.borrow_mut().begin_open();
                     if let Err(e) = menu.show() {
                         focus_for_open.borrow_mut().close();
@@ -4380,6 +4449,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     realize_with_retries(menu.as_ref(), reveal, fallback);
                 }
             });
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            {
+                let open_menu = open_menu.clone();
+                overlay.on_tile_idle_menu_opened(move |x, y| open_menu(BarMenu::TileIdle, x, y));
+            }
+            overlay.on_lock_menu_opened(move |x, y| open_menu(BarMenu::Lock, x, y));
         }
 
         let cfg_for_lock = cfg.clone();

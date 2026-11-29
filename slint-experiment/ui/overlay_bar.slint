@@ -133,42 +133,24 @@ component Chip inherits Rectangle {
     }
 }
 
-component TileIdleControl inherits HorizontalLayout {
+component TileIdleMenuChip inherits Chip {
     in property <int> seconds;
-    in property <bool> save-failed;
-    in-out property <bool> expanded;
-    callback preset-selected(int);
+    callback menu-opened(length);
     property <string> current-value: root.seconds == 0 ? @tr("Off") : @tr("{} s", root.seconds);
 
-    horizontal-stretch: 0;
-    spacing: Metrics.space-xs;
-
-    Chip {
-        height: 24px;
-        label: @tr("Tiles: {}", root.current-value);
-        a11y: @tr("Tile auto-close: {}", root.current-value);
-        active: root.expanded;
-        checkable: true;
-        clicked => { root.expanded = !root.expanded; }
+    width: 24px;
+    height: 24px;
+    a11y: @tr("Tile auto-close: {}", root.current-value);
+    clicked => {
+        root.menu-opened(root.absolute-position.x + root.width);
     }
-    for preset in (root.expanded ? [5, 10, 15, 30, 60, 0] : []) : Chip {
-        height: 24px;
-        label: preset == 0 ? @tr("Off") : @tr("{} s", preset);
-        active: root.seconds == preset;
-        checkable: true;
-        clicked => {
-            root.preset-selected(preset);
-            if !root.save-failed {
-                root.expanded = false;
-            }
-        }
-    }
-    if root.save-failed : Text {
-        text: @tr("Could not save the tile timer.");
-        font-size: Metrics.font-label;
-        color: Theme.danger;
-        overflow: elide;
-        vertical-alignment: center;
+    Image {
+        source: @image-url("../assets/icons/clock.svg");
+        colorize: Theme.text-secondary;
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
     }
 }
 
@@ -184,6 +166,8 @@ export component LockModeMenuRow inherits Rectangle {
     // selection so the consequence of each choice is apparent.
     in property <color> mode-color: Theme.text-secondary;
     in property <bool> unlocked: false;
+    in property <image> leading-icon: root.unlocked
+        ? @image-url("../assets/icons/unlock.svg") : @image-url("../assets/icons/lock.svg");
     callback clicked();
 
     accessible-action-default => { root.clicked(); }
@@ -202,7 +186,7 @@ export component LockModeMenuRow inherits Rectangle {
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-sm;
         Image {
-            source: root.unlocked ? @image-url("../assets/icons/unlock.svg") : @image-url("../assets/icons/lock.svg");
+            source: root.leading-icon;
             colorize: root.mode-color;
             width: 14px;
             height: 14px;
@@ -621,7 +605,7 @@ export component OverlayBarWindow inherits Window {
     callback tile-idle-seconds-changed(int);
     in property <bool> tile-idle-save-failed: false;
     property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
-    property <bool> tile-idle-presets-visible: false;
+    callback tile-idle-menu-opened(length, length);
     // E10.2 — stealth on/off, so the 🎯 chip lights up + reflects restored state.
     in-out property <bool> stealth-active: false;
     changed stealth-active => {
@@ -794,9 +778,7 @@ export component OverlayBarWindow inherits Window {
 
         if !root.compact-bar && !root.bootstrap-mode : VerticalLayout {
             padding: 6px;
-            padding-top: root.windows-tile-idle ? 2px : 6px;
-            padding-bottom: root.windows-tile-idle ? 2px : 6px;
-            spacing: root.windows-tile-idle ? 2px : Metrics.space-xs;
+            spacing: Metrics.space-xs;
 
         HorizontalLayout {
             height: Metrics.icon-button-size + Metrics.space-xs;
@@ -1042,6 +1024,10 @@ export component OverlayBarWindow inherits Window {
                 accent: #f472b6;
                 clicked => { root.spawn-tile-clicked(); }
             }
+            if root.windows-tile-idle && !root.confirming : TileIdleMenuChip {
+                seconds: root.tile-idle-seconds;
+                menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
+            }
             if !root.confirming : Chip {
                 icon: @image-url("../assets/icons/camera.svg");
                 has-icon: true;
@@ -1169,25 +1155,18 @@ export component OverlayBarWindow inherits Window {
             padding-left: Metrics.space-xs;
             padding-right: Metrics.space-xs;
             spacing: 6px;
-            if root.windows-tile-idle : TileIdleControl {
-                seconds: root.tile-idle-seconds;
-                save-failed: root.tile-idle-save-failed;
-                expanded <=> root.tile-idle-presets-visible;
-                preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
-            }
             // Session name (v0.22.0) — relocated here from the top chip row so it
             // no longer pushes the action chips; a small 10px left anchor with a
             // muted dot before the model-stack readout.
-            if !root.tile-idle-presets-visible && root.timer-active && root.session-name != "" : Text {
+            if root.timer-active && root.session-name != "" : Text {
                 text: root.session-name;
-                overflow: root.windows-tile-idle ? elide : clip;
                 font-size: Metrics.font-caption;
                 font-weight: 600;
                 color: Theme.success;
                 vertical-alignment: center;
                 horizontal-stretch: 0;
             }
-            if !root.tile-idle-presets-visible && root.timer-active && root.session-name != "" : Text {
+            if root.timer-active && root.session-name != "" : Text {
                 text: "·";
                 font-size: Metrics.font-caption;
                 color: Theme.text-muted;
@@ -1195,14 +1174,13 @@ export component OverlayBarWindow inherits Window {
                 horizontal-stretch: 0;
             }
             // Keep telemetry on one line inside the fixed 64px bar.
-            if !root.tile-idle-presets-visible : HorizontalLayout {
+            HorizontalLayout {
                 spacing: Metrics.space-xs;
                 horizontal-stretch: 0;
                 alignment: center;
 
                 Text {
                     text: root.active-stack + root.tok-per-sec;
-                    overflow: root.windows-tile-idle ? elide : clip;
                     font-size: Metrics.font-caption;
                     font-weight: 600;
                     color: Theme.accent;
@@ -1227,7 +1205,7 @@ export component OverlayBarWindow inherits Window {
             }
             // Source tag — "mic" green dot, "sys" cyan dot, "" gray. The dot is
             // colour-ONLY, so accessibility gets a word for the source it marks.
-            if !root.tile-idle-presets-visible : Rectangle {
+            Rectangle {
                 width: 8px;
                 height: 8px;
                 y: (parent.height - self.height) / 2;
@@ -1240,7 +1218,7 @@ export component OverlayBarWindow inherits Window {
                     : (root.last-transcript-source == "sys" ? @tr("System audio") : "");
             }
             // The live transcript text — elide when too long.
-            if !root.tile-idle-presets-visible : Text {
+            Text {
                 text: root.last-transcript-line == ""
                     ? @tr("Waiting for speech…")
                     : root.last-transcript-line;
@@ -1251,7 +1229,7 @@ export component OverlayBarWindow inherits Window {
                 horizontal-stretch: 1;
             }
             // AI streaming pulse — visible when an ask is in flight.
-            if !root.tile-idle-presets-visible : Rectangle {
+            Rectangle {
                 width: root.ai-streaming ? 80px : 0px;
                 height: 18px;
                 y: (parent.height - self.height) / 2;
@@ -1281,7 +1259,6 @@ export component OverlayBarWindow inherits Window {
                     }
                 }
             }
-            if root.tile-idle-presets-visible : Rectangle { horizontal-stretch: 1; }
         }
         }
 
@@ -1296,9 +1273,7 @@ export component OverlayBarWindow inherits Window {
         // layout (there is no on-bar Stop here, by design).
         if root.compact-bar && !root.bootstrap-mode : VerticalLayout {
             padding: 6px;
-            padding-top: root.windows-tile-idle ? 2px : 6px;
-            padding-bottom: root.windows-tile-idle ? 2px : 6px;
-            spacing: root.windows-tile-idle ? 2px : Metrics.space-xs;
+            spacing: Metrics.space-xs;
 
             // ── Action row: status (drag) · спросить · захватить · таймер · развернуть ──
             HorizontalLayout {
@@ -1443,6 +1418,10 @@ export component OverlayBarWindow inherits Window {
                     mode-selected(mode) => { root.lock-mode-selected(mode); }
                     menu-opened(x, y) => { root.lock-menu-opened(x, y); }
                 }
+                if root.windows-tile-idle : TileIdleMenuChip {
+                    seconds: root.tile-idle-seconds;
+                    menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
+                }
                 // Spring — absorbs the slack so the status pill stays natural-
                 // width (identical to the full bar) and Expand sits at the right
                 // edge, mirroring the full bar's window-control placement.
@@ -1471,13 +1450,7 @@ export component OverlayBarWindow inherits Window {
                 padding-left: Metrics.space-xs;
                 padding-right: Metrics.space-xs;
                 spacing: 6px;
-                if root.windows-tile-idle : TileIdleControl {
-                    seconds: root.tile-idle-seconds;
-                    save-failed: root.tile-idle-save-failed;
-                    expanded <=> root.tile-idle-presets-visible;
-                    preset-selected(seconds) => { root.tile-idle-seconds-changed(seconds); }
-                }
-                if !root.tile-idle-presets-visible : Text {
+                Text {
                     text: root.active-stack + root.tok-per-sec;
                     font-size: Metrics.font-caption;
                     font-weight: 600;
@@ -1486,7 +1459,7 @@ export component OverlayBarWindow inherits Window {
                     vertical-alignment: center;
                     horizontal-stretch: 0;
                 }
-                if !root.tile-idle-presets-visible : Rectangle {
+                Rectangle {
                     width: 8px;
                     height: 8px;
                     y: (parent.height - self.height) / 2;
@@ -1495,7 +1468,7 @@ export component OverlayBarWindow inherits Window {
                         ? Theme.success
                         : (root.last-transcript-source == "sys" ? Theme.accent : Theme.border-strong);
                 }
-                if !root.tile-idle-presets-visible : Text {
+                Text {
                     text: root.last-transcript-line == ""
                         ? @tr("Waiting for speech…")
                         : root.last-transcript-line;
@@ -1505,7 +1478,6 @@ export component OverlayBarWindow inherits Window {
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                 }
-                if root.tile-idle-presets-visible : Rectangle { horizontal-stretch: 1; }
             }
         }
 

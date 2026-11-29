@@ -1156,6 +1156,19 @@
           "ret": {
             "prim": "void"
           }
+        },
+        "tile-idle-selected": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
         }
       },
       "functions": {
@@ -1180,8 +1193,35 @@
             "prim": "bool"
           }
         },
+        "menu-height": {
+          "dir": "out",
+          "type": {
+            "prim": "length"
+          }
+        },
         "mode": {
           "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "show-tile-idle": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "tile-idle-seconds": {
+          "default": 30.0,
           "dir": "in",
           "type": {
             "prim": "int"
@@ -1582,6 +1622,25 @@
         },
         "text-ask-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "tile-idle-menu-opened": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "length"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "length"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }

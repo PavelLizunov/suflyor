@@ -1780,13 +1780,21 @@ impl slint::ComponentHandle for HelpWindow {
 // ---- LockModeMenuWindow
 struct LockModeMenuWindowProps {
     managed: bool,
+    menu_height: f32,
     mode: i32,
+    show_tile_idle: bool,
+    tile_idle_save_failed: bool,
+    tile_idle_seconds: i32,
 }
 impl Default for LockModeMenuWindowProps {
     fn default() -> Self {
         Self {
             managed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            menu_height: Default::default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            show_tile_idle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
         }
     }
 }
@@ -1794,6 +1802,7 @@ impl Default for LockModeMenuWindowProps {
 struct LockModeMenuWindowCallbacks {
     dismissed: Handler<dyn FnMut() -> ()>,
     mode_selected: Handler<dyn FnMut(i32) -> ()>,
+    tile_idle_selected: Handler<dyn FnMut(i32) -> ()>,
 }
 pub struct LockModeMenuWindowInner {
     base: RemoteBase,
@@ -1824,12 +1833,42 @@ impl LockModeMenuWindow {
     pub fn get_managed(&self) -> bool {
         self.0.props.borrow().managed.clone()
     }
+    pub fn set_menu_height(&self, value: f32) {
+        self.0.base.send_prop("menu-height", value.to_json());
+        self.0.props.borrow_mut().menu_height = value;
+    }
+    pub fn get_menu_height(&self) -> f32 {
+        self.0.props.borrow().menu_height.clone()
+    }
     pub fn set_mode(&self, value: i32) {
         self.0.base.send_prop("mode", value.to_json());
         self.0.props.borrow_mut().mode = value;
     }
     pub fn get_mode(&self) -> i32 {
         self.0.props.borrow().mode.clone()
+    }
+    pub fn set_show_tile_idle(&self, value: bool) {
+        self.0.base.send_prop("show-tile-idle", value.to_json());
+        self.0.props.borrow_mut().show_tile_idle = value;
+    }
+    pub fn get_show_tile_idle(&self) -> bool {
+        self.0.props.borrow().show_tile_idle.clone()
+    }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
+    }
+    pub fn set_tile_idle_seconds(&self, value: i32) {
+        self.0.base.send_prop("tile-idle-seconds", value.to_json());
+        self.0.props.borrow_mut().tile_idle_seconds = value;
+    }
+    pub fn get_tile_idle_seconds(&self) -> i32 {
+        self.0.props.borrow().tile_idle_seconds.clone()
     }
     pub fn on_dismissed(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
@@ -1857,6 +1896,20 @@ impl LockModeMenuWindow {
             .send_invoke("mode-selected", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_tile_idle_selected(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().tile_idle_selected = Handler(Some(f));
+    }
+    pub fn invoke_tile_idle_selected(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().tile_idle_selected.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("tile-idle-selected", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
         Default::default()
@@ -1872,12 +1925,20 @@ impl RemoteObject for LockModeMenuWindowInner {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
         m.insert("managed".into(), p.managed.to_json());
+        m.insert("menu-height".into(), p.menu_height.to_json());
         m.insert("mode".into(), p.mode.to_json());
+        m.insert("show-tile-idle".into(), p.show_tile_idle.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
+        m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
         let mut p = self.props.borrow_mut();
         match name {
+            "menu-height" => p.menu_height = <f32>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
         Ok(())
@@ -1895,6 +1956,15 @@ impl RemoteObject for LockModeMenuWindowInner {
                 let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
                 let handler = self.callbacks.borrow().mode_selected.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "tile-idle-selected" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().tile_idle_selected.clone();
                 Ok(handler
                     .call(|f| f(a0))
                     .map(|v| v.to_json())
@@ -2078,6 +2148,7 @@ struct OverlayBarWindowCallbacks {
     summary_clicked: Handler<dyn FnMut() -> ()>,
     sys_toggle_clicked: Handler<dyn FnMut() -> ()>,
     text_ask_clicked: Handler<dyn FnMut() -> ()>,
+    tile_idle_menu_opened: Handler<dyn FnMut(f32, f32) -> ()>,
     tile_idle_seconds_changed: Handler<dyn FnMut(i32) -> ()>,
     timer_toggle_clicked: Handler<dyn FnMut() -> ()>,
 }
@@ -2769,6 +2840,21 @@ impl OverlayBarWindow {
         self.0.base.send_invoke("text-ask-clicked", vec![]);
         Default::default()
     }
+    pub fn on_tile_idle_menu_opened(&self, f: impl FnMut(f32, f32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(f32, f32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().tile_idle_menu_opened = Handler(Some(f));
+    }
+    pub fn invoke_tile_idle_menu_opened(&self, arg0: f32, arg1: f32) -> () {
+        let handler = self.0.callbacks.borrow().tile_idle_menu_opened.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "tile-idle-menu-opened",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_tile_idle_seconds_changed(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().tile_idle_seconds_changed = Handler(Some(f));
@@ -3150,6 +3236,19 @@ impl RemoteObject for OverlayBarWindowInner {
                 let handler = self.callbacks.borrow().text_ask_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "tile-idle-menu-opened" => {
+                let (a0, a1) = (
+                    <f32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <f32>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().tile_idle_menu_opened.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
