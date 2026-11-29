@@ -247,7 +247,8 @@ fn next_scheme_before_query(token: &str) -> Option<usize> {
 /// Redact credentials from diagnostic outputs and log exports so exported files and reports
 /// never leak API keys or authorization tokens: a labelled value (`Bearer <token>` in any ASCII
 /// case and after any run of spaces, tabs, `:` or `=`, quoted or not; `x-api-key`, `api_key`, `api-key`,
-/// `apikey`, `groq_api_key`, `password` headers/fields) and a provider key recognised by its prefix
+/// `apikey`, `groq_api_key`, `password` headers/fields; assigned prefixed config fields)
+/// and a provider key recognised by its prefix
 /// (`gsk_`, `sk-`, `xai-`, `nvapi-`, `hf_`).
 pub(crate) fn redact_secrets(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -313,6 +314,33 @@ fn labelled_secret(rest: &str, mid_word: bool) -> Option<(&'static str, usize)> 
     // Config field names start mid-word for the labels above (`groq_api_key`).
     if let Some(len) = labelled_secret_len(rest, "groq_api_key") {
         return Some(("groq_api_key: <redacted>", len));
+    }
+    // Match full config identifiers before their generic suffix becomes mid-word.
+    // These names also occur in status messages, so require an assignment here
+    // without restricting the legacy whitespace-only password/Bearer syntax.
+    for (label, mask) in [
+        ("hermes_api_key", "hermes_api_key: <redacted>"),
+        ("hermes_bridge_token", "hermes_bridge_token: <redacted>"),
+        ("stt_whisper_bearer", "stt_whisper_bearer: <redacted>"),
+        ("ai_local_bearer", "ai_local_bearer: <redacted>"),
+        ("ai_bearer", "ai_bearer: <redacted>"),
+        ("vision_bearer", "vision_bearer: <redacted>"),
+        ("vision_local_bearer", "vision_local_bearer: <redacted>"),
+    ] {
+        if !starts_with_ascii_ci(rest, label) {
+            continue;
+        }
+        let after = rest.get(label.len()..)?;
+        let assignment = after
+            .strip_prefix(['"', '\''])
+            .unwrap_or(after)
+            .trim_start_matches([' ', '\t']);
+        if !assignment.starts_with([':', '=']) {
+            continue;
+        }
+        if let Some(len) = labelled_secret_len(rest, label) {
+            return Some((mask, len));
+        }
     }
     let len = labelled_secret_len(rest, "password")?;
     Some(("password: <redacted>", len))
@@ -1446,6 +1474,70 @@ mod tests {
         }
         // The prefix needs a word boundary, so identifiers stay readable.
         assert_eq!(redact_secrets("graph_hf_cache"), "graph_hf_cache");
+    }
+
+    #[test]
+    fn redact_secrets_masks_prefixed_config_assignments_in_exports() {
+        for label in [
+            "hermes_api_key",
+            "hermes_bridge_token",
+            "stt_whisper_bearer",
+            "ai_local_bearer",
+            "ai_bearer",
+            "vision_bearer",
+            "vision_local_bearer",
+        ] {
+            for field in [
+                format!("{label}: synthetic_value_123"),
+                format!("{label} = synthetic_value_123"),
+                format!("\"{label}\": \"synthetic_value_123\""),
+                format!("'{label}'\t=\t'synthetic_value_123'"),
+                format!("{}: synthetic_value_123", label.to_ascii_uppercase()),
+            ] {
+                let sample = format!("diagnostic {field} status=visible");
+                let masked = redact_secrets(&sample);
+                assert!(!masked.contains("synthetic_value_123"), "{sample:?}");
+                assert!(masked.contains(&format!("{label}: <redacted>")));
+                assert!(masked.starts_with("diagnostic "));
+                assert!(masked.ends_with(" status=visible"));
+            }
+        }
+    }
+
+    #[test]
+    fn redact_secrets_keeps_config_statuses_and_identifier_boundaries() {
+        for label in [
+            "hermes_api_key",
+            "hermes_bridge_token",
+            "stt_whisper_bearer",
+            "ai_local_bearer",
+            "ai_bearer",
+            "vision_bearer",
+            "vision_local_bearer",
+        ] {
+            for sample in [
+                format!("[overlay-host] {label} save failed: timeout"),
+                format!("{label}_status=missing"),
+                format!("previous_{label}=missing"),
+                format!("{label}=\"\" status=visible"),
+                format!("{label}:\nstatus=visible"),
+            ] {
+                assert_eq!(redact_secrets(&sample), sample);
+            }
+        }
+    }
+
+    #[test]
+    fn redact_secrets_preserves_legacy_whitespace_only_secret_values() {
+        for (label, mask) in [
+            ("password", "password: <redacted>"),
+            ("api_key", "api_key: <redacted>"),
+            ("groq_api_key", "groq_api_key: <redacted>"),
+            ("Bearer", "Bearer <redacted>"),
+        ] {
+            let sample = format!("{label} synthetic_value_123 status=visible");
+            assert_eq!(redact_secrets(&sample), format!("{mask} status=visible"));
+        }
     }
 
     #[test]
