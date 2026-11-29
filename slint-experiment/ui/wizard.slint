@@ -320,6 +320,10 @@ export component WizardWindow inherits Window {
                         // Step 1 — mode
                         if root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
+                            // P100 owns the whole card so its ScrollView reaches
+                            // the bottom actions; other automatic phases keep
+                            // their content height and the trailing spacer.
+                            vertical-stretch: root.p100-mode ? 1 : 0;
                             if !root.p100-mode: VerticalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
@@ -353,8 +357,10 @@ export component WizardWindow inherits Window {
                             // sign-in after the subscription is recognized.
                             if root.p100-mode: ScrollView {
                                 vertical-stretch: 1;
+                                min-height: 0px;
                                 VerticalLayout {
                                     spacing: Metrics.space-sm;
+                                    padding-right: 14px;
                                     Text { text: @tr("Connect P100"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                                     Text { text: @tr("Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."); wrap: word-wrap; color: Theme.text-secondary; }
                                     p100-field := LineEdit {
@@ -599,7 +605,7 @@ export component WizardWindow inherits Window {
                         }
 
                         // push the panel to the top of the card
-                        Rectangle { vertical-stretch: 1; }
+                        if !root.p100-mode: Rectangle { vertical-stretch: 1; }
                     }
                 }
 
