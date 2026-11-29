@@ -3754,19 +3754,30 @@ const WHISPER_BINARIES_ALLOWANCE: u64 = 1_000_000_000;
 /// error (the caller decides whether that's fatal). Shared by `verify_sha256`
 /// (the post-download gate) and `reuse_if_available` (the candidate check).
 fn sha256_hex_of(path: &Path) -> Option<String> {
+    sha256_hex_with_progress(path, |_| Ok(())).ok()
+}
+
+fn sha256_hex_with_progress(
+    path: &Path,
+    mut progress: impl FnMut(u64) -> Result<()>,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
+    let mut done = 0;
+    progress(done)?;
     loop {
-        let n = file.read(&mut buf).ok()?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done)?;
     }
-    Some(crate::download::hex(&hasher.finalize()))
+    Ok(crate::download::hex(&hasher.finalize()))
 }
 
 /// P1.5 — verify a downloaded OR size-reused model against its pinned SHA-256

@@ -308,14 +308,14 @@ pub(super) fn discover(
         if models.is_empty() && smallest != u64::MAX && smallest > budget {
             let ru = cfg.ui_is_ru();
             let resource = if ram_budget <= disk_budget {
-                super::super::text(ru, "available memory", "доступной памяти")
+                super::super::text(ru, "available memory", "оперативной памяти")
             } else {
                 super::super::text(ru, "free disk space", "свободного места на диске")
             };
             let min_mib = smallest.div_ceil(1 << 20);
             let limit_mib = budget / (1 << 20);
             let message = if ru {
-                format!("Для модели нужно минимум {min_mib} МиБ, по оценке {resource} доступно {limit_mib} МиБ. Выберите модель меньшего размера или подключите сервер.")
+                format!("Для модели нужно минимум {min_mib} МиБ. Доступно {limit_mib} МиБ {resource}. Выберите модель меньшего размера или подключите сервер.")
             } else {
                 format!("The smallest variant needs {min_mib} MiB. The estimate allows {limit_mib} MiB of {resource}. Choose a smaller model or connect a server.")
             };

@@ -1,7 +1,7 @@
 //! Public GGUF discovery and revision-pinned downloads for the user's model library.
 use super::{
-    bail_if_cancelled, curl_resumable, default_root, ensure_disk_space, file_len, verify_sha256,
-    Progress,
+    bail_if_cancelled, curl_resumable, default_root, ensure_disk_space, file_len,
+    sha256_hex_with_progress, Progress,
 };
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -238,6 +238,30 @@ pub fn library_dir() -> PathBuf {
     crate::paths::configured_model_storage_root().unwrap_or_else(default_root)
 }
 
+fn matches_digest(
+    path: &Path,
+    file: &HubFile,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<bool> {
+    let mut last_percent = None;
+    let actual = sha256_hex_with_progress(path, |done| {
+        bail_if_cancelled(cancel)?;
+        let percent = done.saturating_mul(100) / file.size.max(1);
+        if last_percent != Some(percent) {
+            on(Progress::Bytes {
+                label: "Checking GGUF".into(),
+                done,
+                total: file.size,
+            });
+            last_percent = Some(percent);
+        }
+        Ok(())
+    })?;
+    bail_if_cancelled(cancel)?;
+    Ok(actual.eq_ignore_ascii_case(&file.sha256))
+}
+
 /// Keep partial sets outside the library scanner until every shard verifies.
 pub fn download_variant(
     listing: &HubListing,
@@ -259,28 +283,35 @@ pub fn download_variant(
     dir.push(&listing.revision);
     let dest = dir.join(&key[..16]);
     let staging = dir.join(format!(".partial-{}", &key[..16]));
-    std::fs::create_dir_all(&staging)?;
     let names: Vec<_> = variant
         .files
         .iter()
         .map(|f| Path::new(&f.path).file_name().context("missing file name"))
         .collect::<Result<_>>()?;
     let cached: Vec<_> = names.iter().map(|n| dest.join(n)).collect();
-    if dest.is_dir() {
-        for (file, path) in variant.files.iter().zip(&cached) {
-            bail_if_cancelled(cancel)?;
-            verify_sha256(path, &file.sha256, "GGUF")?;
+    let published = dest.is_dir();
+    let mut missing = Vec::new();
+    for ((file, name), path) in variant.files.iter().zip(names).zip(&cached) {
+        bail_if_cancelled(cancel)?;
+        if published
+            && path.is_file()
+            && file_len(path) == file.size
+            && matches_digest(path, file, cancel, on)?
+        {
+            continue;
         }
+        missing.push((file, name));
+    }
+    if missing.is_empty() {
         return Ok(cached);
     }
-    let need = variant
-        .files
+    std::fs::create_dir_all(&staging)?;
+    let need = missing
         .iter()
-        .zip(&names)
         .map(|(f, n)| f.size.saturating_sub(file_len(&staging.join(n))))
         .sum();
     ensure_disk_space(&staging, need, on)?;
-    for (file, n) in variant.files.iter().zip(names) {
+    for (file, n) in &missing {
         let tmp = staging.join(n);
         let url = Url::parse(&format!(
             "{HUB}/{}/resolve/{}/{}",
@@ -288,9 +319,9 @@ pub fn download_variant(
         ))?;
         curl_resumable(url.as_str(), &tmp, file.size, "GGUF", cancel, on)?;
         ensure!(file_len(&tmp) == file.size, "incomplete GGUF");
-        if let Err(err) = verify_sha256(&tmp, &file.sha256, "GGUF") {
+        if !matches_digest(&tmp, file, cancel, on)? {
             let _ = std::fs::remove_file(&tmp);
-            return Err(err);
+            anyhow::bail!("GGUF failed its SHA-256 integrity check");
         }
         ensure!(
             super::valid_custom_gguf_path(&tmp.to_string_lossy()).is_some(),
@@ -298,13 +329,88 @@ pub fn download_variant(
         );
     }
     bail_if_cancelled(cancel)?;
-    std::fs::rename(staging, dest)?;
+    if published {
+        // A previously published set may have lost a shard. Replace only the
+        // missing or corrupt files after all their replacements verify.
+        for (_, name) in missing {
+            std::fs::rename(staging.join(name), dest.join(name))?;
+        }
+        let _ = std::fs::remove_dir(&staging);
+    } else {
+        std::fs::rename(staging, dest)?;
+    }
     Ok(cached)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn repairs_a_corrupt_published_shard_from_fully_staged_bytes() -> Result<()> {
+        use sha2::{Digest, Sha256};
+        let library = tempfile::tempdir()?;
+        let file = HubFile {
+            path: "tiny.gguf".into(),
+            size: 8,
+            sha256: crate::download::hex(&Sha256::digest(b"GGUFtest")),
+        };
+        let key = crate::download::hex(&Sha256::digest(file.path.as_bytes()));
+        let listing = HubListing {
+            id: "owner/repo".into(),
+            revision: "b".repeat(40),
+            variants: vec![],
+        };
+        let root = library
+            .path()
+            .join("hub/owner/repo")
+            .join(&listing.revision);
+        let published = root.join(&key[..16]);
+        let staged = root.join(format!(".partial-{}", &key[..16]));
+        std::fs::create_dir_all(&published)?;
+        std::fs::create_dir_all(&staged)?;
+        std::fs::write(published.join(&file.path), b"GGUFbad!")?;
+        std::fs::write(staged.join(&file.path), b"GGUFtest")?;
+        let variant = HubVariant {
+            quant: "test".into(),
+            total_size: file.size,
+            files: vec![file],
+        };
+        let paths = download_variant(
+            &listing,
+            &variant,
+            library.path(),
+            &AtomicBool::new(false),
+            &|_| {},
+        )?;
+        assert_eq!(paths, vec![published.join("tiny.gguf")]);
+        assert_eq!(std::fs::read(&paths[0])?, b"GGUFtest");
+        Ok(())
+    }
+
+    #[test]
+    fn cancelling_hash_verification_keeps_the_file_for_retry() -> Result<()> {
+        use std::sync::atomic::Ordering;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("fixture.gguf");
+        let bytes = vec![7_u8; 2 * 1024 * 1024];
+        std::fs::write(&path, &bytes)?;
+        let file = HubFile {
+            path: "fixture.gguf".into(),
+            size: bytes.len() as u64,
+            sha256: super::super::sha256_hex_of(&path).context("fixture digest")?,
+        };
+        let cancel = AtomicBool::new(false);
+        let result = matches_digest(&path, &file, &cancel, &|event| {
+            if matches!(event, Progress::Bytes { done, total, .. } if done > 0 && done < total) {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert!(result.is_err_and(|e| e.to_string() == super::super::CANCEL_SENTINEL));
+        cancel.store(false, Ordering::Relaxed);
+        assert!(matches_digest(&path, &file, &cancel, &|_| {})?);
+        Ok(())
+    }
+
     fn file(name: &str) -> Sibling {
         Sibling {
             rfilename: name.into(),

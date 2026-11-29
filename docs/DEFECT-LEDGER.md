@@ -8,6 +8,15 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-105 Model verification appeared stuck at 100% during Windows setup   Severity: P2   Status: Candidate
+
+On Windows 10, build `04505484` displayed “GGUF: 100%” from 12:00:48
+until 12:03:07 UTC on November 29, 2026, while checking the recommended
+2,497,281,120-byte model file. The checksum reader did not report progress
+or inspect cancellation until it finished. The candidate reports a separate
+verification percentage, honours Stop between reads, and retains staged bytes
+for a retry.
+
 ### D-104 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
 
 At `bec57305`, Settings displayed row zero for an empty model selection. A

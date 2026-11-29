@@ -96,6 +96,9 @@ fn progress_caption(progress: &Progress, ru: bool) -> Option<String> {
     match progress {
         Progress::Bytes { label, done, total } if *total > 0 => {
             let percent = done.saturating_mul(100).checked_div(*total)?.min(100);
+            if label == "Checking GGUF" {
+                return Some(format!("{}: {percent}%", text(ru, "Verifying the model file", "Проверяем файл модели")));
+            }
             let label = printable_label(label).unwrap_or_else(|| {
                 if ru {
                     "Загрузка Strata".to_string()
