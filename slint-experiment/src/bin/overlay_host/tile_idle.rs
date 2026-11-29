@@ -1,7 +1,7 @@
 //! Inactivity expiry for native Windows answer tiles.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -16,9 +16,7 @@ use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
-use windows::Win32::UI::Shell::{
-    DefSubclassProc, GetWindowSubclass, RemoveWindowSubclass, SetWindowSubclass,
-};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_NCDESTROY, WM_SHOWWINDOW,
 };
@@ -165,30 +163,60 @@ fn mouse_button_down() -> bool {
 
 const IDLE_SUBCLASS_ID: usize = 0x55F1_0004;
 
+#[derive(Clone, Copy, Default)]
+struct NativeActivity {
+    revision: u64,
+    menu_open: bool,
+}
+
+#[derive(Default)]
+struct NativeTiles {
+    windows: HashMap<isize, NativeActivity>,
+    revision: u64,
+}
+
+impl NativeTiles {
+    fn record(&mut self, hwnd: isize, menu_open: Option<bool>) {
+        self.revision = self.revision.wrapping_add(1);
+        let activity = self.windows.entry(hwnd).or_default();
+        activity.revision = self.revision;
+        if let Some(menu_open) = menu_open {
+            activity.menu_open = menu_open;
+        }
+    }
+}
+
+thread_local! {
+    // Owned by the UI thread and removed on WM_NCDESTROY, even if the tile
+    // remains in read-aloud undo. COMCTL32 v5 lacks GetWindowSubclass by name.
+    static NATIVE_TILES: RefCell<NativeTiles> = RefCell::new(NativeTiles::default());
+}
+
 // Native context menus can run their own message loop, and capture can hide
 // and re-show a tile in the same UI turn. Preserve those transitions between
-// timer ticks, with the low bit storing whether the menu is still open.
+// timer ticks.
 unsafe extern "system" fn track_native_activity(
     hwnd: HWND,
     message: u32,
     wparam: WPARAM,
     lparam: LPARAM,
     id: usize,
-    state: usize,
+    _ref_data: usize,
 ) -> LRESULT {
+    let key = hwnd.0 as isize;
     unsafe {
         match message {
             WM_NCDESTROY => {
                 let _ = RemoveWindowSubclass(hwnd, Some(track_native_activity), id);
+                let _ = NATIVE_TILES.try_with(|tiles| tiles.borrow_mut().windows.remove(&key));
             }
             WM_ENTERMENULOOP | WM_EXITMENULOOP | WM_SHOWWINDOW => {
                 let menu_open = match message {
-                    WM_ENTERMENULOOP => 1,
-                    WM_EXITMENULOOP => 0,
-                    _ => state & 1,
+                    WM_ENTERMENULOOP => Some(true),
+                    WM_EXITMENULOOP => Some(false),
+                    _ => None,
                 };
-                let next = (state & !1).wrapping_add(2) | menu_open;
-                let _ = SetWindowSubclass(hwnd, Some(track_native_activity), id, next);
+                let _ = NATIVE_TILES.try_with(|tiles| tiles.borrow_mut().record(key, menu_open));
             }
             _ => {}
         }
@@ -196,21 +224,23 @@ unsafe extern "system" fn track_native_activity(
     }
 }
 
-fn native_activity(hwnd: HWND) -> usize {
-    let mut state = 0;
-    unsafe {
-        if !GetWindowSubclass(
-            hwnd,
-            Some(track_native_activity),
-            IDLE_SUBCLASS_ID,
-            Some(&raw mut state),
-        )
-        .as_bool()
-        {
-            let _ = SetWindowSubclass(hwnd, Some(track_native_activity), IDLE_SUBCLASS_ID, 0);
-        }
+fn native_activity(hwnd: HWND) -> Option<NativeActivity> {
+    let key = hwnd.0 as isize;
+    let snapshot = || NATIVE_TILES.with(|tiles| tiles.borrow().windows.get(&key).copied());
+    if let Some(activity) = snapshot() {
+        return Some(activity);
     }
-    state
+
+    // Do not borrow the registry across a Win32 call that could dispatch a
+    // nested window message. Keep the tile paused if subclassing fails.
+    NATIVE_TILES.with(|tiles| tiles.borrow_mut().record(key, None));
+    let installed =
+        unsafe { SetWindowSubclass(hwnd, Some(track_native_activity), IDLE_SUBCLASS_ID, 0) };
+    if !installed.as_bool() {
+        NATIVE_TILES.with(|tiles| tiles.borrow_mut().windows.remove(&key));
+        return None;
+    }
+    snapshot()
 }
 
 fn visible_on_desktop(hwnd: HWND) -> bool {
@@ -240,7 +270,7 @@ struct TileIdle {
     display: Timer,
     expiry: Timer,
     deadline: Cell<Option<Deadline>>,
-    native_activity: Cell<usize>,
+    native_revision: Cell<u64>,
     interaction: Interaction,
 }
 
@@ -276,13 +306,13 @@ impl TileIdle {
             return;
         }
 
-        let (native_held, native_changed) = if let Ok(hwnd) = grab_hwnd(tile.window()) {
-            let state = native_activity(hwnd);
-            let changed = self.native_activity.replace(state) != state;
-            (state & 1 != 0 || !visible_on_desktop(hwnd), changed)
-        } else {
-            (true, false)
-        };
+        let (native_held, native_changed) = grab_hwnd(tile.window())
+            .ok()
+            .and_then(|hwnd| native_activity(hwnd).map(|state| (hwnd, state)))
+            .map_or((true, false), |(hwnd, state)| {
+                let changed = self.native_revision.replace(state.revision) != state.revision;
+                (state.menu_open || !visible_on_desktop(hwnd), changed)
+            });
         let current = self.deadline.get();
         let next = Deadline::update(
             current,
@@ -371,7 +401,7 @@ pub(super) fn install(tile: &TileWindow) {
         display: Timer::default(),
         expiry: Timer::default(),
         deadline: Cell::new(None),
-        native_activity: Cell::new(0),
+        native_revision: Cell::new(0),
         interaction: Interaction::default(),
     });
     let for_setting = idle.clone();
@@ -399,6 +429,29 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn window_activity_survives_visibility_changes_and_resets_on_handle_reuse() {
+        let mut tiles = NativeTiles::default();
+        let hwnd = 1;
+        tiles.record(hwnd, None);
+        let registered = tiles.windows[&hwnd].revision;
+        tiles.record(hwnd, Some(true));
+        tiles.record(hwnd, None);
+        let in_menu = tiles.windows[&hwnd];
+        assert!(in_menu.menu_open);
+        assert_ne!(in_menu.revision, registered);
+        tiles.record(hwnd, Some(false));
+        assert!(!tiles.windows[&hwnd].menu_open);
+        assert_ne!(tiles.windows[&hwnd].revision, in_menu.revision);
+
+        tiles.record(hwnd, Some(true));
+        let destroyed = tiles.windows.remove(&hwnd).unwrap();
+        tiles.record(hwnd, None);
+        let reused = tiles.windows[&hwnd];
+        assert!(!reused.menu_open);
+        assert_ne!(reused.revision, destroyed.revision);
+    }
 
     #[test]
     fn deadline_uses_elapsed_time_and_rounds_up_tenths_until_expiry() {
