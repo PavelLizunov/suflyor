@@ -136,6 +136,14 @@ fn valid_telegram(url: &str) -> bool {
         })
 }
 
+/// A debounced paste may start only while the field still holds that exact
+/// complete value. It must be non-empty (the old emptiness guard rejected every
+/// valid paste) and must not race a newer edit or a programmatic clear.
+fn should_start_pasted_link(current_field: &str, captured: &str) -> bool {
+    let captured = captured.trim();
+    !captured.is_empty() && current_field.trim() == captured
+}
+
 fn safe_base_url(url: &str) -> bool {
     let url = url.trim();
     url.starts_with("https://")
@@ -311,7 +319,7 @@ fn set_denied(w: &WizardWindow, ru: bool) {
     );
 }
 
-fn set_pending(w: &WizardWindow, rt: &Runtime, ru: bool, detail: &str) {
+fn set_pending(w: &WizardWindow, rt: &Runtime, detail: &str) {
     let telegram = lock(&rt.telegram).clone();
     w.set_p100_phase(PHASE_PENDING);
     w.set_p100_busy(false);
@@ -334,7 +342,7 @@ fn approved_wait_text(ru: bool) -> &'static str {
 fn set_approved_waiting(w: &WizardWindow, rt: &Runtime, ru: bool, note: &str) {
     let detail = format!("{}{}", approved_wait_text(ru), note);
     rt.approved.store(true, Ordering::Release);
-    set_pending(w, rt, ru, &detail);
+    set_pending(w, rt, &detail);
     w.set_p100_request_again(true);
 }
 
@@ -366,7 +374,7 @@ fn slot_action(capacity: &Capacity, request: &RequestState) -> SlotAction {
     }
 }
 
-fn set_unavailable(w: &WizardWindow, ru: bool, detail: String, can_request: bool) {
+fn set_unavailable(w: &WizardWindow, detail: String, can_request: bool) {
     w.set_p100_phase(PHASE_UNAVAILABLE);
     w.set_p100_busy(false);
     w.set_p100_waiting(false);
@@ -504,7 +512,7 @@ fn start_status(
                     if busy {
                         set_busy_state(w, ru);
                     } else {
-                        set_unavailable(w, ru, message, false);
+                        set_unavailable(w, message, false);
                     }
                 });
             }
@@ -584,7 +592,7 @@ fn apply_status(
                 ),
                 note
             );
-            set_pending(w, rt, ru, &detail);
+            set_pending(w, rt, &detail);
             start_poll(
                 w.as_weak(),
                 cfg.clone(),
@@ -607,7 +615,6 @@ fn apply_status(
         SlotAction::Offline => {
             set_unavailable(
                 w,
-                ru,
                 format!(
                     "{}{}",
                     text(
@@ -617,13 +624,11 @@ fn apply_status(
                     ),
                     note
                 ),
-                false,
-            );
+                false);
         }
         SlotAction::Unknown => {
             set_unavailable(
                 w,
-                ru,
                 format!(
                     "{}{}",
                     text(
@@ -790,7 +795,7 @@ fn start_poll(
                             let global = worker_global.clone();
                             post(&worker_weak, move |w| {
                                 if current(&rt, generation, &global) {
-                                    set_pending(w, &rt, ru, &detail);
+                                    set_pending(w, &rt, &detail);
                                 }
                             });
                         }
@@ -845,7 +850,7 @@ fn start_poll(
                             let global = worker_global.clone();
                             post(&worker_weak, move |w| {
                                 if current(&rt, generation, &global) {
-                                    set_pending(w, &rt, ru, &detail);
+                                    set_pending(w, &rt, &detail);
                                 }
                             });
                         }
@@ -858,7 +863,7 @@ fn start_poll(
                         let global = worker_global.clone();
                         post(&worker_weak, move |w| {
                             if current(&rt, generation, &global) {
-                                set_unavailable(w, ru, message, false);
+                                set_unavailable(w, message, false);
                             }
                         });
                         break;
@@ -874,7 +879,7 @@ fn start_poll(
                     let global = worker_global.clone();
                     post(&worker_weak, move |w| {
                         if current(&rt, generation, &global) {
-                            set_pending(w, &rt, ru, &detail);
+                            set_pending(w, &rt, &detail);
                         }
                     });
                 }
@@ -983,15 +988,13 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "The P100 server did not answer. The previous working setup is unchanged.",
                                 "Сервер P100 не ответил. Предыдущая рабочая настройка не изменилась.",
                             )
                             .to_string(),
-                            false,
-                        );
+                            false);
                     }
                 });
             }
@@ -1000,15 +1003,13 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "The model did not answer. The previous working setup is unchanged.",
                                 "Модель не ответила. Предыдущая рабочая настройка не изменилась.",
                             )
                             .to_string(),
-                            false,
-                        );
+                            false);
                     }
                 });
             }
@@ -1017,15 +1018,13 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "Model settings changed during the check. Run the check again.",
                                 "Настройки модели изменились во время проверки. Запустите проверку ещё раз.",
                             )
                             .to_string(),
-                            false,
-                        );
+                            false);
                     }
                 });
             }
@@ -1034,7 +1033,6 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "Finish the current call before switching the model.",
@@ -1051,15 +1049,13 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "Could not save the verified connection. The previous setup is unchanged.",
                                 "Не удалось сохранить проверенное подключение. Предыдущая настройка не изменилась.",
                             )
                             .to_string(),
-                            false,
-                        );
+                            false);
                     }
                 });
             }
@@ -1068,15 +1064,13 @@ fn connect_now(
                     if current(&worker_rt, generation, &worker_global) {
                         set_unavailable(
                             w,
-                            ru,
                             text(
                                 ru,
                                 "The saved P100 route did not read back correctly. Run the P100 check again.",
                                 "Сохранённый маршрут P100 не читается обратно. Запустите проверку P100 ещё раз.",
                             )
                             .to_string(),
-                            false,
-                        );
+                            false);
                     }
                 });
             }
@@ -1409,15 +1403,13 @@ fn start_speech(
                         if current(&rt, generation, &global) {
                             set_unavailable(
                                 w,
-                                ru,
                                 text(
                                     ru,
                                     "The answering model changed during the check. Run the P100 check again.",
                                     "Отвечающая модель изменилась во время проверки. Запустите проверку P100 снова.",
                                 )
                                 .to_string(),
-                                false,
-                            );
+                                false);
                         }
                     });
                     return;
@@ -1579,7 +1571,7 @@ fn start_request(
                             post(&worker_weak, move |w| {
                                 if current(&rt, generation, &global) {
                                     rt.approved.store(false, Ordering::Release);
-                                    set_unavailable(w, ru, message, false);
+                                    set_unavailable(w, message, false);
                                 }
                             });
                         }
@@ -1597,7 +1589,7 @@ fn start_request(
                         "Заявка отправлена. Решение принимают в Telegram.",
                     )
                     .to_string();
-                    set_pending(w, &worker_rt, ru, &detail);
+                    set_pending(w, &worker_rt, &detail);
                     start_poll(
                         w.as_weak(),
                         worker_cfg.clone(),
@@ -1612,7 +1604,6 @@ fn start_request(
                 RequestState::None => {
                     set_unavailable(
                         w,
-                        ru,
                         text(
                             ru,
                             "The access request was not created. Try again.",
@@ -1634,7 +1625,7 @@ fn start_request(
                     if busy {
                         set_busy_state(w, ru);
                     } else {
-                        set_unavailable(w, ru, message, retryable);
+                        set_unavailable(w, message, retryable);
                     }
                 }
             });
@@ -1833,6 +1824,9 @@ pub(super) fn wire(
         );
         win.on_p100_check(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_p100_busy() {
+                return;
+            }
             let ru = cfg.read().ui_is_ru();
             let typed = w.get_p100_link().trim().to_string();
             let link = if typed.is_empty() {
@@ -1897,7 +1891,12 @@ pub(super) fn wire(
                     return;
                 }
                 post(&weak, move |w| {
-                    if !w.get_p100_mode() || !w.get_p100_link().trim().is_empty() {
+                    if !w.get_p100_mode() {
+                        return;
+                    }
+                    // The field must still hold the complete pasted value. The
+                    // old emptiness check rejected every non-empty paste.
+                    if !should_start_pasted_link(&w.get_p100_link(), &link) {
                         return;
                     }
                     if w.get_p100_busy() || w.get_p100_waiting() {
@@ -2235,6 +2234,23 @@ mod tests {
     }
 
     #[test]
+    fn valid_paste_starts_after_invalid_and_stale_input_is_rejected() {
+        let valid = p100::BASE_URL;
+        // Empty field, including the old emptiness guard's rejected state.
+        assert!(!should_start_pasted_link("", valid));
+        // A valid paste that replaces an older invalid value.
+        assert!(should_start_pasted_link(valid, valid));
+        assert!(should_start_pasted_link(&format!("  {valid}  "), valid));
+        // A newer edit invalidates the pending debounce result.
+        assert!(!should_start_pasted_link(
+            "https://ninitux.com/api/v1/suflyor/p100/v1/newer",
+            valid
+        ));
+        // A programmatic clear after the check started must not start it twice.
+        assert!(!should_start_pasted_link("", valid));
+    }
+
+    #[test]
     fn only_boosty_and_valid_telegram_links_are_opened() {
         assert!(valid_telegram("https://t.me/ninitux_bot"));
         assert!(valid_telegram("https://t.me/ninitux_bot?start=abc123"));
@@ -2248,7 +2264,7 @@ mod tests {
         ));
         assert!(!safe_base_url("http://ninitux.com/api/v1/suflyor/p100/v1"));
         assert_eq!(
-            expected_base_url(&format!("{p100::BASE_URL}/")),
+            expected_base_url(&format!("{}/", p100::BASE_URL)),
             p100::BASE_URL
         );
     }
