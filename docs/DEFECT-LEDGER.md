@@ -8,6 +8,12 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-103 Diagnostic export filter misses prefixed credential assignments   Severity: P2   Status: Open
+Evidence: master 03da0e54 `diagnostics.rs::labelled_secret` recognizes generic bearer/API-key labels and groq_api_key, but not seven existing prefixed config fields. While scanning `vision_local_bearer=synthetic_value`, the suffix starts mid-identifier and is skipped, so the public export redactor retains the assigned value. Both report and log exports call this filter. This is a confirmed filter-contract gap; no real credential/log/config was read or observed leaking. Source #322 is Jules-authored. Human #313 covers only three labels and its branch remains unchanged.
+Fix plan: recognize the seven config field names at identifier boundaries with explicit colon/equal assignments; preserve legacy whitespace-only masking and non-secret status/error text. Use only synthetic regressions. Do not take the source PR's global delimiter restriction or unrelated lockfile updates.
+Closed by:
+
+
 ### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Closed
 Evidence: source bot #342 proposes sha2 0.11.1. Upstream RustCrypto/hashes#922 and the published 0.11.1 changelog fix AArch64 constant loads to satisfy Stacked Borrows; 0.11.0 passes a reference to one element into a four-word vector load. Suflyor's hash verification runs on physical ARM64 macOS. This is an upstream correctness/undefined-behavior repair, not a claim of an observed exploit or a new RustSec advisory.
 Fix delivered in #345: require sha2 >=0.11.1 in the backend and update the host lock using the official archive checksum; APIs/dependency ranges are unchanged, and MSRV1.88 fits the native toolchains. Keep other optional #342 updates out of this candidate; both native targets pass. The whole upstream patch also includes RISC-V/MSRV and internal backend refactors; public APIs/features/dependencies remain unchanged.

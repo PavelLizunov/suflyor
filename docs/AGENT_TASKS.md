@@ -12,6 +12,33 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
+## [~] T12 — redact prefixed credential labels in diagnostic exports
+
+**Claimed:** Codex, branch `codex/diagnostic-label-redaction-20261129`.
+**Authorization:** daily bot-PR maintenance, 2026-11-29; source bot #322 at
+`7eb9b18499c7e9f7bf0884f23283bb3177588e8e`, confirmed Jules commit authorship.
+**Problem:** current diagnostic filter skips generic bearer/API-key suffixes
+inside config field identifiers. Synthetic assigned values for seven existing
+credential fields survive in diagnostic text accepted by the log/report exporter.
+Human #313 covers only three of those labels and is left untouched.
+**Scope:** extend the existing pure `redact_secrets` matcher, requiring an explicit
+colon/equal assignment for newly recognized config labels. Preserve whitespace-only
+legacy password/API-key/Bearer masking, quoted/case-insensitive handling, empty
+values, UTF-8 safety, readable status messages and word boundaries. No dependency,
+lockfile, advisory, gate, UI/layout/string, or human-branch edits.
+**Search verdict:** Extend — existing labelled-secret matcher — both report and
+log exporters already call it; no new library or parser is needed.
+**Verification:** synthetic assignment/quote/case/status/legacy regressions through
+the actual export redactor; exact-SHA physical Windows targeted host gate and
+physical macOS host unit/diagnostic checks, fmt/affected Clippy, security admission,
+redacted secret scan, independent owner-routed DeepSeek review, required PR CI,
+expected-head merge and complete master CI afterwards. No live config, credentials,
+log exports, or application profile are read. No visible UI is changed; live UI
+smoke is not a substitute for, or required by, this pure export-filter change.
+**Known source-PR issue:** #322 also changes a generic delimiter rule and old
+lockfiles; omit those changes because they can weaken legacy password masking
+and are unrelated to the missing labels. Confirm behavior with meaningful tests.
+
 ## [x] T11 — remove the dependency-admission blockers
 
 **Delivered:** PR #345, master `4e3f53c66f6888c446b70ee2b188b527a3e18f80`.
