@@ -32,6 +32,8 @@ export { DarkCheck }
 // The native ComboBox clamps its index to zero on a model reset. Row zero
 // represents the prompt, while model-index addresses only advertised IDs.
 component OptionalModelPicker inherits SettingsComboBox {
+    min-width: 0px;
+    horizontal-stretch: 1;
     in property <int> model-index: -1;
     callback picked(int);
     current-index: root.model-index + 1;
@@ -463,6 +465,8 @@ export component SettingsWindow inherits Window {
     callback builtin-model-use(int);
     in-out property <[CatalogueRow]> catalogue-rows: [];
     in-out property <string> catalogue-note;
+    in-out property <int> unavailable-model-count;
+    in-out property <bool> show-unavailable-models;
     callback catalogue-state-changed();
     callback catalogue-refresh();
     callback catalogue-row-use(int);
@@ -490,11 +494,8 @@ export component SettingsWindow inherits Window {
     // never changes the selected provider, route, or an active download.
     in-out property <string> model-search: "";
     in-out property <bool> models-installed-only: false;
-    // Host-implemented case-insensitive substring match (text, query).
-    pure callback model-matches(string, string) -> bool;
     pure callback model-options-with-prompt([string], string) -> [string];
-    // True when at least one found-server row matches the query.
-    pure callback model-found-matches([FoundModel], string) -> bool;
+    changed show-unavailable-models => { root.catalogue-state-changed(); }
     changed model-search => { root.catalogue-state-changed(); }
     changed models-installed-only => { root.catalogue-state-changed(); }
     changed ai-provider-index => { root.catalogue-state-changed(); }
@@ -853,7 +854,7 @@ export component SettingsWindow inherits Window {
         spacing: 0px;
 
         // ----- Sidebar tab list -----
-        Rectangle {
+        sidebar := Rectangle {
             width: 200px;
             background: Theme.bg-base;
             border-color: Theme.border;
@@ -1405,7 +1406,10 @@ export component SettingsWindow inherits Window {
                                 label: @tr("Language");
                                 SettingsComboBox {
                                     model: ["Русский", "English"];
-                                    current-index: root.ui-language-index;
+                                    private property <int> saved-language: root.ui-language-index;
+                                    current-index: self.saved-language;
+                                    changed saved-language => { self.current-index = self.saved-language; }
+                                    accessible-label: @tr("Language");
                                     horizontal-stretch: 1;
                                     selected => { root.language-selected(self.current-index); }
                                 }
@@ -2507,6 +2511,8 @@ export component SettingsWindow inherits Window {
                         }
                     }
                     if root.active-tab == 11 : VerticalLayout {
+                        min-width: 0px;
+                        max-width: root.width - sidebar.width - 2 * Metrics.space-lg;
                         spacing: 10px;
                         if !Platform.is-macos : SettingsCard {
                             title: @tr("Now answering");
@@ -2527,6 +2533,11 @@ export component SettingsWindow inherits Window {
                             }
                             if root.ai-provider-index == 1 && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
                             if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
+                        }
+                        if !Platform.is-macos : Button {
+                            text: @tr("Set up this computer");
+                            enabled: !root.builtin-busy && !root.strata-busy;
+                            clicked => { root.open-wizard-clicked(); }
                         }
                         if !Platform.is-macos : SettingsComboBox {
                             accessible-label: @tr("Choose a model source");
@@ -2580,10 +2591,15 @@ export component SettingsWindow inherits Window {
                                     cancel-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                             }
+                            if root.unavailable-model-count > 0 && !root.models-installed-only && root.model-search == "" : DarkCheck {
+                                text: @tr("Show unavailable models ({})", root.unavailable-model-count);
+                                checked <=> root.show-unavailable-models;
+                            }
                             if root.found-models-searching : Text { text: @tr("Looking for models on this PC…"); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
                         }
                         if Platform.is-macos || root.model-source-page != 0 || root.ai-provider-index == 1 : SettingsCard {
+                        frameless: !Platform.is-macos;
                         if Platform.is-macos : Text {
                             text: @tr("Where answers come from");
                             font-size: Metrics.font-label;
@@ -2876,7 +2892,7 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if (Platform.is-macos && root.ai-provider-index == 0) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 0 && root.ai-provider-index == 0) : WrapBlock {
+                        if (Platform.is-macos && root.ai-provider-index == 0) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 0 && root.ai-provider-index == 0 && root.model-advanced-open) : WrapBlock {
                             spacing: Metrics.space-sm;
                             Text {
                                 text: @tr("Reasoning effort:");
@@ -3152,11 +3168,6 @@ export component SettingsWindow inherits Window {
                         }
 
 
-                        if !Platform.is-macos : Button {
-                            text: @tr("Set up this computer");
-                            enabled: !root.builtin-busy && !root.strata-busy;
-                            clicked => { root.open-wizard-clicked(); }
-                        }
                         if !Platform.is-macos : DarkCheck {
                             text: @tr("Advanced model settings");
                             checked <=> root.model-advanced-open;

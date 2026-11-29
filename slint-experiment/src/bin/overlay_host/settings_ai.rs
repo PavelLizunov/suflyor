@@ -13,7 +13,6 @@ mod settings_server;
 pub(crate) use settings_server::open_discovered_server;
 #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
 pub(crate) use settings_server::open_server_form;
-#[cfg(any(target_os = "macos", feature = "remote-ui"))]
 pub(crate) use settings_server::reset_server_form;
 
 /// Monotonically invalidates older worker results for the reused Settings

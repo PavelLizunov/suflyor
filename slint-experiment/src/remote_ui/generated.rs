@@ -3945,6 +3945,7 @@ struct SettingsWindowProps {
     server_token: slint::SharedString,
     server_url: slint::SharedString,
     server_verifying: bool,
+    show_unavailable_models: bool,
     stealth_effective: bool,
     stealth_toggle: bool,
     strata_active: bool,
@@ -4009,6 +4010,7 @@ struct SettingsWindowProps {
     tts_voice_index: i32,
     tts_voice_names: slint::ModelRc<slint::SharedString>,
     ui_language_index: i32,
+    unavailable_model_count: i32,
     update_available: bool,
     update_checking: bool,
     update_download_url: slint::SharedString,
@@ -4397,6 +4399,7 @@ impl Default for SettingsWindowProps {
             server_token: Default::default(),
             server_url: Default::default(),
             server_verifying: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            show_unavailable_models: Default::default(),
             stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_toggle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4482,6 +4485,7 @@ impl Default for SettingsWindowProps {
             tts_voice_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_names: Default::default(),
             ui_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            unavailable_model_count: Default::default(),
             update_available: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             update_checking: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             update_download_url: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4615,9 +4619,6 @@ struct SettingsWindowCallbacks {
     mlx_vision_download: Handler<dyn FnMut() -> ()>,
     mlx_vision_enable: Handler<dyn FnMut() -> ()>,
     mlx_vision_model_changed: Handler<dyn FnMut(i32) -> ()>,
-    model_found_matches:
-        Handler<dyn FnMut(slint::ModelRc<FoundModel>, slint::SharedString) -> bool>,
-    model_matches: Handler<dyn FnMut(slint::SharedString, slint::SharedString) -> bool>,
     model_options_with_prompt: Handler<
         dyn FnMut(
             slint::ModelRc<slint::SharedString>,
@@ -6514,6 +6515,15 @@ impl SettingsWindow {
     pub fn get_server_verifying(&self) -> bool {
         self.0.props.borrow().server_verifying.clone()
     }
+    pub fn set_show_unavailable_models(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("show-unavailable-models", value.to_json());
+        self.0.props.borrow_mut().show_unavailable_models = value;
+    }
+    pub fn get_show_unavailable_models(&self) -> bool {
+        self.0.props.borrow().show_unavailable_models.clone()
+    }
     pub fn set_stealth_effective(&self, value: bool) {
         self.0.base.send_prop("stealth-effective", value.to_json());
         self.0.props.borrow_mut().stealth_effective = value;
@@ -7015,6 +7025,15 @@ impl SettingsWindow {
     }
     pub fn get_ui_language_index(&self) -> i32 {
         self.0.props.borrow().ui_language_index.clone()
+    }
+    pub fn set_unavailable_model_count(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("unavailable-model-count", value.to_json());
+        self.0.props.borrow_mut().unavailable_model_count = value;
+    }
+    pub fn get_unavailable_model_count(&self) -> i32 {
+        self.0.props.borrow().unavailable_model_count.clone()
     }
     pub fn set_update_available(&self, value: bool) {
         self.0.base.send_prop("update-available", value.to_json());
@@ -8659,50 +8678,6 @@ impl SettingsWindow {
             .send_invoke("mlx-vision-model-changed", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_model_found_matches(
-        &self,
-        f: impl FnMut(slint::ModelRc<FoundModel>, slint::SharedString) -> bool + 'static,
-    ) {
-        let f: Rc<RefCell<dyn FnMut(slint::ModelRc<FoundModel>, slint::SharedString) -> bool>> =
-            Rc::new(RefCell::new(f));
-        self.0.callbacks.borrow_mut().model_found_matches = Handler(Some(f));
-    }
-    pub fn invoke_model_found_matches(
-        &self,
-        arg0: slint::ModelRc<FoundModel>,
-        arg1: slint::SharedString,
-    ) -> bool {
-        let handler = self.0.callbacks.borrow().model_found_matches.clone();
-        if handler.is_set() {
-            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
-        }
-        self.0
-            .base
-            .send_invoke("model-found-matches", vec![arg0.to_json(), arg1.to_json()]);
-        Default::default()
-    }
-    pub fn on_model_matches(
-        &self,
-        f: impl FnMut(slint::SharedString, slint::SharedString) -> bool + 'static,
-    ) {
-        let f: Rc<RefCell<dyn FnMut(slint::SharedString, slint::SharedString) -> bool>> =
-            Rc::new(RefCell::new(f));
-        self.0.callbacks.borrow_mut().model_matches = Handler(Some(f));
-    }
-    pub fn invoke_model_matches(
-        &self,
-        arg0: slint::SharedString,
-        arg1: slint::SharedString,
-    ) -> bool {
-        let handler = self.0.callbacks.borrow().model_matches.clone();
-        if handler.is_set() {
-            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
-        }
-        self.0
-            .base
-            .send_invoke("model-matches", vec![arg0.to_json(), arg1.to_json()]);
-        Default::default()
-    }
     pub fn on_model_options_with_prompt(
         &self,
         f: impl FnMut(
@@ -10170,6 +10145,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("server-token".into(), p.server_token.to_json());
         m.insert("server-url".into(), p.server_url.to_json());
         m.insert("server-verifying".into(), p.server_verifying.to_json());
+        m.insert(
+            "show-unavailable-models".into(),
+            p.show_unavailable_models.to_json(),
+        );
         m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-toggle".into(), p.stealth_toggle.to_json());
         m.insert("strata-active".into(), p.strata_active.to_json());
@@ -10315,6 +10294,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tts-voice-index".into(), p.tts_voice_index.to_json());
         m.insert("tts-voice-names".into(), p.tts_voice_names.to_json());
         m.insert("ui-language-index".into(), p.ui_language_index.to_json());
+        m.insert(
+            "unavailable-model-count".into(),
+            p.unavailable_model_count.to_json(),
+        );
         m.insert("update-available".into(), p.update_available.to_json());
         m.insert("update-checking".into(), p.update_checking.to_json());
         m.insert(
@@ -11048,6 +11031,9 @@ impl RemoteObject for SettingsWindowInner {
             "server-verifying" => {
                 p.server_verifying = <bool>::from_json(value).ok_or("bad value")?
             }
+            "show-unavailable-models" => {
+                p.show_unavailable_models = <bool>::from_json(value).ok_or("bad value")?
+            }
             "stealth-effective" => {
                 p.stealth_effective = <bool>::from_json(value).ok_or("bad value")?
             }
@@ -11229,6 +11215,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "ui-language-index" => {
                 p.ui_language_index = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "unavailable-model-count" => {
+                p.unavailable_model_count = <i32>::from_json(value).ok_or("bad value")?
             }
             "update-available" => {
                 p.update_available = <bool>::from_json(value).ok_or("bad value")?
@@ -12242,32 +12231,6 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().mlx_vision_model_changed.clone();
                 Ok(handler
                     .call(|f| f(a0))
-                    .map(|v| v.to_json())
-                    .unwrap_or(Value::Null))
-            }
-            "model-found-matches" => {
-                let (a0, a1) = (
-                    <slint::ModelRc<FoundModel>>::from_json(args.get(0).unwrap_or(&Value::Null))
-                        .ok_or("bad argument 0")?,
-                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
-                        .ok_or("bad argument 1")?,
-                );
-                let handler = self.callbacks.borrow().model_found_matches.clone();
-                Ok(handler
-                    .call(|f| f(a0, a1))
-                    .map(|v| v.to_json())
-                    .unwrap_or(Value::Null))
-            }
-            "model-matches" => {
-                let (a0, a1) = (
-                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
-                        .ok_or("bad argument 0")?,
-                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
-                        .ok_or("bad argument 1")?,
-                );
-                let handler = self.callbacks.borrow().model_matches.clone();
-                Ok(handler
-                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

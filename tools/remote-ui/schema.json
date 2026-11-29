@@ -3145,46 +3145,6 @@
             "prim": "void"
           }
         },
-        "model-found-matches": {
-          "args": [
-            {
-              "name": "",
-              "type": {
-                "array": {
-                  "ref": "FoundModel"
-                }
-              }
-            },
-            {
-              "name": "",
-              "type": {
-                "prim": "string"
-              }
-            }
-          ],
-          "ret": {
-            "prim": "bool"
-          }
-        },
-        "model-matches": {
-          "args": [
-            {
-              "name": "",
-              "type": {
-                "prim": "string"
-              }
-            },
-            {
-              "name": "",
-              "type": {
-                "prim": "string"
-              }
-            }
-          ],
-          "ret": {
-            "prim": "bool"
-          }
-        },
         "model-options-with-prompt": {
           "args": [
             {
@@ -5594,6 +5554,12 @@
             "prim": "bool"
           }
         },
+        "show-unavailable-models": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "stealth-effective": {
           "default": false,
           "dir": "in-out",
@@ -6038,6 +6004,12 @@
         },
         "ui-language-index": {
           "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "unavailable-model-count": {
           "dir": "in-out",
           "type": {
             "prim": "int"

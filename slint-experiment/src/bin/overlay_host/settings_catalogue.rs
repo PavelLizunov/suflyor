@@ -32,11 +32,41 @@ struct Inventory {
     disk: DiskModels,
     chosen_runtimes: Vec<PathBuf>,
     upstream: StrataCatalogue,
-    draft: Option<(String, Vec<String>, bool)>,
+    draft: Option<ServerList>,
+    list_ticket: u64,
+    applied_request: Option<u64>,
     actions: Vec<Action>,
-    applied_server: Option<(String, Vec<String>, bool)>,
+    applied_server: Option<ServerList>,
     installing: Option<(PathBuf, StrataVariant)>,
     activating: Option<FoundStrata>,
+}
+
+struct ServerList {
+    address: String,
+    cloud: bool,
+    // Some(empty) is an authoritative empty response. None is unconfirmed.
+    ids: Option<Vec<String>>,
+    ticket: u64,
+}
+
+impl Inventory {
+    fn publish_server_list(&mut self, list: ServerList, applied: bool) {
+        let (slot, other) = if applied {
+            (&mut self.applied_server, &mut self.draft)
+        } else {
+            (&mut self.draft, &mut self.applied_server)
+        };
+        if let Some(previous) = other
+            .as_ref()
+            .filter(|v| v.address == list.address && v.cloud == list.cloud)
+        {
+            if previous.ticket > list.ticket {
+                return;
+            }
+            *other = None;
+        }
+        *slot = Some(list);
+    }
 }
 
 thread_local! { static INVENTORY: RefCell<Inventory> = RefCell::new(Inventory::default()); }
@@ -49,7 +79,27 @@ pub(crate) fn set_server_catalogue(
     cloud: bool,
 ) {
     INVENTORY.with_borrow_mut(|i| {
-        i.draft = (!ids.is_empty()).then(|| (address.to_owned(), ids.to_vec(), cloud))
+        i.list_ticket += 1;
+        if address.is_empty() {
+            i.draft = None;
+        } else {
+            if selected_server(cfg)
+                .is_some_and(|(applied, is_cloud, _)| applied == address && is_cloud == cloud)
+            {
+                // A newer explicit list of this source also supersedes the
+                // background GET if the draft is closed before it returns.
+                i.applied_request = None;
+            }
+            i.publish_server_list(
+                ServerList {
+                    address: address.to_owned(),
+                    cloud,
+                    ids: Some(ids.to_vec()),
+                    ticket: i.list_ticket,
+                },
+                false,
+            );
+        }
     });
     render(win, cfg);
 }
@@ -66,12 +116,40 @@ pub(super) fn chosen_runtimes() -> Vec<PathBuf> {
     INVENTORY.with_borrow(|i| i.chosen_runtimes.clone())
 }
 
+pub(super) fn begin_applied_list(win: &SettingsWindow, cfg: &Config) -> u64 {
+    let ticket = INVENTORY.with_borrow_mut(|i| {
+        i.applied_server = None;
+        i.list_ticket += 1;
+        i.applied_request = Some(i.list_ticket);
+        i.list_ticket
+    });
+    render(win, cfg);
+    ticket
+}
+
 pub(super) fn set_applied_server(
     win: &SettingsWindow,
     cfg: &Config,
-    server: Option<(String, Vec<String>, bool)>,
+    address: String,
+    cloud: bool,
+    ids: Option<Vec<String>>,
+    ticket: u64,
 ) {
-    INVENTORY.with_borrow_mut(|i| i.applied_server = server);
+    INVENTORY.with_borrow_mut(|i| {
+        if i.applied_request != Some(ticket) {
+            return;
+        }
+        i.applied_request = None;
+        i.publish_server_list(
+            ServerList {
+                address,
+                cloud,
+                ids,
+                ticket,
+            },
+            true,
+        )
+    });
     render(win, cfg);
 }
 
@@ -130,6 +208,119 @@ impl Row {
             action,
         }
     }
+}
+
+fn selected_server(cfg: &Config) -> Option<(String, bool, &str)> {
+    let (base, cloud, model) = match cfg.ai_provider.as_str() {
+        "local"
+            if !local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url)
+                && !local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url) =>
+        {
+            (&cfg.ai_local_base_url, false, &cfg.ai_local_model)
+        }
+        "cloud" if !cfg.has_factory_bridge_example() => (&cfg.ai_base_url, true, &cfg.ai_model),
+        _ => return None,
+    };
+    let address = overlay_backend::ai::normalize_compatible_base_url(base).ok()?;
+    (!model.trim().is_empty()).then_some((address, cloud, model.as_str()))
+}
+
+fn server_rows(
+    cfg: &Config,
+    running: &[local_ai::RunningServer],
+    inventory: &Inventory,
+) -> Vec<Row> {
+    let ru = cfg.ui_is_ru();
+    let tr = |en, russian| if ru { russian } else { en };
+    let mut lists = std::collections::BTreeMap::new();
+    for server in running {
+        let label = if server.name.is_empty() {
+            tr("Server", "Сервер")
+        } else {
+            &server.name
+        };
+        let label = format!("{} · {} {}", label, tr("port", "порт"), server.port);
+        lists.insert(
+            (server.base_url.clone(), false),
+            (Some(server.models.as_slice()), label),
+        );
+    }
+    let source_label = |address: &str, cloud: bool| {
+        let label = if cloud {
+            tr("Cloud bridge", "Облачный мост")
+        } else {
+            tr("Server", "Сервер")
+        };
+        format!("{} · {}", label, super::now_endpoint_authority(address))
+    };
+    let selected = selected_server(cfg);
+    let applied = inventory.applied_server.iter().filter(|list| {
+        selected
+            .as_ref()
+            .is_some_and(|(address, cloud, _)| list.address == *address && list.cloud == *cloud)
+    });
+    for list in applied.chain(&inventory.draft) {
+        let source = (list.address.clone(), list.cloud);
+        let label = lists.get(&source).map_or_else(
+            || source_label(&list.address, list.cloud),
+            |(_, label)| label.clone(),
+        );
+        lists.insert(source, (list.ids.as_deref(), label));
+    }
+
+    if let Some((address, cloud, _)) = &selected {
+        lists
+            .entry((address.clone(), *cloud))
+            .or_insert_with(|| (None, source_label(address, *cloud)));
+    }
+    let mut rows = Vec::new();
+    for ((address, cloud), (listing, detail)) in lists {
+        let selected_id = selected
+            .as_ref()
+            .filter(|(a, c, _)| a == &address && *c == cloud)
+            .map(|(_, _, id)| *id);
+        let mut seen = std::collections::HashSet::new();
+        for id in listing.unwrap_or_default().iter().map(String::as_str) {
+            if id.trim().is_empty() || !seen.insert(id) {
+                continue;
+            }
+            let mut row = Row::new(
+                id,
+                detail.clone(),
+                true,
+                Action::Server {
+                    address: address.clone(),
+                    id: id.to_owned(),
+                    cloud,
+                },
+            );
+            row.active = Some(id) == selected_id;
+            row.group = 1;
+            if !row.active {
+                row.button = tr("Connect", "Подключить").into();
+            }
+            rows.push(row);
+        }
+        if let Some(id) = selected_id.filter(|id| !seen.contains(id)) {
+            let state = if listing.is_some() {
+                tr(
+                    "Saved model · absent from server list",
+                    "Сохранённая модель · отсутствует в списке сервера",
+                )
+            } else {
+                tr(
+                    "Saved model · server list unconfirmed",
+                    "Сохранённая модель · список сервера не подтверждён",
+                )
+            };
+            let mut row = Row::new(id, format!("{detail} · {state}"), true, Action::None);
+            row.active = true;
+            row.group = 1;
+            row.button = tr("Selected", "Выбрана").into();
+            rows.push(row);
+        }
+    }
+    rows
 }
 
 pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
@@ -288,68 +479,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        let mut announced = std::collections::HashSet::new();
-        let mut add_server = |address: &str, id: &str, detail: String, cloud: bool| {
-            if !announced.insert((address.to_owned(), id.to_owned(), cloud)) {
-                return;
-            }
-            let mut row = Row::new(
-                id,
-                detail,
-                true,
-                Action::Server {
-                    address: address.to_owned(),
-                    id: id.to_owned(),
-                    cloud,
-                },
-            );
-            let (saved, model, provider) = if cloud {
-                (&cfg.ai_base_url, &cfg.ai_model, "cloud")
-            } else {
-                (&cfg.ai_local_base_url, &cfg.ai_local_model, "local")
-            };
-            row.active = cfg.ai_provider == provider
-                && model == id
-                && overlay_backend::ai::normalize_compatible_base_url(saved)
-                    .ok()
-                    .as_deref()
-                    == Some(address);
-            row.group = 1;
-            if !row.active {
-                row.button = tr("Connect", "Подключить").into();
-            }
-            rows.push(row);
-        };
-        for server in listed_servers() {
-            let label = if server.name.is_empty() {
-                tr("Server", "Сервер")
-            } else {
-                &server.name
-            };
-            for id in &server.models {
-                add_server(
-                    &server.base_url,
-                    id,
-                    format!("{} · {} {}", label, tr("port", "порт"), server.port),
-                    false,
-                );
-            }
-        }
-        for (address, ids, cloud) in i.draft.iter().chain(i.applied_server.iter().filter(|saved| !i.draft.as_ref().is_some_and(|draft| draft.0 == saved.0 && draft.2 == saved.2))) {
-            let label = if *cloud {
-                tr("Cloud bridge", "Облачный мост")
-            } else {
-                tr("Server", "Сервер")
-            };
-            for id in ids {
-                add_server(
-                    address,
-                    id,
-                    format!("{} · {}", label, super::now_endpoint_authority(address)),
-                    *cloud,
-                );
-            }
-        }
+        rows.extend(server_rows(cfg, &listed_servers(), i));
         let mut variants: Vec<_> = i
             .upstream
             .rows
@@ -420,9 +550,12 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         w.set_catalogue_note(note.into());
     });
     let query = w.get_model_search().trim().to_lowercase();
+    let unavailable = rows.iter().filter(|row| row.group == 3).count();
+    w.set_unavailable_model_count(unavailable as i32);
     rows.retain(|r| {
         r.job != 0
-            || ((!w.get_models_installed_only() || r.installed)
+            || ((r.group != 3 || !query.is_empty() || w.get_show_unavailable_models())
+                && (!w.get_models_installed_only() || r.installed)
                 && (query.is_empty()
                     || format!("{} {}", r.title, r.detail)
                         .to_lowercase()
@@ -474,10 +607,22 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
 pub(super) fn wire(w: &SettingsWindow, cfg: &SharedConfig) {
     let weak = w.as_weak();
     let shared = cfg.clone();
+    // Multiple Slint property notifications can arrive during one config update.
+    // Read the final snapshot on the next event-loop turn after callers release their locks.
+    let scheduled = std::rc::Rc::new(std::cell::Cell::new(false));
     w.on_catalogue_state_changed(move || {
-        if let Some(w) = weak.upgrade() {
-            render(&w, &shared.read());
+        if scheduled.replace(true) {
+            return;
         }
+        let scheduled = scheduled.clone();
+        let weak = weak.clone();
+        let shared = shared.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            scheduled.set(false);
+            if let Some(w) = weak.upgrade() {
+                render(&w, &shared.read());
+            }
+        });
     });
     let weak = w.as_weak();
     let shared = cfg.clone();
@@ -550,4 +695,108 @@ pub(super) fn wire(w: &SettingsWindow, cfg: &SharedConfig) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod server_catalogue_tests {
+    use super::*;
+
+    #[test]
+    fn applied_manual_id_survives_unavailable_changed_and_empty_lists() {
+        let address = "http://127.0.0.1:10081/v1";
+        let cfg = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: address.into(),
+            ai_local_model: "manual-id".into(),
+            ui_language: "en".into(),
+            ..Config::defaults()
+        };
+        let mut inventory = Inventory::default();
+        let list = |ids: Option<Vec<&str>>, ticket| ServerList {
+            address: address.into(),
+            cloud: false,
+            ids: ids.map(|v| v.into_iter().map(str::to_owned).collect()),
+            ticket,
+        };
+        let displayed = |inventory: &Inventory| {
+            server_rows(&cfg, &[], inventory)
+                .into_iter()
+                .map(|row| (row.title, row.detail, row.active))
+                .collect::<Vec<_>>()
+        };
+        let initial = displayed(&inventory);
+        assert_eq!(initial.len(), 1);
+        assert_eq!(initial[0].0, "manual-id");
+        assert!(initial[0].1.contains("unconfirmed") && initial[0].2);
+        inventory.publish_server_list(list(None, 1), true);
+        assert_eq!(displayed(&inventory), initial);
+        inventory.publish_server_list(list(Some(vec!["stale"]), 2), true);
+        inventory.publish_server_list(list(Some(vec!["fresh"]), 3), false);
+        let changed = displayed(&inventory);
+        assert_eq!(changed.len(), 2);
+        assert_eq!(changed[0].0, "fresh");
+        assert!(changed[1].1.contains("absent") && changed[1].2);
+        inventory.publish_server_list(list(Some(Vec::new()), 4), false);
+        inventory.publish_server_list(list(Some(vec!["older-request"]), 2), true);
+        assert_eq!(displayed(&inventory).len(), 1);
+        inventory.draft = None;
+        assert_eq!(displayed(&inventory), initial);
+        inventory.publish_server_list(list(Some(vec!["manual-id"]), 5), true);
+        let verified = displayed(&inventory);
+        assert_eq!(verified.len(), 1);
+        assert!(verified[0].2 && !verified[0].1.contains("Saved model"));
+    }
+}
+
+#[cfg(all(test, not(feature = "remote-ui")))]
+mod tests {
+    use super::*;
+    use slint::Model;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn offline_variants_are_searchable_and_filters_keep_active_jobs() {
+        i_slint_backend_testing::init_no_event_loop();
+        let win = SettingsWindow::new().expect("create Settings");
+        let cfg = Config {
+            ui_language: "en".into(),
+            ..Config::defaults()
+        };
+        set_upstream(
+            &win,
+            &cfg,
+            StrataCatalogue {
+                feed: "release".into(),
+                rows: vec![StrataVariant {
+                    id: "fixture-small".into(),
+                    title: "Catalogue fixture".into(),
+                    family: "fixture".into(),
+                    model: "small".into(),
+                    gb: 1.0,
+                    fit: String::new(),
+                    compatible: false,
+                }],
+                runtime: None,
+            },
+        );
+        let visible = || {
+            win.get_catalogue_rows()
+                .iter()
+                .any(|row| row.title.contains("Catalogue fixture") && !row.enabled)
+        };
+        assert_eq!(win.get_unavailable_model_count(), 1);
+        assert!(!visible());
+        win.set_show_unavailable_models(true);
+        render(&win, &cfg);
+        assert!(visible());
+        win.set_show_unavailable_models(false);
+        win.set_model_search("fixture".into());
+        render(&win, &cfg);
+        assert!(visible());
+        win.set_models_installed_only(true);
+        win.set_local_ai_installing(true);
+        render(&win, &cfg);
+        assert!(!visible());
+        assert!(win.get_catalogue_rows().iter().any(|row| row.job == 1));
+    }
 }

@@ -116,6 +116,9 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         win.set_server_options(ModelRc::from([
             SharedString::from("listed-first"),
             SharedString::from("listed-second"),
+            SharedString::from(
+                "namespace/production-model-with-a-very-long-quantization-and-revision-identifier",
+            ),
         ]));
         win.set_server_model("manual-alias".into());
         win.set_server_index(-1);
@@ -136,18 +139,32 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             for page in [1, 2] {
                 win.set_model_source_page(page);
                 win.set_server_status("".into());
-                let labels = [address, token, id, list, apply, error, catalogue];
+                let labels = [address, token, id, list, apply, error, catalogue, source];
                 let before = page_matches(&win, width, &labels);
                 assert!(before[5].is_empty() && before[6].is_empty());
+                let baseline: Vec<_> = before[..5]
+                    .iter()
+                    .zip(&labels)
+                    .map(|(items, label)| {
+                        let item = items.first().unwrap_or_else(|| {
+                            panic!("missing {label} on page {page} at {width}px")
+                        });
+                        (item.absolute_position().x, item.size().width)
+                    })
+                    .collect();
                 win.set_server_status(error.into());
                 let after = page_matches(&win, width, &labels);
-                for ((before, after), label) in
-                    before[..5].iter().zip(&after[..5]).zip(&labels[..5])
-                {
+                for ((before, after), label) in baseline.iter().zip(&after[..5]).zip(&labels[..5]) {
                     assert_eq!(after.len(), 1, "expected one {label}, {width}px");
                     assert_inside(width, &after[0], label);
-                    assert!((before[0].size().width - after[0].size().width).abs() <= 1.0);
+                    assert!((before.0 - after[0].absolute_position().x).abs() <= 1.0);
+                    assert!((before.1 - after[0].size().width).abs() <= 1.0);
                 }
+                let selector = &after[7][0];
+                assert!(
+                    selector.absolute_position().x + selector.size().width <= width - 15.5,
+                    "source selector reaches the scrollbar on page {page} at {width}px"
+                );
                 let message = &after[5][0];
                 let button = &after[4][0];
                 assert_inside(width, message, error);

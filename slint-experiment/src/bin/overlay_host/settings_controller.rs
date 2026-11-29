@@ -105,6 +105,9 @@ pub(crate) fn save_tile_idle_seconds(
 }
 
 fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
+    if c.ai_provider == "cloud" && c.has_factory_bridge_example() {
+        return 0;
+    }
     if c.ai_provider != "local" {
         return 2;
     }
@@ -151,7 +154,9 @@ pub(crate) fn open_settings(
         // Refresh token status + profiles — config might have changed since last open.
         reset_component_install_state(existing);
         populate_token_status(existing, cfg);
-        open_model_source(existing, cfg);
+        if !existing.window().is_visible() {
+            open_model_source(existing, cfg);
+        }
         #[cfg(any(windows, target_os = "linux"))]
         settings_audio::refresh(existing, cfg);
         {
@@ -205,16 +210,6 @@ pub(crate) fn open_settings(
                 .chain(ids.iter())
                 .collect::<Vec<_>>(),
         ))
-    });
-    win.on_model_matches(|text, query| text.to_lowercase().contains(&query.trim().to_lowercase()));
-    win.on_model_found_matches(|models, query| {
-        use slint::Model;
-        let query = query.trim().to_lowercase();
-        models.iter().any(|model| {
-            format!("{} {}", model.title, model.detail)
-                .to_lowercase()
-                .contains(&query)
-        })
     });
     win.global::<ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
@@ -692,7 +687,7 @@ pub(crate) fn open_settings(
             // strings do NOT — rebuild them in the new language: monitor
             // dropdown labels, Components hub names/hints, TTS voice labels,
             // and the bar lock chip's per-state description.
-            let snap = cfg_lang.read();
+            let snap = cfg_lang.read().clone();
             if let Some(w) = win_lang.upgrade() {
                 let codex_login_busy = w.get_codex_auth_busy();
                 w.set_ui_language_index(idx);
@@ -742,7 +737,6 @@ pub(crate) fn open_settings(
                     refresh_codex_account_status(w.as_weak(), cfg_lang.clone());
                 }
             }
-            drop(snap);
             if let Some(o) = overlay_lang.upgrade() {
                 crate::refresh_lock_chip(&o, &cfg_lang);
             }
@@ -889,11 +883,11 @@ pub(crate) fn open_settings(
                                 // Push the freshly-loaded values into the shared
                                 // config so the running session sees them, then
                                 // refresh the token-status display.
-                                *cfg_c.write() = imported;
+                                let msg = msg_refresh_after_import(&w, &cfg_c, imported);
                                 if let Some(o) = overlay.upgrade() {
                                     crate::refresh_lock_chip(&o, &cfg_c);
                                 }
-                                msg_refresh_after_import(&w, &cfg_c)
+                                msg
                             }
                             Err(e) => {
                                 eprintln!("[overlay-host] settings import failed: {e:#}");
@@ -1560,6 +1554,8 @@ pub(crate) fn open_settings(
     let cfg_for_close = cfg.clone();
     win.on_close_clicked(move || {
         if let Some(w) = weak_close.upgrade() {
+            #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+            super::settings_ai::reset_server_form(&w);
             let _ = w.hide();
             slint_replay::win32::force_hide(w.window());
         }
@@ -1575,6 +1571,17 @@ pub(crate) fn open_settings(
         }
     });
 
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    {
+        let weak = win.as_weak();
+        win.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_clicked();
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+    }
+
     // Phase E6 v26 — apply DWM per-pixel alpha so the frameless window's rounded
     // corners composite over the desktop (otherwise the corners show black).
     // make_transparent_tile = WS_EX_TOOLWINDOW + DWM blur-behind, NO click-
@@ -1588,13 +1595,25 @@ pub(crate) fn open_settings(
     *settings_slot = Some(win);
 }
 
+/// Both import paths call this only after successfully persisting the replacement.
+pub(crate) fn apply_imported_config(
+    win: &SettingsWindow,
+    shared: &overlay_backend::config::SharedConfig,
+    imported: overlay_backend::config::Config,
+) {
+    *shared.write() = imported;
+    open_model_source(win, shared);
+}
+
 /// Phase E6 v28 — after a profile import, refresh the token-status +
 /// mic-opacity display so the user sees the new values, and return a
 /// confirmation string for the result line.
 pub(crate) fn msg_refresh_after_import(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
+    imported: overlay_backend::config::Config,
 ) -> String {
+    apply_imported_config(win, cfg, imported);
     populate_token_status(win, cfg);
     // Imported profiles may carry other addresses or reasoning levels.
     overlay_backend::ai::set_reasoning_efforts(cfg.read().reasoning_efforts());
@@ -2179,7 +2198,8 @@ pub(crate) fn populate_token_status(
     win.set_tts_test_status(SharedString::from(""));
     let codex_login_busy = win.get_codex_auth_busy();
     invalidate_codex_snapshot_ui();
-    let c = cfg.read();
+    // Updating controls may invoke host callbacks that need to reread configuration.
+    let c = cfg.read().clone();
     populate_backup_status(win, &c);
     let [ai_status, groq_status, openai_status, anthropic_status] = key_presence_statuses(&c);
     win.set_ai_bearer_status(SharedString::from(ai_status));
@@ -2553,7 +2573,6 @@ pub(crate) fn populate_token_status(
     // The legacy frontends populate their provider dropdowns when opened.
     if cfg!(any(target_os = "macos", feature = "remote-ui")) {
         let is_local = c.ai_provider == "local";
-        drop(c);
         fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Cloud);
         if is_local {
             fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Local);

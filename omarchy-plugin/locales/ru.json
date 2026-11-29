@@ -565,6 +565,7 @@
  "Shift+Option+3": "Shift+Option+3",
  "Short input": "Короткий запрос",
  "Show fine tuning": "Тонкая настройка",
+ "Show unavailable models ({})": "Показать недоступные модели ({})",
  "Skip": "Пропустить",
  "Smart cloud": "Умное облако",
  "Speaker detection": "Определение говорящих",

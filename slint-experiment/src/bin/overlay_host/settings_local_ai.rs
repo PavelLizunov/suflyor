@@ -2080,6 +2080,66 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
 #[cfg(any(windows, target_os = "linux"))]
 static SEARCH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+#[cfg(any(windows, target_os = "linux"))]
+struct DiscoveryQueue<T> {
+    running: bool,
+    next: Option<(T, bool)>,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl<T> DiscoveryQueue<T> {
+    const fn new() -> Self {
+        Self {
+            running: false,
+            next: None,
+        }
+    }
+
+    fn submit(&mut self, target: T, force: bool) -> bool {
+        if self.running {
+            let force = force || self.next.as_ref().is_some_and(|(_, f)| *f);
+            self.next = Some((target, force));
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    fn finish(&mut self) -> Option<(T, bool)> {
+        self.running = false;
+        self.next.take()
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+thread_local! {
+    static DISCOVERY: std::cell::RefCell<DiscoveryQueue<(slint::Weak<SettingsWindow>, overlay_backend::config::SharedConfig)>> =
+        const { std::cell::RefCell::new(DiscoveryQueue::new()) };
+}
+
+// Each source owns one reference. Release the scan slot only after all its
+// workers have posted their results, including errors and a closed window.
+#[cfg(any(windows, target_os = "linux"))]
+struct DiscoveryCompletion(slint::Weak<SettingsWindow>);
+
+#[cfg(any(windows, target_os = "linux"))]
+impl Drop for DiscoveryCompletion {
+    fn drop(&mut self) {
+        let weak = self.0.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_found_models_searching(false);
+            }
+            let next = DISCOVERY.with_borrow_mut(DiscoveryQueue::finish);
+            if let Some(((window, cfg), force)) = next {
+                if let Some(w) = window.upgrade() {
+                    discover_models(&w, &cfg, force);
+                }
+            }
+        });
+    }
+}
+
 /// Look for running model servers and, unless one is chosen, a Strata
 /// folder, off the UI thread. Each result lands on the UI thread on its own:
 /// a slow disk does not hold back the servers.
@@ -2096,9 +2156,15 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     use std::sync::atomic::Ordering;
     let request = SEARCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     win.set_found_models_searching(true);
+    if !DISCOVERY.with_borrow_mut(|q| q.submit((win.as_weak(), cfg.clone()), force)) {
+        return;
+    }
+    let completion = std::sync::Arc::new(DiscoveryCompletion(win.as_weak()));
     let weak = win.as_weak();
     let cfg_t = cfg.clone();
+    let source_done = completion.clone();
     std::thread::spawn(move || {
+        let _done = source_done;
         let servers: Vec<_> = overlay_backend::local_ai::find_running_servers()
             .into_iter()
             // Suflyor's own Strata already has its row in the Strata panel.
@@ -2146,12 +2212,14 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         (c.ai_provider == "local" || (c.ai_provider == "cloud" && !c.has_factory_bridge_example()))
             .then(|| (c.ai_provider.clone(), c.ai_endpoint(false)))
     };
-    catalogue::set_applied_server(win, &cfg.read(), None);
+    let list_ticket = catalogue::begin_applied_list(win, &cfg.read());
     if let Some((provider, endpoint)) = route {
         if !overlay_backend::local_ai::is_managed_llama_endpoint(&endpoint.base_url)
             && !overlay_backend::local_ai::is_managed_strata_endpoint(&endpoint.base_url)
         {
+            let source_done = completion.clone();
             std::thread::spawn(move || {
+                let _done = source_done;
                 let Ok(address) =
                     overlay_backend::ai::normalize_compatible_base_url(&endpoint.base_url)
                 else {
@@ -2178,7 +2246,10 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
                         catalogue::set_applied_server(
                             &w,
                             &c,
-                            result.ok().map(|ids| (address, ids, provider == "cloud")),
+                            address,
+                            provider == "cloud",
+                            result.ok(),
+                            list_ticket,
                         );
                     }
                 });
@@ -2196,7 +2267,9 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         .first()
         .cloned()
         .or_else(|| (!saved.trim().is_empty()).then(|| std::path::PathBuf::from(saved)));
+    let source_done = completion.clone();
     std::thread::spawn(move || {
+        let _done = source_done;
         use overlay_backend::local_ai as ai;
         let root = ai::default_root();
         let library =
@@ -2227,7 +2300,6 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
             if SEARCH_GENERATION.load(Ordering::SeqCst) != request {
                 return;
             }
-            w.set_found_models_searching(false);
             if !w.get_strata_adopted() && FOUND_STRATA_GEN.load(Ordering::SeqCst) == generation {
                 *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = first;
             }
@@ -2239,6 +2311,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     let weak = win.as_weak();
     let shared = cfg.clone();
     std::thread::spawn(move || {
+        let _done = completion;
         let list = overlay_backend::local_ai::strata_catalogue(
             &overlay_backend::local_ai::default_root(),
             trusted_runtime.as_deref(),
@@ -2256,6 +2329,21 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
 #[cfg(test)]
 #[allow(clippy::items_after_test_module)]
 mod now_answering_tests {
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn discovery_keeps_one_latest_window_and_folder_with_pending_forced_refresh() {
+        let mut queue = super::DiscoveryQueue::new();
+        assert!(queue.submit(("old window", "old folder"), false));
+        assert!(!queue.submit(("old window", "intermediate folder"), true));
+        assert!(!queue.submit(("current window", "selected folder"), false));
+        assert_eq!(
+            queue.finish(),
+            Some((("current window", "selected folder"), true))
+        );
+        assert!(queue.submit(("current window", "selected folder"), true));
+        assert!(queue.finish().is_none());
+    }
+
     #[test]
     fn downloaded_model_names_identity_and_use_button_in_both_languages() {
         use overlay_backend::local_ai::ManagedModel;

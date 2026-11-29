@@ -27,6 +27,7 @@ pub(crate) fn reset_server_form(win: &SettingsWindow) {
     win.set_ai_local_bearer_input("".into());
     win.set_server_token("".into());
     win.set_server_clear_key(false);
+    win.set_server_status("".into());
 }
 
 fn target(win: &SettingsWindow) -> ModelTarget {
@@ -350,12 +351,7 @@ fn finish(
         || c.deep_lock
         || !same_connection(&c, &before)
     {
-        status(
-            w,
-            ru,
-            "The connection changed. Check again.",
-            "Подключение изменилось. Повторите проверку.",
-        );
+        w.set_server_status("".into());
         return;
     }
     match outcome {
@@ -717,10 +713,14 @@ mod tests {
     }
 
     #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    static WINDOW_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
     #[test]
     #[allow(clippy::unwrap_used)]
     fn newer_models_and_manual_input_survive_reversed_replies_and_a_late_failure() {
         use slint::Model;
+        let _guard = WINDOW_TESTS.lock().unwrap();
         i_slint_backend_testing::init_no_event_loop();
         let win = SettingsWindow::new().unwrap();
         let c = Config {
@@ -779,6 +779,57 @@ mod tests {
         assert_eq!(win.get_server_model().as_str(), "manual-id");
         assert_eq!(win.get_server_token().as_str(), "fixture");
         assert!(same_connection(&shared.read(), &c));
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn close_and_applied_import_invalidate_probes_and_reseed_the_saved_profile() {
+        let _guard = WINDOW_TESTS.lock().unwrap();
+        i_slint_backend_testing::init_no_event_loop();
+        let w = SettingsWindow::new().unwrap();
+        let old = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "https://previous.invalid/v1".into(),
+            ai_local_model: "previous-model".into(),
+            ..Config::default()
+        };
+        let shared = config::shared_from(old.clone());
+        let bar = slint::Weak::default();
+        open_server_form(&w, &old, 1);
+        w.set_server_token("unsaved-old-key".into());
+        w.set_server_busy(true);
+        w.set_server_verifying(true);
+        let closed_probe = ServerRequest::new(old.clone(), old.ai_endpoint(false), true);
+        reset_server_form(&w);
+        finish(&w, &shared, &bar, closed_probe, Ok(Outcome::Answer));
+        assert_eq!(shared.read().ai_provider, "local");
+        assert!(!w.get_server_busy() && !w.get_server_verifying());
+        assert!(w.get_server_status().is_empty() && w.get_server_token().is_empty());
+
+        open_server_form(&w, &old, 1);
+        let superseded = ServerRequest::new(old.clone(), old.ai_endpoint(false), true);
+        let imported = Config {
+            ai_provider: "cloud".into(),
+            ai_base_url: "https://new.invalid/custom".into(),
+            ai_bearer: "imported-key".into(),
+            ai_model: "imported-model".into(),
+            ..old.clone()
+        };
+        let merged = config::apply_server_settings(&old, imported);
+        crate::settings_controller::apply_imported_config(&w, &shared, merged);
+        finish(&w, &shared, &bar, superseded, Ok(Outcome::Answer));
+        assert_eq!(w.get_model_source_page(), 2);
+        assert_eq!(w.get_server_url().as_str(), "https://new.invalid/custom");
+        assert_eq!(w.get_server_model().as_str(), "imported-model");
+        assert!(w.get_server_key_saved());
+        assert!(w.get_server_token().is_empty() && w.get_server_status().is_empty());
+        let c = shared.read();
+        assert_eq!(
+            draft_key(&c, target(&w), w.get_server_url().as_str(), "", false),
+            "imported-key"
+        );
+        assert_eq!(c.ai_endpoint(false).model, "imported-model");
     }
 
     #[test]

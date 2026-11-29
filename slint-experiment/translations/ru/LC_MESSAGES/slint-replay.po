@@ -2478,3 +2478,6 @@ msgstr "Без токена"
 
 msgid "Model files and engines"
 msgstr "Файлы моделей и движки"
+
+msgid "Show unavailable models ({})"
+msgstr "Показать недоступные модели ({})"
