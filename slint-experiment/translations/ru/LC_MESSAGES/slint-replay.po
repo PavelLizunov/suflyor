@@ -2485,8 +2485,8 @@ msgstr "Показать недоступные модели ({})"
 msgid "Prepare the model, speech recognition and sound for a call."
 msgstr "Подготовьте модель, распознавание речи и звук к созвону."
 
-msgid "What do you need for your call? (optional)"
-msgstr "Что понадобится на созвоне? (необязательно)"
+msgid "What should Suflyor set up? For example, short answers (optional)"
+msgstr "Что настроить для созвона? Например, короткие ответы (необязательно)"
 
 msgid "Set up for me"
 msgstr "Настроить за меня"

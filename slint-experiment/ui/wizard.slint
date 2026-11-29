@@ -272,7 +272,7 @@ export component WizardWindow inherits Window {
                             if root.automatic-phase == 0: VerticalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Prepare the model, speech recognition and sound for a call."); wrap: word-wrap; color: Theme.text-secondary; }
-                                goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What do you need for your call? (optional)"); }
+                                goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What should Suflyor set up? For example, short answers (optional)"); }
                                 if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
                                 identity := LineEdit { placeholder-text: @tr("vpnctl subscription link (if needed)"); input-type: password; }
                                 Button { text: @tr("Set up for me"); primary: true; clicked => { root.automatic-start(goal.text, identity.text, root.online-model-input); identity.text = ""; } }
