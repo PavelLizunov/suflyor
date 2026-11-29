@@ -821,6 +821,13 @@ pub(crate) fn wire_ai_settings(
             if cfg!(target_os = "macos") && idx == 4 {
                 return;
             }
+            // Windows appended "Ninitux P100" after the four existing cloud
+            // services (provider index 5). Its route and scoped token are
+            // created only by guided setup, so this selector must not switch
+            // to an unverified P100 profile.
+            if idx == 5 {
+                return;
+            }
             let provider = match idx {
                 1 => "local",
                 2 => "openai",

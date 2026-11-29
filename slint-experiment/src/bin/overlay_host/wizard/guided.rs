@@ -2,6 +2,9 @@
 #[path = "guided/automatic.rs"]
 mod automatic;
 #[cfg(windows)]
+#[path = "guided/p100.rs"]
+mod p100;
+#[cfg(windows)]
 #[path = "guided/speech.rs"]
 mod speech;
 use super::{config, ComponentHandle, SharedString, WizardWindow};
@@ -249,6 +252,8 @@ pub(super) fn wire(
     let cancelled = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
     automatic::wire(win, cfg, state, &cancelled);
+    #[cfg(windows)]
+    p100::wire(win, cfg, state, &cancelled);
     {
         let (weak, cfg, plans, cancelled) =
             (win.as_weak(), cfg.clone(), plans.clone(), cancelled.clone());

@@ -64,16 +64,23 @@ fn catalogue(win: &SettingsWindow, c: &Config, endpoint: &str, ids: &[String]) {
     );
 }
 
+fn cloud_service_index(provider: &str) -> i32 {
+    match provider {
+        "openai" => 1,
+        "anthropic" => 2,
+        "codex" => 3,
+        // Appended after the four existing entries; the combo has no P100
+        // editor because the route is verified only by guided setup.
+        "p100" => 4,
+        _ => 0,
+    }
+}
+
 pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     reset_server_form(win);
     win.set_model_source_page(page);
     win.set_ai_bridge_test_result("".into());
-    win.set_cloud_service_index(match c.ai_provider.as_str() {
-        "openai" => 1,
-        "anthropic" => 2,
-        "codex" => 3,
-        _ => 0,
-    });
+    win.set_cloud_service_index(cloud_service_index(&c.ai_provider));
     let target = target(win);
     let (url, _, model) = if matches!(target, ModelTarget::Cloud) && c.has_factory_bridge_example()
     {
@@ -550,6 +557,21 @@ pub(super) fn wire(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn p100_gets_the_appended_cloud_service_entry_without_moving_existing_indices() {
+        assert_eq!(cloud_service_index("cloud"), 0);
+        assert_eq!(cloud_service_index("openai"), 1);
+        assert_eq!(cloud_service_index("anthropic"), 2);
+        assert_eq!(cloud_service_index("codex"), 3);
+        assert_eq!(
+            cloud_service_index("p100"),
+            4,
+            "P100 is appended, never substituted for the bridge"
+        );
+        assert_eq!(cloud_service_index(""), 0);
+    }
+
     #[test]
     fn verified_server_switch_sets_only_compatible_routes() {
         let mut c = Config {

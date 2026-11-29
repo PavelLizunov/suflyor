@@ -93,6 +93,7 @@ pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) ->
                 "local model"
             }
         }
+        "p100" => "Ninitux P100",
         "openai" => "OpenAI",
         "anthropic" => "Anthropic",
         "codex" => "ChatGPT",
@@ -119,6 +120,17 @@ pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) ->
 fn settings_ai_detail(c: &overlay_backend::config::Config) -> String {
     let ep = c.ai_endpoint(false);
     let basename = ep.model.rsplit(['/', '\\']).next().unwrap_or_default();
+    // The verified P100 route is named by its real provider, not by a gateway
+    // address: the ordinary Settings row and diagnostics must never imply the
+    // retired bridge or local model is answering. An address outside the fixed
+    // allowlist resolves fail-closed to an empty endpoint, so show nothing.
+    if c.ai_provider == "p100" {
+        return if ep.base_url.is_empty() {
+            String::new()
+        } else {
+            format!("Ninitux P100 · {basename}")
+        };
+    }
     let lower = basename.to_ascii_lowercase();
     let model = if lower.contains("gemma") {
         overlay_backend::local_ai::local_model_label(basename)
@@ -1124,6 +1136,25 @@ mod tests {
         c.ui_language = "en".into();
         c.ai_local_model = "custom-12b.gguf".into();
         assert_eq!(settings_ai_detail(&c), "[::1]:443 · Custom local model");
+    }
+
+    #[test]
+    fn p100_is_named_in_the_settings_summary_and_detail() {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.ui_language = "en".into();
+        c.stt_provider = "cloud".into();
+        c.set_p100_route(
+            overlay_backend::config::P100_RELEASE_BASE_URL,
+            "qwen-p100",
+            "scoped-p100-token",
+        );
+        assert_eq!(
+            settings_readiness_summary(&c),
+            "Answers: Ninitux P100 · Speech: Groq"
+        );
+        assert_eq!(settings_ai_detail(&c), "Ninitux P100 · qwen-p100");
+        assert!(!settings_ai_detail(&c).contains("ninitux.com"));
+        assert!(!settings_ai_detail(&c).contains("scoped-p100-token"));
     }
 
     // P1.1 — lock the "Copy report" redaction contract (its security boundary):

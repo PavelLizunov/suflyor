@@ -362,7 +362,8 @@ pub(crate) fn fire_ptt_ask(
         } else {
             endpoint_hint
         };
-        let is_local = endpoint.is_unmetered();
+        let is_local = endpoint.is_local;
+        let cost_free = endpoint.is_cost_free();
         let protocol = endpoint.protocol;
         let base_url = endpoint.base_url;
         let bearer = endpoint.bearer;
@@ -448,13 +449,15 @@ pub(crate) fn fire_ptt_ask(
             &events_inner,
             &cfg_for_task,
             &slint_rt_for_task,
-            is_local,
+            cost_free,
             "ptt_ask",
         );
         // PTT streams are independent, so each owns its own cost closure.
         let rt_for_cost = slint_rt_for_task.clone();
         let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-            let micro = if is_local { 0 } else { micro };
+            // Local, Codex and the owner's P100 subscription are free; billed
+            // cloud is unchanged.
+            let micro = if cost_free { 0 } else { micro };
             let mut state = slint_replay::runtime_state::lock(&rt_for_cost);
             state.session_cost_microcents = state.session_cost_microcents.saturating_add(micro);
             overlay_backend::ai::microcents_to_usd(state.session_cost_microcents)
@@ -478,7 +481,7 @@ pub(crate) fn fire_ptt_ask(
             ai_rx,
             model,
             purpose,
-            is_local,
+            cost_free,
             sys_full,
             usr_full,
             journal_for_loop,

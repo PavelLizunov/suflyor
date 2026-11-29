@@ -58,9 +58,42 @@ impl AiEndpoint {
         !self.is_local && !matches!(self.protocol, AiProtocol::CodexSubscription)
     }
 
+    /// Local inference and the Codex subscription never add per-token cost.
+    /// This predates the P100 route; use [`Self::is_cost_free`] for billing
+    /// decisions so the remote-but-unmetered P100 gateway is included too.
     #[must_use]
     pub const fn is_unmetered(&self) -> bool {
         self.is_local || matches!(self.protocol, AiProtocol::CodexSubscription)
+    }
+
+    /// The owner's P100 subscription gateway is REMOTE and still requires a
+    /// bearer (`is_local = false`), but it does not bill per token. It is
+    /// recognized by its exact fixed origin and OpenAI-compatible protocol,
+    /// never by a provider label alone.
+    #[must_use]
+    pub fn is_unmetered_remote(&self) -> bool {
+        self.protocol == AiProtocol::OpenAiCompatible
+            && !self.is_local
+            && crate::config::p100_origin_allowed(&self.base_url)
+    }
+
+    /// True when a request to this endpoint must not add a per-token cost:
+    /// local inference, Codex, or the remote P100 subscription gateway.
+    /// Network limits and authentication are unaffected.
+    #[must_use]
+    pub fn is_cost_free(&self) -> bool {
+        self.is_unmetered() || self.is_unmetered_remote()
+    }
+
+    /// Per-token cost for a completed request, or zero when this endpoint is
+    /// cost-free. Cloud providers keep the existing pricing table unchanged.
+    #[must_use]
+    pub fn billed_microcents(&self, input_tokens: u64, output_tokens: u64) -> u64 {
+        if self.is_cost_free() {
+            0
+        } else {
+            super::pricing::cost_microcents(&self.model, input_tokens, output_tokens)
+        }
     }
 
     #[must_use]

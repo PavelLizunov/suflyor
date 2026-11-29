@@ -425,6 +425,77 @@ fn cost_unknown_model_defaults_to_sonnet() {
     );
 }
 
+fn p100_endpoint() -> AiEndpoint {
+    AiEndpoint {
+        protocol: AiProtocol::OpenAiCompatible,
+        base_url: crate::config::P100_RELEASE_BASE_URL.into(),
+        bearer: "scoped-p100-token".into(),
+        model: "qwen-p100".into(),
+        reasoning_effort: None,
+        is_local: false,
+    }
+}
+
+#[test]
+fn p100_remote_is_unmetered_but_still_requires_a_bearer() {
+    let p100 = p100_endpoint();
+    assert!(!p100.is_local, "P100 is an ordinary remote endpoint");
+    assert!(
+        p100.requires_bearer(),
+        "the remote P100 route keeps its scoped bearer requirement"
+    );
+    assert!(p100.is_unmetered_remote());
+    assert!(p100.is_cost_free());
+    let phantom = cost_microcents("qwen-p100", 1000, 1000);
+    assert!(
+        phantom > 0,
+        "precondition: unknown model ids fall back to a non-zero price"
+    );
+    assert_eq!(
+        p100.billed_microcents(1000, 1000),
+        0,
+        "the owner's subscription gateway must not add a per-token charge"
+    );
+}
+
+#[test]
+fn ordinary_cloud_keeps_the_existing_price_and_is_not_unmetered() {
+    let cloud = AiEndpoint {
+        protocol: AiProtocol::OpenAiCompatible,
+        base_url: "https://bridge.example/v1".into(),
+        bearer: "cloud-token".into(),
+        model: "qwen-p100".into(),
+        reasoning_effort: None,
+        is_local: false,
+    };
+    assert!(cloud.requires_bearer());
+    assert!(!cloud.is_unmetered_remote());
+    assert!(!cloud.is_cost_free());
+    assert_eq!(
+        cloud.billed_microcents(1000, 1000),
+        cost_microcents("qwen-p100", 1000, 1000),
+        "billed cloud keeps the unchanged pricing table"
+    );
+    assert!(cloud.billed_microcents(1000, 1000) > 0);
+}
+
+#[test]
+fn p100_unmetered_recognition_is_exact_not_a_near_miss() {
+    let mut near = p100_endpoint();
+    near.base_url.push('/');
+    assert!(!near.is_unmetered_remote());
+    assert!(near.billed_microcents(1000, 1000) > 0);
+}
+
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+#[test]
+fn p100_debug_loopback_is_unmetered_remote_only_with_the_test_feature() {
+    let mut endpoint = p100_endpoint();
+    endpoint.base_url = crate::config::P100_LOOPBACK_BASE_URL.into();
+    assert!(endpoint.is_unmetered_remote());
+    assert_eq!(endpoint.billed_microcents(1000, 1000), 0);
+}
+
 #[test]
 fn cost_zero_tokens_is_zero() {
     assert_eq!(cost_microcents("claude-haiku-4-5", 0, 0), 0);

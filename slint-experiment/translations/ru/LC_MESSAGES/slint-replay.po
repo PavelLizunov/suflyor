@@ -2461,6 +2461,12 @@ msgstr "Облачный сервис"
 msgid "OpenAI-compatible bridge"
 msgstr "OpenAI-совместимый сервер"
 
+msgid "Ninitux P100"
+msgstr "Ninitux P100"
+
+msgid "Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link."
+msgstr "Ninitux P100 подключается через мастер настройки. Чтобы сменить модель или ссылку доступа, подключите её там заново."
+
 msgid "Use this service"
 msgstr "Использовать этот сервис"
 
@@ -2505,6 +2511,66 @@ msgstr "Записать проверочную фразу"
 
 msgid "Choose another model"
 msgstr "Выбрать другую модель"
+
+msgid "Connect P100"
+msgstr "Подключить P100"
+
+msgid "Answers from the Ninitux P100 server under your Boosty subscription. No key or server address is needed."
+msgstr "Ответы с сервера Ninitux P100 по подписке Boosty. Ключ и адрес сервера указывать не нужно."
+
+msgid "Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."
+msgstr "Ответы идут с сервера Ninitux P100. Вставьте личную ссылку подписки один раз: приложение само найдёт модель и проверит сервер. Ссылка сохраняется только после распознавания подписки."
+
+msgid "Ninitux subscription link"
+msgstr "Ссылка на подписку Ninitux"
+
+msgid "Ninitux on Boosty"
+msgstr "Подписка Ninitux на Boosty"
+
+msgid "Check again"
+msgstr "Проверить снова"
+
+msgid "Request access in Telegram"
+msgstr "Запросить доступ в Telegram"
+
+msgid "Request again"
+msgstr "Запросить снова"
+
+msgid "Open Telegram"
+msgstr "Открыть Telegram"
+
+msgid "Choose another setup"
+msgstr "Выбрать другую настройку"
+
+msgid "Ask P100 a question (optional)"
+msgstr "Задайте вопрос P100 (необязательно)"
+
+msgid "Ask P100"
+msgstr "Спросить P100"
+
+msgid "P100 is answering…"
+msgstr "P100 отвечает…"
+
+msgid "P100 model: {}"
+msgstr "Модель P100: {}"
+
+msgid "Work with text only"
+msgstr "Работать только с текстом"
+
+msgid "Not verified"
+msgstr "Не проверено"
+
+msgid "Setup is not finished"
+msgstr "Настройка не завершена"
+
+msgid "Start anyway"
+msgstr "Начать всё равно"
+
+msgid "Ninitux subscription link (if needed)"
+msgstr "Ссылка подписки Ninitux (при необходимости)"
+
+msgid "Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer."
+msgstr "Подберите локальную модель для быстрых ответов на созвоне. С подпиской Ninitux помощник подберёт профиль для вашего компьютера."
 
 msgid "Record the phrase and tune Strata (about {} min)"
 msgstr "Записать фразу и оптимизировать Strata (около {} мин)"

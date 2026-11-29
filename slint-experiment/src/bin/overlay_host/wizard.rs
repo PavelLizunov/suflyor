@@ -45,10 +45,15 @@ mod guided;
 pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::config::SharedConfig) {
     let r = cfg.read().readiness();
     let ru = cfg.read().ui_is_ru();
-    let pick = |live: SharedString, configured: bool| -> SharedString {
+    // Only a live probe that passed may use the "configured" fallback. A
+    // skipped (-default 3) or still-running check must never look green (D-106).
+    let pick = |live: SharedString, level: i32, configured: bool| -> SharedString {
+        if level == 3 || level == -1 {
+            return SharedString::default();
+        }
         if !live.is_empty() {
             live
-        } else if configured {
+        } else if level == 0 && configured {
             SharedString::from(if ru {
                 "настроено"
             } else {
@@ -58,10 +63,58 @@ pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::con
             SharedString::from("—")
         }
     };
-    w.set_summary_ai(pick(w.get_ai_detail(), r.ai.configured));
-    w.set_summary_stt(pick(w.get_stt_detail(), r.stt.configured));
-    w.set_summary_mic(pick(w.get_mic_detail(), r.mic.configured));
-    w.set_summary_sys(pick(w.get_sys_detail(), r.sys.configured));
+    w.set_summary_ai(pick(w.get_ai_detail(), w.get_ai_level(), r.ai.configured));
+    w.set_summary_stt(pick(w.get_stt_detail(), w.get_stt_level(), r.stt.configured));
+    w.set_summary_mic(pick(w.get_mic_detail(), w.get_mic_level(), r.mic.configured));
+    w.set_summary_sys(pick(w.get_sys_detail(), w.get_sys_level(), r.sys.configured));
+}
+
+/// Wizard draft and step checkpoint. Only the step/mode and the selected
+/// surface are stored here; the subscription link stays in the protected
+/// credential store, never in this file.
+const WIZARD_PROGRESS_FILE: &str = "setup-wizard.progress.json";
+
+pub(crate) fn save_wizard_progress(w: &WizardWindow) {
+    let Some(root) = overlay_backend::paths::data_root() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&root);
+    let value = serde_json::json!({
+        "step": w.get_step(),
+        "mode": w.get_mode(),
+        "manual_mode": w.get_manual_mode(),
+        "p100_mode": w.get_p100_mode(),
+    });
+    if let Err(error) =
+        overlay_backend::paths::replace_private(&root.join(WIZARD_PROGRESS_FILE), value.to_string().as_bytes())
+    {
+        eprintln!("[overlay-host] wizard progress save failed: {error}");
+    }
+}
+
+fn load_wizard_progress() -> Option<serde_json::Value> {
+    let root = overlay_backend::paths::data_root()?;
+    let bytes = std::fs::read(root.join(WIZARD_PROGRESS_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn restore_wizard_progress(w: &WizardWindow) {
+    let Some(value) = load_wizard_progress() else {
+        return;
+    };
+    let step = value["step"].as_i64().unwrap_or(0).clamp(0, 6) as i32;
+    let manual = value["manual_mode"].as_bool().unwrap_or(false);
+    let mode = value["mode"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
+    if manual {
+        w.set_manual_mode(true);
+    }
+    w.set_mode(mode);
+    if step > 0 || manual {
+        w.set_step(step);
+    }
+    if value["p100_mode"].as_bool().unwrap_or(false) {
+        w.set_p100_mode(true);
+    }
 }
 
 /// Wire all 7 wizard steps. Each per-step check REUSES the Diagnostics backend
@@ -90,6 +143,7 @@ pub(crate) fn wire_wizard_steps(
             let Some(w) = weak.upgrade() else { return };
             let n = (w.get_step() + 1).min(6);
             w.set_step(n);
+            save_wizard_progress(&w);
             match n {
                 1 => w.invoke_ai_test_clicked(),
                 2 => w.invoke_stt_test_clicked(),
@@ -105,6 +159,7 @@ pub(crate) fn wire_wizard_steps(
         win.on_nav_back(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_step((w.get_step() - 1).max(0));
+                save_wizard_progress(&w);
             }
         });
     }
@@ -114,6 +169,7 @@ pub(crate) fn wire_wizard_steps(
         win.on_nav_skip(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_step((w.get_step() + 1).min(6));
+                save_wizard_progress(&w);
                 // Refill the summary if Skip lands on step 7 too — otherwise a
                 // fully-skipped run shows blank rows (caught in live testing).
                 if w.get_step() == 6 {
@@ -126,6 +182,7 @@ pub(crate) fn wire_wizard_steps(
     // Step 1: mode → write provider fields + save (this CREATES config.json).
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_mode_selected(move |m| {
             let mut c = cfg_c.write();
             match m {
@@ -151,6 +208,29 @@ pub(crate) fn wire_wizard_steps(
             }
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] wizard mode save failed: {e:#}");
+            }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                save_wizard_progress(&w);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_manual_mode_chosen(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_manual_mode(true);
+                save_wizard_progress(&w);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        win.on_manual_mode_cancelled(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_manual_mode(false);
+                w.set_step(0);
+                save_wizard_progress(&w);
             }
         });
     }
@@ -506,6 +586,13 @@ pub(crate) fn open_wizard(
     };
     apply_scheme_wizard(&win, global_scheme());
     win.set_stealth_on(global_stealth());
+    restore_wizard_progress(&win);
+    if win.get_step() > 0 || win.get_manual_mode() || win.get_p100_mode() {
+        super::app_bootstrap::mark_setup_pending();
+    }
+    if win.get_step() == 6 {
+        refill_wizard_summary(&win, cfg);
+    }
     // Offer the managed Russian speech download only where the wizard is wired
     // and no GigaAM model (managed or a custom folder) is present yet.
     let gigaam_offer = !cfg!(target_os = "macos")
@@ -570,6 +657,7 @@ pub(crate) fn open_wizard(
         let slot = slot_ref.clone();
         win.on_finished(move || {
             if let Some(w) = weak.upgrade() {
+                super::app_bootstrap::mark_setup_completed();
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
@@ -581,6 +669,10 @@ pub(crate) fn open_wizard(
         win.on_cancelled(move || {
             cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
+                if w.get_p100_mode() {
+                    w.invoke_p100_cancel();
+                }
+                save_wizard_progress(&w);
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;

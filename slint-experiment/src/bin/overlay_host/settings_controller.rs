@@ -85,6 +85,13 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         ("codex", false) => 4,
         ("codex", true) => -1,
         ("mlx", true) => 4,
+        // Windows appends "Ninitux P100" after the four existing cloud-service
+        // entries (index 4 -> provider index 5), so the active P100 route is
+        // named instead of appearing as the selected bridge. The macOS provider
+        // combo has no P100 entry yet, so keep its legacy selection.
+        ("p100", false) => 5,
+        ("p100", true) => 0,
+        // "cloud" and unknown providers both use the legacy bridge page.
         _ => 0,
     }
 }
@@ -1834,6 +1841,7 @@ pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
     match (provider, ru) {
         ("local", true) => "Модель на этом ПК",
         ("local", false) => "Model on this PC",
+        ("p100", _) => "Ninitux P100",
         ("openai", _) => "OpenAI API",
         ("anthropic", _) => "Anthropic API",
         ("codex", true) => "ChatGPT через Codex",
@@ -2712,5 +2720,35 @@ mod tests {
         assert_eq!(ai_provider_index("codex", false), 4);
         assert_eq!(ai_provider_index("cloud", true), 0);
         assert_eq!(ai_provider_index("local", true), 1);
+        assert_eq!(ai_provider_index("p100", true), 0);
+        assert_eq!(ai_provider_index("p100", false), 5);
+    }
+
+    #[test]
+    fn active_rows_show_the_p100_route_by_name_not_the_old_bridge() {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.ui_language = "en".into();
+        c.ai_base_url = "https://old-bridge.example/v1".into();
+        c.ai_bearer = "old-cloud-secret".into();
+        c.ai_model = "old-cloud-model".into();
+        c.set_p100_route(
+            overlay_backend::config::P100_RELEASE_BASE_URL,
+            "qwen-p100",
+            "scoped-p100-token",
+        );
+
+        assert_eq!(super::provider_name("p100", false), "Ninitux P100");
+        assert_eq!(super::provider_name("p100", true), "Ninitux P100");
+        let rows = active_rows(&c);
+        assert!(rows[0].installed, "a verified P100 route is set up");
+        assert!(
+            rows[0].detail.contains("Ninitux P100"),
+            "{}",
+            rows[0].detail
+        );
+        assert!(rows[0].detail.contains("qwen-p100"), "{}", rows[0].detail);
+        assert!(!rows[0].detail.contains("old-cloud-model"));
+        assert!(!rows[0].detail.contains("scoped-p100-token"));
+        assert!(!rows[0].detail.contains("ninitux.com"));
     }
 }

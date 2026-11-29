@@ -21,6 +21,15 @@ pub struct HubFile {
     pub size: u64,
     sha256: String,
 }
+
+impl HubFile {
+    /// The manifest SHA-256 used by [`download_variant`]. A caller that pins an
+    /// exact revision can compare this before downloading.
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+}
 #[derive(Clone)]
 pub struct HubVariant {
     pub quant: String,

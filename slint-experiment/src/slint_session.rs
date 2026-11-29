@@ -1197,12 +1197,16 @@ async fn maybe_spawn_auto_tile(
         preferred_monitor,
         stealth,
         is_local,
+        requires_bearer,
+        cost_free,
         is_mlx,
         fast,
     ) = {
         let c = cfg.read();
         let ep = c.ai_endpoint(false);
-        let is_unmetered = ep.is_unmetered();
+        let is_local = ep.is_local;
+        let requires_bearer = ep.requires_bearer();
+        let cost_free = ep.is_cost_free();
         let is_mlx = c.ai_provider == "mlx";
         (
             c.auto_tiles_enabled,
@@ -1218,15 +1222,18 @@ async fn maybe_spawn_auto_tile(
             c.max_session_cost_usd,
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            is_unmetered,
+            is_local,
+            requires_bearer,
+            cost_free,
             is_mlx,
             auto_tile_fast(&c),
         )
     };
-    // A bearer is required only for the CLOUD bridge; local servers
+    // A bearer is required only for remote endpoints; local servers
     // (llama.cpp / Ollama) need no auth, so an empty bearer is valid there —
     // gating on it blocked ALL auto-spawn when the local provider was active.
-    if !enabled || (!is_local && bearer.trim().is_empty()) {
+    // The P100 gateway is remote and keeps requiring its scoped bearer.
+    if !enabled || (requires_bearer && bearer.trim().is_empty()) {
         return;
     }
 
@@ -1408,23 +1415,26 @@ async fn maybe_spawn_auto_tile(
     };
     log_info(&format!("auto-tile triggered: {trigger_kind}"));
 
-    // ===== Cost cap — BLOCK the auto-tile cloud spend once over budget =====
-    // Local inference is free (cost stays 0), so this only ever trips on the
-    // cloud bridge. Auto-tiles are the "spend without an explicit keypress"
-    // path, so honour the user's cap here by returning after the notice — manual
-    // F9/F6 asks still proceed (that path deliberately only warns). Audit #18:
-    // the cap previously warned but proceeded, so it never actually capped.
-    let current_micro = lock(&rt).session_cost_microcents;
-    if let Some(reason) = crate::runtime_state::cost_cap_reason(cap_usd, current_micro) {
-        events.emit(
-            "cost:cap-hit",
-            serde_json::json!({
-                "reason": reason,
-                "source": "auto_tile",
-                "blocking": true,
-            }),
-        );
-        return;
+    // ===== Cost cap — BLOCK billed auto-tile spend once over budget =====
+    // Local inference, Codex and the owner's remote P100 subscription are
+    // cost-free, so this only applies to billed cloud. Auto-tiles are the
+    // "spend without an explicit keypress" path, so honour the user's cap here
+    // by returning after the notice — manual F9/F6 asks still proceed (that
+    // path deliberately only warns). Audit #18: the cap previously warned but
+    // proceeded, so it never actually capped.
+    if !cost_free {
+        let current_micro = lock(&rt).session_cost_microcents;
+        if let Some(reason) = crate::runtime_state::cost_cap_reason(cap_usd, current_micro) {
+            events.emit(
+                "cost:cap-hit",
+                serde_json::json!({
+                    "reason": reason,
+                    "source": "auto_tile",
+                    "blocking": true,
+                }),
+            );
+            return;
+        }
     }
 
     // ===== Build prompts + AI call =====
@@ -1722,8 +1732,9 @@ async fn maybe_spawn_auto_tile(
     // The stream reports no usage, so output is estimated as chars/4, the
     // same estimate the F9 stream uses.
     let output_tokens_est = (answer.chars().count() as u64) / 4;
-    // Local inference is free — don't bill it.
-    let micro = if is_local {
+    // Local, Codex and the owner's P100 subscription are free; billed cloud is
+    // unchanged.
+    let micro = if cost_free {
         0
     } else {
         ai::cost_microcents(&model, input_tokens_est, output_tokens_est)

@@ -2639,6 +2639,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
+                                @tr("Ninitux P100"),
                             ];
                             selected => {
                                 root.cloud-service-index = self.current-index;
@@ -2647,9 +2648,17 @@ export component SettingsWindow inherits Window {
                                 if self.current-index == 3 { root.codex-models-refresh(); }
                             }
                         }
-                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index > 0 && root.ai-provider-index != root.cloud-service-index + 1 : Button {
+                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index > 0 && root.cloud-service-index < 4 && root.ai-provider-index != root.cloud-service-index + 1 : Button {
                             text: @tr("Use this service");
                             clicked => { root.ai-provider-changed(root.cloud-service-index + 1); }
+                        }
+                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4 : SettingsCard {
+                            Text {
+                                text: @tr("Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
                         }
                         if !Platform.is-macos && (root.model-source-page == 1 || (root.model-source-page == 2 && root.cloud-service-index == 0)) : SettingsCard {
                             title: root.model-source-page == 1 ? @tr("Model server") : @tr("OpenAI-compatible bridge");

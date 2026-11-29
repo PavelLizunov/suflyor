@@ -88,6 +88,29 @@ pub(super) fn verify(
     ru: bool,
     progress: &dyn Fn(Progress),
 ) -> Result<VerifiedSpeech, String> {
+    verify_inner(cfg, state, cancel, ru, progress, false)
+}
+
+/// P100 Russian setup prepares GigaAM early and must verify the same phrase
+/// with that local recognizer, not with a previously configured cloud backend.
+pub(super) fn verify_p100(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<VerifiedSpeech, String> {
+    verify_inner(cfg, state, cancel, ru, progress, ru)
+}
+
+fn verify_inner(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+    prefer_local_gigaam: bool,
+) -> Result<VerifiedSpeech, String> {
     let snapshot = Snapshot::read(cfg);
     let language = if ru { "ru" } else { "en" };
     if cancel.load(Ordering::Acquire) {
@@ -134,7 +157,9 @@ pub(super) fn verify(
     progress(Progress::Step(
         "Recognizing the verification phrase".to_string(),
     ));
-    let chosen = if backend_available(&snapshot.backend) {
+    let chosen = if prefer_local_gigaam {
+        None
+    } else if backend_available(&snapshot.backend) {
         transcribe(&snapshot.backend, &pcm, language, ru).ok()
     } else {
         None
@@ -322,6 +347,82 @@ fn backend_available(backend: &SttBackendCfg) -> bool {
     }
 }
 
+/// Ensure the managed GigaAM model is usable without touching the microphone
+/// or saving the speech provider. The P100 mode calls this as soon as a
+/// subscription is recognized, so the same downloaded weights are ready when
+/// the verification phrase is recorded.
+pub(super) fn prepare_russian_gigaam(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<PathBuf, String> {
+    let saved = cfg.read().stt_gigaam_dir.clone();
+    if let Some(dir) = installed_gigaam_dir(&saved) {
+        return Ok(dir);
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).into());
+    }
+    let (busy, lifecycle) = {
+        let app = state.lock().unwrap_or_else(|err| err.into_inner());
+        (app.local_ai_busy.clone(), app.local_ai_lock.clone())
+    };
+    let _busy = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy)
+        .ok_or_else(|| model_install_failed(ru))?;
+    let _lifecycle =
+        local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
+    ensure_gigaam(cfg, &saved, cancel, ru, progress)
+}
+
+/// Download the managed GigaAM only when it is not complete yet. The caller
+/// already owns the local-AI busy and lifecycle guards; this helper must never
+/// re-acquire them. The deep lock is re-checked immediately before the download
+/// because GigaAM-only install options skip the installer's own deep-lock gate.
+fn ensure_gigaam(
+    cfg: &SharedConfig,
+    saved: &str,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<PathBuf, String> {
+    if let Some(dir) = installed_gigaam_dir(saved) {
+        return Ok(dir);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
+    }
+    progress(Progress::Step(
+        "Downloading the Russian speech model".to_string(),
+    ));
+    let options = InstallOptions {
+        skip_llama: true,
+        skip_whisper: true,
+        ..Default::default()
+    };
+    let installed = local_ai::install(&options, cancel, progress);
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    match installed {
+        Ok(result) if !result.stt_gigaam_dir.trim().is_empty() => {
+            Ok(PathBuf::from(&result.stt_gigaam_dir))
+        }
+        Ok(_) => {
+            log::warn!("guided speech: Russian speech model install produced no model");
+            Err(model_install_failed(ru))
+        }
+        Err(_) => {
+            log::warn!("guided speech: Russian speech model install failed");
+            Err(model_install_failed(ru))
+        }
+    }
+}
+
 /// Use the installed GigaAM (or install it with STT-only options) to
 /// transcribe the SAME recording. Returns the verified phrase and the folder
 /// to select; the caller saves it only after the phrase verifies.
@@ -333,42 +434,7 @@ fn repair_russian_speech(
     progress: &dyn Fn(Progress),
     cancel: &AtomicBool,
 ) -> Result<(String, String), String> {
-    let dir = match installed_gigaam_dir(&snapshot.gigaam_dir) {
-        Some(dir) => dir,
-        None => {
-            let locked = {
-                let current = cfg.read();
-                current.deep_lock || deep_lock::deep_lock_active()
-            };
-            if locked {
-                return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
-            }
-            progress(Progress::Step(
-                "Downloading the Russian speech model".to_string(),
-            ));
-            let options = InstallOptions {
-                skip_llama: true,
-                skip_whisper: true,
-                ..Default::default()
-            };
-            let installed = local_ai::install(&options, cancel, progress);
-            if cancel.load(Ordering::Acquire) {
-                return Err(cancelled(ru));
-            }
-            let result = match installed {
-                Ok(result) => result,
-                Err(_) => {
-                    log::warn!("guided speech: Russian speech model install failed");
-                    return Err(model_install_failed(ru));
-                }
-            };
-            if result.stt_gigaam_dir.trim().is_empty() {
-                log::warn!("guided speech: Russian speech model install produced no model");
-                return Err(model_install_failed(ru));
-            }
-            PathBuf::from(&result.stt_gigaam_dir)
-        }
-    };
+    let dir = ensure_gigaam(cfg, &snapshot.gigaam_dir, cancel, ru, progress)?;
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled(ru));
     }

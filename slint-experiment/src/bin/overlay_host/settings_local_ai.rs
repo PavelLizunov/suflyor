@@ -2513,14 +2513,18 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         };
         win.set_now_title(name.into());
         let provider = super::settings_controller::provider_name(&cfg.ai_provider, ru);
-        win.set_now_detail(
+        let kind = if cfg.ai_provider == overlay_backend::config::P100_PROVIDER {
             if ru {
-                format!("Облачный сервис · {provider}")
+                "Удалённый сервер"
             } else {
-                format!("Cloud service · {provider}")
+                "Remote server"
             }
-            .into(),
-        );
+        } else if ru {
+            "Облачный сервис"
+        } else {
+            "Cloud service"
+        };
+        win.set_now_detail(format!("{kind} · {provider}").into());
         win.set_now_state(if configured { 5 } else { 4 });
         win.set_now_notice("".into());
         return;

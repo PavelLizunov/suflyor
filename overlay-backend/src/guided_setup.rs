@@ -17,6 +17,8 @@
 //! yields no identity and the UI keeps asking for a link. Offline handling,
 //! retries and applying a returned choice stay with the caller.
 
+pub mod p100;
+
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::time::Duration;
@@ -34,6 +36,11 @@ pub fn setup_fingerprint(bytes: &[u8]) -> String {
 
 /// A pasted subscription link supplies credentials only.
 const ENDPOINT: &str = "https://ninitux.com/api/v1/assistant/suflyor";
+
+/// Reserved fixture credential, including in builds that cannot use it.
+const SYNTHETIC_LOOPBACK_TOKEN: &str = "synthetic_loopback_setup_qa";
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+const ASSISTANT_LOOPBACK_ENDPOINT: &str = "http://127.0.0.1:19404/api/v1/assistant/suflyor";
 
 const SCHEMA: u8 = 1;
 const MAX_LINK_BYTES: usize = 2_048;
@@ -118,16 +125,8 @@ pub async fn plan(
     // tunnel. Only this public fixture identity takes that path; saved credentials
     // are never read, written or forwarded by the fixture.
     #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
-    if link == "https://ninitux.com/api/v1/sub/synthetic_loopback_setup_qa" {
-        let identity = parse_link(link).ok_or(Error::InvalidLink)?;
-        return request_plan(
-            "http://127.0.0.1:19404/api/v1/assistant/suflyor",
-            &identity,
-            goal,
-            candidates,
-            ru,
-        )
-        .await;
+    if let Some(identity) = parse_link(link).filter(Identity::is_loopback_fixture) {
+        return request_plan(ASSISTANT_LOOPBACK_ENDPOINT, &identity, goal, candidates, ru).await;
     }
     plan_in(&AppStore, ENDPOINT, link, goal, candidates, ru).await
 }
@@ -227,6 +226,8 @@ pub enum Error {
     /// The per-account quota rejected this request.
     RateLimited,
     RetryAfter(u32),
+    /// All capacity behind the identity is currently taken (409).
+    Busy,
     /// The gateway rejected the request body.
     Rejected,
     /// The request or response exceeded its size bound.
@@ -301,6 +302,13 @@ impl Error {
                     "Request limit reached. Try again later."
                 }
             }
+            Self::Busy => {
+                if ru {
+                    "Все слоты заняты. Повторите позже."
+                } else {
+                    "All slots are currently taken. Try again later."
+                }
+            }
             Self::Rejected => {
                 if ru {
                     "Помощник по настройке не смог обработать запрос."
@@ -366,6 +374,13 @@ pub fn has_identity() -> bool {
     has_identity_in(&AppStore)
 }
 
+/// True when `link` is a valid vpnctl subscription or device URL. The link is
+/// inspected in memory only; nothing is read, saved or logged.
+#[must_use]
+pub fn valid_link(link: &str) -> bool {
+    parse_supplied_link(link).is_some()
+}
+
 /// Ask the assistant to choose one of `choices` for this hardware.
 ///
 /// An empty `link` reuses the saved subscription link or a sole discoverable
@@ -429,11 +444,7 @@ impl LinkStore for AppStore {
 }
 
 fn has_identity_in(store: &dyn LinkStore) -> bool {
-    store.saved().and_then(|link| parse_link(&link)).is_some()
-        || store
-            .discovered()
-            .and_then(|link| parse_link(&link))
-            .is_some()
+    stored_identity(store).is_some()
 }
 
 async fn choose_in(
@@ -478,6 +489,12 @@ struct Identity {
     link: String,
 }
 
+impl Identity {
+    fn is_loopback_fixture(&self) -> bool {
+        self.token == SYNTHETIC_LOOPBACK_TOKEN
+    }
+}
+
 #[derive(Clone, Copy)]
 enum IdentityKind {
     Subscription,
@@ -512,18 +529,31 @@ impl IdentityKind {
 }
 
 fn resolve_link(store: &dyn LinkStore, link: &str) -> Result<(Identity, bool), Error> {
-    let trimmed = link.trim();
-    if !trimmed.is_empty() {
-        let identity = parse_link(trimmed).ok_or(Error::InvalidLink)?;
-        return Ok((identity, true));
+    if !link.trim().is_empty() {
+        return parse_supplied_link(link)
+            .map(|identity| (identity, true))
+            .ok_or(Error::InvalidLink);
     }
-    if let Some(identity) = store.saved().and_then(|link| parse_link(&link)) {
-        return Ok((identity, false));
+    stored_identity(store)
+        .map(|identity| (identity, false))
+        .ok_or(Error::MissingLink)
+}
+
+fn parse_supplied_link(link: &str) -> Option<Identity> {
+    parse_link(link).filter(|identity| {
+        !identity.is_loopback_fixture() || cfg!(all(debug_assertions, feature = "setup-ui-test"))
+    })
+}
+
+fn stored_identity(store: &dyn LinkStore) -> Option<Identity> {
+    fn parse_stored(link: String) -> Option<Identity> {
+        parse_link(&link).filter(|identity| !identity.is_loopback_fixture())
     }
-    if let Some(identity) = store.discovered().and_then(|link| parse_link(&link)) {
-        return Ok((identity, false));
-    }
-    Err(Error::MissingLink)
+
+    store
+        .saved()
+        .and_then(parse_stored)
+        .or_else(|| store.discovered().and_then(parse_stored))
 }
 
 /// Accept the two subscription URL shapes and the VPNRouter device URL shape.
@@ -722,13 +752,19 @@ const fn locale(ru: bool) -> &'static str {
 }
 
 async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<u8>, Error> {
-    let client = reqwest::Client::builder()
+    let fixture = identity.is_loopback_fixture();
+    if fixture != fixture_endpoint_allowed(endpoint) {
+        return Err(Error::InvalidLink);
+    }
+    let mut builder = reqwest::Client::builder()
         // A redirect would move the credential to a different origin.
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(CONNECT_TIMEOUT)
-        .timeout(REQUEST_TIMEOUT)
-        .build()
-        .map_err(|_| Error::Offline)?;
+        .timeout(REQUEST_TIMEOUT);
+    if fixture {
+        builder = builder.no_proxy();
+    }
+    let client = builder.build().map_err(|_| Error::Offline)?;
     let response = client
         .post(endpoint)
         .header("x-vpnctl-identity", identity.kind.header())
@@ -752,10 +788,43 @@ async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<
             return Err(Error::RetryAfter(seconds));
         }
     }
-    if status != 200 {
-        return Err(status_error(status));
+    match status {
+        200 => read_bounded(response).await,
+        403 | 503 | 504 => {
+            // Use only recognized wire codes, with the same response size
+            // limit as success. Never forward gateway error text.
+            let code = read_bounded(response)
+                .await
+                .ok()
+                .and_then(|body| serde_json::from_slice::<WireError>(&body).ok());
+            Err(
+                match (status, code.as_ref().map(|code| code.error.as_str())) {
+                    (403, Some("subscription_expired" | "subscription_lapsed")) => {
+                        Error::AccessExpired
+                    }
+                    (503, Some("p100_offline")) => Error::Offline,
+                    (504, Some("upstream_timeout")) => Error::Timeout,
+                    _ => status_error(status),
+                },
+            )
+        }
+        _ => Err(status_error(status)),
     }
-    read_bounded(response).await
+}
+
+#[derive(Deserialize)]
+struct WireError {
+    error: String,
+}
+
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+fn fixture_endpoint_allowed(endpoint: &str) -> bool {
+    endpoint == ASSISTANT_LOOPBACK_ENDPOINT || p100::is_loopback_endpoint(endpoint)
+}
+
+#[cfg(not(all(debug_assertions, feature = "setup-ui-test")))]
+fn fixture_endpoint_allowed(_: &str) -> bool {
+    false
 }
 
 async fn read_bounded(mut response: reqwest::Response) -> Result<Vec<u8>, Error> {
@@ -792,6 +861,7 @@ fn status_error(status: u16) -> Error {
         400 => Error::Rejected,
         401 => Error::AccessExpired,
         403 => Error::AccessDisabled,
+        409 => Error::Busy,
         413 => Error::TooLarge,
         429 => Error::RateLimited,
         502 => Error::BadGateway,

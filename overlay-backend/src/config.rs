@@ -67,10 +67,13 @@ pub struct Config {
     #[serde(default)]
     pub ai_prompt_cache: bool,
 
-    /// AI provider for live answers: "cloud" (default — the bridge above) or
-    /// "local" (an OpenAI-compatible local server like Ollama / llama-server).
-    /// Lets a local model fully REPLACE Claude. (Auto-fallback is a later
-    /// phase.) `#[serde(default)]` → old configs default to "cloud".
+    /// AI provider for live answers: "cloud" (default — the bridge above),
+    /// "local" (an OpenAI-compatible local server like Ollama / llama-server),
+    /// a direct API profile ("openai", "anthropic", "codex"), "mlx", or
+    /// "p100" (the verified Ninitux P100 gateway, see
+    /// [`Config::set_p100_route`]). Lets a local or subscription model fully
+    /// REPLACE Claude. (Auto-fallback is a later phase.) `#[serde(default)]` →
+    /// old configs default to "cloud".
     #[serde(default = "default_ai_provider")]
     pub ai_provider: String,
     /// Direct OpenAI Responses API profile. The API key is intentionally not
@@ -166,6 +169,28 @@ pub struct Config {
     /// hardware); manual values are clamped to the safe hardware ceiling.
     #[serde(default = "default_ai_local_context")]
     pub ai_local_context: String,
+
+    /// Ninitux P100 gateway route activated by guided setup after a real model
+    /// answer from the candidate endpoint. This is an ordinary OpenAI-compatible
+    /// REMOTE route (`is_local = false`), never local inference. It is kept in
+    /// its own fields so switching to P100 never rewrites the person's
+    /// `ai_local_*`, `ai_*` (cloud bridge) or vision credentials. Only the
+    /// fixed [`P100_RELEASE_BASE_URL`] (plus the debug fixture under
+    /// `setup-ui-test`) is ever used; any other address resolves to an empty,
+    /// fail-closed endpoint.
+    #[serde(default)]
+    pub ai_p100_base_url: String,
+    #[serde(default)]
+    pub ai_p100_model: String,
+    /// Personal gateway access token. [`Config::ai_endpoint`] attaches it only
+    /// while [`Self::ai_p100_base_url`] is still EXACTLY the address the token
+    /// was issued for (`ai_p100_bearer_url`); editing or importing a different
+    /// address withholds the credential instead of forwarding it there.
+    #[serde(default)]
+    pub ai_p100_bearer: String,
+    /// The exact base URL the P100 token belongs to. Not a secret by itself.
+    #[serde(default)]
+    pub ai_p100_bearer_url: String,
 
     /// Screenshot/vision channel — resolved INDEPENDENTLY of the text AI (via
     /// [`Config::vision_endpoint`]) so a local text model can keep answering
@@ -571,6 +596,16 @@ fn inherited_endpoint_bearer(explicit: &str, url: &str, saved: &str, saved_url: 
     String::new()
 }
 
+/// Whether two resolved endpoints would send the same request to the same
+/// place with the same credential and model.
+fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
+    left.protocol == right.protocol
+        && left.base_url == right.base_url
+        && left.bearer == right.bearer
+        && left.model == right.model
+        && left.is_local == right.is_local
+}
+
 impl Config {
     /// Whether deterministic application chrome and notices should use Russian.
     /// AI answer language is a separate `response_language` preference.
@@ -670,6 +705,39 @@ impl Config {
 const FACTORY_BRIDGE_URL: &str = "http://192.168.0.142:18902/v1";
 const FACTORY_BRIDGE_MODEL: &str = "claude-haiku-4-5";
 
+/// Provider id for the verified Ninitux P100 gateway route.
+pub const P100_PROVIDER: &str = "p100";
+
+/// The one fixed release base URL of the Ninitux P100 gateway. The token is
+/// only ever attached to exactly this origin (or the debug fixture below).
+/// Reuses the sibling guided-setup contract constant so the route and the
+/// resolver cannot drift.
+pub const P100_RELEASE_BASE_URL: &str = crate::guided_setup::p100::BASE_URL;
+
+/// The isolated vpnctld base used by the debug-only synthetic loopback
+/// fixture. It is not a production route.
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+pub const P100_LOOPBACK_BASE_URL: &str = "http://127.0.0.1:19404/api/v1/suflyor/p100/v1";
+
+/// Exact-origin allowlist for the P100 text route. A saved or imported
+/// base_url alone never authorizes a credential: both the address and its
+/// binding must be one of these fixed origins. Also used by
+/// [`crate::ai::AiEndpoint::is_unmetered_remote`] so the owner's subscription
+/// gateway is never billed at the cloud fallback rate.
+pub(crate) fn p100_origin_allowed(base_url: &str) -> bool {
+    let base_url = base_url.trim();
+    if base_url == P100_RELEASE_BASE_URL {
+        return true;
+    }
+    #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+    {
+        if base_url == P100_LOOPBACK_BASE_URL {
+            return true;
+        }
+    }
+    false
+}
+
 impl Config {
     /// The historical sample is not a user-selected connection until it has a
     /// saved credential or has successfully answered a keyless probe.
@@ -719,6 +787,10 @@ impl Config {
             ai_strata_config: String::new(),
             ai_local_quality: false,
             ai_local_context: default_ai_local_context(),
+            ai_p100_base_url: String::new(),
+            ai_p100_model: String::new(),
+            ai_p100_bearer: String::new(),
+            ai_p100_bearer_url: String::new(),
             vision_provider: default_vision_provider(),
             vision_base_url: String::new(),
             vision_bearer: String::new(),
@@ -820,11 +892,94 @@ impl Config {
             && self.ai_strata_config == before.ai_strata_config
     }
 
+    /// Activate the verified Ninitux P100 gateway as the text-answer route.
+    ///
+    /// Guided setup calls this on a private CLONE only after the candidate
+    /// endpoint returned a real completion, then persists it with the usual
+    /// race and deep-lock checks. Only the P100 fields and `ai_provider`
+    /// change: the person's existing cloud bridge, local model and screenshot
+    /// credentials stay untouched. A "same as the answer model" screenshot
+    /// route is turned off because the gateway is text-only; an explicitly
+    /// chosen screenshot route is preserved.
+    ///
+    /// The access token is bound to the canonical gateway address confirmed by
+    /// guided setup. The resolver ([`Self::ai_endpoint`]) attaches it only
+    /// while the saved address still equals that binding AND is one of the
+    /// fixed [`P100_RELEASE_BASE_URL`] / debug-fixture origins, so a later
+    /// edit or import cannot forward the token to another server.
+    pub fn set_p100_route(&mut self, base_url: &str, model: &str, access_token: &str) {
+        // Match the sibling guided-setup contract: strip a trailing slash or a
+        // `/chat/completions`-style request suffix before the fixed-origin
+        // allowlist is applied. A foreign host or path is still rejected by
+        // the resolver.
+        let base_url = crate::ai::normalize_compatible_base_url(base_url)
+            .unwrap_or_else(|_| base_url.trim().trim_end_matches('/').to_string());
+        self.ai_provider = P100_PROVIDER.to_string();
+        self.ai_p100_model = model.trim().to_string();
+        self.ai_p100_bearer = access_token.trim().to_string();
+        self.ai_p100_base_url.clone_from(&base_url);
+        self.ai_p100_bearer_url = base_url;
+        if self.vision_provider == "same" {
+            self.vision_provider = "off".into();
+        }
+    }
+
+    /// True when the active answer and screenshot routes are still the ones a
+    /// guided P100 probe started from. Unrelated drafts (devices, profiles,
+    /// language) may change while the probe runs; editing either active route
+    /// must discard the probe's result instead of overwriting the newer edit.
+    #[must_use]
+    pub fn same_p100_route(&self, before: &Self) -> bool {
+        if self.ai_provider != before.ai_provider
+            || self.vision_provider != before.vision_provider
+            || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))
+        {
+            return false;
+        }
+        match (self.vision_endpoint(), before.vision_endpoint()) {
+            (None, None) => true,
+            (Some(left), Some(right)) => endpoint_route_eq(&left, &right),
+            _ => false,
+        }
+    }
+
+    /// The P100 text route is text-only: a live screenshot must never follow
+    /// it automatically. The separate `vision_provider` route is unaffected.
+    #[must_use]
+    pub fn text_route_rejects_screenshots(&self) -> bool {
+        self.ai_provider == P100_PROVIDER
+    }
+
+    /// The token for the P100 route, or an empty string when the route address
+    /// no longer matches the address the token was issued for or is not one of
+    /// the fixed gateway origins.
+    fn p100_scoped_bearer(&self) -> String {
+        let base = self.ai_p100_base_url.trim();
+        let bound = self.ai_p100_bearer_url.trim();
+        if base.is_empty() || bound.is_empty() || base != bound || !p100_origin_allowed(base) {
+            return String::new();
+        }
+        self.ai_p100_bearer.trim().to_string()
+    }
+
+    /// The P100 base URL, or empty when it is not one of the fixed origins.
+    /// An empty base makes the resolver fail closed: no request is formed and
+    /// no credential can be attached to a foreign address.
+    fn p100_endpoint_base(&self) -> String {
+        let base = self.ai_p100_base_url.trim();
+        if p100_origin_allowed(base) {
+            base.to_string()
+        } else {
+            String::new()
+        }
+    }
+
     /// Resolve which AI endpoint to use. `prep=true` selects the structuring
     /// model, else the live-answer model. Provider `"local"` uses the
     /// `ai_local_*` fields (a local prep model falls back to the local live
-    /// model); anything else (default `"cloud"`) uses the bridge fields — so
-    /// existing configs behave exactly as before.
+    /// model), `"p100"` the verified gateway fields, and anything else
+    /// (default `"cloud"`) the bridge fields — so existing configs behave
+    /// exactly as before.
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -858,6 +1013,16 @@ impl Config {
                     is_local: true,
                 }
             }
+            P100_PROVIDER => AiEndpoint {
+                protocol: AiProtocol::OpenAiCompatible,
+                base_url: self.p100_endpoint_base(),
+                bearer: self.p100_scoped_bearer(),
+                model: self.ai_p100_model.clone(),
+                reasoning_effort: None,
+                // An ordinary remote OpenAI-compatible endpoint: metered,
+                // bearer-gated, and never mistaken for local inference.
+                is_local: false,
+            },
             "openai" => AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
                 base_url: self.openai_base_url.clone(),
@@ -953,6 +1118,9 @@ impl Config {
             "codex" if cfg!(any(windows, target_os = "linux")) => {
                 !self.codex_model.trim().is_empty() && self.codex_model == self.codex_vision_model
             }
+            // "p100" (text-only gateway), "same" fallbacks and unknown
+            // providers never declare image input; an explicit vision route
+            // stays independent.
             _ => false,
         }
     }
@@ -1098,6 +1266,7 @@ impl Config {
         let ai_detail = if ai_configured {
             let provider = match ep.protocol {
                 AiProtocol::OpenAiCompatible if ep.is_local => "local",
+                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux P100",
                 AiProtocol::OpenAiCompatible => "cloud",
                 AiProtocol::OpenAiResponses => "openai",
                 AiProtocol::AnthropicMessages => "anthropic",
@@ -1697,6 +1866,8 @@ fn migrate_legacy_vision_same(cfg: &mut Config) -> bool {
         "local" | "codex" | "mlx" if cfg.same_text_model_accepts_images_declared() => {
             return false;
         }
+        // P100 answers text only: "same" would send photos to the personal
+        // gateway, so it takes the explicit-off fallback.
         _ => "off",
     };
     cfg.vision_provider = replacement.to_string();
@@ -1807,6 +1978,7 @@ fn secret_redacted(cfg: &Config) -> Config {
     let mut c = cfg.clone();
     c.ai_bearer.clear();
     c.ai_local_bearer.clear();
+    c.ai_p100_bearer.clear();
     c.vision_bearer.clear();
     c.vision_local_bearer.clear();
     c.groq_api_key.clear();
@@ -1816,10 +1988,11 @@ fn secret_redacted(cfg: &Config) -> Config {
     c
 }
 
-/// Phase E6 v28 — export the full portable config (INCLUDING ai_bearer +
-/// groq_api_key) to an arbitrary path the user picks. Machine-local runtime
-/// state such as `deep_lock` is omitted. Pretty JSON so it's human-editable.
-/// The caller is responsible for warning that the file contains secrets.
+/// Phase E6 v28 — export the full portable config (INCLUDING ai_bearer,
+/// the P100 gateway token and groq_api_key) to an arbitrary path the user
+/// picks. Machine-local runtime state such as `deep_lock` is omitted. Pretty
+/// JSON so it's human-editable. The caller is responsible for warning that the
+/// file contains secrets.
 pub fn export_to(path: &std::path::Path, cfg: &Config) -> Result<()> {
     let bytes = portable_config_bytes(cfg).context("serialize config")?;
     crate::paths::write_private(path, &bytes).context("write export")?;
@@ -1907,6 +2080,12 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_fast_answers = imported.ai_fast_answers;
     next.ai_agent_tools = imported.ai_agent_tools;
     next.ai_web_search = imported.ai_web_search;
+    // Verified Ninitux P100 route. The token stays bound to the exact address
+    // it was issued for, so an import can never redirect it silently.
+    next.ai_p100_base_url = imported.ai_p100_base_url;
+    next.ai_p100_model = imported.ai_p100_model;
+    next.ai_p100_bearer = imported.ai_p100_bearer;
+    next.ai_p100_bearer_url = imported.ai_p100_bearer_url;
     // NOTE: ai_strata_dir/ai_strata_config are deliberately NOT transferred:
     // they are folders on THIS PC. A full profile export leaves them out too.
     // Vision channel (separate endpoint).
@@ -1966,11 +2145,12 @@ pub fn import_server_settings_from(path: &std::path::Path, current: &Config) -> 
 /// overlaid from `cfg`. Pretty JSON, human-editable.
 ///
 /// SECURITY: this file DOES contain the server creds (`ai_bearer`,
-/// `groq_api_key`, the vision/local bearers) and the private `ai_base_url` —
-/// that is intentional (the whole point is transferring a server setup to
-/// another PC). It must NOT contain `meeting_context`, `context_profiles`,
-/// `snippets`, audio devices, or any other machine-local field — the caller is
-/// responsible for warning the user the file holds secrets.
+/// `groq_api_key`, the P100 gateway token, the vision/local bearers) and the
+/// private `ai_base_url` — that is intentional (the whole point is transferring
+/// a server setup to another PC). It must NOT contain `meeting_context`,
+/// `context_profiles`, `snippets`, audio devices, or any other machine-local
+/// field — the caller is responsible for warning the user the file holds
+/// secrets.
 pub fn export_server_settings_to(path: &std::path::Path, cfg: &Config) -> Result<()> {
     // `merge_server_settings(current, imported)` copies the server fields of
     // `imported` onto a clone of `current`. Feed defaults as `current` and the
@@ -2157,6 +2337,12 @@ pub fn preview_server_settings(current: &Config, imported: &Config) -> ServerSet
             false,
         ),
         "codex" => (String::new(), cfg.codex_model.clone(), false, false),
+        P100_PROVIDER => (
+            cfg.ai_p100_base_url.clone(),
+            cfg.ai_p100_model.clone(),
+            present(&cfg.ai_p100_bearer),
+            true,
+        ),
         _ => (
             cfg.ai_base_url.clone(),
             cfg.ai_model.clone(),

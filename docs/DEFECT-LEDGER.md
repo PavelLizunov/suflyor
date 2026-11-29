@@ -8,25 +8,35 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
-### D-110 Engine setup failure sends the user back to model selection   Severity: P2   Status: Open
+### D-110 Engine setup failure sends the user back to model selection   Severity: P2   Status: Candidate
 
 The Windows 10 wizard on `9d421fde` downloaded the exact 491,400,032-byte Qwen2.5 0.5B GGUF into a new library. After checking the file it showed “No working model was found” and offered another model or a server. The library contained the weights and no engine. A repeated run using the same weights and a copy of the previously verified CPU llama.cpp engine reached the speech step, installed GigaAM and answered the first question. The precise failure inside the engine installer was not captured. The wizard discarded the failed setup stage when presenting the next action. Show which component failed and offer to retry that component while retaining the verified weights.
 
-### D-109 Local fallback can recommend a vision model for a text call   Severity: P2   Status: Open
+Candidate: `automatic/models.rs` now keeps a structured weights/engine/launch failure. Engine and launch failures replace the download source with `Model::Retry`, which keeps the on-disk file and a flag saying whether this run hashed it; phase 2 retries that path without a new planner request, weight download or saved-route change. A generic library file is not labelled verified. A download failure keeps the staged file and says that the retry resumes it. Regression tests cover the stage split, the retry path and the distinct messages; the native gate was not run on the DSH control plane.
+
+### D-109 Local fallback can recommend a vision model for a text call   Severity: P2   Status: Candidate
 
 On Windows 10 with a Ryzen 7 8845HS, 16 GiB RAM and CPU inference, the empty-goal wizard on `9d421fde` displayed a planner error followed by an installable Qwen3-VL-8B Q4_K_M proposal totalling 4,820 MiB. The new model directory was empty. The earlier controlled Go plan on the same hardware offered a 2,407 MiB 4B text configuration. The fallback searches the Hub for “instruct”, excludes “coder” and budgets file sizes. It has no text-call latency qualification. The 8B model was declined and its response time was not measured.
 
-### D-108 Setup request failure offers no recovery on first run   Severity: P2   Status: Open
+Candidate: empty-query discovery no longer searches Hugging Face by download count. `automatic/catalog.rs` pins the measured text-only Qwen3-4B-Instruct-2507 Q4_K_M source and selects it for a known 12 GiB-or-more class; a supported GPU with 8 GiB or more VRAM and 16 GiB or more RAM consults Strata's own catalogue instead, and otherwise the wizard offers the verified route or a concrete manual path. Existing vision and historic test files (Qwen 0.5B, SmolLM) stay in the manual search. A user-named model or link still opens the live catalogue. Regression tests cover the hardware selection, the 8 GiB/unknown-RAM no-download path, the manual-only filter and narrow local-only detection; the native gate was not run on the DSH control plane.
+
+### D-108 Setup request failure offers no recovery on first run   Severity: P2   Status: Candidate
 
 On a fresh Windows 10 profile on `9d421fde`, submitting a short Russian call goal with the optional subscription field empty displayed only “The setup assistant could not use this request.” The wizard offered no explanation or action specific to that error. With a blank goal a later run displayed the same error alongside a usable local proposal. An explicitly malformed subscription link produced its own validation message. The HTTP failure class for the goal request was not captured.
 
-### D-107 Incomplete manual setup loses its place on restart or entry to Settings   Severity: P2   Status: Open
+Candidate: a planner failure now keeps the call description and the local candidate list. The wizard appends unlisted candidates so a verified route cannot be dropped, keeps a real-probe-verified route (server or already working local model) first unless the goal explicitly asks for local/offline work, and shows the failure plus the next real button (`Install and test`, `Record the verification phrase` or `Connect a model server`). A saved identity, no new link, an empty goal and a verified route skip the planner request entirely. Regression tests cover the notice, the order merge and narrow local-only detection; the native gate was not run on the DSH control plane.
+
+### D-107 Incomplete manual setup loses its place on restart or entry to Settings   Severity: P2   Status: Candidate
 
 On `9d421fde`, selecting fully local mode from a fresh Windows 10 wizard, advancing to the AI check, closing the wizard and quitting the client produced only the bar at the next launch. Reopening the wizard from Interface in Settings returned to the initial automatic page. Opening diagnostics from the manual summary likewise closed the wizard. First-run display in `app_bootstrap.rs` depends on absence of the configuration file, which choosing a mode creates. The automatic speech checkpoint is a separate path.
 
-### D-106 Skipping all manual checks reports call readiness without audio devices   Severity: **P1**   Status: Open
+Candidate: first-run detection now uses explicit complete/pending markers instead of the presence of `config.json`; choosing a mode no longer ends first-run. `wizard.rs` stores the current step, mode, manual/P100 surface (never the subscription link) in a private `setup-wizard.progress.json`, restores it when the window is reopened from Settings, and writes the completion marker only from the explicit Finish action. Closing through Settings or Diagnostics keeps the saved step. Regression tests cover the first-run decision; the native gate was not run on the DSH control plane.
+
+### D-106 Skipping all manual checks reports call readiness without audio devices   Severity: **P1**   Status: Candidate
 
 On `9d421fde` on clean Windows 10 with zero audio devices, six presses of Skip in the manual wizard reached “Done” and “Start working”. Both AI and STT were blank, while microphone and system audio said “configured”. On the same machine, advancing with Next instead produced four failures including both devices and the “Almost done” heading. The summary in `wizard.slint` checks for failed probes, and `refill_wizard_summary` falls back to configuration for skipped probes. Acceptance requires distinguishing skipped audio and a successful live probe on the final screen.
+
+Candidate: the summary says “Done” only when all four live probes are green. A skipped or still-running check shows “Not verified” instead of the configured fallback, an incomplete run says “Setup is not finished”, and the final action is labelled “Start anyway” until every probe passes. `refill_wizard_summary` no longer uses configuration as proof of a skipped check. Regression tests and the native UI gate for this exact revision were not run on the DSH control plane.
 
 ### D-105 Model verification appeared stuck at 100% during Windows setup   Severity: P2   Status: Candidate
 

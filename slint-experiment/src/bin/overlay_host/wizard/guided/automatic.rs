@@ -328,16 +328,16 @@ fn prepare_or_apply(
             return;
         };
         let Some(model) = run.choices.first() else {
-            show(
-                weak,
-                5,
+            let detail = if notice.is_empty() {
                 text(
                     ru,
-                    "No working model was found. Connect your server or choose another model.",
-                    "Работающая модель не найдена. Подключите сервер или выберите другую модель.",
+                    "No working model was found. Connect a model server, or press Choose another model and enter a model name or Hugging Face link.",
+                    "Работающая модель не найдена. Подключите сервер или нажмите «Выбрать другую модель» и укажите название либо ссылку Hugging Face.",
                 )
-                .into(),
-            );
+            } else {
+                notice
+            };
+            show(weak, 5, detail.to_owned());
             return;
         };
         let title = model.title(&run.before);
@@ -346,7 +346,7 @@ fn prepare_or_apply(
             let reason = model.reason(ru);
             let weights = candidate.download_mib;
             let engine = match model {
-                Model::Hub(..) | Model::File(_) => {
+                Model::Hub(..) | Model::Pinned(..) | Model::File(_) | Model::Retry { .. } => {
                     overlay_backend::local_ai::gguf_engine_download_bytes(
                         &overlay_backend::local_ai::default_root(),
                     )
@@ -358,21 +358,40 @@ fn prepare_or_apply(
             if cancel.load(Ordering::Acquire) {
                 continue;
             }
-            let estimate = match (ru, engine) {
-                (true, Some(size)) => format!(
-                    "Загрузка: {} МиБ (веса {weights}, движок {size}).",
-                    u64::from(weights) + size
-                ),
-                (false, Some(size)) => format!(
-                    "Download: {} MiB ({weights} weights, {size} engine).",
-                    u64::from(weights) + size
-                ),
-                (true, None) => {
-                    format!("Веса: {weights} МиБ. Размер компонентов движка уточнит установщик.")
+            let estimate = match model {
+                Model::Retry {
+                    verified: true, ..
+                } => text(
+                    ru,
+                    "The verified weights stay on this PC. Only the language engine is installed or retried.",
+                    "Проверенные веса остаются на этом ПК. Устанавливается или повторяется только языковой движок.",
+                )
+                .to_string(),
+                Model::Retry {
+                    verified: false, ..
                 }
-                (false, None) => format!(
-                    "Weights: {weights} MiB. The installer determines the engine component size."
-                ),
+                | Model::File(_) => text(
+                    ru,
+                    "The model file is already on this PC. Only the language engine is installed.",
+                    "Файл модели уже находится на этом ПК. Устанавливается только языковой движок.",
+                )
+                .to_string(),
+                _ => match (ru, engine) {
+                    (true, Some(size)) => format!(
+                        "Загрузка: {} МиБ (веса {weights}, движок {size}).",
+                        u64::from(weights) + size
+                    ),
+                    (false, Some(size)) => format!(
+                        "Download: {} MiB ({weights} weights, {size} engine).",
+                        u64::from(weights) + size
+                    ),
+                    (true, None) => {
+                        format!("Веса: {weights} МиБ. Размер компонентов движка уточнит установщик.")
+                    }
+                    (false, None) => format!(
+                        "Weights: {weights} MiB. The installer determines the engine component size."
+                    ),
+                },
             };
             show(weak, 2, format!("{notice}{title}\n{reason}\n{estimate}"));
             return;
@@ -384,14 +403,75 @@ fn prepare_or_apply(
         );
         let activation =
             models::activate(model, &run, cfg, state, cancel, &|p| progress(weak, p, ru));
-        if activation
-            .as_ref()
-            .is_err_and(|err| err.is::<models::RestoreUnavailable>())
-        {
-            show(weak,5,text(ru,"The previous local model is still selected, but its server did not answer after restart. Reconnect it or choose another model.","Предыдущая локальная модель по-прежнему выбрана. Её сервер не ответил после перезапуска. Переподключите его или выберите другую модель.").into());
+        if cancel.load(Ordering::Acquire) {
+            show(
+                weak,
+                0,
+                text(ru, "Setup cancelled.", "Настройка отменена.").into(),
+            );
             return;
         }
-        if activation.is_ok() {
+        match activation {
+            Err(error) if error.is::<models::RestoreUnavailable>() => {
+                show(weak,5,text(ru,"The previous local model is still selected, but its server did not answer after restart. Reconnect it or choose another model.","Предыдущая локальная модель по-прежнему выбрана. Её сервер не ответил после перезапуска. Переподключите его или выберите другую модель.").into());
+                return;
+            }
+            Err(error) => {
+                let kept = text(
+                    ru,
+                    "No model switch was saved; the previous answering route is unchanged.",
+                    "Смена модели не сохранена, прежний маршрут ответа не изменён.",
+                );
+                let retry = error.downcast_ref::<models::SetupFailure>();
+                let detail = match retry {
+                    Some(failure) => format!(
+                        "{notice}{}\n{}\n{kept}",
+                        failure.notice(ru),
+                        failure.next_action(ru)
+                    ),
+                    None => format!(
+                        "{notice}{}\n{kept}",
+                        text(
+                            ru,
+                            "Setup could not finish the model change. Press Install and test to retry, or press Choose another model.",
+                            "Не удалось завершить смену модели. Нажмите «Установить и проверить», чтобы повторить, или «Выбрать другую модель».",
+                        )
+                    ),
+                };
+                // Retrying from phase 2 reuses the stored Run: no new planner
+                // request and no second model choice. Engine and launch
+                // failures replace the download source with the on-disk file;
+                // the verified flag only changes the wording, never the check.
+                if let Some(failure) = retry {
+                    if let Some((path, verified)) = failure.retry() {
+                        let mut slot = pending.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(plan) = slot.as_mut() {
+                            if let Some(first) = plan.choices.first_mut() {
+                                *first = Model::Retry {
+                                    path: path.to_path_buf(),
+                                    verified,
+                                };
+                            }
+                        }
+                    }
+                }
+                show(
+                    weak,
+                    2,
+                    format!(
+                        "{detail}\n{}",
+                        text(
+                            ru,
+                            "Or press Choose another model.",
+                            "Либо нажмите «Выбрать другую модель»."
+                        )
+                    ),
+                );
+                return;
+            }
+            Ok(()) => {}
+        }
+        {
             let now = cfg.read().clone();
             if let Some(path) = checkpoint_path() {
                 let _ = overlay_backend::paths::replace_private(
@@ -404,27 +484,6 @@ fn prepare_or_apply(
                 weak,
                 3,
                 format!("{notice}{}\n{timing}", speech_status(&now)),
-            );
-            return;
-        }
-        let mut slot = pending.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(plan) = slot.as_mut() {
-            plan.choices.remove(0);
-        }
-        drop(slot);
-        if confirm {
-            prepare_or_apply(
-                weak,
-                pending,
-                cfg,
-                state,
-                cancel,
-                false,
-                text(
-                    ru,
-                    "The first model did not start. ",
-                    "Первая модель не запустилась. ",
-                ),
             );
             return;
         }
@@ -540,7 +599,7 @@ pub(super) fn wire(
                     );
                     return;
                 };
-                let list = match models::discover(&rt, &before, &query, &cancel, &|p| {
+                let list = match models::discover(&rt, &before, &query, &goal, &cancel, &|p| {
                     progress(&weak, p, ru)
                 }) {
                     Ok(list) => list,
@@ -562,8 +621,11 @@ pub(super) fn wire(
                 let mut order: Vec<_> = (0..list.len().min(4)).collect();
                 let mut style = AnswerStyle::Keep;
                 let mut disable = false;
-                let mut notice = String::new();
+                let mut plan_error = None;
+                let new_link = !link.trim().is_empty();
+                let skip_plan = !new_link && models::skip_plan_for_verified_route(&list, &goal);
                 if !list.is_empty()
+                    && !skip_plan
                     && (!link.trim().is_empty() || guided_setup::has_identity())
                     && !cancel.load(Ordering::Acquire)
                 {
@@ -574,21 +636,36 @@ pub(super) fn wire(
                             style = plan.answer_style;
                             disable = plan.disable_screenshots;
                         }
-                        Err(e) => {
-                            if !goal.is_empty() {
-                                show(&weak, 0, e.message(ru));
-                                return;
-                            }
-                            notice = format!("{} ", e.message(ru));
-                        }
+                        Err(error) => plan_error = Some(error),
                     }
-                } else if !goal.is_empty() && !list.is_empty() {
-                    show(&weak, 0, guided_setup::Error::MissingLink.message(ru));
-                    return;
+                } else if !goal.is_empty() && !list.is_empty() && !skip_plan {
+                    plan_error = Some(guided_setup::Error::MissingLink);
+                }
+                let mut order = models::merge_plan_order(order, list.len());
+                models::prefer_verified_route(&mut order, &list, &goal);
+                models::prefer_local_only(&mut order, &list, &goal);
+                let first = order.first().and_then(|&index| list.get(index));
+                let mut notice = String::new();
+                if let Some(error) = plan_error {
+                    // A failed planner no longer drops the goal or the working
+                    // local path; the notice names the button that comes next.
+                    let reason = match error {
+                        guided_setup::Error::MissingLink => text(
+                            ru,
+                            "The setup assistant needs a VPNRouter subscription link to derive answer length and screenshots.",
+                            "Помощнику по настройке нужна ссылка подписки VPNRouter, чтобы определить длину ответа и скриншоты.",
+                        )
+                        .to_owned(),
+                        other => other.message(ru),
+                    };
+                    notice = format!(
+                        "{} ",
+                        models::plan_failure_notice(&reason, ru, &goal, first)
+                    );
                 }
                 let choices = order
                     .into_iter()
-                    .filter_map(|i| list.get(i).cloned())
+                    .filter_map(|index| list.get(index).cloned())
                     .collect();
                 *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(Run {
                     before,

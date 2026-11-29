@@ -15,7 +15,7 @@
 // checks and the settings/activation callbacks.
 // Per-step checks reuse the existing Diagnostics backend fns; an error warns
 // (level 4) but never blocks Next.
-import { Button, Switch, Palette, LineEdit } from "std-widgets.slint";
+import { Button, Switch, Palette, LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
 import { BrandHeaderMark, CloseButton, DragGrip, WindowHeader } from "controls.slint";
@@ -155,6 +155,40 @@ export component WizardWindow inherits Window {
     in-out property <bool> automatic-tune;
     private property <bool> automatic-page: root.automatic-available && root.step == 0 && !root.manual-mode;
     private property <string> setup-goal;
+
+    // "Connect P100" mode: one subscription field, automatic check after a
+    // complete paste, then a real answer and the same speech verification as
+    // the manual wizard. All state is separate from the automatic flow so an
+    // asynchronous callback from one mode can never overwrite the other.
+    in-out property <bool> p100-available;
+    in-out property <bool> p100-mode;
+    in-out property <string> p100-link;
+    in-out property <bool> p100-busy;
+    in-out property <bool> p100-waiting;
+    in-out property <int> p100-phase;
+    in-out property <string> p100-detail;
+    in-out property <string> p100-speech-detail;
+    in-out property <string> p100-probe-answer;
+    in-out property <string> p100-answer;
+    in-out property <string> p100-question;
+    in-out property <bool> p100-can-request;
+    in-out property <bool> p100-request-again;
+    in-out property <bool> p100-can-open-telegram;
+    in-out property <bool> p100-can-record;
+    in-out property <bool> p100-ask-busy;
+    in-out property <bool> p100-speech-busy;
+    in-out property <bool> p100-text-only-option;
+    callback p100-open();
+    callback p100-back();
+    callback p100-link-edited(string);
+    callback p100-check();
+    callback p100-request();
+    callback p100-open-telegram();
+    callback p100-open-boosty();
+    callback p100-record();
+    callback p100-ask(string);
+    callback p100-cancel();
+    callback p100-text-only();
     in-out property <int> automatic-phase;
     in-out property <bool> find-online-model;
     in-out property <string> online-model-input;
@@ -168,6 +202,8 @@ export component WizardWindow inherits Window {
     callback install-gigaam-clicked();
     in-out property <bool> manual-mode;
     callback mode-selected(int);
+    callback manual-mode-chosen();
+    callback manual-mode-cancelled();
     callback ai-test-clicked();
     callback stt-test-clicked();
     callback mic-test-clicked();
@@ -196,6 +232,21 @@ export component WizardWindow inherits Window {
         if (lvl == 0) { return Theme.success; }
         if (lvl == 4) { return Theme.warning; }
         return Theme.text-secondary;
+    }
+    // Manual summary: a skipped check is "not verified", never "configured".
+    // "Done" is claimed only when all four live checks actually passed.
+    private property <bool> all-checks-passed: root.ai-level == 0 && root.stt-level == 0 && root.mic-level == 0 && root.sys-level == 0;
+    private property <bool> any-check-failed: root.ai-level == 4 || root.stt-level == 4 || root.mic-level == 4 || root.sys-level == 4;
+    function summary-text(lvl: int) -> string {
+        if (lvl == 0) { return @tr("OK"); }
+        if (lvl == 4) { return @tr("Needs attention"); }
+        if (lvl == -1) { return @tr("Checking…"); }
+        return @tr("Not verified");
+    }
+    function summary-color(lvl: int) -> color {
+        if (lvl == 0) { return Theme.success; }
+        if (lvl == 4) { return Theme.warning; }
+        return Theme.text-muted;
     }
 
     forward-focus: scope;
@@ -268,36 +319,103 @@ export component WizardWindow inherits Window {
                         // Step 1 — mode
                         if root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
-                            Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                            if root.automatic-phase == 0: VerticalLayout {
+                            if !root.p100-mode: VerticalLayout {
                                 spacing: Metrics.space-sm;
+                                Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                                 Text { text: @tr("Prepare the model, speech recognition and sound for a call."); wrap: word-wrap; color: Theme.text-secondary; }
-                                goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What should Suflyor set up? For example, short answers (optional)"); }
-                                if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
-                                identity := LineEdit { placeholder-text: @tr("vpnctl subscription link (if needed)"); input-type: password; }
-                                Button { text: @tr("Set up for me"); primary: true; clicked => { root.automatic-start(goal.text, identity.text, root.online-model-input); identity.text = ""; } }
-                                if !root.find-online-model: Button { text: @tr("Find a specific local model"); clicked => { root.find-online-model = true; } }
+                                if root.automatic-phase == 0 && root.p100-available: ModeOption {
+                                    title: @tr("Connect P100");
+                                    desc: @tr("Answers from the Ninitux P100 server under your Boosty subscription. No key or server address is needed.");
+                                    selected: false;
+                                    chosen => { root.p100-open(); }
+                                }
+                                if root.automatic-phase == 0: VerticalLayout {
+                                    spacing: Metrics.space-sm;
+                                    goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What should Suflyor set up? For example, short answers (optional)"); }
+                                    if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
+                                    identity := LineEdit { placeholder-text: @tr("Ninitux subscription link (if needed)"); input-type: password; }
+                                    Button { text: @tr("Set up for me"); primary: true; clicked => { root.automatic-start(goal.text, identity.text, root.online-model-input); identity.text = ""; } }
+                                    if !root.find-online-model: Button { text: @tr("Find a specific local model"); clicked => { root.find-online-model = true; } }
+                                }
+                                if root.setup-detail != "": Text { text: root.setup-detail; wrap: word-wrap; overflow: elide; color: Theme.text-primary; vertical-stretch: 1; }
+                                if root.automatic-phase == 2: Button { text: @tr("Install and test"); primary: true; clicked => { root.automatic-continue(); } }
+                                if root.automatic-phase == 3: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.automatic-tune = false; root.automatic-continue(); } }
+                                if root.automatic-phase == 3 && root.strata-tune-minutes > 0: Button { text: @tr("Record the phrase and tune Strata (about {} min)", root.strata-tune-minutes); clicked => { root.automatic-tune = true; root.automatic-continue(); } }
+                                if root.automatic-phase == 4: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
+                                if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
+                                if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
+                                if root.automatic-phase == 2 || root.automatic-phase == 3 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
+                                if root.automatic-phase == 0: Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                             }
-                            if root.setup-detail != "": Text { text: root.setup-detail; wrap: word-wrap; overflow: elide; color: Theme.text-primary; vertical-stretch: 1; }
-                            if root.automatic-phase == 2: Button { text: @tr("Install and test"); primary: true; clicked => { root.automatic-continue(); } }
-                            if root.automatic-phase == 3: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.automatic-tune = false; root.automatic-continue(); } }
-                            if root.automatic-phase == 3 && root.strata-tune-minutes > 0: Button { text: @tr("Record the phrase and tune Strata (about {} min)", root.strata-tune-minutes); clicked => { root.automatic-tune = true; root.automatic-continue(); } }
-                            if root.automatic-phase == 4: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
-                            if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
-                            if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
-                            if root.automatic-phase == 2 || root.automatic-phase == 3 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
-                            if root.automatic-phase == 0: Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; } }
+                            // "Connect P100": a single subscription field. The host
+                            // checks a complete paste automatically and keeps the
+                            // sign-in after the subscription is recognized.
+                            if root.p100-mode: ScrollView {
+                                vertical-stretch: 1;
+                                VerticalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Text { text: @tr("Connect P100"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: @tr("Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."); wrap: word-wrap; color: Theme.text-secondary; }
+                                    p100-field := LineEdit {
+                                        text <=> root.p100-link;
+                                        placeholder-text: @tr("Ninitux subscription link");
+                                        input-type: password;
+                                        enabled: !root.p100-busy;
+                                        edited(text) => { root.p100-link-edited(text); }
+                                        accepted => { root.p100-check(); }
+                                    }
+                                    Text {
+                                        text: @tr("Ninitux on Boosty");
+                                        color: Theme.accent;
+                                        font-size: Metrics.font-caption;
+                                        wrap: word-wrap;
+                                        TouchArea { mouse-cursor: pointer; clicked => { root.p100-open-boosty(); } }
+                                    }
+                                    if root.p100-detail != "": Text { text: root.p100-detail; wrap: word-wrap; color: Theme.text-primary; }
+                                    if root.p100-model != "": Text { text: @tr("P100 model: {}", root.p100-model); wrap: word-wrap; color: Theme.text-secondary; }
+                                    if root.p100-speech-detail != "": Text { text: root.p100-speech-detail; wrap: word-wrap; color: Theme.text-secondary; }
+                                    if root.p100-probe-answer != "": Text { text: root.p100-probe-answer; wrap: word-wrap; color: Theme.text-secondary; }
+                                    HorizontalLayout {
+                                        spacing: Metrics.space-sm;
+                                        if !root.p100-busy: Button { text: @tr("Check again"); clicked => { root.p100-check(); } }
+                                        if root.p100-can-request: Button { text: root.p100-request-again ? @tr("Request again") : @tr("Request access in Telegram"); primary: true; clicked => { root.p100-request(); } }
+                                        if root.p100-can-open-telegram: Button { text: @tr("Open Telegram"); clicked => { root.p100-open-telegram(); } }
+                                        if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }
+                                    }
+                                    if root.p100-busy || root.p100-waiting || root.p100-speech-busy: Button { text: @tr("Cancel"); clicked => { root.p100-cancel(); } }
+                                    if root.p100-phase == 6 && root.p100-text-only-option: Button { text: @tr("Work with text only"); clicked => { root.p100-text-only(); } }
+                                    if root.p100-phase == 9: Button { text: @tr("Start working"); clicked => { root.finished(); } }
+                                    if root.p100-phase == 8: VerticalLayout {
+                                        spacing: Metrics.space-sm;
+                                        question := LineEdit {
+                                            text <=> root.p100-question;
+                                            placeholder-text: @tr("Ask P100 a question (optional)");
+                                            enabled: !root.p100-ask-busy;
+                                            accepted => { root.p100-ask(question.text); }
+                                        }
+                                        Button {
+                                            text: root.p100-ask-busy ? @tr("P100 is answering…") : @tr("Ask P100");
+                                            primary: true;
+                                            enabled: !root.p100-ask-busy && root.p100-question != "";
+                                            clicked => { root.p100-ask(question.text); }
+                                        }
+                                        if root.p100-answer != "": Text { text: root.p100-answer; wrap: word-wrap; color: Theme.text-primary; }
+                                        Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
+                                    }
+                                    Button { text: @tr("Choose another setup"); enabled: !root.p100-busy; clicked => { root.p100-back(); } }
+                                }
+                            }
                         }
                         if root.step == 0 && !root.manual-mode && !root.automatic-available: VerticalLayout {
                             spacing: Metrics.space-sm;
                             Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                            Text { text: @tr("Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer."); wrap: word-wrap; color: Theme.text-secondary; }
-                            setup-link := LineEdit { placeholder-text: @tr("vpnctl subscription link (if needed)"); input-type: password; enabled: !root.setup-busy; }
+                            Text { text: @tr("Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer."); wrap: word-wrap; color: Theme.text-secondary; }
+                            setup-link := LineEdit { placeholder-text: @tr("Ninitux subscription link (if needed)"); input-type: password; enabled: !root.setup-busy; }
                             Text { visible: root.setup-detail != ""; text: root.setup-detail; wrap: word-wrap; color: Theme.text-primary; }
                             Button { text: @tr("Check this computer"); enabled: !root.setup-busy; clicked => { root.suggest-setup(setup-link.text); setup-link.text = ""; } }
                             if root.setup-action > 0 && root.setup-action < 4: Button { text: @tr("Apply and test model"); primary: true; enabled: !root.setup-busy; clicked => { root.apply-setup(); } }
                             if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-model-server(); } }
-                            Button { text: @tr("Choose providers manually"); enabled: !root.setup-busy; clicked => { root.manual-mode = true; } }
+                            Button { text: @tr("Choose providers manually"); enabled: !root.setup-busy; clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                         }
                         if root.step == 0 && root.manual-mode: VerticalLayout {
                             spacing: Metrics.space-sm;
@@ -340,7 +458,7 @@ export component WizardWindow inherits Window {
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test AI"); clicked => { root.ai-test-clicked(); } }
-                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up this computer"); clicked => { root.manual-mode = false; root.step = 0; } }
+                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up this computer"); clicked => { root.manual-mode = false; root.step = 0; root.manual-mode-cancelled(); } }
                             }
                             Button { text: @tr("Open settings"); clicked => { root.open-setup-settings(11); } }
                             HorizontalLayout {
@@ -432,11 +550,14 @@ export component WizardWindow inherits Window {
                         // Step 7 — summary
                         if root.step == 6: VerticalLayout {
                             spacing: Metrics.space-md;
-                            // "Done" only when nothing needs attention.
+                            // A skipped check never turns the summary green: "Done"
+                            // requires four successful live probes.
                             Text {
-                                text: root.ai-level == 4 || root.stt-level == 4 || root.mic-level == 4 || root.sys-level == 4
-                                    ? @tr("Almost done: check the marked items")
-                                    : @tr("Done");
+                                text: root.all-checks-passed
+                                    ? @tr("Done")
+                                    : (root.any-check-failed
+                                        ? @tr("Almost done: check the marked items")
+                                        : @tr("Setup is not finished"));
                                 font-size: Metrics.font-heading;
                                 font-weight: 700;
                                 color: Theme.text-primary;
@@ -449,25 +570,25 @@ export component WizardWindow inherits Window {
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: "AI"; width: 130px; color: Theme.text-secondary; }
-                                Text { text: root.level-text(root.ai-level); width: 110px; color: root.level-color(root.ai-level); font-weight: 700; wrap: word-wrap; }
+                                Text { text: root.summary-text(root.ai-level); width: 110px; color: root.summary-color(root.ai-level); font-weight: 700; wrap: word-wrap; }
                                 Text { text: root.summary-ai; horizontal-stretch: 1; color: Theme.text-secondary; wrap: word-wrap; }
                             }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: "STT"; width: 130px; color: Theme.text-secondary; }
-                                Text { text: root.level-text(root.stt-level); width: 110px; color: root.level-color(root.stt-level); font-weight: 700; wrap: word-wrap; }
+                                Text { text: root.summary-text(root.stt-level); width: 110px; color: root.summary-color(root.stt-level); font-weight: 700; wrap: word-wrap; }
                                 Text { text: root.summary-stt; horizontal-stretch: 1; color: Theme.text-secondary; wrap: word-wrap; }
                             }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Microphone"); width: 130px; color: Theme.text-secondary; }
-                                Text { text: root.level-text(root.mic-level); width: 110px; color: root.level-color(root.mic-level); font-weight: 700; wrap: word-wrap; }
+                                Text { text: root.summary-text(root.mic-level); width: 110px; color: root.summary-color(root.mic-level); font-weight: 700; wrap: word-wrap; }
                                 Text { text: root.summary-mic; horizontal-stretch: 1; color: Theme.text-secondary; wrap: word-wrap; }
                             }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("System audio"); width: 130px; color: Theme.text-secondary; }
-                                Text { text: root.level-text(root.sys-level); width: 110px; color: root.level-color(root.sys-level); font-weight: 700; wrap: word-wrap; }
+                                Text { text: root.summary-text(root.sys-level); width: 110px; color: root.summary-color(root.sys-level); font-weight: 700; wrap: word-wrap; }
                                 Text { text: root.summary-sys; horizontal-stretch: 1; color: Theme.text-secondary; wrap: word-wrap; }
                             }
                             HorizontalLayout {
@@ -484,11 +605,11 @@ export component WizardWindow inherits Window {
                 // Manual navigation. The automatic flow presents its current action in the card.
                 if !root.automatic-page: HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; } else { root.nav-back(); } } }
+                    Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; root.manual-mode-cancelled(); } else { root.nav-back(); } } }
                     Rectangle { horizontal-stretch: 1; }
                     Button { text: @tr("Skip"); visible: root.step < 6; enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
                     if root.step < 6: Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
-                    if root.step == 6: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
+                    if root.step == 6: Button { text: root.all-checks-passed ? @tr("Start working") : @tr("Start anyway"); primary: true; clicked => { root.finished(); } }
                 }
             }
         }

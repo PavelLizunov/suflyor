@@ -3723,15 +3723,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // the cloud fields unconditionally, which silently failed for a
             // local-provider user (the cloud bridge wasn't even running).
             let ep = cfg_ref.read().ai_endpoint(false);
-            let is_local = ep.is_unmetered();
+            let requires_bearer = ep.requires_bearer();
             let (base_url, bearer, model) =
                 (ep.base_url.clone(), ep.bearer.clone(), ep.model.clone());
-            // Cloud needs a bearer; a LOCAL server (llama.cpp / Ollama) usually
-            // doesn't — so an empty LOCAL bearer must NOT block the ask. This is
-            // why "+ tile" wrongly said "AI не настроен" for a working local model.
+            // Cloud and the remote P100 subscription need a bearer; a LOCAL
+            // server (llama.cpp / Ollama) usually doesn't — so an empty LOCAL
+            // bearer must NOT block the ask. This is why "+ tile" wrongly said
+            // "AI не настроен" for a working local model.
             if (!matches!(ep.protocol, ai::AiProtocol::CodexSubscription)
                 && base_url.is_empty())
-                || (!is_local && bearer.is_empty())
+                || (requires_bearer && bearer.is_empty())
                 || model.is_empty()
             {
                 if let Some(t) = weak_for_ai.upgrade() {
@@ -3772,14 +3773,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     };
                     match result {
                         Ok((response, usage)) => {
-                            // Local inference is free — don't bill it (mirrors
-                            // every other ask path; otherwise a local "+ tile"
-                            // would inflate the meter at cloud Sonnet pricing).
-                            let cost_micro = if is_local {
-                                0
-                            } else {
-                                ai::cost_microcents(&model, usage.input, usage.output)
-                            };
+                            // Local, Codex and the owner's remote P100
+                            // subscription are free (the endpoint method owns
+                            // the rule; billed cloud keeps the existing price).
+                            let cost_micro = ep.billed_microcents(usage.input, usage.output);
                             let cost_usd = ai::microcents_to_usd(cost_micro);
                             let md = format!("# {heading_for_task}\n\n{response}\n");
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
@@ -5047,10 +5044,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // V0.8.4 — Windows first launch (no config.json): auto-open the setup wizard
-    // a beat after the bar is up, so the bar has pinned + realized first. The
-    // wizard is created stealth-aware (centred on the picked monitor). Step 1's
-    // mode pick writes config.json, so this branch will not fire again next run.
+    // V0.8.4 — Windows first launch (no completed-setup marker): auto-open the
+    // setup wizard a beat after the bar is up, so the bar has pinned + realized
+    // first. The wizard is created stealth-aware (centred on the picked monitor).
+    // Choosing a mode creates config.json, but the pending marker keeps first-run
+    // detection alive until the user explicitly finishes (D-107).
     #[cfg(any(windows, target_os = "linux"))]
     if first_run {
         eprintln!("[overlay-host] first run detected — auto-opening setup wizard");

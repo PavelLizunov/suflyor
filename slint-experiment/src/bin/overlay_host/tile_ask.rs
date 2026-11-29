@@ -174,8 +174,17 @@ pub(crate) fn fire_f6_manual_spawn(
         let mut s = slint_replay::runtime_state::lock(slint_rt);
         let recent = select_recent_labeled(&s.transcript, 8);
         let last_line = s.transcript.back().cloned();
-        let cap_usd = cfg.read().max_session_cost_usd;
-        let cost_cap = cost_cap_reason(cap_usd, s.session_cost_microcents);
+        // A cost-free route (local, Codex, the owner's P100 subscription) must
+        // not carry a monetary cap warning into the tile.
+        let (cap_usd, cost_free) = {
+            let c = cfg.read();
+            (c.max_session_cost_usd, c.ai_endpoint(false).is_cost_free())
+        };
+        let cost_cap = if cost_free {
+            None
+        } else {
+            cost_cap_reason(cap_usd, s.session_cost_microcents)
+        };
         let inputs = overlay_backend::runtime::ManualSpawnInputs {
             recent_transcript_labeled: recent,
             last_line,
@@ -585,6 +594,7 @@ pub(crate) fn fire_f9_ask(
         response_language,
         cap_usd,
         local_vision,
+        p100_text,
         ui_is_ru,
         needs_mlx,
         fast,
@@ -608,22 +618,30 @@ pub(crate) fn fire_f9_ask(
             c.response_language.clone(),
             c.max_session_cost_usd,
             local_vision,
+            // The P100 gateway is text-only: a normal F9 must not carry a
+            // screenshot to it. Shift+F9 still targets the separate cloud
+            // bridge, so keep its existing route behavior.
+            route == AskRoute::Text && c.text_route_rejects_screenshots(),
             c.ui_is_ru(),
             needs_mlx,
             route.fast_answers(&c),
         )
     };
-    let is_local_hint = endpoint_hint.is_unmetered();
-    let current_micro = slint_replay::runtime_state::lock(slint_rt).session_cost_microcents;
-    if let Some(reason) = cost_cap_reason(cap_usd, current_micro) {
-        events.emit(
-            "cost:cap-hit",
-            serde_json::json!({
-                "reason": reason,
-                "source": "live_ask",
-                "blocking": false,
-            }),
-        );
+    let is_local_hint = endpoint_hint.is_local;
+    // Cost-free routes (local, Codex, the owner's P100 subscription) never
+    // trip the monetary soft cap; billed cloud keeps the existing warning.
+    if !endpoint_hint.is_cost_free() {
+        let current_micro = slint_replay::runtime_state::lock(slint_rt).session_cost_microcents;
+        if let Some(reason) = cost_cap_reason(cap_usd, current_micro) {
+            events.emit(
+                "cost:cap-hit",
+                serde_json::json!({
+                    "reason": reason,
+                    "source": "live_ask",
+                    "blocking": false,
+                }),
+            );
+        }
     }
 
     let (transcript_lines, screenshot, last_line) = {
@@ -647,7 +665,9 @@ pub(crate) fn fire_f9_ask(
         .unwrap_or_else(|| fallback_question(ui_is_ru).to_string());
     // A local TEXT model can't accept an image_url part — drop the
     // screenshot unless the user flagged the local model as vision-capable.
+    // The P100 gateway is text-only, so its normal ask never carries one.
     let screenshot = if matches!(endpoint_hint.protocol, ai::AiProtocol::CodexSubscription)
+        || p100_text
         || (is_local_hint && !local_vision)
     {
         None
@@ -691,7 +711,8 @@ pub(crate) fn fire_f9_ask(
         } else {
             endpoint_hint
         };
-        let is_local = endpoint.is_unmetered();
+        let is_local = endpoint.is_local;
+        let cost_free = endpoint.is_cost_free();
         let protocol = endpoint.protocol;
         let base_url = endpoint.base_url;
         let bearer = endpoint.bearer;
@@ -778,8 +799,9 @@ pub(crate) fn fire_f9_ask(
             }
             let rt_for_cost = slint_rt_for_work.clone();
             let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                // Local inference is free — don't bill it (and don't trip the cap).
-                let micro = if is_local { 0 } else { micro };
+                // Local, Codex and the owner's P100 subscription are free; the
+                // billed cloud path is unchanged.
+                let micro = if cost_free { 0 } else { micro };
                 let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
                 s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
                 overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
@@ -817,7 +839,7 @@ pub(crate) fn fire_f9_ask(
                     ai_rx,
                     model,
                     purpose,
-                    is_local,
+                    cost_free,
                     sys_full,
                     usr_full,
                     journal_for_loop,

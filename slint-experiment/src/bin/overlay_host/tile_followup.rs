@@ -521,7 +521,7 @@ pub(crate) fn fire_followup_ask(
         events,
         cfg,
         slint_rt,
-        endpoint_hint.is_unmetered(),
+        endpoint_hint.is_cost_free(),
         "followup_ask",
     );
     let (journal_for_loop, health_for_stream) = {
@@ -554,7 +554,8 @@ pub(crate) fn fire_followup_ask(
         } else {
             endpoint_hint
         };
-        let is_local = endpoint.is_unmetered();
+        let is_local = endpoint.is_local;
+        let cost_free = endpoint.is_cost_free();
         let protocol = endpoint.protocol;
         let base_url = endpoint.base_url;
         let bearer = endpoint.bearer;
@@ -605,8 +606,9 @@ pub(crate) fn fire_followup_ask(
             }
             let rt_for_cost = slint_rt_for_work.clone();
             let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                // Local inference is free — don't bill it (and don't trip the cap).
-                let micro = if is_local { 0 } else { micro };
+                // Local, Codex and the owner's P100 subscription are free; the
+                // billed cloud path is unchanged.
+                let micro = if cost_free { 0 } else { micro };
                 let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
                 s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
                 overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
@@ -633,7 +635,7 @@ pub(crate) fn fire_followup_ask(
                     ai_rx,
                     model,
                     purpose,
-                    is_local,
+                    cost_free,
                     sys_full,
                     usr_full,
                     journal_for_loop,
@@ -718,7 +720,7 @@ pub(crate) fn fire_regenerate(
         events,
         cfg,
         slint_rt,
-        endpoint_hint.is_unmetered(),
+        endpoint_hint.is_cost_free(),
         "regenerate",
     );
     let Some(tile) = tile_weak.upgrade() else {
@@ -787,7 +789,8 @@ pub(crate) fn fire_regenerate(
         } else {
             endpoint_hint
         };
-        let is_local = endpoint.is_unmetered();
+        let is_local = endpoint.is_local;
+        let cost_free = endpoint.is_cost_free();
         let protocol = endpoint.protocol;
         let base_url = endpoint.base_url;
         let bearer = endpoint.bearer;
@@ -853,7 +856,9 @@ pub(crate) fn fire_regenerate(
             }
             let rt_for_cost = slint_rt_for_work.clone();
             let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                let micro = if is_local { 0 } else { micro };
+                // Local, Codex and the owner's P100 subscription are free; the
+                // billed cloud path is unchanged.
+                let micro = if cost_free { 0 } else { micro };
                 let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
                 s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
                 overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
@@ -880,7 +885,7 @@ pub(crate) fn fire_regenerate(
                     ai_rx,
                     model,
                     purpose,
-                    is_local,
+                    cost_free,
                     sys_full,
                     usr_full,
                     journal_for_loop,

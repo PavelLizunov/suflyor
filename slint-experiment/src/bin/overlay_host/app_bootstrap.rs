@@ -1,7 +1,69 @@
 //! Host application preflight and bootstrap helpers.
 
 use overlay_backend::paths::DataMigration;
+use std::path::PathBuf;
 use std::time::Duration;
+
+/// Explicit wizard completion marker. First-run detection must not depend on
+/// `config.json`: choosing a mode creates that file while setup is still
+/// unfinished (D-107).
+const SETUP_COMPLETE_MARKER: &str = "setup-wizard.complete";
+/// Present from the first launch until the wizard is explicitly finished, so a
+/// restart during setup opens the wizard again and can restore its step.
+const SETUP_PENDING_MARKER: &str = "setup-wizard.pending";
+
+fn marker_path(name: &str) -> Option<PathBuf> {
+    overlay_backend::paths::data_root().map(|root| root.join(name))
+}
+
+fn marker_exists(name: &str) -> bool {
+    marker_path(name).is_some_and(|path| path.exists())
+}
+
+pub(crate) fn setup_completed() -> bool {
+    marker_exists(SETUP_COMPLETE_MARKER)
+}
+
+/// Pure first-run decision (D-107): a config file alone is not proof that setup
+/// finished, and an existing install without the new markers is not sent
+/// through onboarding after an upgrade.
+fn first_run_for(config_exists: bool, completed: bool, pending: bool) -> bool {
+    !config_exists || (!completed && pending)
+}
+
+pub(crate) fn mark_setup_pending() {
+    let Some(path) = marker_path(SETUP_PENDING_MARKER) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = overlay_backend::paths::replace_private(&path, b"1") {
+        log::warn!("[overlay-host] could not record the unfinished setup: {error}");
+    }
+}
+
+/// Called only by the wizard's explicit Finish action. Cancelling or closing
+/// the wizard never sets this marker.
+pub(crate) fn mark_setup_completed() {
+    if let Some(pending) = marker_path(SETUP_PENDING_MARKER) {
+        let _ = std::fs::remove_file(pending);
+    }
+    if let Some(progress) =
+        overlay_backend::paths::data_root().map(|root| root.join("setup-wizard.progress.json"))
+    {
+        let _ = std::fs::remove_file(progress);
+    }
+    let Some(path) = marker_path(SETUP_COMPLETE_MARKER) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(error) = overlay_backend::paths::replace_private(&path, b"1") {
+        log::warn!("[overlay-host] could not record the finished setup: {error}");
+    }
+}
 
 pub struct AppBootstrap {
     pub is_relaunch: bool,
@@ -60,9 +122,20 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         }
     };
 
-    let first_run = overlay_backend::config::config_path()
-        .map(|p| !p.exists())
+    let config_exists = overlay_backend::config::config_path()
+        .map(|p| p.exists())
         .unwrap_or(false);
+    // First run survives the config file that mode selection creates. An
+    // existing install without the new markers keeps its current behavior and
+    // is not sent through onboarding after an upgrade.
+    let first_run = first_run_for(
+        config_exists,
+        setup_completed(),
+        marker_exists(SETUP_PENDING_MARKER),
+    );
+    if first_run && !setup_completed() && !marker_exists(SETUP_PENDING_MARKER) {
+        mark_setup_pending();
+    }
 
     Ok(Some(AppBootstrap {
         is_relaunch,
@@ -100,4 +173,22 @@ pub fn recover_renderer_initialization(
         }
     }
     Err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_run_survives_config_creation_until_explicit_completion() {
+        use super::first_run_for;
+
+        // Fresh profile.
+        assert!(first_run_for(false, false, false));
+        // Choosing a mode created config.json, but setup is still pending.
+        assert!(first_run_for(true, false, true));
+        // An upgraded install has a config but no markers: stay out of onboarding.
+        assert!(!first_run_for(true, false, false));
+        // Explicit completion wins even if an old pending marker survived.
+        assert!(!first_run_for(true, true, true));
+        assert!(!first_run_for(true, true, false));
+    }
 }
