@@ -2628,7 +2628,7 @@ export component SettingsWindow inherits Window {
                             text: @tr("Use this service");
                             clicked => { root.ai-provider-changed(root.cloud-service-index + 1); }
                         }
-                        if !Platform.is-macos && (root.model-source-page == 1 || (root.model-source-page == 2 && root.cloud-service-index == 0)) : server-form := SettingsCard {
+                        if !Platform.is-macos && (root.model-source-page == 1 || (root.model-source-page == 2 && root.cloud-service-index == 0)) : SettingsCard {
                             title: root.model-source-page == 1 ? @tr("Model server") : @tr("OpenAI-compatible bridge");
                             SettingsLineEdit {
                                 accessible-label: @tr("Server address");
@@ -2696,7 +2696,7 @@ export component SettingsWindow inherits Window {
                             if root.server-status != "" : Text {
                                 text: root.server-status;
                                 min-width: 0px;
-                                max-width: server-form.width - 2 * Metrics.space-md;
+                                horizontal-stretch: 1;
                                 wrap: word-wrap;
                                 color: Theme.text-secondary;
                                 font-size: Metrics.font-label;

@@ -30,6 +30,7 @@ enum Action {
 #[derive(Default)]
 struct Inventory {
     disk: DiskModels,
+    chosen_runtimes: Vec<PathBuf>,
     upstream: StrataCatalogue,
     draft: Option<(String, Vec<String>, bool)>,
     actions: Vec<Action>,
@@ -51,6 +52,18 @@ pub(crate) fn set_server_catalogue(
         i.draft = (!ids.is_empty()).then(|| (address.to_owned(), ids.to_vec(), cloud))
     });
     render(win, cfg);
+}
+
+pub(super) fn remember_folders(found: &[FoundStrata]) {
+    let dirs = found
+        .iter()
+        .map(|f| f.dir.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    INVENTORY.with_borrow_mut(|i| i.chosen_runtimes = dirs.into_iter().collect());
+}
+
+pub(super) fn chosen_runtimes() -> Vec<PathBuf> {
+    INVENTORY.with_borrow(|i| i.chosen_runtimes.clone())
 }
 
 pub(super) fn set_applied_server(

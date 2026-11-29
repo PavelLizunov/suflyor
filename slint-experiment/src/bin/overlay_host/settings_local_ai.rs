@@ -1965,6 +1965,7 @@ fn select_strata_folder(
     let weak = win.as_weak();
     let cfg = cfg.clone();
     let folder = folder.to_path_buf();
+    let generation = FOUND_STRATA_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         let mut found = overlay_backend::local_ai::strata_in_folder(&folder);
         if found.is_empty() {
@@ -1974,22 +1975,36 @@ fn select_strata_folder(
                 }
             }
         }
-        let first = found.into_iter().next();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(win) = weak.upgrade() else { return };
-            let Some(first) = first else {
+            if FOUND_STRATA_GEN.load(std::sync::atomic::Ordering::SeqCst) != generation {
+                return;
+            }
+            let Some(first) = found.first().cloned() else {
                 win.set_strata_status(SharedString::from(if cfg.read().ui_is_ru() {
-                    "Готовая Strata не найдена. Здесь нужна Linux-установка с .venv, serve/server.py и strata-<модель>.json. Папку весов Strata-data выберите в разделе «Папка моделей» выше."
+                    "В этой папке нет готовых конфигураций Strata. Выберите установленный движок. Папка весов задаётся в разделе хранения моделей."
                 } else {
-                    "No ready Strata found. Choose a Linux install with .venv, serve/server.py and strata-<model>.json. For Strata-data weights, use Model storage above."
+                    "No Strata run configurations found. Choose an installed engine here, or select a weights folder under Model storage."
                 }));
                 return;
             };
-            FOUND_STRATA_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = Some(first);
-            show_found_models(&win, &cfg.read());
-            win.set_strata_status(SharedString::default());
-            win.invoke_strata_choose(false);
+            catalogue::remember_folders(&found);
+            if cfg!(feature = "remote-ui") {
+                show_found_models(&win, &cfg.read());
+                win.invoke_strata_choose(false);
+            } else {
+                win.set_model_source_page(0);
+                win.set_strata_status(
+                    if cfg.read().ui_is_ru() {
+                        "Выберите модель из этой папки в каталоге."
+                    } else {
+                        "Choose a model from this folder in the catalogue."
+                    }
+                    .into(),
+                );
+                discover_models(&win, &cfg, false);
+            }
         });
     });
 }
@@ -2176,7 +2191,11 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     let custom_file = cfg.read().ai_local_custom_gguf.clone();
     let adopted = overlay_backend::local_ai::adopted_strata();
     let saved = cfg.read().ai_strata_dir.clone();
-    let trusted_runtime = (!saved.trim().is_empty()).then(|| std::path::PathBuf::from(saved));
+    let chosen = catalogue::chosen_runtimes();
+    let trusted_runtime = chosen
+        .first()
+        .cloned()
+        .or_else(|| (!saved.trim().is_empty()).then(|| std::path::PathBuf::from(saved)));
     std::thread::spawn(move || {
         use overlay_backend::local_ai as ai;
         let root = ai::default_root();
@@ -2190,6 +2209,9 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         }
         disk.configs
             .extend(ai::strata_in_folder(&ai::strata_dir(&root)));
+        for dir in chosen {
+            disk.configs.extend(ai::strata_in_folder(&dir));
+        }
         let legacy = ai::find_existing_strata(&root);
         let first = legacy.first().cloned();
         disk.configs.extend(legacy);
@@ -2197,6 +2219,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
             disk.configs.extend(ai::strata_in_folder(&found.dir));
             disk.configs.push(found);
         }
+        disk.configs.retain(ai::FoundStrata::has_configured_weights);
         disk.configs.sort_by(|a, b| a.config.cmp(&b.config));
         disk.configs.dedup_by(|a, b| a.config == b.config);
         let _ = slint::invoke_from_event_loop(move || {

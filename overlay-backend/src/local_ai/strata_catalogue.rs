@@ -74,8 +74,8 @@ fn read_catalogue(dir: &Path) -> anyhow::Result<StrataCatalogue> {
 
 fn cache_name(source: &Path) -> String {
     use sha2::{Digest, Sha256};
-    let key = Sha256::digest(source.as_os_str().as_encoded_bytes());
-    format!("strata-catalogue-{STRATA_VERSION}-{key:x}.json")
+    let key = crate::download::hex(&Sha256::digest(source.as_os_str().as_encoded_bytes()));
+    format!("strata-catalogue-{STRATA_VERSION}-{key}.json")
 }
 
 /// Only a selected or managed Terminal is executed. Storage selection is

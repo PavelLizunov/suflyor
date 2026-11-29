@@ -547,6 +547,20 @@ pub struct FoundStrata {
 }
 
 impl FoundStrata {
+    /// File-backed run configs can outlive a model that was moved or deleted.
+    /// Older embedded-model configurations do not carry a native file argument.
+    #[must_use]
+    pub fn has_configured_weights(&self) -> bool {
+        let Ok(text) = std::fs::read_to_string(&self.config) else {
+            return false;
+        };
+        let cfg = parse_json_file(&text);
+        let cwd = self.dir.join(cfg["cwd"].as_str().unwrap_or("."));
+        ["--native", "--engram", "--pack"]
+            .iter()
+            .all(|flag| args_value(&cfg, flag).is_none_or(|value| cwd.join(value).exists()))
+    }
+
     /// The venv, the server script and the model config are all in place.
     #[must_use]
     pub fn usable(&self) -> bool {
