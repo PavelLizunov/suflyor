@@ -109,6 +109,47 @@ pub async fn plan(
     candidates: &[SetupCandidate],
     ru: bool,
 ) -> Result<SetupPlan, Error> {
+    // Debug UI acceptance can reach an isolated vpnctld over an SSH loopback
+    // tunnel. Only this public fixture identity takes that path; saved credentials
+    // are never read, written or forwarded by the fixture.
+    #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+    if link == "https://ninitux.com/api/v1/sub/synthetic_loopback_setup_qa" {
+        let identity = parse_link(link).ok_or(Error::InvalidLink)?;
+        return request_plan(
+            "http://127.0.0.1:19404/api/v1/assistant/suflyor",
+            &identity,
+            goal,
+            candidates,
+            ru,
+        )
+        .await;
+    }
+    plan_in(&AppStore, ENDPOINT, link, goal, candidates, ru).await
+}
+
+async fn plan_in(
+    store: &dyn LinkStore,
+    endpoint: &str,
+    link: &str,
+    goal: &str,
+    candidates: &[SetupCandidate],
+    ru: bool,
+) -> Result<SetupPlan, Error> {
+    let (identity, supplied) = resolve_link(store, link)?;
+    let result = request_plan(endpoint, &identity, goal, candidates, ru).await?;
+    if supplied {
+        store.save(&identity.link);
+    }
+    Ok(result)
+}
+
+async fn request_plan(
+    endpoint: &str,
+    identity: &Identity,
+    goal: &str,
+    candidates: &[SetupCandidate],
+    ru: bool,
+) -> Result<SetupPlan, Error> {
     let goal = goal.trim();
     if !(1..=32).contains(&candidates.len())
         || (!goal.is_empty() && !valid_text(goal, MAX_DESCRIPTION_BYTES, true))
@@ -116,7 +157,7 @@ pub async fn plan(
     {
         return Err(Error::InvalidInput);
     }
-    let (identity, supplied) = resolve_link(&AppStore, link)?;
+
     let mut offered = candidates;
     let payload = loop {
         let body = serde_json::to_string(&serde_json::json!({
@@ -134,7 +175,7 @@ pub async fn plan(
     if echoes_secret(&payload, &identity.token) {
         return Err(Error::InvalidInput);
     }
-    let body = post(ENDPOINT, &identity, &payload).await?;
+    let body = post(endpoint, identity, &payload).await?;
     let reply: Reply<SetupPlan> =
         serde_json::from_slice(&body).map_err(|_| Error::MalformedResponse)?;
     let plan = reply.result;
@@ -150,9 +191,7 @@ pub async fn plan(
     {
         return Err(Error::MalformedResponse);
     }
-    if supplied {
-        AppStore.save(&identity.link);
-    }
+
     Ok(plan)
 }
 
@@ -1320,6 +1359,38 @@ mod tests {
             Error::AccessExpired.label(false),
             "This subscription is no longer active. Add a current VPNRouter link."
         );
+    }
+
+    #[tokio::test]
+    async fn plan_checks_indexes_against_the_actual_bounded_payload() {
+        let store = TestStore::new(None, None);
+        let candidates = vec![
+            SetupCandidate {
+                source: SetupSource::Installed,
+                label: "A".repeat(112),
+                download_mib: 0
+            };
+            32
+        ];
+        for (index, valid) in [(0, true), (31, false)] {
+            let (endpoint,receiver)=serve_once(200,json!({"schema":2,"result":{"order":[index],"disable_screenshots":true,"answer_style":"short"}}).to_string(),None);
+            let result = plan_in(
+                &store,
+                &endpoint,
+                LINK,
+                "Short answers, no screenshots",
+                &candidates,
+                true,
+            )
+            .await;
+            assert_eq!(result.is_ok(), valid);
+            let captured = captured_request(receiver);
+            assert!(captured.body.len() <= 2048 && !captured.body.contains(TOKEN));
+            let wire: serde_json::Value = serde_json::from_str(&captured.body).unwrap();
+            assert_eq!(wire["schema"], 2);
+            assert!(wire["candidates"].as_array().unwrap().len() < 32);
+        }
+        assert_eq!(store.written().len(), 1);
     }
 
     #[tokio::test]

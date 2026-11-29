@@ -1879,6 +1879,17 @@ pub fn has_local_gpu() -> bool {
     detect_gpu() != GpuKind::None
 }
 
+/// Download estimate for the official engine build selected for this PC.
+pub fn gguf_engine_download_bytes(root: &Path) -> Result<u64> {
+    if llama_engine_installed(root) {
+        return Ok(0);
+    }
+    let gpu = detect_gpu();
+    let release = github_llama_release(gpu)?;
+    let pick = pick_llama(&release.assets, gpu)?;
+    Ok(pick.build_size.saturating_add(pick.cudart_size))
+}
+
 /// Install the engine for a downloaded or user-supplied GGUF, independently of any bundled weights.
 pub fn install_gguf_engine(root: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<()> {
     ensure_llama_engine(root, detect_gpu(), cancel, on).map(|_| ())

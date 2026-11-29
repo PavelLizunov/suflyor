@@ -13,6 +13,7 @@ description = "Shared backend for suflyor — audio, STT, AI, journal, KB, confi
 path = "src/lib.rs"
 
 [features]
+setup-ui-test = []
 # Optional Linux NVIDIA build; regular platform builds retain their runtime.
 cuda = ["transcribe-rs/ort-cuda", "ort/load-dynamic"]
 

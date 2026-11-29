@@ -78,7 +78,7 @@ impl Model {
     }
 }
 
-fn current_answer(rt: &tokio::runtime::Runtime, cfg: &config::Config) -> Option<String> {
+pub(super) fn current_answer(rt: &tokio::runtime::Runtime, cfg: &config::Config) -> Option<String> {
     let endpoint = cfg.ai_endpoint(false);
     if endpoint.model.trim().is_empty()
         || (cfg.ai_provider == "cloud" && cfg.has_factory_bridge_example())
@@ -143,6 +143,9 @@ pub(super) fn discover(
             .filter(|f| f.usable() && f.has_configured_weights())
             .map(Model::Config),
     );
+    let known=[local_ai::ManagedModel::Fallback12B,local_ai::ManagedModel::Legacy4B,local_ai::ManagedModel::Primary26B];
+    let engine=root.join("llama.cpp");
+    models.extend(known.into_iter().filter(|m|local_ai::managed_model_present(&root,*m)).map(|m|Model::File(engine.join(m.file_name()))));
     models.extend(disk.ggufs.into_iter().map(Model::File));
     models.retain(|m| m.title(cfg).to_lowercase().contains(&query));
     ensure!(!cancel.load(Ordering::Acquire), "cancelled");
@@ -183,7 +186,9 @@ pub(super) fn discover(
         // path must also work if this driver cannot load the GPU build.
         let ram_budget = hardware.ram_gib.unwrap_or(0).saturating_sub(4) * (1 << 30);
         let room = local_ai::free_bytes_on_volume(&library).unwrap_or(0);
-        let budget = ram_budget.min(room.saturating_sub(1 << 30) / 11 * 10);
+        let disk_budget=room.saturating_sub(1<<30)/11*10;
+        let budget = ram_budget.min(disk_budget);
+        let mut smallest=u64::MAX;
         let target = hub::parse_hub_target(input).ok();
         let file = match &target {
             Some(hub::HubTarget::File { path, .. }) => Some(path.as_str()),
@@ -207,6 +212,8 @@ pub(super) fn discover(
             let Ok(listing) = rt.block_on(hub::fetch_listing(&repo)) else {
                 continue;
             };
+            let exact = |v:&hub::HubVariant| file.is_none_or(|wanted|v.files.iter().any(|f|f.path==wanted));
+            if let Some(bytes)=listing.variants.iter().filter(|v|exact(v)).map(|v|v.total_size).min(){smallest=smallest.min(bytes);}
             let best = listing
                 .variants
                 .iter()
@@ -233,18 +240,34 @@ pub(super) fn discover(
                 break;
             }
         }
+        if models.is_empty() && smallest!=u64::MAX && smallest>budget {
+            let ru=cfg.ui_is_ru();
+            let resource= if ram_budget<=disk_budget {super::super::text(ru,"available memory","доступной памяти")} else {super::super::text(ru,"free disk space","свободного места на диске")};
+            let min_mib=smallest.div_ceil(1<<20); let limit_mib=budget/(1<<20);
+            let message=if ru {format!("Для модели нужно минимум {min_mib} МиБ, по оценке {resource} доступно {limit_mib} МиБ. Выберите модель меньшего размера или подключите сервер.")}
+            else {format!("The smallest variant needs {min_mib} MiB. The estimate allows {limit_mib} MiB of {resource}. Choose a smaller model or connect a server.")};
+            return Err(anyhow!(message));
+        }
     }
     models.truncate(32);
     Ok(models)
 }
 
-fn unchanged(live: &config::Config, before: &config::Config) -> bool {
+pub(super) fn unchanged(live: &config::Config, before: &config::Config) -> bool {
     live.same_local_route(before)
         && live.ai_base_url == before.ai_base_url
         && live.ai_bearer == before.ai_bearer
         && live.ai_model == before.ai_model
         && live.ai_local_custom_gguf == before.ai_local_custom_gguf
         && live.ai_local_context == before.ai_local_context
+}
+
+fn llama_choice(root:&std::path::Path,path:&std::path::Path,before:&config::Config)->ManagedLlamaChoice {
+    let context=LocalContextPreset::from_config(&before.ai_local_context);
+    for model in [local_ai::ManagedModel::Legacy4B,local_ai::ManagedModel::Fallback12B,local_ai::ManagedModel::Primary26B] {
+        if path==root.join("llama.cpp").join(model.file_name()) {return ManagedLlamaChoice::for_model(model,context);}
+    }
+    ManagedLlamaChoice::for_custom(path.to_path_buf(),context)
 }
 
 pub(super) fn activate(
@@ -264,10 +287,7 @@ pub(super) fn activate(
     };
     ensure!(current(), "settings changed");
     if matches!(model, Model::Current) {
-        ensure!(
-            current_answer(&rt, before).is_some() && current(),
-            "model did not answer"
-        );
+
         return Ok(());
     }
     let root = local_ai::default_root();
@@ -346,10 +366,7 @@ pub(super) fn activate(
                 candidate.ai_strata_config = f.config.to_string_lossy().into_owned();
             }
             Model::File(path) => {
-                let choice = ManagedLlamaChoice::for_custom(
-                    path.clone(),
-                    LocalContextPreset::from_config(&before.ai_local_context),
-                );
+                let choice = llama_choice(&root,path,before);
                 local_ai::stop_strata();
                 let (switched, started) = local_ai::restart_llama_server(&root, choice.clone());
                 children = started;
@@ -376,10 +393,7 @@ pub(super) fn activate(
                     .clone_from(&candidate.ai_strata_config);
             }
             Model::File(path) => {
-                let choice = ManagedLlamaChoice::for_custom(
-                    path.clone(),
-                    LocalContextPreset::from_config(&before.ai_local_context),
-                );
+                let choice = llama_choice(&root,path,before);
                 local_ai::apply_llama_choice(&mut next, &root, &choice);
             }
             _ => return Err(anyhow!("unexpected source")),

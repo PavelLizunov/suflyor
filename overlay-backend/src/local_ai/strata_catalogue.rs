@@ -41,31 +41,71 @@ fn catalogue_command(dir: &Path) -> std::process::Command {
     cmd
 }
 
-fn read_catalogue(dir: &Path) -> anyhow::Result<StrataCatalogue> {
+fn command_json<T: serde::de::DeserializeOwned>(
+    command: &mut std::process::Command,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> anyhow::Result<T> {
     use std::io::{Read, Seek};
     use std::process::Stdio;
     let mut output = tempfile::tempfile()?;
-    let mut command = catalogue_command(dir);
     command
-        .arg("list")
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
         .stderr(Stdio::null());
-    let mut child = super::spawn_owned(&mut command)?;
+    let mut child = super::spawn_owned(command)?;
     let started = std::time::Instant::now();
     loop {
         if let Some(status) = child.try_wait()? {
-            anyhow::ensure!(status.success(), "Strata catalogue unavailable");
+            anyhow::ensure!(status.success(), "Strata command failed");
             break;
         }
-        if started.elapsed() > std::time::Duration::from_secs(45) {
+        if cancel.load(std::sync::atomic::Ordering::Acquire)
+            || started.elapsed() > std::time::Duration::from_secs(45)
+        {
             super::terminate_child_tree(child);
-            anyhow::bail!("Strata catalogue timed out");
+            anyhow::bail!("Strata check interrupted");
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     output.rewind()?;
-    let mut result: StrataCatalogue = serde_json::from_reader(output.take(4 * 1024 * 1024))?;
+    Ok(serde_json::from_reader(output.take(4 * 1024 * 1024))?)
+}
+
+/// Ask the installed upstream tuner for its budget without starting a tuning run.
+pub fn tuning_minutes(
+    model: &super::FoundStrata,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Option<u64> {
+    let id = model.model.to_ascii_lowercase();
+    if !id.contains("qwen") || !supported_runtime(&model.dir) {
+        return None;
+    }
+    let mut command = std::process::Command::new(strata_python(&model.dir));
+    command
+        .current_dir(&model.dir)
+        .arg(model.dir.join("strata.py"))
+        .args(["tune", "auto"])
+        .arg(&model.config)
+        .args([
+            "--plan",
+            "--mode",
+            "quick",
+            "--goal",
+            "room",
+            "--leave-ram",
+            "20",
+            "--output",
+            "json",
+        ]);
+    let result: serde_json::Value = command_json(&mut command, cancel).ok()?;
+    result.pointer("/plan/budget_minutes")?.as_u64()
+}
+
+fn read_catalogue(dir: &Path) -> anyhow::Result<StrataCatalogue> {
+    let mut command = catalogue_command(dir);
+    command.arg("list");
+    let mut result: StrataCatalogue =
+        command_json(&mut command, &std::sync::atomic::AtomicBool::new(false))?;
     anyhow::ensure!(
         !result.rows.is_empty(),
         "Strata returned an empty catalogue"
