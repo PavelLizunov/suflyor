@@ -173,3 +173,15 @@ The retained folder includes exact-candidate native/UI receipts, independent
 source-review binding, before/after captures and complete post-merge CI success.
 Read it with `git show` / `git ls-tree` at the full revision above. The evidence
 commit is preserved in this closeout branch's ancestry and by its merge commit.
+
+## Diagnostic credential label redaction (2026-11-29)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-11-29-diagnostic-labels/ | 671062bff00bc0d360245740900267dec677c51b | Post-merge diagnostic maintenance closeout |
+
+Source changes were delivered by #350 at master `43b3d3ec903bec947b51e197b4683f0743af5b26`.
+The retained folder records exact-candidate native checks, the independent review
+binding, synthetic baseline proof and complete post-merge CI/security success.
+Read it with `git show` / `git ls-tree` at the full revision above. The evidence
+commit remains reachable through this closeout branch and its merge ancestry.
