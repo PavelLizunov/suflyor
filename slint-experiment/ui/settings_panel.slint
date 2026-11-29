@@ -854,16 +854,28 @@ export component SettingsWindow inherits Window {
     callback install-update-clicked();
 
     Rectangle {
-        // Paint both panes in the rounded surface so their fills share its
-        // antialiased outline. The two stops meet at the sidebar's right edge.
-        property <float> sidebar-edge: sidebar.width / max(self.width, 1px);
-        background: @linear-gradient(90deg,
-            Theme.bg-base 0%, Theme.bg-base self.sidebar-edge,
-            Theme.bg-surface self.sidebar-edge, Theme.bg-surface 100%);
-        border-radius: Metrics.radius-panel;
-        border-width: Metrics.border-thin;
-        border-color: Theme.border;
         clip: true;
+
+        // Paint the outside corners directly. Slint's software renderer
+        // draws gradient fills and child clips as rectangles.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: sidebar.width + Metrics.border-thin;
+            height: parent.height;
+            background: Theme.bg-base;
+            border-top-left-radius: Metrics.radius-panel;
+            border-bottom-left-radius: Metrics.radius-panel;
+        }
+        Rectangle {
+            x: sidebar.width;
+            y: 0px;
+            width: parent.width - self.x;
+            height: parent.height;
+            background: Theme.bg-surface;
+            border-top-right-radius: Metrics.radius-panel;
+            border-bottom-right-radius: Metrics.radius-panel;
+        }
 
         HorizontalLayout {
         padding: 0px;
@@ -1097,8 +1109,11 @@ export component SettingsWindow inherits Window {
                 Rectangle { background: Theme.border; height: 1px; }
             }
             content-scroll := ScrollView {
+                // Keep the hovered scrollbar track within the bottom-right arc.
+                x: 0px;
                 y: page-head.height;
-                height: parent.height - page-head.height;
+                width: parent.width - 2 * Metrics.border-thin;
+                height: parent.height - self.y - 2 * Metrics.border-thin;
                 VerticalLayout {
                     padding: Metrics.space-lg;
                     padding-top: 0;
@@ -4629,6 +4644,12 @@ export component SettingsWindow inherits Window {
         }
         } // HorizontalLayout
 
+        Rectangle {
+            border-radius: Metrics.radius-panel;
+            border-width: Metrics.border-thin;
+            border-color: Theme.border;
+        }
+
         // Frameless-window close at the TOP-RIGHT corner — mirrors the corner X
         // in every other window (tile / archive / help / …). Declared AFTER the
         // HorizontalLayout so it floats on top; inset 12px to clear the 12px
@@ -4639,7 +4660,7 @@ export component SettingsWindow inherits Window {
             y: 12px;
             clicked => { root.close-clicked(); }
         }
-    } // rounded root Rectangle
+    }
 
     pure function tab-name-for(idx: int) -> string {
         return idx == 15 ? @tr("Components") :
