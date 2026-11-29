@@ -17,6 +17,12 @@ or inspect cancellation until it finished. The candidate reports a separate
 verification percentage, honours Stop between reads, and retains staged bytes
 for a retry.
 
+Windows live check on `9d421fde` confirmed Stop at 4% within two seconds.
+The next run verified and published the same file with its original size,
+mtime and NTFS file ID. A 38-second interval remained between the last
+checksum progress and the first engine-download progress during a concurrent
+native build.
+
 ### D-104 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
 
 At `bec57305`, Settings displayed row zero for an empty model selection. A
