@@ -214,9 +214,10 @@ fn prepare_or_apply(
                 weak,
                 3,
                 format!(
-                    "{notice}{} {title}. {}",
+                    "{notice}{} {title}. {}\n{}",
                     text(ru, "Model ready:", "Модель готова:"),
-                    super::speech::prompt(ru)
+                    super::speech::prompt(ru),
+                    text(ru,"If speech recognition needs repair, Suflyor will install local Whisper (up to 834 MiB of weights plus the CPU engine).","Если распознавание потребует восстановления, Суфлёр установит локальный GigaAM (до 215 МиБ).")
                 ),
             );
             return;
@@ -406,7 +407,7 @@ pub(super) fn wire(
                     prepare_or_apply(&weak, &pending, &cfg, &state, &cancel, true, "");
                     return;
                 }
-                match super::speech::verify(&cfg, &cancel, ru, &|p| progress(&weak, p, ru)) {
+                match super::speech::verify(&cfg, &state, &cancel, ru, &|p| progress(&weak, p, ru)) {
                     Ok(words) => show(
                         &weak,
                         4,

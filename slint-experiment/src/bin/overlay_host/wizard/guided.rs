@@ -165,6 +165,7 @@ fn step_caption(step: &str, ru: bool) -> Option<String> {
         });
     }
     let speech = match step {
+        "Preparing local English speech recognition" => Some("Готовим распознавание английской речи"),
         "Speak the verification phrase now" => Some("Произнесите проверочную фразу сейчас"),
         "Checking the selected output device" => Some("Проверяем системный звук"),
         "Recognizing the verification phrase" => Some("Распознаём проверочную фразу"),

@@ -86,17 +86,6 @@ const KEYWORDS_EN: [&str; 3] = ["green", "valley", "voice"];
 const MATCHED_KEYWORDS: usize = 2;
 const MAX_SHOWN_CHARS: usize = 120;
 
-/// Record-button label for the guided setup screen.
-#[must_use]
-#[allow(dead_code, reason = "the current wizard draws this label in Slint")]
-pub fn button(ru: bool) -> &'static str {
-    if ru {
-        "Записать проверочную фразу"
-    } else {
-        "Record the verification phrase"
-    }
-}
-
 /// The exact phrase the user is asked to say.
 #[must_use]
 #[allow(dead_code, reason = "kept for the setup screen and keyword tests")]
@@ -127,6 +116,7 @@ pub fn prompt(ru: bool) -> &'static str {
 /// deep lock for any install or settings write.
 pub fn verify(
     cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
     cancel: &AtomicBool,
     ru: bool,
     progress: &dyn Fn(Progress),
@@ -146,7 +136,7 @@ pub fn verify(
         Some(guard) => guard,
         None => return Err(microphone_busy(ru)),
     };
-    let captured = audio::record_mic_blocking(RECORD_MS, mic);
+    let captured = audio::record_mic_blocking(RECORD_MS, mic.clone());
     drop(guard);
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled(ru));
@@ -177,37 +167,43 @@ pub fn verify(
     progress(Progress::Step(
         "Recognizing the verification phrase".to_string(),
     ));
-    let (verified, gigaam_dir) = if backend_available(&snapshot.backend) {
-        match transcribe(&snapshot.backend, &pcm, language, ru) {
-            Ok(transcript) => (verified_or_retry(&transcript, ru)?, None),
-            Err(error) => {
-                // The configured recognizer was tried first and failed. A
-                // complete local GigaAM model is the only further variant that
-                // needs no download, so use it (and select it) when present;
-                // otherwise report the configured recognizer's problem.
-                let local_ready = installed_gigaam_dir(&snapshot.gigaam_dir).is_some();
-                if ru && local_ready {
-                    let (verified, dir) =
-                        repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
-                    (verified, Some(dir))
-                } else {
-                    return Err(error);
-                }
-            }
-        }
-    } else if ru {
-        let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
-        (verified, Some(dir))
-    } else {
-        return Err(no_recognizer(ru));
-    };
-    if cancel.load(Ordering::Acquire) {
-        return Err(cancelled(ru));
+    let chosen = if backend_available(&snapshot.backend) {
+        transcribe(&snapshot.backend, &pcm, language, ru).ok()
+    } else { None };
+    if cancel.load(Ordering::Acquire) { return Err(cancelled(ru)); }
+    if let Some(words) = chosen {
+        let verified=verified_or_retry(&words,ru)?;
+        save_verified(cfg,&snapshot,&mic,&system,None,false,cancel,ru)?;
+        return Ok(verified);
     }
-    // Persist only what was verified: a stale saved device becomes the working
-    // default, and a verified GigaAM model becomes the selected recognizer.
-    save_verified(cfg, &snapshot, &mic, &system, gigaam_dir.as_deref(), ru)?;
-    Ok(verified)
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {return Err(deep_lock::lifecycle_guard_notice(ru).into());}
+    let (busy, lifecycle) = {
+        let app = state.lock().unwrap_or_else(|err|err.into_inner());
+        (app.local_ai_busy.clone(),app.local_ai_lock.clone())
+    };
+    let _busy=slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy).ok_or_else(|| model_install_failed(ru))?;
+    let _lifecycle=local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
+    if cancel.load(Ordering::Acquire) || changed_settings(&cfg.read(), &snapshot) { return Err(settings_changed(ru)); }
+    if ru {
+        let (verified,dir)=repair_russian_speech(cfg,&snapshot,&pcm,ru,progress,cancel)?;
+        save_verified(cfg,&snapshot,&mic,&system,Some(&dir),false,cancel,ru)?;
+        return Ok(verified);
+    }
+    // Keep Whisper and its process handles only once it recognized the same recording.
+    progress(Progress::Step("Preparing local English speech recognition".into()));
+    let options=InstallOptions{skip_llama:true,skip_gigaam:true,force_cpu:true,..Default::default()};
+    let installed=local_ai::install(&options,cancel,progress).map_err(|_|model_install_failed(ru))?;
+    let whisper=SttBackendCfg::Whisper{base_url:local_ai::WHISPER_BASE_URL.into(), bearer:String::new(), model:local_ai::WHISPER_MODEL_ID.into()};
+    let outcome=(|| {
+        if cancel.load(Ordering::Acquire) {return Err(cancelled(ru));}
+        let words=transcribe(&whisper,&pcm,language,ru)?;
+        let verified=verified_or_retry(&words,ru)?;
+        save_verified(cfg,&snapshot,&mic,&system,None,true,cancel,ru)?;
+        Ok(verified)
+    })();
+    if outcome.is_err() {local_ai::terminate_servers(installed.servers);}
+    else {state.lock().unwrap_or_else(|err|err.into_inner()).local_ai_servers.extend(installed.servers);}
+    outcome
 }
 
 /// Values read once so a long recording or download never holds the lock.
@@ -497,9 +493,13 @@ fn save_verified(
     mic: &Option<String>,
     system: &Option<String>,
     gigaam_dir: Option<&str>,
+    whisper: bool,
+    cancel:&AtomicBool,
     ru: bool,
 ) -> Result<(), String> {
     let mut current = cfg.write();
+    if cancel.load(Ordering::Acquire) {return Err(cancelled(ru));}
+    if changed_settings(&current,snapshot) {return Err(settings_changed(ru));}
     let mut next = current.clone();
     let mut changed = false;
     if next.mic_device.as_deref() != mic.as_deref() {
@@ -517,14 +517,18 @@ fn save_verified(
             changed = true;
         }
     }
+    if whisper {
+        next.stt_provider="whisper".into();
+        next.stt_whisper_url=local_ai::WHISPER_BASE_URL.into();
+        next.stt_whisper_bearer.clear();
+        next.stt_whisper_model=local_ai::WHISPER_MODEL_ID.into();
+        changed=true;
+    }
     if !changed {
         return Ok(());
     }
     if current.deep_lock || deep_lock::deep_lock_active() {
         return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
-    }
-    if changed_settings(&*current, snapshot) {
-        return Err(settings_changed(ru));
     }
     config::save(&next).map_err(|_| {
         log::warn!("guided speech: verified sound setting save failed");
@@ -541,6 +545,7 @@ fn changed_settings(current: &Config, snapshot: &Snapshot) -> bool {
         || current.stt_provider != snapshot.provider
         || current.stt_gigaam_dir != snapshot.gigaam_dir
         || current.stt_language != snapshot.language
+        || current.stt_backend() != snapshot.backend
 }
 
 fn text(ru: bool, english: &str, russian: &str) -> String {
@@ -653,18 +658,10 @@ fn retry_phrase(ru: bool, transcript: &str) -> String {
     }
 }
 
-fn no_recognizer(ru: bool) -> String {
-    text(
-        ru,
-        "Speech recognition is not set up. Add a Groq key or choose a local speech provider in Settings - Speech.",
-        "Распознавание речи не настроено. Добавьте ключ Groq или выберите локальное распознавание в Настройки - Речь.",
-    )
-}
-
 fn model_install_failed(ru: bool) -> String {
     text(
         ru,
-        "The Russian speech model could not be installed. Check the internet connection and free disk space, then retry.",
+        "The speech recognition model could not be installed. Check the internet connection and free disk space, then retry.",
         "Не удалось установить русскую модель распознавания. Проверьте интернет и свободное место на диске и повторите.",
     )
 }

@@ -1202,7 +1202,7 @@ impl Config {
 /// Resolved STT backend for a session. Mirrors [`AiEndpoint`]: the config's
 /// `stt_provider` string selects which transcription engine `stt::spawn` uses.
 /// "cloud" (Groq) is the default so existing configs are unchanged.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SttBackendCfg {
     /// Groq Whisper cloud API.
     Cloud { api_key: String, model: String },

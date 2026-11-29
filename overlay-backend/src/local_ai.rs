@@ -102,7 +102,7 @@ pub(super) const WHISPER_FILE: &str = "ggml-large-v3-turbo-q8_0.bin";
 pub(super) const WHISPER_SIZE: u64 = 874_188_075;
 pub(super) const WHISPER_SHA256: &str =
     "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1";
-pub(super) const WHISPER_MODEL_ID: &str = "whisper-large-v3-turbo";
+pub const WHISPER_MODEL_ID: &str = "whisper-large-v3-turbo";
 
 pub(super) const GIGAAM_MODEL_URL: &str =
     "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_ctc.int8.onnx";
