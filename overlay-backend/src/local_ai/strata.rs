@@ -1220,9 +1220,7 @@ fn install_strata_profile_detected(
                 .map_or_else(|| "?".to_string(), |ram| ram.to_string()),
         );
     }
-    let base = root.join("strata");
-    std::fs::create_dir_all(&base).with_context(|| format!("create {}", base.display()))?;
-    let dir = strata_install_dir(root);
+    let dir = prepare_strata_source(root, profile.install_disk_bytes(), cancel, on)?;
     // Pin the card setup installs for. Without it, setup picks the largest
     // card, which may be an unsupported Pascal/Volta one beside a supported
     // RTX card.
@@ -1230,6 +1228,58 @@ fn install_strata_profile_detected(
         .then(supported_nvidia_card)
         .flatten()
         .map(|card| card.index);
+    run_setup(&dir, profile, backend, gpu, cancel, on)?;
+    let config = profile_config(&dir, profile);
+    if !config.is_file() {
+        bail!(
+            "Strata setup finished without the {} run config",
+            profile.model()
+        );
+    }
+    apply_profile_defaults(&config, profile)?;
+    if !own_strata_installed_in(&dir) {
+        bail!("Strata setup finished without an installed model");
+    }
+    verify_engine_component(&config, backend)?;
+    Ok(())
+}
+
+/// Prepare the trusted Terminal and its interpreter for hardware discovery without installing weights.
+#[cfg(any(windows, target_os = "linux"))]
+pub fn prepare_strata_catalogue(
+    root: &Path,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<PathBuf> {
+    let dir = prepare_strata_source(root, 0, cancel, on)?;
+    if !strata_python(&dir).is_file() {
+        #[cfg(windows)]
+        let mut command = {
+            let mut command = std::process::Command::new("cmd.exe");
+            command.args(["/d", "/c", "START-HERE.bat", "--help"]);
+            command
+        };
+        #[cfg(not(windows))]
+        let mut command = {
+            let mut command = std::process::Command::new("/bin/sh");
+            command.args(["setup.sh", "--help"]);
+            command
+        };
+        run_setup_command(&dir, &mut command, cancel, on)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn prepare_strata_source(
+    root: &Path,
+    needed_weights: u64,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<PathBuf> {
+    let base = root.join("strata");
+    std::fs::create_dir_all(&base).with_context(|| format!("create {}", base.display()))?;
+    let dir = strata_install_dir(root);
     if !own_strata_installed_in(&dir) && !dir.join("START-HERE.bat").is_file() {
         // Only a fresh install: a resumed one already holds part of the model
         // files, possibly in a data folder on another drive.
@@ -1237,7 +1287,7 @@ fn install_strata_profile_detected(
             .map(|storage| storage.join("Strata-data"))
             .unwrap_or_else(|| base.join("Strata-data"));
         ensure_disk_space(&base, STRATA_SOURCE_VENV_BYTES, on)?;
-        ensure_disk_space(&data_root, profile.install_disk_bytes(), on)?;
+        ensure_disk_space(&data_root, needed_weights, on)?;
         if let Some(components) = components_dir() {
             ensure_disk_space(&components, STRATA_ENGINE_BYTES, on)?;
         }
@@ -1277,20 +1327,7 @@ fn install_strata_profile_detected(
             bail!("the Strata archive did not contain terminal/setup.py");
         }
     }
-    run_setup(&dir, profile, backend, gpu, cancel, on)?;
-    let config = profile_config(&dir, profile);
-    if !config.is_file() {
-        bail!(
-            "Strata setup finished without the {} run config",
-            profile.model()
-        );
-    }
-    apply_profile_defaults(&config, profile)?;
-    if !own_strata_installed_in(&dir) {
-        bail!("Strata setup finished without an installed model");
-    }
-    verify_engine_component(&config, backend)?;
-    Ok(())
+    Ok(dir)
 }
 
 /// The existing install action reuses the hardware selection.

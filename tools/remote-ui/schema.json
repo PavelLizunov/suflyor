@@ -3237,6 +3237,19 @@
             "prim": "void"
           }
         },
+        "open-model-search": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "open-recordings-clicked": {
           "args": [],
           "ret": {
@@ -4806,6 +4819,12 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "hub-search-available": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
           }
         },
         "journal-keep-value": {
@@ -7378,6 +7397,43 @@
             "prim": "void"
           }
         },
+        "automatic-continue": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "automatic-start": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "automatic-stop": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "cancelled": {
           "args": [],
           "ret": {
@@ -7537,6 +7593,24 @@
             "prim": "int"
           }
         },
+        "automatic-available": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "automatic-phase": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "find-online-model": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "gigaam-offer": {
           "dir": "in-out",
           "type": {
@@ -7561,6 +7635,12 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "online-model-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "setup-action": {

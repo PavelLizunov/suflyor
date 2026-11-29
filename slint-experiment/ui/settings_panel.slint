@@ -594,6 +594,8 @@ export component SettingsWindow inherits Window {
     callback stealth-changed(bool);
     callback tile-monitor-changed(int);
     callback open-wizard-clicked();
+    in property <bool> hub-search-available;
+    callback open-model-search(string);
     callback close-clicked();
     callback tab-selected(int);
     // Phase E6 v25 — frameless window drag (cursor-delta, wired in Rust).
@@ -2570,6 +2572,11 @@ export component SettingsWindow inherits Window {
                                         root.models-installed-only = false;
                                     }
                                 }
+                            }
+                            if root.hub-search-available : Button {
+                                text: @tr("Find a specific local model");
+                                enabled: !root.builtin-busy && !root.strata-busy;
+                                clicked => { root.open-model-search(root.model-search); }
                             }
                             if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             if root.catalogue-rows.length == 0 && !root.found-models-searching : Text { text: @tr("No models match this filter."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }

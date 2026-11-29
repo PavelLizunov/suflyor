@@ -3839,6 +3839,7 @@ struct SettingsWindowProps {
     hermes_plugin_install_status: slint::SharedString,
     hermes_profile_seed: slint::SharedString,
     hermes_profile_status: slint::SharedString,
+    hub_search_available: bool,
     journal_keep_value: slint::SharedString,
     journal_mb_value: slint::SharedString,
     kb_entry_count: i32,
@@ -4244,6 +4245,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             hermes_profile_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            hub_search_available: Default::default(),
             journal_keep_value: <slint::SharedString>::from_json(&serde_json::json!("100"))
                 .unwrap_or_default(),
             journal_mb_value: <slint::SharedString>::from_json(&serde_json::json!("500"))
@@ -4633,6 +4635,7 @@ struct SettingsWindowCallbacks {
     ocr_install_clicked: Handler<dyn FnMut() -> ()>,
     open_data_folder_clicked: Handler<dyn FnMut() -> ()>,
     open_groq_keys_clicked: Handler<dyn FnMut() -> ()>,
+    open_model_search: Handler<dyn FnMut(slint::SharedString) -> ()>,
     open_recordings_clicked: Handler<dyn FnMut() -> ()>,
     open_wizard_clicked: Handler<dyn FnMut() -> ()>,
     openai_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -5708,6 +5711,15 @@ impl SettingsWindow {
     }
     pub fn get_hermes_profile_status(&self) -> slint::SharedString {
         self.0.props.borrow().hermes_profile_status.clone()
+    }
+    pub fn set_hub_search_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("hub-search-available", value.to_json());
+        self.0.props.borrow_mut().hub_search_available = value;
+    }
+    pub fn get_hub_search_available(&self) -> bool {
+        self.0.props.borrow().hub_search_available.clone()
     }
     pub fn set_journal_keep_value(&self, value: slint::SharedString) {
         self.0.base.send_prop("journal-keep-value", value.to_json());
@@ -8813,6 +8825,20 @@ impl SettingsWindow {
         self.0.base.send_invoke("open-groq-keys-clicked", vec![]);
         Default::default()
     }
+    pub fn on_open_model_search(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_model_search = Handler(Some(f));
+    }
+    pub fn invoke_open_model_search(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().open_model_search.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("open-model-search", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_open_recordings_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_recordings_clicked = Handler(Some(f));
@@ -9942,6 +9968,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "hermes-profile-status".into(),
             p.hermes_profile_status.to_json(),
+        );
+        m.insert(
+            "hub-search-available".into(),
+            p.hub_search_available.to_json(),
         );
         m.insert("journal-keep-value".into(), p.journal_keep_value.to_json());
         m.insert("journal-mb-value".into(), p.journal_mb_value.to_json());
@@ -12310,6 +12340,17 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().open_groq_keys_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "open-model-search" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().open_model_search.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -15683,10 +15724,14 @@ impl slint::ComponentHandle for TrayMenuWindow {
 struct WizardWindowProps {
     ai_detail: slint::SharedString,
     ai_level: i32,
+    automatic_available: bool,
+    automatic_phase: i32,
+    find_online_model: bool,
     gigaam_offer: bool,
     mic_detail: slint::SharedString,
     mic_level: i32,
     mode: i32,
+    online_model_input: slint::SharedString,
     setup_action: i32,
     setup_busy: bool,
     setup_detail: slint::SharedString,
@@ -15706,10 +15751,14 @@ impl Default for WizardWindowProps {
         Self {
             ai_detail: Default::default(),
             ai_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            automatic_available: Default::default(),
+            automatic_phase: Default::default(),
+            find_online_model: Default::default(),
             gigaam_offer: Default::default(),
             mic_detail: Default::default(),
             mic_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            online_model_input: Default::default(),
             setup_action: Default::default(),
             setup_busy: Default::default(),
             setup_detail: Default::default(),
@@ -15730,6 +15779,10 @@ impl Default for WizardWindowProps {
 struct WizardWindowCallbacks {
     ai_test_clicked: Handler<dyn FnMut() -> ()>,
     apply_setup: Handler<dyn FnMut() -> ()>,
+    automatic_continue: Handler<dyn FnMut() -> ()>,
+    automatic_start:
+        Handler<dyn FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> ()>,
+    automatic_stop: Handler<dyn FnMut() -> ()>,
     cancelled: Handler<dyn FnMut() -> ()>,
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
@@ -15784,6 +15837,29 @@ impl WizardWindow {
     pub fn get_ai_level(&self) -> i32 {
         self.0.props.borrow().ai_level.clone()
     }
+    pub fn set_automatic_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("automatic-available", value.to_json());
+        self.0.props.borrow_mut().automatic_available = value;
+    }
+    pub fn get_automatic_available(&self) -> bool {
+        self.0.props.borrow().automatic_available.clone()
+    }
+    pub fn set_automatic_phase(&self, value: i32) {
+        self.0.base.send_prop("automatic-phase", value.to_json());
+        self.0.props.borrow_mut().automatic_phase = value;
+    }
+    pub fn get_automatic_phase(&self) -> i32 {
+        self.0.props.borrow().automatic_phase.clone()
+    }
+    pub fn set_find_online_model(&self, value: bool) {
+        self.0.base.send_prop("find-online-model", value.to_json());
+        self.0.props.borrow_mut().find_online_model = value;
+    }
+    pub fn get_find_online_model(&self) -> bool {
+        self.0.props.borrow().find_online_model.clone()
+    }
     pub fn set_gigaam_offer(&self, value: bool) {
         self.0.base.send_prop("gigaam-offer", value.to_json());
         self.0.props.borrow_mut().gigaam_offer = value;
@@ -15811,6 +15887,13 @@ impl WizardWindow {
     }
     pub fn get_mode(&self) -> i32 {
         self.0.props.borrow().mode.clone()
+    }
+    pub fn set_online_model_input(&self, value: slint::SharedString) {
+        self.0.base.send_prop("online-model-input", value.to_json());
+        self.0.props.borrow_mut().online_model_input = value;
+    }
+    pub fn get_online_model_input(&self) -> slint::SharedString {
+        self.0.props.borrow().online_model_input.clone()
     }
     pub fn set_setup_action(&self, value: i32) {
         self.0.base.send_prop("setup-action", value.to_json());
@@ -15925,6 +16008,55 @@ impl WizardWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("apply-setup", vec![]);
+        Default::default()
+    }
+    pub fn on_automatic_continue(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_continue = Handler(Some(f));
+    }
+    pub fn invoke_automatic_continue(&self) -> () {
+        let handler = self.0.callbacks.borrow().automatic_continue.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("automatic-continue", vec![]);
+        Default::default()
+    }
+    pub fn on_automatic_start(
+        &self,
+        f: impl FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<
+            RefCell<dyn FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> ()>,
+        > = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_start = Handler(Some(f));
+    }
+    pub fn invoke_automatic_start(
+        &self,
+        arg0: slint::SharedString,
+        arg1: slint::SharedString,
+        arg2: slint::SharedString,
+    ) -> () {
+        let handler = self.0.callbacks.borrow().automatic_start.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "automatic-start",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
+        Default::default()
+    }
+    pub fn on_automatic_stop(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_stop = Handler(Some(f));
+    }
+    pub fn invoke_automatic_stop(&self) -> () {
+        let handler = self.0.callbacks.borrow().automatic_stop.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("automatic-stop", vec![]);
         Default::default()
     }
     pub fn on_cancelled(&self, f: impl FnMut() -> () + 'static) {
@@ -16155,10 +16287,17 @@ impl RemoteObject for WizardWindowInner {
         let mut m = serde_json::Map::new();
         m.insert("ai-detail".into(), p.ai_detail.to_json());
         m.insert("ai-level".into(), p.ai_level.to_json());
+        m.insert(
+            "automatic-available".into(),
+            p.automatic_available.to_json(),
+        );
+        m.insert("automatic-phase".into(), p.automatic_phase.to_json());
+        m.insert("find-online-model".into(), p.find_online_model.to_json());
         m.insert("gigaam-offer".into(), p.gigaam_offer.to_json());
         m.insert("mic-detail".into(), p.mic_detail.to_json());
         m.insert("mic-level".into(), p.mic_level.to_json());
         m.insert("mode".into(), p.mode.to_json());
+        m.insert("online-model-input".into(), p.online_model_input.to_json());
         m.insert("setup-action".into(), p.setup_action.to_json());
         m.insert("setup-busy".into(), p.setup_busy.to_json());
         m.insert("setup-detail".into(), p.setup_detail.to_json());
@@ -16181,12 +16320,22 @@ impl RemoteObject for WizardWindowInner {
                 p.ai_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "ai-level" => p.ai_level = <i32>::from_json(value).ok_or("bad value")?,
+            "automatic-available" => {
+                p.automatic_available = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "automatic-phase" => p.automatic_phase = <i32>::from_json(value).ok_or("bad value")?,
+            "find-online-model" => {
+                p.find_online_model = <bool>::from_json(value).ok_or("bad value")?
+            }
             "gigaam-offer" => p.gigaam_offer = <bool>::from_json(value).ok_or("bad value")?,
             "mic-detail" => {
                 p.mic_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "mic-level" => p.mic_level = <i32>::from_json(value).ok_or("bad value")?,
             "mode" => p.mode = <i32>::from_json(value).ok_or("bad value")?,
+            "online-model-input" => {
+                p.online_model_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "setup-action" => p.setup_action = <i32>::from_json(value).ok_or("bad value")?,
             "setup-busy" => p.setup_busy = <bool>::from_json(value).ok_or("bad value")?,
             "setup-detail" => {
@@ -16229,6 +16378,35 @@ impl RemoteObject for WizardWindowInner {
             }
             "apply-setup" => {
                 let handler = self.callbacks.borrow().apply_setup.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-continue" => {
+                let handler = self.callbacks.borrow().automatic_continue.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-start" => {
+                let (a0, a1, a2) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <slint::SharedString>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
+                let handler = self.callbacks.borrow().automatic_start.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1, a2))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-stop" => {
+                let handler = self.callbacks.borrow().automatic_stop.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())

@@ -553,6 +553,36 @@ pub(crate) fn open_settings(
         });
     }
 
+    #[cfg(windows)]
+    {
+        win.set_hub_search_available(true);
+        let registry = registry.clone();
+        let (cfg, state, overlay, settings) = (
+            cfg.clone(),
+            state.clone(),
+            overlay_weak.clone(),
+            settings_ref.clone(),
+        );
+        win.on_open_model_search(move |query| {
+            open_wizard(
+                &registry.wizard,
+                &cfg,
+                &state,
+                &overlay,
+                &settings,
+                &registry,
+            );
+            if let Some(w) = registry.wizard.borrow().as_ref() {
+                if w.get_automatic_phase() == 0 {
+                    w.set_step(0);
+                    w.set_manual_mode(false);
+                    w.set_find_online_model(true);
+                    w.set_online_model_input(query);
+                }
+            }
+        });
+    }
+
     {
         let cfg = cfg.clone();
         let weak = win.as_weak();

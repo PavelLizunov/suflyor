@@ -309,16 +309,26 @@ pub async fn probe_compatible_answer(endpoint: &AiEndpoint) -> Result<String> {
     if endpoint.protocol != AiProtocol::OpenAiCompatible || endpoint.model.trim().is_empty() {
         return Err(anyhow!("missing compatible model"));
     }
-    let message = ChatMessage {
-        role: "user".into(),
-        content: MessageContent::Text("Reply OK.".into()),
-    };
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         let _permit = super::queue::acquire()
             .await
             .map_err(|_| anyhow!("queue unavailable"))?;
-        inspect_completion(endpoint.clone(), &[message], true).await
+        probe_selected_answer(endpoint).await
     })
+    .await
+    .context("connection timed out")?
+}
+
+/// Issue a short completion while the caller holds the AI queue for a model switch.
+pub async fn probe_selected_answer(endpoint: &AiEndpoint) -> Result<String> {
+    let message = ChatMessage {
+        role: "user".into(),
+        content: MessageContent::Text("Reply OK.".into()),
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        inspect_completion(endpoint.clone(), &[message], true),
+    )
     .await
     .context("connection timed out")?
 }

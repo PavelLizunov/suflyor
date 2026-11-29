@@ -11,6 +11,8 @@ pub struct StrataVariant {
     pub gb: f64,
     pub fit: String,
     pub compatible: bool,
+    #[serde(default)]
+    pub recommended: bool,
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]

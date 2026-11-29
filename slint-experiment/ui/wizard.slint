@@ -150,6 +150,14 @@ export component WizardWindow inherits Window {
     // The host offers the managed GigaAM download only off macOS and only while
     // no GigaAM model (managed or custom) is present.
     in-out property <bool> gigaam-offer;
+    in-out property <bool> automatic-available;
+    private property <string> setup-goal;
+    in-out property <int> automatic-phase;
+    in-out property <bool> find-online-model;
+    in-out property <string> online-model-input;
+    callback automatic-start(string, string, string);
+    callback automatic-continue();
+    callback automatic-stop();
     callback suggest-setup(string);
     callback apply-setup();
     callback open-setup-settings(int);
@@ -255,7 +263,28 @@ export component WizardWindow inherits Window {
                         spacing: 10px;
 
                         // Step 1 — mode
-                        if root.step == 0 && !root.manual-mode: VerticalLayout {
+                        if root.step == 0 && !root.manual-mode && root.automatic-available: VerticalLayout {
+                            spacing: Metrics.space-sm;
+                            Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
+                            if root.automatic-phase == 0: VerticalLayout {
+                                spacing: Metrics.space-sm;
+                                Text { text: @tr("Prepare the model, speech recognition and sound for a call."); wrap: word-wrap; color: Theme.text-secondary; }
+                                goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What do you need for your call? (optional)"); }
+                                if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
+                                identity := LineEdit { placeholder-text: @tr("vpnctl subscription link (if needed)"); input-type: password; }
+                                Button { text: @tr("Set up for me"); primary: true; clicked => { root.automatic-start(goal.text, identity.text, root.online-model-input); identity.text = ""; } }
+                                if !root.find-online-model: Button { text: @tr("Find a specific local model"); clicked => { root.find-online-model = true; } }
+                            }
+                            if root.setup-detail != "": Text { text: root.setup-detail; wrap: word-wrap; overflow: elide; color: Theme.text-primary; vertical-stretch: 1; }
+                            if root.automatic-phase == 2: Button { text: @tr("Install and test"); primary: true; clicked => { root.automatic-continue(); } }
+                            if root.automatic-phase == 3: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.automatic-continue(); } }
+                            if root.automatic-phase == 4: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
+                            if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
+                            if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
+                            if root.automatic-phase == 2 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
+                            if root.automatic-phase == 0: Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; } }
+                        }
+                        if root.step == 0 && !root.manual-mode && !root.automatic-available: VerticalLayout {
                             spacing: Metrics.space-sm;
                             Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                             Text { text: @tr("Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer."); wrap: word-wrap; color: Theme.text-secondary; }
@@ -453,8 +482,8 @@ export component WizardWindow inherits Window {
                     spacing: Metrics.space-sm;
                     Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; } else { root.nav-back(); } } }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: @tr("Skip"); visible: root.step < 6; enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
-                    if root.step < 6: Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
+                    Button { text: @tr("Skip"); visible: root.step < 6 && !(root.automatic-available && root.step == 0 && !root.manual-mode); enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
+                    if root.step < 6 && !(root.automatic-available && root.step == 0 && !root.manual-mode): Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }
                     if root.step == 6: Button { text: @tr("Start working"); primary: true; clicked => { root.finished(); } }
                 }
             }

@@ -2481,3 +2481,27 @@ msgstr "Файлы моделей и движки"
 
 msgid "Show unavailable models ({})"
 msgstr "Показать недоступные модели ({})"
+
+msgid "Prepare the model, speech recognition and sound for a call."
+msgstr "Подготовьте модель, распознавание речи и звук к созвону."
+
+msgid "What do you need for your call? (optional)"
+msgstr "Что понадобится на созвоне? (необязательно)"
+
+msgid "Set up for me"
+msgstr "Настроить за меня"
+
+msgid "Model name or Hugging Face link"
+msgstr "Название модели или ссылка Hugging Face"
+
+msgid "Find a specific local model"
+msgstr "Найти конкретную локальную модель"
+
+msgid "Install and test"
+msgstr "Установить и проверить"
+
+msgid "Record the verification phrase"
+msgstr "Записать проверочную фразу"
+
+msgid "Choose another model"
+msgstr "Выбрать другую модель"

@@ -44,6 +44,11 @@ def catalogue(terminal, tools):
     if feed.models:
         feed_models.apply(setup._SetupTables(), feed.models, setup.feed_engine_families())
     inventory = tools.strata_models()
+    recommendation = inventory.get("recommendation") or {}
+    hardware = terminal.hardware()
+    cards = terminal.engine_gpus(hardware)
+    card = max(cards, key=lambda g: (round(g["vram_gb"]), -g.get("index", 0)), default={})
+    backend = {"amd": "hip", "nvidia": "cuda"}.get(card.get("vendor"))
     rows = []
     engines = {}
     for group in inventory["families"]:
@@ -54,20 +59,26 @@ def catalogue(terminal, tools):
             if not size.get("offered", True):
                 continue
             minimum = size.get("engine_min")
-            compatible = bool(engine and engine.backend in ("cuda", "hip")
+            compatible = bool(backend and engine and engine.backend == backend
                               and group.get("available", True)
                               and size.get("on_this_pc")
                               and os.access(root, os.W_OK)
                               and (not definition.get("ready") or engine.backend == "cuda")
                               and (not minimum or engine_component._version_key(engine.version)
                                    >= engine_component._version_key(minimum)))
+            recommended = (recommendation.get("family"), recommendation.get("model")) == (family, size["model"])
+            # With no engine yet, offer the exact variant upstream setup recommends
+            # for the detected card. setup.py installs its matching component.
+            if engine is None and recommended and backend and size.get("on_this_pc") and group.get("available", True):
+                compatible = os.access(root, os.W_OK) and (not definition.get("ready") or backend == "cuda")
             if family == "hy4-flash":
                 from strata_control import hy4_family
                 compatible = compatible and bool(hy4_family.sources())
             rows.append(dict(id=size["id"], title=group["title"], family=family,
                              model=size["model"], gb=size["download_gb"],
                              fit=size.get("on_this_pc") or "", compatible=compatible,
-                             backend=engine.backend if compatible else ""))
+                             recommended=recommended, gpu=card.get("index") if card else None,
+                             backend=(engine.backend if engine else backend) if compatible else ""))
     return dict(feed=feed.via, rows=rows)
 
 
@@ -83,7 +94,11 @@ def main():
     row = next(r for r in result["rows"] if r["family"] == family and r["model"] == model)
     if not row["compatible"] or (root / ("strata-" + row["id"] + ".json")).exists():
         raise ValueError("Model or engine availability changed")
-    plan, args = tools.install_plan(family, model, 8192, "no", None, None, None,
+    # Keep room for the live recognizer. Start with the context recommended
+    # for this card, capped at 16K for a meeting window.
+    recommendation = terminal.recommend(terminal.hardware())
+    context = min(int(recommendation.get("context") or 8192), 16384)
+    plan, args = tools.install_plan(family, model, context, "no", None, row.get("gpu"), None,
                                     row["backend"], None, 8090, data or None)
     if plan.get("disk_short"):
         raise ValueError("Not enough free disk space")

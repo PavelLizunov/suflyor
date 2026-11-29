@@ -68,6 +68,94 @@ impl Choice {
     }
 }
 
+/// Public model metadata offered to the planner. Local file and device names stay on the PC.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupSource {
+    Current,
+    Installed,
+    Strata,
+    Gguf,
+    Server,
+}
+
+#[derive(Clone, Serialize)]
+pub struct SetupCandidate {
+    pub source: SetupSource,
+    pub label: String,
+    pub download_mib: u32,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerStyle {
+    Keep,
+    Short,
+    Detailed,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupPlan {
+    pub order: Vec<usize>,
+    pub disable_screenshots: bool,
+    pub answer_style: AnswerStyle,
+}
+
+/// Obtain a bounded plan in a single request. Only indexes can authorize a candidate.
+pub async fn plan(
+    link: &str,
+    goal: &str,
+    candidates: &[SetupCandidate],
+    ru: bool,
+) -> Result<SetupPlan, Error> {
+    let goal = goal.trim();
+    if !(1..=32).contains(&candidates.len())
+        || (!goal.is_empty() && !valid_text(goal, MAX_DESCRIPTION_BYTES, true))
+        || candidates.iter().any(|v| !valid_text(&v.label, 128, false))
+    {
+        return Err(Error::InvalidInput);
+    }
+    let (identity, supplied) = resolve_link(&AppStore, link)?;
+    let mut offered = candidates;
+    let payload = loop {
+        let body = serde_json::to_string(&serde_json::json!({
+            "schema": 2, "task": "plan", "locale": locale(ru), "goal": goal, "candidates": offered
+        }))
+        .map_err(|_| Error::InvalidInput)?;
+        if body.len() <= 2048 {
+            break body;
+        }
+        if offered.len() == 1 {
+            return Err(Error::InvalidInput);
+        }
+        offered = &offered[..offered.len() - 1];
+    };
+    if echoes_secret(&payload, &identity.token) {
+        return Err(Error::InvalidInput);
+    }
+    let body = post(ENDPOINT, &identity, &payload).await?;
+    let reply: Reply<SetupPlan> =
+        serde_json::from_slice(&body).map_err(|_| Error::MalformedResponse)?;
+    let plan = reply.result;
+    if reply.schema != 2
+        || !(1..=4).contains(&plan.order.len())
+        || plan
+            .order
+            .iter()
+            .enumerate()
+            .any(|(i, n)| *n >= offered.len() || plan.order[..i].contains(n))
+        || (goal.is_empty()
+            && (plan.disable_screenshots || !matches!(plan.answer_style, AnswerStyle::Keep)))
+    {
+        return Err(Error::MalformedResponse);
+    }
+    if supplied {
+        AppStore.save(&identity.link);
+    }
+    Ok(plan)
+}
+
 /// An editable call-profile draft produced by the assistant.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Draft {

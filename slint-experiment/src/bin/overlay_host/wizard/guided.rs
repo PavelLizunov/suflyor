@@ -1,3 +1,7 @@
+#[cfg(windows)]
+mod automatic;
+#[cfg(windows)]
+mod speech;
 use super::{config, ComponentHandle, SharedString, WizardWindow};
 use overlay_backend::{
     ai,
@@ -158,6 +162,17 @@ fn step_caption(step: &str, ru: bool) -> Option<String> {
             step.to_string()
         });
     }
+    let speech = match step {
+        "Speak the verification phrase now" => Some("Произнесите проверочную фразу сейчас"),
+        "Checking the selected output device" => Some("Проверяем системный звук"),
+        "Recognizing the verification phrase" => Some("Распознаём проверочную фразу"),
+        "Downloading the Russian speech model" => Some("Загружаем модель распознавания русской речи"),
+        "Loading the Russian speech model" => Some("Запускаем распознавание русской речи"),
+        "Trying the CPU engine" => Some("Проверяем сборку движка для процессора"),
+        "Checking Strata hardware" => Some("Проверяем совместимость оборудования со Strata"),
+        _ => None,
+    };
+    if let Some(translated) = speech {return Some(if ru { translated } else {step}.to_owned());}
     if step == "Starting Strata" {
         return Some(if ru {
             "Запуск Strata".to_string()
@@ -222,6 +237,8 @@ pub(super) fn wire(
 ) -> Arc<AtomicBool> {
     let plans = Arc::new(Mutex::new(None::<Plan>));
     let cancelled = Arc::new(AtomicBool::new(false));
+    #[cfg(windows)]
+    automatic::wire(win, cfg, state, &cancelled);
     {
         let (weak, cfg, plans, cancelled) =
             (win.as_weak(), cfg.clone(), plans.clone(), cancelled.clone());

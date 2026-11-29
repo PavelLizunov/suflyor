@@ -775,6 +775,7 @@ mod tests {
                     gb: 1.0,
                     fit: String::new(),
                     compatible: false,
+                    recommended: false,
                 }],
                 runtime: None,
             },
