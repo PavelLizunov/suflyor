@@ -196,18 +196,19 @@ mod windows_impl {
     /// this yields a true transparent overlay on Windows 11. Confirmed
     /// visually 2026-05-27.
     pub fn make_transparent_overlay(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ true)
+        apply_transparency(hwnd, /* click_through */ true, -1)
     }
 
-    /// Apply the same transparency wiring as `make_transparent_overlay`
-    /// but WITHOUT `WS_EX_TRANSPARENT`, so the window accepts clicks +
-    /// drag interaction. Use for tile windows where the user needs to
-    /// click buttons (pin, close) and drag the chrome row. Phase E6 —
-    /// fixes user complaint "тайлы нельзя двигать": tiles inherited
-    /// click-through from make_transparent_overlay and silently
-    /// swallowed every TouchArea press.
+    /// Apply full-frame DWM transparency to interactive windows such as Settings.
     pub fn make_transparent_tile(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
-        apply_transparency(hwnd, /* click_through */ false)
+        apply_transparency(hwnd, /* click_through */ false, -1)
+    }
+
+    /// Keep Slint's per-pixel alpha on answer tiles. A full-client DWM
+    /// frame can introduce a white backdrop under their rounded edges on
+    /// Windows 10. Zero margins remove it while retaining blur-behind.
+    pub fn make_transparent_answer_tile(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
+        apply_transparency(hwnd, /* click_through */ false, 0)
     }
 
     /// True if DWM desktop composition is active. Per-pixel-alpha transparency
@@ -230,6 +231,7 @@ mod windows_impl {
     fn apply_transparency(
         hwnd: HWND,
         click_through: bool,
+        frame_margin: i32,
     ) -> Result<(), Box<dyn std::error::Error>> {
         // A top-level window can reach this shared path with WS_EX_APPWINDOW.
         // Merely OR-ing TOOLWINDOW leaves both bits set, so Explorer keeps a taskbar button.
@@ -295,10 +297,10 @@ mod windows_impl {
         install_caption_guard(hwnd);
 
         let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
+            cxLeftWidth: frame_margin,
+            cxRightWidth: frame_margin,
+            cyTopHeight: frame_margin,
+            cyBottomHeight: frame_margin,
         };
         unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins)? };
 
