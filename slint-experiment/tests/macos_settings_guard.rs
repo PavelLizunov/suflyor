@@ -100,7 +100,8 @@ fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
         depth, 0,
         "Windows-only model card wrapper must close before macOS fields"
     );
-    assert!(!windows.contains("LocalModelRow {"));
+    // A projector download can also be cancelled from the local capabilities card.
+    assert!(windows.contains("if root.vision12b-downloading : LocalModelRow {"));
     assert!(!windows.contains("current-index <=> root.local-engine-index"));
     let server = macos.split_once("// ----- switches").unwrap().0;
     assert!(server.contains("text <=> root.ai-local-base-url-input"));
