@@ -230,16 +230,18 @@ pub(super) fn discover(
     let root = local_ai::default_root();
     let input = query.trim();
     let query = input.to_lowercase();
+    let local_only = catalog::asks_local_only(goal);
     let target = hub::parse_hub_target(input).ok();
-    let mut requested_listing = target
-        .as_ref()
-        .and_then(|_| rt.block_on(hub::fetch_listing(input)).ok());
+    let mut requested_listing = if local_only {
+        None
+    } else {
+        target
+            .as_ref()
+            .and_then(|_| rt.block_on(hub::fetch_listing(input)).ok())
+    };
     let mut models = Vec::new();
     let current_local = cfg.ai_endpoint(false).is_local;
-    if query.is_empty()
-        && (!catalog::asks_local_only(goal) || current_local)
-        && current_answer(rt, cfg).is_some()
-    {
+    if query.is_empty() && (!local_only || current_local) && current_answer(rt, cfg).is_some() {
         models.push(Model::Current {
             local: current_local,
         });
@@ -290,11 +292,24 @@ pub(super) fn discover(
         models.retain(|model| !manual_only_model(model));
     }
     models.retain(|m| m.title(cfg).to_lowercase().contains(&query));
+    if local_only {
+        // An offline request cannot search or install a missing llama.cpp engine
+        // either. Only an already ready route, Strata profile or weight+engine
+        // pair stays.
+        models.retain(|model| !model.needs_download());
+    }
     ensure!(!cancel.load(Ordering::Acquire), "cancelled");
     let selected = (!cfg.ai_strata_dir.is_empty()).then(|| PathBuf::from(&cfg.ai_strata_dir));
-    let mut upstream = local_ai::strata_catalogue(&root, selected.as_deref(), false);
+    // A fully local request forbids the network, so it must not fetch a signed
+    // Strata feed or prepare an engine. Installed run configs above stay usable.
+    let mut upstream = if local_only {
+        local_ai::StrataCatalogue::default()
+    } else {
+        local_ai::strata_catalogue(&root, selected.as_deref(), false)
+    };
     let mut strata_prepare_failed = false;
-    if models.is_empty()
+    if !local_only
+        && models.is_empty()
         && selected.is_none()
         && upstream.runtime.is_none()
         && local_ai::has_local_gpu()
@@ -343,32 +358,36 @@ pub(super) fn discover(
         // The automatic path uses the measured catalogue, not a Hub search by
         // download count. That old empty-query fallback once proposed a vision
         // model and the historic 0.5B test model for a text call. A user-named
-        // model or link below still opens the live catalogue.
-        if let catalog::Plan::Pinned(rec) = plan {
-            let route_verified = models
-                .iter()
-                .any(|model| matches!(model, Model::Current { .. }));
-            let local_only = catalog::asks_local_only(goal);
-            // A verified route is the first option for an ordinary call. Do not
-            // fetch a local candidate that this run cannot use; it only adds a
-            // network wait before the verified route is tested.
-            if !route_verified || local_only {
-                if let Err(error) =
-                    add_recommended(rt, cfg, rec, hardware, &mut models, disk_budget, ram_budget)
-                {
-                    // A verified route or an existing local model is still a
-                    // working path. A request for fully local work must not fall
-                    // back to a remote server silently, but an existing local
-                    // route or file is a valid local option.
-                    let local_available = models.iter().any(is_local_candidate);
-                    if !local_available && (models.is_empty() || local_only) {
-                        return Err(error);
+        // model or link opens the live catalogue when the request is not
+        // explicitly offline.
+        if !local_only {
+            if let catalog::Plan::Pinned(rec) = plan {
+                let route_verified = models
+                    .iter()
+                    .any(|model| matches!(model, Model::Current { .. }));
+                // A verified route is the first option for an ordinary call. Do not
+                // fetch a local candidate that this run cannot use; it only adds a
+                // network wait before the verified route is tested.
+                if !route_verified {
+                    if let Err(error) = add_recommended(
+                        rt,
+                        cfg,
+                        rec,
+                        hardware,
+                        &mut models,
+                        disk_budget,
+                        ram_budget,
+                    ) {
+                        // A verified route or an existing local model is still a
+                        // working path; fail only when the catalogue was the sole one.
+                        if models.is_empty() {
+                            return Err(error);
+                        }
                     }
                 }
-            }
-        } else if models.is_empty() {
-            let ru = cfg.ui_is_ru();
-            return Err(match plan {
+            } else if models.is_empty() {
+                let ru = cfg.ui_is_ru();
+                return Err(match plan {
                 catalog::Plan::Strata if strata_prepare_failed => anyhow!(super::super::text(
                     ru,
                     "The Strata compatibility catalogue could not be prepared. Connect a working model server, or press Choose another model and enter a name or Hugging Face link.",
@@ -397,8 +416,9 @@ pub(super) fn discover(
                     )),
                 },
             });
+            }
         }
-    } else {
+    } else if !local_only {
         let budget = ram_budget.min(disk_budget);
         let mut smallest = u64::MAX;
         let file = match &target {
@@ -482,12 +502,12 @@ pub(super) fn discover(
             return Err(anyhow!(message));
         }
     }
-    if catalog::asks_local_only(goal) && !models.is_empty() && models.iter().all(is_remote_server) {
+    if local_only && models.is_empty() {
         let ru = cfg.ui_is_ru();
         return Err(anyhow!(super::super::text(
             ru,
-            "A fully local setup was requested, but no verified local model is available for this PC. Press Choose another model and enter a model name or Hugging Face link; the wizard will check its answer.",
-            "Запрошена полностью локальная работа, но проверенной локальной модели для этого ПК нет. Нажмите «Выбрать другую модель» и укажите название или ссылку Hugging Face: мастер проверит ответ.",
+            "A fully local setup was requested, but no ready local model is available. Suflyor will not search or download one without network access. Connect a model server or choose a model manually when network access is available.",
+            "Запрошена полностью локальная работа, но готовой локальной модели нет. Суфлёр не будет искать или скачивать её без доступа к сети. Подключите сервер модели или выберите модель вручную, когда сеть появится.",
         )));
     }
     models.truncate(32);
@@ -568,8 +588,14 @@ fn is_local_candidate(model: &Model) -> bool {
     !is_remote_server(model)
 }
 
+/// A narrow local/offline request. Kept here so the wizard does not reach the
+/// catalog module directly.
+pub(super) fn asks_local_only(goal: &str) -> bool {
+    catalog::asks_local_only(goal)
+}
+
 /// A plan is advisory: append every offered candidate it omitted so a verified
-/// server cannot disappear just because the planner returned one local index.
+/// route cannot disappear just because the planner returned one local index.
 pub(super) fn merge_plan_order(order: Vec<usize>, len: usize) -> Vec<usize> {
     let mut used = vec![false; len];
     let mut merged = Vec::with_capacity(len);

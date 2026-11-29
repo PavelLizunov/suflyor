@@ -623,7 +623,10 @@ pub(super) fn wire(
                 let mut disable = false;
                 let mut plan_error = None;
                 let new_link = !link.trim().is_empty();
-                let skip_plan = !new_link && models::skip_plan_for_verified_route(&list, &goal);
+                let local_only = models::asks_local_only(&goal);
+                // An explicit offline request means no planner request at all.
+                let skip_plan = local_only
+                    || (!new_link && models::skip_plan_for_verified_route(&list, &goal));
                 if !list.is_empty()
                     && !skip_plan
                     && (!link.trim().is_empty() || guided_setup::has_identity())
@@ -661,6 +664,16 @@ pub(super) fn wire(
                     notice = format!(
                         "{} ",
                         models::plan_failure_notice(&reason, ru, &goal, first)
+                    );
+                }
+                if local_only && !goal.is_empty() && notice.is_empty() {
+                    notice = format!(
+                        "{} ",
+                        text(
+                            ru,
+                            "Fully local setup: the online planner is not contacted. Your call description is kept; answer length and screenshots are not derived from it.",
+                            "Полностью локальная настройка: онлайн-помощник не вызывается. Описание созвона сохранено; длина ответа и скриншоты из него не настраиваются.",
+                        )
                     );
                 }
                 let choices = order

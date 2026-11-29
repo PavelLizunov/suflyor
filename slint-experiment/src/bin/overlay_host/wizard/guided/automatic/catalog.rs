@@ -152,7 +152,7 @@ pub(super) fn asks_local_only(goal: &str) -> bool {
         .split(|c: char| !c.is_alphanumeric())
         .filter(|token| !token.is_empty())
         .collect();
-    if tokens.is_empty() || negated(&goal, &tokens) || asks_for_server(&tokens) {
+    if tokens.is_empty() || negated(&tokens) || asks_for_server(&tokens) {
         return false;
     }
     if strong_offline(&tokens) {
@@ -207,12 +207,6 @@ fn is_request_word(word: &str) -> bool {
         )
 }
 
-fn contains_sequence(tokens: &[&str], sequence: &[&str]) -> bool {
-    tokens
-        .windows(sequence.len())
-        .any(|window| window == sequence)
-}
-
 fn strong_offline(tokens: &[&str]) -> bool {
     const SEQUENCES: &[&[&str]] = &[
         &["без", "интернета"],
@@ -222,20 +216,21 @@ fn strong_offline(tokens: &[&str]) -> bool {
         &["no", "internet"],
         &["no", "network"],
         &["on", "this", "computer", "only"],
-        &["offline", "mode"],
-        &["local", "mode"],
-        &["офлайн", "режим"],
-        &["оффлайн", "режим"],
-        &["autonomous", "mode"],
         &["автономная", "работа"],
         &["автономный", "режим"],
         &["автономном", "режиме"],
-        &["switch", "to", "offline"],
-        &["switch", "to", "local"],
     ];
-    SEQUENCES
-        .iter()
-        .any(|sequence| contains_sequence(tokens, *sequence))
+    SEQUENCES.iter().any(|sequence| {
+        tokens
+            .windows(sequence.len())
+            .enumerate()
+            .any(|(index, window)| {
+                window == *sequence
+                    && !tokens[index.saturating_sub(2)..index]
+                        .iter()
+                        .any(|word| matches!(*word, "не" | "not" | "no"))
+            })
+    })
 }
 
 fn asks_for_server(tokens: &[&str]) -> bool {
@@ -258,35 +253,28 @@ fn asks_for_server(tokens: &[&str]) -> bool {
             continue;
         }
         let start = index.saturating_sub(2);
-        let before = &tokens[start..index];
-        if before.iter().any(|word| PREFERENCE.contains(word))
-            && !before
-                .iter()
-                .any(|word| matches!(*word, "не" | "not" | "no"))
-        {
-            return true;
+        for (offset, word) in tokens[start..index].iter().enumerate() {
+            if !PREFERENCE.contains(word) {
+                continue;
+            }
+            let position = start + offset;
+            if position == 0 || !matches!(tokens[position - 1], "не" | "not" | "no") {
+                return true;
+            }
         }
         let end = (index + 3).min(tokens.len());
-        if tokens[index + 1..end]
-            .iter()
-            .any(|word| matches!(*word, "быстрее" | "faster"))
-        {
+        let after = &tokens[index + 1..end];
+        if after.iter().enumerate().any(|(offset, word)| {
+            matches!(*word, "быстрее" | "faster")
+                && (offset == 0 || !matches!(after[offset - 1], "не" | "not" | "no"))
+        }) {
             return true;
         }
     }
     false
 }
 
-fn negated(goal: &str, tokens: &[&str]) -> bool {
-    const PHRASES: &[&str] = &[
-        "не без интернета",
-        "not without internet",
-        "офлайн не нужен",
-        "оффлайн не нужен",
-    ];
-    if PHRASES.iter().any(|phrase| goal.contains(phrase)) {
-        return true;
-    }
+fn negated(tokens: &[&str]) -> bool {
     tokens.iter().enumerate().any(|(index, token)| {
         is_local_word(token)
             && tokens[index.saturating_sub(2)..index]
