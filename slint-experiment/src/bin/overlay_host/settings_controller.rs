@@ -104,6 +104,29 @@ pub(crate) fn save_tile_idle_seconds(
     c.omarchy_tile_idle_seconds.min(600) as i32
 }
 
+fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
+    if c.ai_provider != "local" {
+        return 2;
+    }
+    if overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url)
+    {
+        0
+    } else {
+        1
+    }
+}
+
+fn open_model_source(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    {
+        let c = cfg.read();
+        super::settings_ai::open_server_form(win, &c, active_source_page(&c));
+    }
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    let _ = (win, cfg);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn open_settings(
     state: &slint_replay::app_state::SharedState,
@@ -128,6 +151,7 @@ pub(crate) fn open_settings(
         // Refresh token status + profiles — config might have changed since last open.
         reset_component_install_state(existing);
         populate_token_status(existing, cfg);
+        open_model_source(existing, cfg);
         #[cfg(any(windows, target_os = "linux"))]
         settings_audio::refresh(existing, cfg);
         {
@@ -205,6 +229,7 @@ pub(crate) fn open_settings(
         }
     }
     populate_token_status(&win, cfg);
+    open_model_source(&win, cfg);
     {
         let snap = cfg.read();
         if !cfg!(target_os = "macos")
@@ -670,9 +695,14 @@ pub(crate) fn open_settings(
             let snap = cfg_lang.read();
             if let Some(w) = win_lang.upgrade() {
                 let codex_login_busy = w.get_codex_auth_busy();
+                w.set_ui_language_index(idx);
                 invalidate_codex_snapshot_ui();
                 #[cfg(any(windows, target_os = "linux"))]
-                refresh_catalogue_hardware(&w, snap.ui_is_ru());
+                {
+                    refresh_catalogue_hardware(&w, snap.ui_is_ru());
+                    super::refresh_now_answering(&w, &snap);
+                    w.invoke_catalogue_state_changed();
+                }
                 populate_tile_monitors(&w, &snap);
                 populate_component_rows(&w, &snap);
                 populate_tts_voices(&w, &snap);
@@ -1263,17 +1293,18 @@ pub(crate) fn open_settings(
                 }));
                 return;
             }
-            let endpoint = {
+            let (endpoint, has_auth) = {
                 let c = cfg_c.read();
-                // Structuring uses the smarter "prep" model.
-                c.ai_endpoint(true)
+                let ep = c.ai_endpoint(true);
+                let has_auth = c.endpoint_has_auth(&ep);
+                (ep, has_auth)
             };
             if (!matches!(
                 endpoint.protocol,
                 overlay_backend::ai::AiProtocol::CodexSubscription
             ) && endpoint.base_url.is_empty())
                 || endpoint.model.is_empty()
-                || (endpoint.requires_bearer() && endpoint.bearer.is_empty())
+                || !has_auth
             {
                 w.set_meeting_context_result(SharedString::from(if ru {
                     "AI не настроен — откройте AI-провайдеры"
@@ -1750,7 +1781,7 @@ pub(crate) fn populate_component_rows(
 }
 
 /// Display name of a text or screenshot provider id from the Settings lists.
-fn provider_name(provider: &str, ru: bool) -> &'static str {
+pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
     match (provider, ru) {
         ("local", true) => "Модель на этом ПК",
         ("local", false) => "Model on this PC",
@@ -1827,7 +1858,7 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     let answers = snap.ai_endpoint(false);
     let answers_row = row(
         if ru { "Ответы AI" } else { "AI answers" },
-        endpoint_ready(&answers, false),
+        endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
         endpoint_detail(&snap.ai_provider, &answers, ru),
         if ru {
             "Не настроено: укажите ключ и модель в AI-провайдерах"
@@ -2135,8 +2166,11 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
-    super::settings_ai::reset_server_form(win);
-    win.set_server_status("".into());
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    {
+        super::settings_ai::reset_server_form(win);
+        win.set_server_status("".into());
+    }
     win.set_call_draft_status("".into());
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
@@ -2414,6 +2448,7 @@ pub(crate) fn populate_token_status(
     } else {
         0
     });
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
     win.set_server_model(c.ai_local_model.clone().into());
     win.set_ai_local_models(seed_one(&effective_local_model));
     win.set_ai_local_model_index(if effective_local_model.is_empty() {
@@ -2514,15 +2549,15 @@ pub(crate) fn populate_token_status(
     win.set_color_scheme_index(clamp_scheme(c.color_scheme));
     apply_scheme_settings(win, c.color_scheme);
 
-    // #E10.1 — release the config read guard, THEN fetch the model lists
-    // off-thread (the worker also reads cfg, so we must not hold the guard
-    // across the spawn). Cloud list always (the bridge field is always
-    // shown); local only when it's the active provider.
-    let is_local = c.ai_provider == "local";
-    drop(c);
-    fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Cloud);
-    if is_local {
-        fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Local);
+    // The native connection editor lists its draft endpoint on demand.
+    // The legacy frontends populate their provider dropdowns when opened.
+    if cfg!(any(target_os = "macos", feature = "remote-ui")) {
+        let is_local = c.ai_provider == "local";
+        drop(c);
+        fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Cloud);
+        if is_local {
+            fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Local);
+        }
     }
 }
 

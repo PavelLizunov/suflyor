@@ -530,6 +530,18 @@ pub(crate) fn open_wizard(
         });
     }
     {
+        let weak = win.as_weak();
+        let settings = settings_ref.clone();
+        win.on_open_model_server(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_open_setup_settings(11);
+                if let Some(panel) = settings.borrow().as_ref() {
+                    panel.invoke_model_source_browse(1);
+                }
+            }
+        });
+    }
+    {
         // Same install job, progress and Cancel as the STT tab: open it for the
         // progress, then start only when no GigaAM model is present. The job
         // switches the saved provider after a verified install, never before.

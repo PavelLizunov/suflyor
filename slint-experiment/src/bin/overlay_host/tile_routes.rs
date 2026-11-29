@@ -32,7 +32,7 @@ impl AskRoute {
     /// intentionally run without one.
     pub(crate) fn has_required_auth(self, c: &overlay_backend::config::Config) -> bool {
         let endpoint = self.endpoint(c);
-        (!endpoint.requires_bearer() || !endpoint.bearer.trim().is_empty())
+        c.endpoint_has_auth(&endpoint)
             && (!matches!(
                 endpoint.protocol,
                 overlay_backend::ai::AiProtocol::CodexSubscription

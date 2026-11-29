@@ -34,6 +34,12 @@ use super::{
 };
 use super::{SettingsWindow, SharedString};
 
+#[cfg(any(windows, target_os = "linux"))]
+#[path = "settings_catalogue.rs"]
+mod catalogue;
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use catalogue::set_server_catalogue;
+
 #[cfg(any(test, windows, target_os = "linux"))]
 fn model_downloaded_label(
     model: overlay_backend::local_ai::ManagedModel,
@@ -134,6 +140,7 @@ pub(crate) fn wire_local_ai(
     state: &slint_replay::app_state::SharedState,
     overlay_weak: &slint::Weak<OverlayBarWindow>,
 ) {
+    catalogue::wire(win, cfg);
     let pending_custom_gguf =
         std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     {
@@ -2050,11 +2057,13 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
     }
     win.set_strata_external(external);
     win.set_found_models(super::ModelRc::new(super::VecModel::from(rows)));
+    #[cfg(any(windows, target_os = "linux"))]
+    catalogue::render(win, cfg);
 }
 
-/// A folder scan in flight: "Search again" does not start a second one.
+/// A refresh supersedes scans started for an older storage selection.
 #[cfg(any(windows, target_os = "linux"))]
-static STRATA_SCANNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SEARCH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Look for running model servers and, unless one is chosen, a Strata
 /// folder, off the UI thread. Each result lands on the UI thread on its own:
@@ -2064,9 +2073,13 @@ pub(crate) fn search_found_models(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
-    if win.get_found_models_searching() {
-        return;
-    }
+    discover_models(win, cfg, false);
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig, force: bool) {
+    use std::sync::atomic::Ordering;
+    let request = SEARCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     win.set_found_models_searching(true);
     let weak = win.as_weak();
     let cfg_t = cfg.clone();
@@ -2081,7 +2094,9 @@ pub(crate) fn search_found_models(
             .collect();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
-            w.set_found_models_searching(false);
+            if SEARCH_GENERATION.load(Ordering::SeqCst) != request {
+                return;
+            }
             *FOUND_SERVERS.lock().unwrap_or_else(|p| p.into_inner()) = servers;
             let c = cfg_t.read();
             show_found_models(&w, &c);
@@ -2107,29 +2122,110 @@ pub(crate) fn search_found_models(
             }));
         });
     });
-    if overlay_backend::local_ai::adopted_strata().is_some()
-        || STRATA_SCANNING.swap(true, std::sync::atomic::Ordering::SeqCst)
-    {
-        return;
-    }
-    let generation = FOUND_STRATA_GEN.load(std::sync::atomic::Ordering::SeqCst);
+    // Known ports do not cover a second computer or a reverse proxy with a
+    // custom prefix. Query the applied route without touching the editor.
     let weak = win.as_weak();
-    let cfg_t = cfg.clone();
+    let shared = cfg.clone();
+    let route = {
+        let c = cfg.read();
+        (c.ai_provider == "local" || (c.ai_provider == "cloud" && !c.has_factory_bridge_example()))
+            .then(|| (c.ai_provider.clone(), c.ai_endpoint(false)))
+    };
+    catalogue::set_applied_server(win, &cfg.read(), None);
+    if let Some((provider, endpoint)) = route {
+        if !overlay_backend::local_ai::is_managed_llama_endpoint(&endpoint.base_url)
+            && !overlay_backend::local_ai::is_managed_strata_endpoint(&endpoint.base_url)
+        {
+            std::thread::spawn(move || {
+                let Ok(address) =
+                    overlay_backend::ai::normalize_compatible_base_url(&endpoint.base_url)
+                else {
+                    return;
+                };
+                let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                else {
+                    return;
+                };
+                let result =
+                    rt.block_on(overlay_backend::ai::list_models(&address, &endpoint.bearer));
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak.upgrade() else { return };
+                    let c = shared.read();
+                    if SEARCH_GENERATION.load(Ordering::SeqCst) != request
+                        || c.ai_provider != provider
+                    {
+                        return;
+                    }
+                    let current = c.ai_endpoint(false);
+                    if current.base_url == endpoint.base_url && current.bearer == endpoint.bearer {
+                        catalogue::set_applied_server(
+                            &w,
+                            &c,
+                            result.ok().map(|ids| (address, ids, provider == "cloud")),
+                        );
+                    }
+                });
+            });
+        }
+    }
+    let generation = FOUND_STRATA_GEN.load(Ordering::SeqCst);
+    let weak = win.as_weak();
+    let shared = cfg.clone();
+    let custom_file = cfg.read().ai_local_custom_gguf.clone();
+    let adopted = overlay_backend::local_ai::adopted_strata();
+    let saved = cfg.read().ai_strata_dir.clone();
+    let trusted_runtime = (!saved.trim().is_empty()).then(|| std::path::PathBuf::from(saved));
     std::thread::spawn(move || {
-        let root = overlay_backend::local_ai::default_root();
-        let strata = overlay_backend::local_ai::find_existing_strata(&root)
-            .into_iter()
-            .next();
-        STRATA_SCANNING.store(false, std::sync::atomic::Ordering::SeqCst);
+        use overlay_backend::local_ai as ai;
+        let root = ai::default_root();
+        let library =
+            overlay_backend::paths::configured_model_storage_root().unwrap_or_else(|| root.clone());
+        let mut disk = ai::scan_model_directory(&library, &root);
+        if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
+            if !disk.ggufs.contains(&file) {
+                disk.ggufs.push(file);
+            }
+        }
+        disk.configs
+            .extend(ai::strata_in_folder(&ai::strata_dir(&root)));
+        let legacy = ai::find_existing_strata(&root);
+        let first = legacy.first().cloned();
+        disk.configs.extend(legacy);
+        if let Some(found) = adopted {
+            disk.configs.extend(ai::strata_in_folder(&found.dir));
+            disk.configs.push(found);
+        }
+        disk.configs.sort_by(|a, b| a.config.cmp(&b.config));
+        disk.configs.dedup_by(|a, b| a.config == b.config);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_strata_adopted()
-                || FOUND_STRATA_GEN.load(std::sync::atomic::Ordering::SeqCst) != generation
-            {
+            if SEARCH_GENERATION.load(Ordering::SeqCst) != request {
                 return;
             }
-            *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = strata;
-            show_found_models(&w, &cfg_t.read());
+            w.set_found_models_searching(false);
+            if !w.get_strata_adopted() && FOUND_STRATA_GEN.load(Ordering::SeqCst) == generation {
+                *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = first;
+            }
+            let c = shared.read();
+            catalogue::set_disk(&w, &c, disk);
+            show_found_models(&w, &c);
+        });
+    });
+    let weak = win.as_weak();
+    let shared = cfg.clone();
+    std::thread::spawn(move || {
+        let list = overlay_backend::local_ai::strata_catalogue(
+            &overlay_backend::local_ai::default_root(),
+            trusted_runtime.as_deref(),
+            force,
+        );
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if SEARCH_GENERATION.load(Ordering::SeqCst) == request {
+                catalogue::set_upstream(&w, &shared.read(), list);
+            }
         });
     });
 }
@@ -2290,11 +2386,34 @@ pub(crate) fn now_endpoint_authority(base: &str) -> String {
 pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend::config::Config) {
     // Asset-only refreshes (including builtin-busy changes) must not probe or
     // imply readiness of a server that downloading deliberately did not start.
+    let ru = cfg.ui_is_ru();
     if cfg.ai_provider != "local" {
         NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let ep = cfg.ai_endpoint(false);
+        let configured = !ep.model.trim().is_empty()
+            && (ep.protocol == overlay_backend::ai::AiProtocol::CodexSubscription
+                || (!ep.base_url.trim().is_empty() && cfg.endpoint_has_auth(&ep)));
+        let name = if configured {
+            &ep.model
+        } else if ru {
+            "Модель ещё не выбрана"
+        } else {
+            "No model yet"
+        };
+        win.set_now_title(name.into());
+        let provider = super::settings_controller::provider_name(&cfg.ai_provider, ru);
+        win.set_now_detail(
+            if ru {
+                format!("Облачный сервис · {provider}")
+            } else {
+                format!("Cloud service · {provider}")
+            }
+            .into(),
+        );
+        win.set_now_state(if configured { 5 } else { 4 });
+        win.set_now_notice("".into());
         return;
     }
-    let ru = cfg.ui_is_ru();
     let base = cfg.ai_local_base_url.clone();
     let llama = overlay_backend::local_ai::is_managed_llama_endpoint(&base);
     let strata = overlay_backend::local_ai::is_managed_strata_endpoint(&base);
@@ -2412,33 +2531,36 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         win.set_now_state(4);
         return;
     }
+    // A compatible server may answer manual IDs without advertising them. Listing is
+    // an availability hint, while only an explicit completion verifies those IDs.
     let bearer = cfg.ai_local_bearer.clone();
     let selected_model = cfg.ai_local_model.clone();
     let weak = win.as_weak();
     std::thread::spawn(move || {
-        let working = tokio::runtime::Builder::new_current_thread()
+        let models = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .ok()
-            .is_some_and(|rt| {
+            .and_then(|rt| {
                 rt.block_on(async {
-                    match tokio::time::timeout(
+                    tokio::time::timeout(
                         std::time::Duration::from_secs(3),
                         overlay_backend::ai::list_models(&base, &bearer),
                     )
                     .await
-                    {
-                        Ok(Ok(models)) => {
-                            llama || strata || models.iter().any(|m| m == &selected_model)
-                        }
-                        _ => false,
-                    }
+                    .ok()?
+                    .ok()
                 })
             });
+        let state = match models {
+            Some(ids) if ids.iter().any(|id| id == &selected_model) => 1,
+            None if llama || strata => 3,
+            _ => 5,
+        };
         let _ = slint::invoke_from_event_loop(move || {
             if now_check_is_current(generation) {
                 if let Some(w) = weak.upgrade() {
-                    w.set_now_state(if working { 1 } else { 3 });
+                    w.set_now_state(state);
                 }
             }
         });
@@ -2615,6 +2737,13 @@ pub(crate) fn wire_strata(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let cfg_refresh = cfg.clone();
+        let weak_refresh = win.as_weak();
+        win.on_catalogue_refresh(move || {
+            if let Some(w) = weak_refresh.upgrade() {
+                discover_models(&w, &cfg_refresh, true);
+            }
+        });
         win.on_found_models_search(move || {
             if let Some(w) = weak.upgrade() {
                 search_found_models(&w, &cfg_c);
@@ -2784,6 +2913,7 @@ pub(crate) fn wire_strata(
                 return;
             };
             let ru = cfg_c.read().ui_is_ru();
+            let selected_variant = catalogue::pending_install();
             w.set_local_strata_job(0);
             w.set_strata_busy(true);
             w.set_strata_status(SharedString::from(if ru {
@@ -2815,7 +2945,10 @@ pub(crate) fn wire_strata(
                         });
                     }
                 };
-                let res = overlay_backend::local_ai::install_strata(&root, &cancel, &on);
+                let res = match &selected_variant {
+                    Some((dir, variant)) => overlay_backend::local_ai::install_strata_variant(dir, variant, &cancel, &on),
+                    None => overlay_backend::local_ai::install_strata(&root, &cancel, &on),
+                };
                 if let Err(e) = &res {
                     eprintln!("[overlay-host] Strata install failed: {e:#}");
                 }
@@ -2865,8 +2998,10 @@ pub(crate) fn wire_strata(
                     if let Some(w) = weak_t.upgrade() {
                         w.set_strata_busy(false);
                         w.set_local_strata_job(-1);
+                        catalogue::set_installing(None);
                         w.set_strata_installed(installed);
                         w.set_strata_status(SharedString::from(msg));
+                        w.invoke_found_models_search();
                     }
                 });
             });
@@ -2879,6 +3014,7 @@ pub(crate) fn wire_strata(
         let overlay_c = overlay_weak.clone();
         let weak = win.as_weak();
         win.on_local_engine_activate(move |index| {
+            let selected_config = catalogue::activating().filter(|_| index == 1);
             let requested_choice = PENDING_BUILTIN_CHOICE.lock().unwrap_or_else(|p| p.into_inner()).take();
             let Some(w) = weak.upgrade() else { return };
             if w.get_strata_busy() || w.get_model_switching() {
@@ -2905,7 +3041,7 @@ pub(crate) fn wire_strata(
             let to_strata = index == 1 || index == 3;
             let running_strata = index == 3;
             if to_strata {
-                w.set_local_strata_job(if overlay_backend::local_ai::adopted_strata().is_some() { 1 } else { 0 });
+                w.set_local_strata_job(if selected_config.is_some() || overlay_backend::local_ai::adopted_strata().is_some() { 1 } else { 0 });
                 w.set_strata_busy(true);
                 w.set_strata_status(SharedString::from(if ru {
                     "Запускаю Strata: модель загружается в память 1–3 минуты…"
@@ -2982,6 +3118,8 @@ pub(crate) fn wire_strata(
                     };
                     let outcome = if running_strata {
                         overlay_backend::local_ai::use_running_strata(&root)
+                    } else if let Some(f) = &selected_config {
+                        overlay_backend::local_ai::start_strata_at(&root, &f.dir, &f.config, &cancel, &on)
                     } else {
                         overlay_backend::local_ai::start_strata(&root, &cancel, &on)
                     };
@@ -2999,7 +3137,12 @@ pub(crate) fn wire_strata(
                             }
                             overlay_backend::local_ai::apply_strata_choice(&mut next, &model);
                             next.ai_provider = "local".into();
+                            if let Some(f) = &selected_config {
+                                next.ai_strata_dir = f.dir.to_string_lossy().into_owned();
+                                next.ai_strata_config = f.config.to_string_lossy().into_owned();
+                            }
                             if overlay_backend::config::save(&next).is_ok() {
+                                overlay_backend::local_ai::set_adopted_strata(&next.ai_strata_dir, &next.ai_strata_config);
                                 overlay_backend::ai::set_local_no_think(!next.ai_local_thinking);
                                 *c = next;
                             } else {
@@ -3129,6 +3272,7 @@ pub(crate) fn wire_strata(
                         w.set_strata_busy(false);
                         w.set_local_strata_job(-1);
                         w.set_model_switching(false);
+                        catalogue::finish_activation();
                         super::populate_token_status(&w, &cfg_done);
                         w.set_strata_running(strata_ready);
                         if to_strata {

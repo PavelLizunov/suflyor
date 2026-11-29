@@ -153,6 +153,7 @@ export component WizardWindow inherits Window {
     callback suggest-setup(string);
     callback apply-setup();
     callback open-setup-settings(int);
+    callback open-model-server();
     callback install-gigaam-clicked();
     private property <bool> manual-mode;
     callback mode-selected(int);
@@ -262,7 +263,7 @@ export component WizardWindow inherits Window {
                             Text { visible: root.setup-detail != ""; text: root.setup-detail; wrap: word-wrap; color: Theme.text-primary; }
                             Button { text: @tr("Check this computer"); enabled: !root.setup-busy; clicked => { root.suggest-setup(setup-link.text); setup-link.text = ""; } }
                             if root.setup-action > 0 && root.setup-action < 4: Button { text: @tr("Apply and test model"); primary: true; enabled: !root.setup-busy; clicked => { root.apply-setup(); } }
-                            if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-setup-settings(11); } }
+                            if root.setup-action == 4: Button { text: @tr("Connect a model server"); enabled: !root.setup-busy; clicked => { root.open-model-server(); } }
                             Button { text: @tr("Choose providers manually"); enabled: !root.setup-busy; clicked => { root.manual-mode = true; } }
                         }
                         if root.step == 0 && root.manual-mode: VerticalLayout {

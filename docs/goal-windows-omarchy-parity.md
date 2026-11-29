@@ -39,3 +39,42 @@ must retain its reported model ID. Applying a filter cannot change the route.
       the production lockfiles with current advisories and validate compatible fixes.
 - [ ] Run the targeted Windows gate and exercise the exact build via Slint MCP
       in Russian and English, with before/after captures and working navigation.
+
+## Approved follow-up — model sources and one connection form
+
+Windows Settings should answer two questions at first glance: which model is
+answering now, and where it runs. Show the active model and its source first.
+Offer models on this computer, models on another computer/server, and cloud
+services. Keep storage paths and engine configuration under advanced settings.
+
+- Build rows from a shared Rust inventory. Read supported installed run
+  configurations, usable GGUF files in the user's selected model directory,
+  and each connected server's advertised IDs. Identify a row by source and
+  exact model ID (or file identity), so equal names on two machines stay
+  distinct. Discover again when opening the catalogue or changing the model
+  directory, and offer Refresh. Keep a working manual ID across refreshes.
+- Take downloadable Strata options from the supported version's upstream
+  catalogue and hardware-fit data. Inspect the machine-readable interface of
+  the shipped Strata version before integrating it. Cache the last successfully
+  read catalogue and label unavailable sources. Offer an install action only
+  where the installed engine can actually fetch and run that variant. Preserve
+  existing working files, supported bundled downloads, progress and Cancel.
+  Render all rows with one Slint component.
+- Edit the OpenAI-compatible address, optional token and model as a single
+  draft. Accept a base address or a trailing /models or /chat/completions and
+  preserve any custom prefix. Load IDs from that draft, clear the previously
+  advertised list when the address or token changes, and ignore stale replies.
+  A saved key belongs to its endpoint. Keep a freshly typed key with its new
+  address, mask it and distinguish entered, saved and missing states.
+- Save on a verified answer from the selected model. Preserve the last
+  working route and the retryable draft on authentication, network, model or
+  persistence errors. Put a short, translated message on its own line below
+  the action; keep details bounded, free of keys and independently scrollable
+  if needed.
+- Verify on Windows 10 in EN and RU. Cover 401, 404, 429, a long error, a
+  failed save and a retry at 480/600/720 px; compare button bounds, usable
+  fields and real scrolling. Exercise token-first and URL-first entry, a full
+  models URL, reversed list responses, a manual ID and Settings reopen. Add a
+  model to the configured folder and to a running fixture server, then verify
+  both appear without a client update. Also check offline inventory and a
+  removed model, with the current route and in-flight download preserved.

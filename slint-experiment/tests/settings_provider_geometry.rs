@@ -74,127 +74,128 @@ fn card_for(win: &ui::SettingsWindow, width: f32, title: &str) -> ElementHandle 
     panic!("missing card containing its heading: {title} ({width}px)");
 }
 
+fn assert_inside(width: f32, item: &ElementHandle, label: &str) {
+    let x = item.absolute_position().x;
+    let right = x + item.size().width;
+    assert!(
+        x >= -0.5 && right <= width + 0.5 && item.size().width > 0.0,
+        "{label} outside {width}px window: {x}..{right}"
+    );
+}
+
 #[test]
-fn provider_cards_contain_wrapped_content_in_both_languages() {
+fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
-    for (
-        language,
-        download_catalog,
-        local_catalog,
-        answers_header,
-        server_button,
-        test,
-        capabilities,
-        caption,
-    ) in [
-        (
-            "",
-            "Models on this PC",
-            "Choose a model",
-            "Where answers come from",
-            "Connect by address…",
-            "Test OpenAI connection",
-            "What the model can do",
-            "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",
-        ),
-        (
-            "ru",
-            "Модели на этом ПК",
-            "Выберите модель",
-            "Откуда брать ответы",
-            "Подключить по адресу…",
-            "Проверить подключение OpenAI",
-            "Возможности модели",
-            "Быстрые ответы тоже могут искать в интернете и читать публичные страницы, если поиск включён: до двух обращений с общим бюджетом поиска 15 секунд. Модель решает, когда искать; запросы отправляются в DuckDuckGo. Сервер без поддержки инструментов отвечает без веб-поиска.",
-        ),
-    ] {
-        if !language.is_empty() {
-            slint::select_bundled_translation(language).expect("select interface language");
+    for ru in [false, true] {
+        if ru {
+            slint::select_bundled_translation("ru").expect("Russian UI");
         }
+        let tr = |en, russian| if ru { russian } else { en };
+        let now = tr("Now answering", "Сейчас отвечает");
+        let source = tr("Choose a model source", "Выберите источник модели");
+        let catalogue = tr("Models on this PC", "Модели на этом ПК");
+        let address = tr("Server address", "Адрес сервера");
+        let token = tr("Token (optional)", "Токен (необязательно)");
+        let id = tr("Model ID", "ID модели");
+        let apply = tr(
+            "Test and use this server",
+            "Проверить и использовать сервер",
+        );
+        let list = tr("Available models", "Доступные модели");
+        let prompt = tr("Select a model…", "Выберите модель…");
+        let error = tr("The server could not verify the selected model. Check the address, token and model and try again.", "Сервер не смог проверить выбранную модель. Проверьте адрес, токен и название модели и повторите попытку.");
         let win = ui::SettingsWindow::new().expect("create Settings");
         win.on_model_options_with_prompt(|ids, prompt| {
-            ModelRc::new(VecModel::from(std::iter::once(prompt).chain(ids.iter()).collect::<Vec<_>>()))
+            ModelRc::new(VecModel::from(
+                std::iter::once(prompt)
+                    .chain(ids.iter())
+                    .collect::<Vec<_>>(),
+            ))
         });
         win.set_active_tab(11);
-        win.show().expect("show Settings");
-        for width in [720.0, 600.0, 480.0] {
-            win.window().set_size(LogicalSize::new(width, 600.0));
-
-            for (provider, title, other) in [(2, download_catalog, local_catalog), (1, local_catalog, download_catalog)] {
-                win.set_ai_provider_index(provider);
-                let labels = [title, other, answers_header, server_button, test];
-                let elements = page_matches(&win, width, &labels);
-                assert_eq!(elements[0].len(), 1, "{language} {width}px: expected one {title}");
-                assert!(elements[1].is_empty(), "{language} {width}px: also found {other}");
-                let display = elements[2].iter().filter_map(ElementHandle::accessible_value)
-                    .find(|value| !value.is_empty())
-                    .expect("the active provider is readable from its selector");
-                let expected = match (provider, language) {
-                    (1, "ru") => "Модель на этом ПК",
-                    (1, _) => "Model on this PC",
-                    _ => "OpenAI API (Responses)",
-                };
-                assert_eq!(display.as_str(), expected, "selected provider at {width}px");
-                let catalog = card_for(&win, width, title);
-                let bottom = catalog.absolute_position().y + catalog.size().height;
-                for i in 2..(if provider == 2 { labels.len() } else { labels.len() - 1 }) {
-                    let element = elements[i].first().unwrap_or_else(|| panic!("missing {}", labels[i]));
-                    assert!(element.absolute_position().y >= bottom + 7.5,
-                        "{language} {width}px: {} overlaps {title}", labels[i]);
-                }
-            }
-            let card = card_for(&win, width, capabilities);
-            let captions = page_matches(&win, width, &[caption]);
-            let caption = captions[0].first().expect("capability caption is reachable");
-            let caption_bottom = caption.absolute_position().y + caption.size().height;
-            let card_bottom = card.absolute_position().y + card.size().height;
-            assert!(
-                caption_bottom <= card_bottom - 12.0 + 0.5,
-                "{language} {width}px: capability caption clipped: caption bottom={caption_bottom}, card bottom={card_bottom}"
-            );
-        }
-        win.set_ai_provider_index(2);
-        win.set_models_installed_only(true);
-        win.set_model_search("missing-model-test".into());
-        let (no_matches, engine, cancel) = if language == "ru" {
-            ("Нет моделей по этому фильтру.", "Встроенный движок + Gemma 4 12B", "Отмена")
-        } else {
-            ("No models match this filter.", "Built-in engine + Gemma 4 12B", "Cancel")
-        };
-        assert!(!page_matches(&win, 480.0, &[no_matches])[0].is_empty());
-        win.set_local_ai_installing(true);
-        let matches = page_matches(&win, 480.0, &[no_matches, engine, cancel]);
-        assert!(matches[0].is_empty());
-        assert!(!matches[1].is_empty() && !matches[2].is_empty());
-        assert_eq!(win.get_ai_provider_index(), 2);
-        win.set_local_ai_installing(false);
-        assert!(!page_matches(&win, 480.0, &[no_matches])[0].is_empty());
-
-        // Actual accessible values catch native ComboBox clamping to the first
-        // advertised ID even when the host has requested index -1.
-        win.set_local_connect_auto(false);
-        win.set_local_connect_open(true);
-        win.set_server_model("manual-alias".into());
-        win.set_server_index(-1);
         win.set_server_options(ModelRc::from([
             SharedString::from("listed-first"),
             SharedString::from("listed-second"),
         ]));
-        let (label, prompt) = if language == "ru" {
-            ("Доступные модели", "Выберите модель…")
-        } else {
-            ("Available models", "Select a model…")
-        };
-        let pickers = page_matches(&win, 480.0, &[label]);
-        let picker = pickers[0].first().expect("available models picker");
-        assert_eq!(picker.accessible_value().as_deref(), Some(prompt));
-        assert_eq!(win.get_server_model().as_str(), "manual-alias");
-        win.set_server_index(1);
-        slint::platform::update_timers_and_animations();
-        assert_eq!(picker.accessible_value().as_deref(), Some("listed-second"));
+        win.set_server_model("manual-alias".into());
         win.set_server_index(-1);
-        slint::platform::update_timers_and_animations();
-        assert_eq!(picker.accessible_value().as_deref(), Some(prompt));
+        win.set_server_url("https://example.test/custom/v1/models".into());
+        win.set_cloud_service_index(0);
+        win.show().expect("show Settings");
+
+        for width in [720.0, 600.0, 480.0] {
+            win.window().set_size(LogicalSize::new(width, 600.0));
+            win.set_ai_provider_index(2);
+            win.set_model_source_page(0);
+            win.set_model_advanced_open(false);
+            let local = page_matches(&win, width, &[now, source, catalogue, address]);
+            assert_eq!(local[0].len(), 1);
+            assert!(local[0][0].absolute_position().y < local[1][0].absolute_position().y);
+            assert!(local[1][0].absolute_position().y < local[2][0].absolute_position().y);
+            assert!(local[3].is_empty());
+            for page in [1, 2] {
+                win.set_model_source_page(page);
+                win.set_server_status("".into());
+                let labels = [address, token, id, list, apply, error, catalogue];
+                let before = page_matches(&win, width, &labels);
+                assert!(before[5].is_empty() && before[6].is_empty());
+                win.set_server_status(error.into());
+                let after = page_matches(&win, width, &labels);
+                for ((before, after), label) in
+                    before[..5].iter().zip(&after[..5]).zip(&labels[..5])
+                {
+                    assert_eq!(after.len(), 1, "expected one {label}, {width}px");
+                    assert_inside(width, &after[0], label);
+                    assert!((before[0].size().width - after[0].size().width).abs() <= 1.0);
+                }
+                let message = &after[5][0];
+                let button = &after[4][0];
+                assert_inside(width, message, error);
+                assert!(
+                    message.absolute_position().y
+                        >= button.absolute_position().y + button.size().height - 0.5
+                );
+                assert_eq!(after[3][0].accessible_value().as_deref(), Some(prompt));
+                assert_eq!(win.get_server_model().as_str(), "manual-alias");
+                assert_eq!(win.get_ai_provider_index(), 2);
+            }
+            win.set_ai_provider_index(1);
+            win.set_model_source_page(0);
+            win.set_model_advanced_open(true);
+            let capabilities = tr("What the model can do", "Возможности модели");
+            let caption = tr(
+                "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",
+                "Быстрые ответы тоже могут искать в интернете и читать публичные страницы, если поиск включён: до двух обращений с общим бюджетом поиска 15 секунд. Модель решает, когда искать; запросы отправляются в DuckDuckGo. Сервер без поддержки инструментов отвечает без веб-поиска.");
+            let card = card_for(&win, width, capabilities);
+            let captions = page_matches(&win, width, &[caption]);
+            let text = &captions[0][0];
+            assert!(
+                text.absolute_position().y + text.size().height
+                    <= card.absolute_position().y + card.size().height - 11.5
+            );
+        }
+        let none = tr(
+            "No models match this filter.",
+            "Нет моделей по этому фильтру.",
+        );
+        let cancel = tr("Cancel", "Отмена");
+        win.set_model_advanced_open(false);
+        assert!(!page_matches(&win, 480.0, &[none])[0].is_empty());
+        win.set_catalogue_rows(ModelRc::from([ui::CatalogueRow {
+            title: "Fixture GGUF".into(),
+            job: 1,
+            ..Default::default()
+        }]));
+        let finding = page_matches(&win, 480.0, &[none, "Fixture GGUF", cancel]);
+        assert!(finding[0].is_empty());
+        assert!(!finding[1].is_empty() && !finding[2].is_empty());
+        win.set_model_source_page(1);
+        win.set_server_index(1);
+        let selected = page_matches(&win, 480.0, &[list]);
+        assert_eq!(
+            selected[0][0].accessible_value().as_deref(),
+            Some("listed-second")
+        );
         win.hide().expect("hide Settings");
     }
 }

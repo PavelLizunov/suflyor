@@ -27,6 +27,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
+#[path = "strata_catalogue.rs"]
+mod catalogue;
+pub use catalogue::*;
+
 #[path = "strata_vision.rs"]
 mod vision;
 pub use vision::*;
@@ -806,9 +810,7 @@ pub fn find_existing_strata(root: &Path) -> Vec<FoundStrata> {
             continue;
         }
         seen.push(key);
-        if let Some(first) = strata_in_folder(&folder).into_iter().next() {
-            found.push(first);
-        }
+        found.extend(strata_in_folder(&folder));
     }
     found
 }
@@ -1481,11 +1483,7 @@ fn run_setup(
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
 ) -> Result<()> {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-    use std::sync::mpsc;
-
-    use super::CANCEL_SENTINEL;
+    use std::process::Command;
 
     #[cfg(windows)]
     let mut cmd = {
@@ -1520,15 +1518,28 @@ fn run_setup(
     if let Some(gpu) = gpu {
         cmd.arg("--gpu").arg(gpu.to_string());
     }
-    cmd.args(["--no-start", "--no-browser", "--port", STRATA_PORT])
-        .current_dir(dir)
+    cmd.args(["--no-start", "--no-browser", "--port", STRATA_PORT]);
+    run_setup_command(dir, &mut cmd, cancel, on)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn run_setup_command(
+    dir: &Path,
+    cmd: &mut std::process::Command,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<()> {
+    use super::CANCEL_SENTINEL;
+    use std::{io::Write, process::Stdio, sync::mpsc};
+
+    cmd.current_dir(dir)
         .env("PYTHONUNBUFFERED", "1")
         .env("PYTHONIOENCODING", "utf-8")
         // A closed stdin makes the batch file's `pause` return at once.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = spawn_owned(&mut cmd).context("start Strata setup")?;
+    let mut child = spawn_owned(cmd).context("start Strata setup")?;
 
     let (tx, rx) = mpsc::channel::<String>();
     let mut readers = Vec::new();

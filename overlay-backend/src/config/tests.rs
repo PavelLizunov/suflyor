@@ -2167,3 +2167,27 @@ fn reasoning_efforts_list_only_profiles_with_a_level() {
         )]
     );
 }
+
+#[test]
+fn verified_keyless_bridge_and_inherited_credentials_are_address_scoped() {
+    let mut c = Config::defaults();
+    c.ai_provider = "cloud".into();
+    c.ai_base_url = "https://a.example.invalid/tenant/v1".into();
+    c.ai_bearer.clear();
+    assert!(!c.endpoint_has_auth(&c.ai_endpoint(false)));
+    c.ai_keyless_bridge_url = c.ai_base_url.clone();
+    assert!(c.endpoint_has_auth(&c.ai_endpoint(false)));
+    assert!(c.readiness().ai.configured);
+    c.ai_base_url = "https://b.example.invalid/v1".into();
+    assert!(!c.endpoint_has_auth(&c.ai_endpoint(false)));
+
+    c.vision_provider = "cloud".into();
+    c.ai_bearer = "source-only".into();
+    c.vision_bearer.clear();
+    c.vision_base_url = c.ai_base_url.clone() + "/models";
+    assert_eq!(c.vision_endpoint().unwrap().bearer, "source-only");
+    c.vision_base_url = "https://b.example.invalid/other/v1".into();
+    assert!(c.vision_endpoint().unwrap().bearer.is_empty());
+    c.vision_bearer = "vision-only".into();
+    assert_eq!(c.vision_endpoint().unwrap().bearer, "vision-only");
+}

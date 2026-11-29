@@ -607,7 +607,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             } else {
                 "set"
             },
-            if active_ai.requires_bearer() && active_ai.bearer.is_empty() {
+            if !c.endpoint_has_auth(&active_ai) {
                 "MISSING"
             } else {
                 "set"

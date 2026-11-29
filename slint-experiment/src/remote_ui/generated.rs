@@ -82,6 +82,66 @@ impl RemoteValue for ArchiveRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogueRow {
+    pub action: slint::SharedString,
+    pub active: bool,
+    pub detail: slint::SharedString,
+    pub enabled: bool,
+    pub installed: bool,
+    pub job: i32,
+    pub section: slint::SharedString,
+    pub title: slint::SharedString,
+}
+impl RemoteValue for CatalogueRow {
+    fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("action".into(), self.action.to_json());
+        m.insert("active".into(), self.active.to_json());
+        m.insert("detail".into(), self.detail.to_json());
+        m.insert("enabled".into(), self.enabled.to_json());
+        m.insert("installed".into(), self.installed.to_json());
+        m.insert("job".into(), self.job.to_json());
+        m.insert("section".into(), self.section.to_json());
+        m.insert("title".into(), self.title.to_json());
+        Value::Object(m)
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        Some(Self {
+            action: o
+                .get("action")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            active: o
+                .get("active")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            detail: o
+                .get("detail")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            enabled: o
+                .get("enabled")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            installed: o
+                .get("installed")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            job: o.get("job").and_then(<i32>::from_json).unwrap_or_default(),
+            section: o
+                .get("section")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            title: o
+                .get("title")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComponentRow {
     pub detail: slint::SharedString,
     pub hint: slint::SharedString,
@@ -3703,6 +3763,9 @@ struct SettingsWindowProps {
     call_draft_name: slint::SharedString,
     call_draft_status: slint::SharedString,
     call_seed: slint::SharedString,
+    catalogue_note: slint::SharedString,
+    catalogue_rows: slint::ModelRc<CatalogueRow>,
+    cloud_service_index: i32,
     coaching_debrief: bool,
     coaching_live_tiles: bool,
     codex_auth_busy: bool,
@@ -3829,7 +3892,9 @@ struct SettingsWindowProps {
     mlx_vision_model_index: i32,
     mlx_vision_progress: f32,
     mlx_vision_total: slint::SharedString,
+    model_advanced_open: bool,
     model_search: slint::SharedString,
+    model_source_page: i32,
     model_speed_result: slint::SharedString,
     model_speed_running: bool,
     model_speed_size: i32,
@@ -3866,7 +3931,9 @@ struct SettingsWindowProps {
     server_busy: bool,
     server_clear_key: bool,
     server_index: i32,
+    server_key_saved: bool,
     server_model: slint::SharedString,
+    server_model_manual: bool,
     server_options: slint::ModelRc<slint::SharedString>,
     server_preview_cloud: slint::SharedString,
     server_preview_gigaam: slint::SharedString,
@@ -3875,6 +3942,9 @@ struct SettingsWindowProps {
     server_preview_stt: slint::SharedString,
     server_preview_vision: slint::SharedString,
     server_status: slint::SharedString,
+    server_token: slint::SharedString,
+    server_url: slint::SharedString,
+    server_verifying: bool,
     stealth_effective: bool,
     stealth_toggle: bool,
     strata_active: bool,
@@ -4036,6 +4106,10 @@ impl Default for SettingsWindowProps {
             call_draft_name: Default::default(),
             call_draft_status: Default::default(),
             call_seed: Default::default(),
+            catalogue_note: Default::default(),
+            catalogue_rows: <slint::ModelRc<CatalogueRow>>::from_json(&serde_json::json!([]))
+                .unwrap_or_default(),
+            cloud_service_index: Default::default(),
             coaching_debrief: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             coaching_live_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_auth_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4243,8 +4317,10 @@ impl Default for SettingsWindowProps {
             mlx_vision_progress: <f32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             mlx_vision_total: <slint::SharedString>::from_json(&serde_json::json!("1668"))
                 .unwrap_or_default(),
+            model_advanced_open: Default::default(),
             model_search: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            model_source_page: Default::default(),
             model_speed_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             model_speed_running: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4299,7 +4375,9 @@ impl Default for SettingsWindowProps {
             server_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_clear_key: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_index: <i32>::from_json(&serde_json::json!(-1)).unwrap_or_default(),
+            server_key_saved: Default::default(),
             server_model: Default::default(),
+            server_model_manual: Default::default(),
             server_options: <slint::ModelRc<slint::SharedString>>::from_json(
                 &serde_json::json!([]),
             )
@@ -4316,6 +4394,9 @@ impl Default for SettingsWindowProps {
             server_preview_vision: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             server_status: Default::default(),
+            server_token: Default::default(),
+            server_url: Default::default(),
+            server_verifying: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_toggle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4457,6 +4538,9 @@ struct SettingsWindowCallbacks {
     cancel_local_ai_clicked: Handler<dyn FnMut() -> ()>,
     cancel_model_speed: Handler<dyn FnMut() -> ()>,
     cancel_server_settings_clicked: Handler<dyn FnMut() -> ()>,
+    catalogue_refresh: Handler<dyn FnMut() -> ()>,
+    catalogue_row_use: Handler<dyn FnMut(i32) -> ()>,
+    catalogue_state_changed: Handler<dyn FnMut() -> ()>,
     check_updates_clicked: Handler<dyn FnMut() -> ()>,
     choose_custom_gguf_clicked: Handler<dyn FnMut() -> ()>,
     close_clicked: Handler<dyn FnMut() -> ()>,
@@ -4541,6 +4625,7 @@ struct SettingsWindowCallbacks {
         ) -> slint::ModelRc<slint::SharedString>,
     >,
     model_profile_changed: Handler<dyn FnMut(i32) -> ()>,
+    model_source_browse: Handler<dyn FnMut(i32) -> ()>,
     models_directory_browse: Handler<dyn FnMut() -> ()>,
     models_directory_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     now_refresh_requested: Handler<dyn FnMut() -> ()>,
@@ -5032,6 +5117,29 @@ impl SettingsWindow {
     }
     pub fn get_call_seed(&self) -> slint::SharedString {
         self.0.props.borrow().call_seed.clone()
+    }
+    pub fn set_catalogue_note(&self, value: slint::SharedString) {
+        self.0.base.send_prop("catalogue-note", value.to_json());
+        self.0.props.borrow_mut().catalogue_note = value;
+    }
+    pub fn get_catalogue_note(&self) -> slint::SharedString {
+        self.0.props.borrow().catalogue_note.clone()
+    }
+    pub fn set_catalogue_rows(&self, value: slint::ModelRc<CatalogueRow>) {
+        self.0.base.send_prop("catalogue-rows", value.to_json());
+        self.0.props.borrow_mut().catalogue_rows = value;
+    }
+    pub fn get_catalogue_rows(&self) -> slint::ModelRc<CatalogueRow> {
+        self.0.props.borrow().catalogue_rows.clone()
+    }
+    pub fn set_cloud_service_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("cloud-service-index", value.to_json());
+        self.0.props.borrow_mut().cloud_service_index = value;
+    }
+    pub fn get_cloud_service_index(&self) -> i32 {
+        self.0.props.borrow().cloud_service_index.clone()
     }
     pub fn set_coaching_debrief(&self, value: bool) {
         self.0.base.send_prop("coaching-debrief", value.to_json());
@@ -6001,12 +6109,28 @@ impl SettingsWindow {
     pub fn get_mlx_vision_total(&self) -> slint::SharedString {
         self.0.props.borrow().mlx_vision_total.clone()
     }
+    pub fn set_model_advanced_open(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("model-advanced-open", value.to_json());
+        self.0.props.borrow_mut().model_advanced_open = value;
+    }
+    pub fn get_model_advanced_open(&self) -> bool {
+        self.0.props.borrow().model_advanced_open.clone()
+    }
     pub fn set_model_search(&self, value: slint::SharedString) {
         self.0.base.send_prop("model-search", value.to_json());
         self.0.props.borrow_mut().model_search = value;
     }
     pub fn get_model_search(&self) -> slint::SharedString {
         self.0.props.borrow().model_search.clone()
+    }
+    pub fn set_model_source_page(&self, value: i32) {
+        self.0.base.send_prop("model-source-page", value.to_json());
+        self.0.props.borrow_mut().model_source_page = value;
+    }
+    pub fn get_model_source_page(&self) -> i32 {
+        self.0.props.borrow().model_source_page.clone()
     }
     pub fn set_model_speed_result(&self, value: slint::SharedString) {
         self.0.base.send_prop("model-speed-result", value.to_json());
@@ -6280,12 +6404,28 @@ impl SettingsWindow {
     pub fn get_server_index(&self) -> i32 {
         self.0.props.borrow().server_index.clone()
     }
+    pub fn set_server_key_saved(&self, value: bool) {
+        self.0.base.send_prop("server-key-saved", value.to_json());
+        self.0.props.borrow_mut().server_key_saved = value;
+    }
+    pub fn get_server_key_saved(&self) -> bool {
+        self.0.props.borrow().server_key_saved.clone()
+    }
     pub fn set_server_model(&self, value: slint::SharedString) {
         self.0.base.send_prop("server-model", value.to_json());
         self.0.props.borrow_mut().server_model = value;
     }
     pub fn get_server_model(&self) -> slint::SharedString {
         self.0.props.borrow().server_model.clone()
+    }
+    pub fn set_server_model_manual(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("server-model-manual", value.to_json());
+        self.0.props.borrow_mut().server_model_manual = value;
+    }
+    pub fn get_server_model_manual(&self) -> bool {
+        self.0.props.borrow().server_model_manual.clone()
     }
     pub fn set_server_options(&self, value: slint::ModelRc<slint::SharedString>) {
         self.0.base.send_prop("server-options", value.to_json());
@@ -6352,6 +6492,27 @@ impl SettingsWindow {
     }
     pub fn get_server_status(&self) -> slint::SharedString {
         self.0.props.borrow().server_status.clone()
+    }
+    pub fn set_server_token(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-token", value.to_json());
+        self.0.props.borrow_mut().server_token = value;
+    }
+    pub fn get_server_token(&self) -> slint::SharedString {
+        self.0.props.borrow().server_token.clone()
+    }
+    pub fn set_server_url(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-url", value.to_json());
+        self.0.props.borrow_mut().server_url = value;
+    }
+    pub fn get_server_url(&self) -> slint::SharedString {
+        self.0.props.borrow().server_url.clone()
+    }
+    pub fn set_server_verifying(&self, value: bool) {
+        self.0.base.send_prop("server-verifying", value.to_json());
+        self.0.props.borrow_mut().server_verifying = value;
+    }
+    pub fn get_server_verifying(&self) -> bool {
+        self.0.props.borrow().server_verifying.clone()
     }
     pub fn set_stealth_effective(&self, value: bool) {
         self.0.base.send_prop("stealth-effective", value.to_json());
@@ -7428,6 +7589,44 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("cancel-server-settings-clicked", vec![]);
+        Default::default()
+    }
+    pub fn on_catalogue_refresh(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_refresh = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_refresh(&self) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_refresh.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("catalogue-refresh", vec![]);
+        Default::default()
+    }
+    pub fn on_catalogue_row_use(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_row_use = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_row_use(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_row_use.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("catalogue-row-use", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_catalogue_state_changed(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_state_changed = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_state_changed(&self) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_state_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("catalogue-state-changed", vec![]);
         Default::default()
     }
     pub fn on_check_updates_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -8551,6 +8750,20 @@ impl SettingsWindow {
             .send_invoke("model-profile-changed", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_model_source_browse(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().model_source_browse = Handler(Some(f));
+    }
+    pub fn invoke_model_source_browse(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().model_source_browse.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("model-source-browse", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_models_directory_browse(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().models_directory_browse = Handler(Some(f));
@@ -9592,6 +9805,12 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("call-draft-name".into(), p.call_draft_name.to_json());
         m.insert("call-draft-status".into(), p.call_draft_status.to_json());
         m.insert("call-seed".into(), p.call_seed.to_json());
+        m.insert("catalogue-note".into(), p.catalogue_note.to_json());
+        m.insert("catalogue-rows".into(), p.catalogue_rows.to_json());
+        m.insert(
+            "cloud-service-index".into(),
+            p.cloud_service_index.to_json(),
+        );
         m.insert("coaching-debrief".into(), p.coaching_debrief.to_json());
         m.insert(
             "coaching-live-tiles".into(),
@@ -9847,7 +10066,12 @@ impl RemoteObject for SettingsWindowInner {
             p.mlx_vision_progress.to_json(),
         );
         m.insert("mlx-vision-total".into(), p.mlx_vision_total.to_json());
+        m.insert(
+            "model-advanced-open".into(),
+            p.model_advanced_open.to_json(),
+        );
         m.insert("model-search".into(), p.model_search.to_json());
+        m.insert("model-source-page".into(), p.model_source_page.to_json());
         m.insert("model-speed-result".into(), p.model_speed_result.to_json());
         m.insert(
             "model-speed-running".into(),
@@ -9914,7 +10138,12 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("server-busy".into(), p.server_busy.to_json());
         m.insert("server-clear-key".into(), p.server_clear_key.to_json());
         m.insert("server-index".into(), p.server_index.to_json());
+        m.insert("server-key-saved".into(), p.server_key_saved.to_json());
         m.insert("server-model".into(), p.server_model.to_json());
+        m.insert(
+            "server-model-manual".into(),
+            p.server_model_manual.to_json(),
+        );
         m.insert("server-options".into(), p.server_options.to_json());
         m.insert(
             "server-preview-cloud".into(),
@@ -9938,6 +10167,9 @@ impl RemoteObject for SettingsWindowInner {
             p.server_preview_vision.to_json(),
         );
         m.insert("server-status".into(), p.server_status.to_json());
+        m.insert("server-token".into(), p.server_token.to_json());
+        m.insert("server-url".into(), p.server_url.to_json());
+        m.insert("server-verifying".into(), p.server_verifying.to_json());
         m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-toggle".into(), p.stealth_toggle.to_json());
         m.insert("strata-active".into(), p.strata_active.to_json());
@@ -10284,6 +10516,16 @@ impl RemoteObject for SettingsWindowInner {
             }
             "call-seed" => {
                 p.call_seed = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "catalogue-note" => {
+                p.catalogue_note = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "catalogue-rows" => {
+                p.catalogue_rows =
+                    <slint::ModelRc<CatalogueRow>>::from_json(value).ok_or("bad value")?
+            }
+            "cloud-service-index" => {
+                p.cloud_service_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "coaching-debrief" => {
                 p.coaching_debrief = <bool>::from_json(value).ok_or("bad value")?
@@ -10655,8 +10897,14 @@ impl RemoteObject for SettingsWindowInner {
             "mlx-vision-total" => {
                 p.mlx_vision_total = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "model-advanced-open" => {
+                p.model_advanced_open = <bool>::from_json(value).ok_or("bad value")?
+            }
             "model-search" => {
                 p.model_search = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "model-source-page" => {
+                p.model_source_page = <i32>::from_json(value).ok_or("bad value")?
             }
             "model-speed-result" => {
                 p.model_speed_result = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -10753,8 +11001,14 @@ impl RemoteObject for SettingsWindowInner {
                 p.server_clear_key = <bool>::from_json(value).ok_or("bad value")?
             }
             "server-index" => p.server_index = <i32>::from_json(value).ok_or("bad value")?,
+            "server-key-saved" => {
+                p.server_key_saved = <bool>::from_json(value).ok_or("bad value")?
+            }
             "server-model" => {
                 p.server_model = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-model-manual" => {
+                p.server_model_manual = <bool>::from_json(value).ok_or("bad value")?
             }
             "server-options" => {
                 p.server_options =
@@ -10784,6 +11038,15 @@ impl RemoteObject for SettingsWindowInner {
             }
             "server-status" => {
                 p.server_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-token" => {
+                p.server_token = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-url" => {
+                p.server_url = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-verifying" => {
+                p.server_verifying = <bool>::from_json(value).ok_or("bad value")?
             }
             "stealth-effective" => {
                 p.stealth_effective = <bool>::from_json(value).ok_or("bad value")?
@@ -11312,6 +11575,29 @@ impl RemoteObject for SettingsWindowInner {
                     .borrow()
                     .cancel_server_settings_clicked
                     .clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "catalogue-refresh" => {
+                let handler = self.callbacks.borrow().catalogue_refresh.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "catalogue-row-use" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().catalogue_row_use.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "catalogue-state-changed" => {
+                let handler = self.callbacks.borrow().catalogue_state_changed.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -12009,6 +12295,15 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "model-source-browse" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().model_source_browse.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "models-directory-browse" => {
                 let handler = self.callbacks.borrow().models_directory_browse.clone();
                 Ok(handler
@@ -12617,6 +12912,8 @@ impl RemoteObject for SettingsWindowInner {
         self.base
             .poll_model("ai-local-models", p.ai_local_models.to_json());
         self.base.poll_model("ai-models", p.ai_models.to_json());
+        self.base
+            .poll_model("catalogue-rows", p.catalogue_rows.to_json());
         self.base
             .poll_model("codex-model-ids", p.codex_model_ids.to_json());
         self.base
@@ -15481,6 +15778,7 @@ struct WizardWindowCallbacks {
     nav_next: Handler<dyn FnMut() -> ()>,
     nav_skip: Handler<dyn FnMut() -> ()>,
     open_diagnostics: Handler<dyn FnMut() -> ()>,
+    open_model_server: Handler<dyn FnMut() -> ()>,
     open_setup_settings: Handler<dyn FnMut(i32) -> ()>,
     stealth_toggled: Handler<dyn FnMut(bool) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
@@ -15800,6 +16098,18 @@ impl WizardWindow {
         self.0.base.send_invoke("open-diagnostics", vec![]);
         Default::default()
     }
+    pub fn on_open_model_server(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_model_server = Handler(Some(f));
+    }
+    pub fn invoke_open_model_server(&self) -> () {
+        let handler = self.0.callbacks.borrow().open_model_server.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("open-model-server", vec![]);
+        Default::default()
+    }
     pub fn on_open_setup_settings(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().open_setup_settings = Handler(Some(f));
@@ -16035,6 +16345,13 @@ impl RemoteObject for WizardWindowInner {
             }
             "open-diagnostics" => {
                 let handler = self.callbacks.borrow().open_diagnostics.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "open-model-server" => {
+                let handler = self.callbacks.borrow().open_model_server.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())

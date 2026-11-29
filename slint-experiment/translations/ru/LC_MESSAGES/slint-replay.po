@@ -2436,3 +2436,45 @@ msgstr "Проверить и использовать сервер"
 
 msgid "Select a model…"
 msgstr "Выберите модель…"
+
+msgid "Configured"
+msgstr "Настроено"
+
+msgid "Choose a model source"
+msgstr "Выберите источник модели"
+
+msgid "This computer"
+msgstr "Этот компьютер"
+
+msgid "Cloud services"
+msgstr "Облачные сервисы"
+
+msgid "Advanced model settings"
+msgstr "Дополнительные настройки моделей"
+
+msgid "For existing Strata weights, select the parent folder of Strata-data."
+msgstr "Для установленных моделей Strata выберите папку, в которой лежит Strata-data."
+
+msgid "Cloud service"
+msgstr "Облачный сервис"
+
+msgid "OpenAI-compatible bridge"
+msgstr "OpenAI-совместимый сервер"
+
+msgid "Use this service"
+msgstr "Использовать этот сервис"
+
+msgid "Token (optional)"
+msgstr "Токен (необязательно)"
+
+msgid "Token entered"
+msgstr "Токен введён"
+
+msgid "Saved token for this address"
+msgstr "Для этого адреса сохранён токен"
+
+msgid "No token"
+msgstr "Без токена"
+
+msgid "Model files and engines"
+msgstr "Файлы моделей и движки"

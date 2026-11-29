@@ -27,12 +27,14 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
 mod hardware_profile;
+mod inventory;
 mod model_choice;
 mod model_state;
 mod running;
 mod strata;
 
 pub use hardware_profile::*;
+pub use inventory::*;
 pub use model_choice::*;
 pub use model_state::*;
 pub use running::*;

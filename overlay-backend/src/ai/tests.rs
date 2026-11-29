@@ -604,6 +604,64 @@ fn header<'a>(captured: &'a CapturedRequest, name: &str) -> Option<&'a str> {
 }
 
 #[tokio::test]
+async fn compatible_draft_uses_the_typed_prefix_model_and_optional_bearer() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for token in ["", "test-draft-key"] {
+        let (url, captured) = serve_one_capture(
+            r#"{"choices":[{"message":{"content":"OK"}}]}"#,
+            "application/json",
+        );
+        let endpoint = AiEndpoint {
+            base_url: normalize_compatible_base_url(&format!("{url}/proxy/models")).unwrap(),
+            model: "manual/unlisted".into(),
+            bearer: token.into(),
+            is_local: false,
+            ..local_endpoint(String::new())
+        };
+        assert_eq!(probe_compatible_answer(&endpoint).await.unwrap(), "OK");
+        let request = captured.recv().unwrap();
+        assert_eq!(request.path, "/proxy/chat/completions");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["model"], "manual/unlisted");
+        assert!(body.get("chat_template_kwargs").is_none());
+        let auth = if token.is_empty() {
+            None
+        } else {
+            Some("Bearer test-draft-key")
+        };
+        assert_eq!(header(&request, "authorization"), auth);
+    }
+}
+
+#[tokio::test]
+async fn compatible_drafts_reject_http_errors_and_synthetic_answers_without_disclosing_the_body() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for status in [401, 404, 429] {
+        let (url, _) = serve_sequence(vec![(status, "a server may echo credentials here"); 2]);
+        let endpoint = local_endpoint(url);
+        let errors = [
+            list_models_endpoint(&endpoint).await.unwrap_err(),
+            probe_compatible_answer(&endpoint).await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(
+                error.downcast_ref::<CompatibleHttpStatus>().unwrap().0,
+                status
+            );
+            assert_eq!(error.to_string(), format!("HTTP {status}"));
+        }
+    }
+    for response in [
+        r#"{"choices":[]}"#,
+        r#"{"choices":[{"message":{"content":"[no answer: exhausted token budget]"}}]}"#,
+        r#"{"choices":[{"message":{"content":"  "}}]}"#,
+    ] {
+        let endpoint = local_endpoint(serve_one_completion(response));
+        assert!(probe_compatible_answer(&endpoint).await.is_err());
+    }
+}
+
+#[tokio::test]
 async fn direct_openai_uses_responses_contract() {
     let (url, captured) = serve_one_capture(
         r#"{"status":"completed","output":[{"content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":4,"output_tokens":1}}"#,

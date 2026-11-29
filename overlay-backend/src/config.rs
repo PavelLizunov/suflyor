@@ -52,7 +52,10 @@ pub struct Config {
 
     /// AI proxy (OpenAI-compatible) — your Linux bridge.
     pub ai_base_url: String, // e.g. "http://192.168.0.142:18902/v1"
-    pub ai_bearer: String,  // BRIDGE_SECRET
+    pub ai_bearer: String, // BRIDGE_SECRET
+    /// A completed, unauthenticated bridge probe applies only to this API base.
+    #[serde(default)]
+    pub ai_keyless_bridge_url: String,
     pub ai_model: String,   // Live answers — fast, default claude-haiku-4-5
     pub prep_model: String, // Pre-meeting context structuring — smart, default claude-sonnet-4-5
 
@@ -553,6 +556,21 @@ pub struct ContextProfile {
 /// `meeting_context` (see `load`).
 pub const DEFAULT_PROFILE_NAME: &str = "Основной";
 
+/// Fall back to a saved bearer only for the API it belongs to.
+fn inherited_endpoint_bearer(explicit: &str, url: &str, saved: &str, saved_url: &str) -> String {
+    if !explicit.trim().is_empty() {
+        return explicit.to_owned();
+    }
+    if url.trim().is_empty()
+        || crate::ai::normalize_compatible_base_url(saved_url).is_ok_and(|base| {
+            crate::ai::normalize_compatible_base_url(url).as_ref().ok() == Some(&base)
+        })
+    {
+        return saved.to_owned();
+    }
+    String::new()
+}
+
 impl Config {
     /// Whether deterministic application chrome and notices should use Russian.
     /// AI answer language is a separate `response_language` preference.
@@ -649,7 +667,19 @@ impl Config {
     }
 }
 
+const FACTORY_BRIDGE_URL: &str = "http://192.168.0.142:18902/v1";
+const FACTORY_BRIDGE_MODEL: &str = "claude-haiku-4-5";
+
 impl Config {
+    /// The historical sample is not a user-selected connection until it has a
+    /// saved credential or has successfully answered a keyless probe.
+    pub fn has_factory_bridge_example(&self) -> bool {
+        self.ai_bearer.is_empty()
+            && self.ai_keyless_bridge_url.is_empty()
+            && self.ai_base_url.trim_end_matches('/') == FACTORY_BRIDGE_URL
+            && self.ai_model == FACTORY_BRIDGE_MODEL
+    }
+
     pub fn defaults() -> Self {
         Self {
             config_version: CURRENT_CONFIG_VERSION,
@@ -658,9 +688,10 @@ impl Config {
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
-            ai_base_url: "http://192.168.0.142:18902/v1".into(),
+            ai_base_url: FACTORY_BRIDGE_URL.into(),
             ai_bearer: String::new(),
-            ai_model: "claude-haiku-4-5".into(),
+            ai_keyless_bridge_url: String::new(),
+            ai_model: FACTORY_BRIDGE_MODEL.into(),
             prep_model: "claude-sonnet-4-6".into(),
             ai_prompt_cache: false,
             ai_provider: default_ai_provider(),
@@ -951,6 +982,17 @@ impl Config {
         .collect()
     }
 
+    /// A bridge that answered a real unauthenticated request may be used again.
+    /// Native provider keys and unrelated bridge addresses remain independent.
+    pub fn endpoint_has_auth(&self, endpoint: &AiEndpoint) -> bool {
+        !endpoint.requires_bearer()
+            || !endpoint.bearer.trim().is_empty()
+            || (endpoint.protocol == AiProtocol::OpenAiCompatible
+                && !self.ai_keyless_bridge_url.is_empty()
+                && crate::ai::normalize_compatible_base_url(&endpoint.base_url)
+                    .is_ok_and(|base| base == self.ai_keyless_bridge_url))
+    }
+
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
         let pick = |specific: &str, fallback: &str| {
@@ -966,7 +1008,12 @@ impl Config {
             "cloud" => Some(AiEndpoint {
                 protocol: AiProtocol::OpenAiCompatible,
                 base_url: pick(&self.vision_base_url, &self.ai_base_url),
-                bearer: pick(&self.vision_bearer, &self.ai_bearer),
+                bearer: inherited_endpoint_bearer(
+                    &self.vision_bearer,
+                    &self.vision_base_url,
+                    &self.ai_bearer,
+                    &self.ai_base_url,
+                ),
                 model: pick(&self.vision_model, DEFAULT_VISION_MODEL),
                 reasoning_effort: None,
                 is_local: false,
@@ -991,7 +1038,12 @@ impl Config {
             "local" => Some(AiEndpoint {
                 protocol: AiProtocol::OpenAiCompatible,
                 base_url: pick(&self.vision_local_base_url, &self.ai_local_base_url),
-                bearer: pick(&self.vision_local_bearer, &self.ai_local_bearer),
+                bearer: inherited_endpoint_bearer(
+                    &self.vision_local_bearer,
+                    &self.vision_local_base_url,
+                    &self.ai_local_bearer,
+                    &self.ai_local_base_url,
+                ),
                 model: pick(&self.vision_local_model, &self.ai_local_model),
                 reasoning_effort: None,
                 is_local: true,
@@ -1041,7 +1093,7 @@ impl Config {
         } else {
             !ep.base_url.trim().is_empty()
                 && !ep.model.trim().is_empty()
-                && (ep.is_local || !ep.bearer.trim().is_empty())
+                && self.endpoint_has_auth(&ep)
         };
         let ai_detail = if ai_configured {
             let provider = match ep.protocol {
@@ -1535,7 +1587,10 @@ pub fn load() -> Config {
     };
     let mut dirty = false;
     for url in [&mut cfg.ai_base_url, &mut cfg.ai_local_base_url] {
-        if url.trim_end_matches('/').ends_with("/chat/completions") {
+        if ["/chat/completions", "/models"]
+            .iter()
+            .any(|suffix| url.trim_end_matches('/').ends_with(suffix))
+        {
             if let Ok(base) = crate::ai::normalize_compatible_base_url(url) {
                 *url = base;
                 dirty = true;
@@ -1821,6 +1876,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_provider = imported.ai_provider;
     next.ai_base_url = imported.ai_base_url;
     next.ai_bearer = imported.ai_bearer;
+    next.ai_keyless_bridge_url = imported.ai_keyless_bridge_url;
     next.ai_model = imported.ai_model;
     next.prep_model = imported.prep_model;
     next.ai_prompt_cache = imported.ai_prompt_cache;

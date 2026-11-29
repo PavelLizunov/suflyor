@@ -9,6 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[path = "settings_server.rs"]
 mod settings_server;
 
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) use settings_server::open_discovered_server;
+#[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+pub(crate) use settings_server::open_server_form;
+#[cfg(any(target_os = "macos", feature = "remote-ui"))]
 pub(crate) use settings_server::reset_server_form;
 
 /// Monotonically invalidates older worker results for the reused Settings
@@ -837,7 +842,8 @@ pub(crate) fn wire_ai_settings(
                 }
                 return;
             }
-            let mut c = cfg_c.write();
+            let mut saved = cfg_c.write();
+            let mut c = saved.clone();
             if provider == "local" && !cfg!(target_os = "macos") {
                 overlay_backend::local_ai::select_local_provider(
                     &mut c,
@@ -880,16 +886,37 @@ pub(crate) fn wire_ai_settings(
             });
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] ai_provider save failed: {e:#}");
+                let index = super::settings_controller::ai_provider_index(
+                    &saved.ai_provider,
+                    cfg!(target_os = "macos"),
+                );
+                let ru = saved.ui_is_ru();
+                drop(saved);
+                if let Some(w) = weak.upgrade() {
+                    w.set_ai_provider_index(index);
+                    w.set_ai_bridge_test_result(
+                        if ru {
+                            "Не удалось сохранить сервис."
+                        } else {
+                            "Could not save the service."
+                        }
+                        .into(),
+                    );
+                }
                 return;
             }
             let codex_needed =
                 !cfg!(target_os = "macos") && (provider == "codex" || c.vision_provider == "codex");
             overlay_backend::ai::set_local_no_think(provider == "local" && !c.ai_local_thinking);
-            drop(c);
+            *saved = c;
+            drop(saved);
             if let Some(o) = overlay.upgrade() {
                 refresh_lock_chip(&o, &cfg_c);
             }
             if let Some(window) = weak.upgrade() {
+                window.set_ai_provider_index(idx);
+                #[cfg(any(windows, target_os = "linux"))]
+                super::refresh_now_answering(&window, &cfg_c.read());
                 window.set_vision_provider_index(
                     super::settings_vision::vision_provider_index_from_id(&vision_state.0),
                 );
@@ -1502,7 +1529,19 @@ pub(crate) fn wire_ai_settings(
             } else {
                 "Checking…"
             }));
-            let endpoint = cfg_c.read().ai_endpoint(false);
+            let selected_service = w.get_cloud_service_index();
+            let mut profile = cfg_c.read().clone();
+            #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+            if w.get_model_source_page() == 2 {
+                profile.ai_provider = match selected_service {
+                    1 => "openai",
+                    2 => "anthropic",
+                    3 => "codex",
+                    _ => "cloud",
+                }
+                .into();
+            }
+            let endpoint = profile.ai_endpoint(false);
             let weak_res = w.as_weak();
             std::thread::spawn(move || {
                 let msg = match tokio::runtime::Builder::new_current_thread()
@@ -1524,6 +1563,9 @@ pub(crate) fn wire_ai_settings(
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
+                        if selected_service != w.get_cloud_service_index() {
+                            return;
+                        }
                         w.set_ai_bridge_test_result(SharedString::from(msg));
                     }
                 });
