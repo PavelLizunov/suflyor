@@ -92,7 +92,9 @@ fn active_engine_component(root: &Path) -> String {
     config_engine_component(&cfg)
 }
 
-fn stop_updater(mut child: Child) {
+fn stop_updater(child: Child) {
+    #[cfg(unix)]
+    let mut child = child;
     #[cfg(unix)]
     {
         // Python's KeyboardInterrupt runs the official updater's finally block,

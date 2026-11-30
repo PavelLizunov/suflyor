@@ -577,8 +577,10 @@ fn apply_status(
                 state.clone(),
                 rt.clone(),
                 global.clone(),
-                link.to_string(),
-                generation,
+                PollTarget {
+                    link: link.to_string(),
+                    generation,
+                },
                 ru,
             );
         }
@@ -599,8 +601,10 @@ fn apply_status(
                 state.clone(),
                 rt.clone(),
                 global.clone(),
-                link.to_string(),
-                generation,
+                PollTarget {
+                    link: link.to_string(),
+                    generation,
+                },
                 ru,
             );
         }
@@ -676,8 +680,10 @@ fn apply_approved_status(
                 state.clone(),
                 rt.clone(),
                 global.clone(),
-                link.to_string(),
-                generation,
+                PollTarget {
+                    link: link.to_string(),
+                    generation,
+                },
                 ru,
             );
         }
@@ -697,12 +703,19 @@ fn apply_approved_status(
                 state.clone(),
                 rt.clone(),
                 global.clone(),
-                link.to_string(),
-                generation,
+                PollTarget {
+                    link: link.to_string(),
+                    generation,
+                },
                 ru,
             );
         }
     }
+}
+
+struct PollTarget {
+    link: String,
+    generation: u64,
 }
 
 fn start_poll(
@@ -711,8 +724,7 @@ fn start_poll(
     state: slint_replay::app_state::SharedState,
     rt: Arc<Runtime>,
     global: Arc<AtomicBool>,
-    link: String,
-    generation: u64,
+    PollTarget { link, generation }: PollTarget,
     ru: bool,
 ) {
     if rt.polling.swap(true, Ordering::AcqRel) {
@@ -973,8 +985,7 @@ fn connect_now(
                             state,
                             rt.clone(),
                             global.clone(),
-                            link,
-                            generation,
+                            PollTarget { link, generation },
                             ru,
                         );
                     } else {
@@ -1561,8 +1572,7 @@ fn start_request(
                                         state,
                                         rt.clone(),
                                         global,
-                                        link,
-                                        generation,
+                                        PollTarget { link, generation },
                                         ru,
                                     );
                                 }
@@ -1596,8 +1606,10 @@ fn start_request(
                         worker_state.clone(),
                         worker_rt.clone(),
                         worker_global.clone(),
-                        link.clone(),
-                        generation,
+                        PollTarget {
+                            link: link.clone(),
+                            generation,
+                        },
                         ru,
                     );
                 }
@@ -1899,10 +1911,10 @@ pub(super) fn wire(
                     if !should_start_pasted_link(&w.get_p100_link(), &link) {
                         return;
                     }
-                    if w.get_p100_busy() || w.get_p100_waiting() {
-                        if lock(&rt.link).as_deref() == Some(link.as_str()) {
-                            return;
-                        }
+                    if (w.get_p100_busy() || w.get_p100_waiting())
+                        && lock(&rt.link).as_deref() == Some(link.as_str())
+                    {
+                        return;
                     }
                     let ru = cfg.read().ui_is_ru();
                     start_status(w.as_weak(), cfg, state, rt, global, link, ru);

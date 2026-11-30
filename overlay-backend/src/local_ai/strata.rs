@@ -1276,7 +1276,6 @@ pub fn prepare_strata_catalogue(
     Ok(dir)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
 fn prepare_strata_source(
     root: &Path,
     needed_weights: u64,
@@ -2075,7 +2074,7 @@ fn launch_strata(dir: &Path, config: &Path) -> Result<Child> {
             // Prefer CUDA for the image helper when the installed package
             // declares it. Strata itself retries the same helper without --gpu
             // on failure.
-            if let Some(engine) = strata_engine_path(&dir, &json) {
+            if let Some(engine) = strata_engine_path(dir, &json) {
                 if let Some(package) = engine.parent() {
                     let build = std::fs::read_to_string(package.join("BUILD.json"))
                         .map(|text| parse_json_file(&text))

@@ -1967,9 +1967,9 @@ fn install_engine_build(
         "llama.cpp build could not start"
     );
     bail_if_cancelled(cancel)?;
-    std::fs::create_dir_all(&dir)?;
+    std::fs::create_dir_all(dir)?;
     std::fs::rename(prepared, dir.join(format!("engine-{}", release.tag_name)))?;
-    write_build_stamp(&dir, &release.tag_name);
+    write_build_stamp(dir, &release.tag_name);
     Ok(pick.version)
 }
 

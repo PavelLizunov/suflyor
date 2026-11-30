@@ -169,7 +169,15 @@ fn verify_inner(
     }
     if let Some(words) = chosen {
         let verified = verified_or_retry(&words, ru)?;
-        save_verified(cfg, &snapshot, &mic, &system, None, false, cancel, ru)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::KeepCurrent,
+            cancel,
+            ru,
+        )?;
         return Ok(VerifiedSpeech {
             words: verified,
             pcm,
@@ -191,7 +199,15 @@ fn verify_inner(
     }
     if ru {
         let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
-        save_verified(cfg, &snapshot, &mic, &system, Some(&dir), false, cancel, ru)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::GigaAm(&dir),
+            cancel,
+            ru,
+        )?;
         return Ok(VerifiedSpeech {
             words: verified,
             pcm,
@@ -221,7 +237,15 @@ fn verify_inner(
         progress(Progress::Step("Recognizing the verification phrase".into()));
         let words = transcribe(&whisper, &pcm, language, ru)?;
         let verified = verified_or_retry(&words, ru)?;
-        save_verified(cfg, &snapshot, &mic, &system, None, true, cancel, ru)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::Whisper,
+            cancel,
+            ru,
+        )?;
         Ok(VerifiedSpeech {
             words: verified,
             pcm,
@@ -557,7 +581,13 @@ fn shown(text: &str) -> String {
     shown
 }
 
-/// Persist the working devices and a verified GigaAM selection, without
+enum VerifiedProvider<'a> {
+    KeepCurrent,
+    GigaAm(&'a str),
+    Whisper,
+}
+
+/// Persist the working devices and verified recognizer, without
 /// clobbering edits made during the check. A stale saved device is replaced by
 /// the working default that this check actually recorded and probed, so the
 /// next session uses the same device the check verified.
@@ -566,8 +596,7 @@ fn save_verified(
     snapshot: &Snapshot,
     mic: &Option<String>,
     system: &Option<String>,
-    gigaam_dir: Option<&str>,
-    whisper: bool,
+    provider: VerifiedProvider<'_>,
     cancel: &AtomicBool,
     ru: bool,
 ) -> Result<(), String> {
@@ -588,19 +617,22 @@ fn save_verified(
         next.system_audio_device = system.clone();
         changed = true;
     }
-    if let Some(dir) = gigaam_dir {
-        if next.stt_provider != "gigaam" || next.stt_gigaam_dir.as_str() != dir {
+    match provider {
+        VerifiedProvider::GigaAm(dir)
+            if next.stt_provider != "gigaam" || next.stt_gigaam_dir.as_str() != dir =>
+        {
             next.stt_provider = "gigaam".to_string();
             next.stt_gigaam_dir = dir.to_string();
             changed = true;
         }
-    }
-    if whisper {
-        next.stt_provider = "whisper".into();
-        next.stt_whisper_url = local_ai::WHISPER_BASE_URL.into();
-        next.stt_whisper_bearer.clear();
-        next.stt_whisper_model = local_ai::WHISPER_MODEL_ID.into();
-        changed = true;
+        VerifiedProvider::Whisper => {
+            next.stt_provider = "whisper".into();
+            next.stt_whisper_url = local_ai::WHISPER_BASE_URL.into();
+            next.stt_whisper_bearer.clear();
+            next.stt_whisper_model = local_ai::WHISPER_MODEL_ID.into();
+            changed = true;
+        }
+        VerifiedProvider::KeepCurrent | VerifiedProvider::GigaAm(_) => {}
     }
     if !changed {
         return Ok(());
