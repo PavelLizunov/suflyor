@@ -12,7 +12,21 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
-## [~] T13 — preserve private Strata logs without changing per-run truncation
+## [x] T13 — preserve private Strata logs without changing per-run truncation
+
+**Delivered:** PR #354, master `9945e737921c8a9fcf84ef30674e1467b0fcee7e`.
+Complete post-merge CI 46405689502 and security 46405689375 passed on this SHA.
+The merge tree equals the independently approved and native-qualified candidate
+`374a2adb32875efbcfbd3d57bef85e02e1eed826`: Windows targeted gate and configured
+backend Clippy passed (832 tests, three existing ignored); physical macOS backend
+tests, fmt, Clippy, host compile seam and all three admission graphs passed
+(843 tests, three existing ignored). A synthetic native baseline witness confirms
+that File::create retains broad existing modes. Gitleaks reported zero findings.
+Source #321 was closed as replaced after master CI passed; its append behavior
+and unrelated lock update were omitted. Windows lease177 was released; the
+initial scheduler account-mapping issue was resolved before any native build.
+No live model or visible UI check was needed, and no private data was read.
+Completed evidence is indexed in HISTORY-INDEX.md. No release/production action.
 
 **Claimed:** Codex, branch `codex/strata-log-privacy-20261130`.
 **Authorization:** daily bot-PR maintenance, 2026-11-30; Jules-authored source
