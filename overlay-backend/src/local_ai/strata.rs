@@ -680,7 +680,7 @@ fn run_setup(dir: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<(
     }
     drop(tx);
 
-    let mut log = std::fs::File::create(dir.join("suflyor-setup.log")).ok();
+    let mut log = create_private_log(&dir.join("suflyor-setup.log")).ok();
     let mut tail: Vec<String> = Vec::new();
     let mut stopped_on: Option<String> = None;
     let status = loop {
@@ -960,6 +960,40 @@ fn active_location(root: &Path) -> (PathBuf, PathBuf) {
     }
 }
 
+fn create_private_log(path: &Path) -> std::io::Result<std::fs::File> {
+    create_private_log_with(path, |file| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(not(unix))]
+        let _ = file;
+        Ok(())
+    })
+}
+
+fn create_private_log_with(
+    path: &Path,
+    restrict: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    let file = options.open(path)?;
+    // Repair an older file before clearing it or exposing a writable handle.
+    // A restriction failure must preserve the previous run's diagnostic bytes.
+    restrict(&file)?;
+    file.set_len(0)?;
+    Ok(file)
+}
+
 fn launch_strata(root: &Path) -> Result<Child> {
     use std::process::{Command, Stdio};
 
@@ -1014,7 +1048,7 @@ fn launch_strata(root: &Path) -> Result<Child> {
         std::fs::write(&runtime, serde_json::to_vec_pretty(&json)?)?;
         runtime
     };
-    let log = std::fs::File::create(dir.join("suflyor-server.log")).context("server log")?;
+    let log = create_private_log(&dir.join("suflyor-server.log")).context("server log")?;
     let log_err = log.try_clone().context("server log")?;
     // The same command line as Strata's own run-<model>.bat.
     let mut cmd = Command::new(strata_python(&dir));
@@ -1137,6 +1171,69 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn strata_logs_start_empty_and_replace_each_run() {
+        use std::io::Write;
+
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["suflyor-setup.log", "suflyor-server.log"] {
+            let path = tmp.path().join(name);
+            let mut first = create_private_log(&path).unwrap();
+            assert_eq!(first.metadata().unwrap().len(), 0);
+            first.write_all(b"a longer previous run\n").unwrap();
+            drop(first);
+
+            let mut next = create_private_log(&path).unwrap();
+            assert_eq!(next.metadata().unwrap().len(), 0);
+            next.write_all(b"new\n").unwrap();
+            drop(next);
+            assert_eq!(std::fs::read(&path).unwrap(), b"new\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn strata_logs_create_private_files_and_tighten_existing_modes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["suflyor-setup.log", "suflyor-server.log"] {
+            let path = tmp.path().join(name);
+            let file = create_private_log(&path).unwrap();
+            assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+            drop(file);
+
+            for mode in [0o644, 0o664] {
+                std::fs::write(&path, b"previous run\n").unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+
+                let file = create_private_log(&path).unwrap();
+                assert_eq!(file.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+                assert_eq!(file.metadata().unwrap().len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn strata_log_restriction_failure_preserves_previous_bytes() {
+        let tmp = tempfile::tempdir().unwrap();
+        for name in ["suflyor-setup.log", "suflyor-server.log"] {
+            let path = tmp.path().join(name);
+            std::fs::write(&path, b"previous diagnostic run\n").unwrap();
+
+            let error = create_private_log_with(&path, |file| {
+                assert_eq!(file.metadata()?.len(), 24);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "synthetic restriction failure",
+                ))
+            })
+            .unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(std::fs::read(&path).unwrap(), b"previous diagnostic run\n");
+        }
+    }
 
     #[test]
     fn strata_endpoint_is_loopback_8090_only() {

@@ -8,6 +8,11 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-104 Strata per-run logs retain permissive POSIX modes   Severity: P2   Status: Open
+Evidence: master de3c3450 uses File::create for suflyor-setup.log and suflyor-server.log in local_ai/strata.rs. Ordinary creation is subject to umask and reopening an existing 0644/0664 file retains its mode. The server launcher is shared; the setup path is Windows/Linux-only, not a macOS installation feature. This is a file-creation contract gap, not an observed leak or a claim that Strata inference was run on macOS. Both #321 commits are Jules-authored; human #313 does not touch strata.rs.
+Fix plan: preserve per-run truncation while creating/restricting the opened file to mode 0600 before truncation or returning a writer. Preserve setup's optional-log fallback and server's required-log failure. Cover both names, new and broad existing files, repeat-run truncation and deterministic restriction failure with synthetic fixtures. Omit #321's append semantics and unrelated lockfile update; retain all admission policy.
+Closed by:
+
 ### D-103 Diagnostic export filter misses prefixed credential assignments   Severity: P2   Status: Closed
 Evidence: master 03da0e54 `diagnostics.rs::labelled_secret` recognizes generic bearer/API-key labels and groq_api_key, but not seven existing prefixed config fields. While scanning `vision_local_bearer=synthetic_value`, the suffix starts mid-identifier and is skipped, so the public export redactor retains the assigned value. Both report and log exports call this filter. This is a confirmed filter-contract gap; no real credential/log/config was read or observed leaking. Source #322 is Jules-authored. Human #313 covers only three labels and its branch remains unchanged.
 Fix plan: recognize the seven config field names at identifier boundaries with explicit colon/equal assignments; preserve legacy whitespace-only masking and non-secret status/error text. Use only synthetic regressions. Do not take the source PR's global delimiter restriction or unrelated lockfile updates.
