@@ -8,6 +8,20 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-111 Dependency fixes in the Windows product lockfiles   Severity: P2   Status: Candidate
+
+The 2026-11-29 OSV comparison found affected `event-listener` 5.4.1,
+`memmap2` 0.9.10, `rustix` 1.1.4 and `webpki-root-certs` 1.0.9 in the
+checked-in host or speech sidecar dependency graphs. The last ships a root
+store containing distrusted emSign intermediates. Dependency presence alone
+does not establish runtime reachability. The affected quick-xml 0.39.4
+parents in this lockfile are wayland-scanner and zbus_xml.
+
+[Event listener](https://rustsec.org/advisories/RUSTSEC-2026-0221.html) ·
+[Memory mapping](https://rustsec.org/advisories/RUSTSEC-2026-0186.html) ·
+[Rustix](https://rustsec.org/advisories/RUSTSEC-2026-0486.html) ·
+[Root certificates](https://rustsec.org/advisories/RUSTSEC-2026-0383.html)
+
 ### D-110 Engine setup failure sends the user back to model selection   Severity: P2   Status: Candidate
 
 The Windows 10 wizard on `9d421fde` downloaded the exact 491,400,032-byte Qwen2.5 0.5B GGUF into a new library. After checking the file it showed “No working model was found” and offered another model or a server. The library contained the weights and no engine. A repeated run using the same weights and a copy of the previously verified CPU llama.cpp engine reached the speech step, installed GigaAM and answered the first question. The precise failure inside the engine installer was not captured. The wizard discarded the failed setup stage when presenting the next action. Show which component failed and offer to retry that component while retaining the verified weights.
@@ -61,19 +75,10 @@ button saved an address before its test ran. The candidate keeps address,
 credential and model edits in a draft and applies them after a real answer.
 Regression checks cover selection, bearer scope, failure and request ordering.
 
-### D-103 Dependency fixes in the Windows product lockfiles   Severity: P2   Status: Candidate
-
-The 2026-11-29 OSV comparison found affected `event-listener` 5.4.1,
-`memmap2` 0.9.10, `rustix` 1.1.4 and `webpki-root-certs` 1.0.9 in the
-checked-in host or speech sidecar dependency graphs. The last ships a root
-store containing distrusted emSign intermediates. Dependency presence alone
-does not establish runtime reachability. The affected quick-xml 0.39.4
-parents in this lockfile are wayland-scanner and zbus_xml.
-
-[Event listener](https://rustsec.org/advisories/RUSTSEC-2026-0221.html) ·
-[Memory mapping](https://rustsec.org/advisories/RUSTSEC-2026-0186.html) ·
-[Rustix](https://rustsec.org/advisories/RUSTSEC-2026-0486.html) ·
-[Root certificates](https://rustsec.org/advisories/RUSTSEC-2026-0383.html)
+### D-103 Diagnostic export filter misses prefixed credential assignments   Severity: P2   Status: Closed
+Evidence: master 03da0e54 `diagnostics.rs::labelled_secret` recognizes generic bearer/API-key labels and groq_api_key, but not seven existing prefixed config fields. While scanning `vision_local_bearer=synthetic_value`, the suffix starts mid-identifier and is skipped, so the public export redactor retains the assigned value. Both report and log exports call this filter. This is a confirmed filter-contract gap; no real credential/log/config was read or observed leaking. Source #322 is Jules-authored. Human #313 covers only three labels and its branch remains unchanged.
+Fix plan: recognize the seven config field names at identifier boundaries with explicit colon/equal assignments; preserve legacy whitespace-only masking and non-secret status/error text. Use only synthetic regressions. Do not take the source PR's global delimiter restriction or unrelated lockfile updates.
+Closed by: #350 (master 43b3d3ec903bec947b51e197b4683f0743af5b26; complete CI 46251598725 and security 46251598721 passed, verified 2026-11-29). Independent DeepSeek review approved the exact b6175993 candidate; physical Windows/macOS tests passed with synthetic fixtures. Existing generic whitespace-only masking and readable status messages remain covered. Source #322 and subset #311 were closed as replaced; no advisory exception was added. Completed evidence is indexed in HISTORY-INDEX.md.
 
 
 ### D-102 SHA-2 ARM64 round-constant loads violate pointer provenance   Severity: P2   Status: Closed
