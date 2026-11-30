@@ -185,3 +185,15 @@ The retained folder records exact-candidate native checks, the independent revie
 binding, synthetic baseline proof and complete post-merge CI/security success.
 Read it with `git show` / `git ls-tree` at the full revision above. The evidence
 commit remains reachable through this closeout branch and its merge ancestry.
+
+## Strata per-run log privacy (2026-11-30)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-11-30-strata-logs/ | ab3eb9c4338976aa031b53aab2068b177fed4704 | Post-merge Strata log maintenance closeout |
+
+Source changes were delivered by #354 at master `9945e737921c8a9fcf84ef30674e1467b0fcee7e`.
+The retained folder records exact-candidate Windows/macOS checks, the independent
+review binding, synthetic baseline proof and complete post-merge CI/security.
+Read it with `git show` / `git ls-tree` at the full revision above. The evidence
+commit remains reachable through this closeout branch and its merge ancestry.
