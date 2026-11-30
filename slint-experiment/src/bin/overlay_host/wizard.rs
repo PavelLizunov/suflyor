@@ -64,9 +64,21 @@ pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::con
         }
     };
     w.set_summary_ai(pick(w.get_ai_detail(), w.get_ai_level(), r.ai.configured));
-    w.set_summary_stt(pick(w.get_stt_detail(), w.get_stt_level(), r.stt.configured));
-    w.set_summary_mic(pick(w.get_mic_detail(), w.get_mic_level(), r.mic.configured));
-    w.set_summary_sys(pick(w.get_sys_detail(), w.get_sys_level(), r.sys.configured));
+    w.set_summary_stt(pick(
+        w.get_stt_detail(),
+        w.get_stt_level(),
+        r.stt.configured,
+    ));
+    w.set_summary_mic(pick(
+        w.get_mic_detail(),
+        w.get_mic_level(),
+        r.mic.configured,
+    ));
+    w.set_summary_sys(pick(
+        w.get_sys_detail(),
+        w.get_sys_level(),
+        r.sys.configured,
+    ));
 }
 
 /// Wizard draft and step checkpoint. Only the step/mode and the selected
@@ -79,15 +91,17 @@ pub(crate) fn save_wizard_progress(w: &WizardWindow) {
         return;
     };
     let _ = std::fs::create_dir_all(&root);
-    let value = serde_json::json!({
-        "step": w.get_step(),
-        "mode": w.get_mode(),
-        "manual_mode": w.get_manual_mode(),
-        "p100_mode": w.get_p100_mode(),
-    });
-    if let Err(error) =
-        overlay_backend::paths::replace_private(&root.join(WIZARD_PROGRESS_FILE), value.to_string().as_bytes())
-    {
+    let mut progress = serde_json::Map::new();
+    progress.insert("step".into(), w.get_step().into());
+    progress.insert("mode".into(), w.get_mode().into());
+    progress.insert("manual_mode".into(), w.get_manual_mode().into());
+    #[cfg(not(feature = "remote-ui"))]
+    progress.insert("p100_mode".into(), w.get_p100_mode().into());
+    let value = serde_json::Value::Object(progress);
+    if let Err(error) = overlay_backend::paths::replace_private(
+        &root.join(WIZARD_PROGRESS_FILE),
+        value.to_string().as_bytes(),
+    ) {
         eprintln!("[overlay-host] wizard progress save failed: {error}");
     }
 }
@@ -112,6 +126,7 @@ fn restore_wizard_progress(w: &WizardWindow) {
     if step > 0 || manual {
         w.set_step(step);
     }
+    #[cfg(not(feature = "remote-ui"))]
     if value["p100_mode"].as_bool().unwrap_or(false) {
         w.set_p100_mode(true);
     }
@@ -215,6 +230,8 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
+    // WizardView.qml manages its manual page locally.
+    #[cfg(not(feature = "remote-ui"))]
     {
         let weak = win.as_weak();
         win.on_manual_mode_chosen(move || {
@@ -224,6 +241,7 @@ pub(crate) fn wire_wizard_steps(
             }
         });
     }
+    #[cfg(not(feature = "remote-ui"))]
     {
         let weak = win.as_weak();
         win.on_manual_mode_cancelled(move || {
@@ -587,7 +605,10 @@ pub(crate) fn open_wizard(
     apply_scheme_wizard(&win, global_scheme());
     win.set_stealth_on(global_stealth());
     restore_wizard_progress(&win);
-    if win.get_step() > 0 || win.get_manual_mode() || win.get_p100_mode() {
+    let resumed = win.get_step() > 0 || win.get_manual_mode();
+    #[cfg(not(feature = "remote-ui"))]
+    let resumed = resumed || win.get_p100_mode();
+    if resumed {
         super::app_bootstrap::mark_setup_pending();
     }
     if win.get_step() == 6 {
@@ -669,6 +690,7 @@ pub(crate) fn open_wizard(
         win.on_cancelled(move || {
             cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
+                #[cfg(not(feature = "remote-ui"))]
                 if w.get_p100_mode() {
                     w.invoke_p100_cancel();
                 }
