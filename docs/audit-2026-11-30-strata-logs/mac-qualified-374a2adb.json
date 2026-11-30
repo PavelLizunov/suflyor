@@ -1,0 +1,20 @@
+{
+  "exit": "0",
+  "revision": "374a2adb32875efbcfbd3d57bef85e02e1eed826\n89fc1d7d7c360895d73ea3f253d864816dc2543d",
+  "results": "backend-fmt 0\nbaseline-proof 0\nbackend-tests 0\nbackend-clippy 0\nhost-check 0\ndeny-backend 0\ndeny-host 0\ndeny-tts 0",
+  "baselineExit": "101",
+  "sourceStatus": "",
+  "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)",
+  "preflights": [
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=69% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2",
+    "PREFLIGHT free=70% jobs=2 threads=2"
+  ],
+  "baselineProof": "actual base uses File::create for both logs; synthetic native witness exits101 for retained0644 mode"
+}
