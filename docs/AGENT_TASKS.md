@@ -12,6 +12,34 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
+## [~] T13 — preserve private Strata logs without changing per-run truncation
+
+**Claimed:** Codex, branch `codex/strata-log-privacy-20261130`.
+**Authorization:** daily bot-PR maintenance, 2026-11-30; Jules-authored source
+#321 at `d902672ee4ea014b7339de4ca19e6134c7c6499f` (both commits verified).
+**Problem:** setup/server log creation uses ordinary File::create. On Unix it
+can create broad-mode logs and retains a pre-existing broad mode. The server
+launcher is shared; setup itself is Windows/Linux-only. No Strata inference,
+private log, configuration or credential was inspected to establish this finding.
+**Scope:** local file-opening correction for both log names: create with mode
+0600, restrict the opened handle before truncating and returning a writer, retain
+per-run truncation and existing optional-setup/required-server error handling.
+No append behavior, path changes, dependency/lock/policy changes, new platform
+support, live model setup or human PR edits. Human #313 does not touch strata.rs.
+If Unix chmod fails (including an unsupported filesystem), setup continues with
+no log and server start fails through its existing error path; old bytes remain.
+Keep the pre-existing symlink-follow behavior, using handle-based restriction
+without claiming protection from a malicious log path in an untrusted directory.
+**Search verdict:** Extend — reuse the existing write_private ordering and TTS
+opened-handle restriction pattern in a narrowly scoped Strata log helper.
+**Verification:** synthetic tests for fresh/reopened files and shorter new runs,
+existing 0644/0664 modes, and injected restriction failure preserving old bytes.
+Run exact-candidate Windows targeted gate, affected Clippy, physical macOS
+backend tests/compile seams, fmt and admission checks; redacted secret scan,
+independent owner-routed review, required PR checks and complete post-merge CI.
+No visible UI is changed; no live model or UI audit is required by this log-only
+change. Workers must be idle/leased as applicable; do not interrupt release jobs.
+
 ## [x] T12 — redact prefixed credential labels in diagnostic exports
 
 **Delivered:** PR #350, master `43b3d3ec903bec947b51e197b4683f0743af5b26`.
