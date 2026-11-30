@@ -34,6 +34,7 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
     let model_full = match c.ai_provider.as_str() {
         "local" => c.ai_local_model.as_str(),
         "mlx" => c.ai_mlx_model.as_str(),
+        "p100" => c.ai_p100_model.as_str(),
         "openai" => c.openai_model.as_str(),
         "anthropic" => c.anthropic_model.as_str(),
         "codex" => c.codex_model.as_str(),
@@ -264,6 +265,21 @@ mod tile_heading_tests {
         let label = active_stack_label(&cfg);
         assert!(label.contains("gpt-5.6-terra"));
         assert!(!label.contains("haiku"));
+    }
+
+    #[test]
+    fn active_stack_names_the_p100_model_not_the_old_bridge() {
+        let mut cfg = overlay_backend::config::Config::defaults();
+        cfg.stt_provider = "gigaam".into();
+        cfg.ai_model = "old-cloud-model".into();
+        cfg.set_p100_route(
+            overlay_backend::config::P100_RELEASE_BASE_URL,
+            "qwen-p100",
+            "scoped-p100-token",
+        );
+        let label = active_stack_label(&cfg);
+        assert!(label.contains("qwen"), "{label}");
+        assert!(!label.contains("old"), "{label}");
     }
 
     /// Double-numbering guard: `tile.slint` prepends `#<sequence>`, so a title

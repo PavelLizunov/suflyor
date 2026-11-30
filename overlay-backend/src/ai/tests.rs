@@ -425,6 +425,77 @@ fn cost_unknown_model_defaults_to_sonnet() {
     );
 }
 
+fn p100_endpoint() -> AiEndpoint {
+    AiEndpoint {
+        protocol: AiProtocol::OpenAiCompatible,
+        base_url: crate::config::P100_RELEASE_BASE_URL.into(),
+        bearer: "scoped-p100-token".into(),
+        model: "qwen-p100".into(),
+        reasoning_effort: None,
+        is_local: false,
+    }
+}
+
+#[test]
+fn p100_remote_is_unmetered_but_still_requires_a_bearer() {
+    let p100 = p100_endpoint();
+    assert!(!p100.is_local, "P100 is an ordinary remote endpoint");
+    assert!(
+        p100.requires_bearer(),
+        "the remote P100 route keeps its scoped bearer requirement"
+    );
+    assert!(p100.is_unmetered_remote());
+    assert!(p100.is_cost_free());
+    let phantom = cost_microcents("qwen-p100", 1000, 1000);
+    assert!(
+        phantom > 0,
+        "precondition: unknown model ids fall back to a non-zero price"
+    );
+    assert_eq!(
+        p100.billed_microcents(1000, 1000),
+        0,
+        "the owner's subscription gateway must not add a per-token charge"
+    );
+}
+
+#[test]
+fn ordinary_cloud_keeps_the_existing_price_and_is_not_unmetered() {
+    let cloud = AiEndpoint {
+        protocol: AiProtocol::OpenAiCompatible,
+        base_url: "https://bridge.example/v1".into(),
+        bearer: "cloud-token".into(),
+        model: "qwen-p100".into(),
+        reasoning_effort: None,
+        is_local: false,
+    };
+    assert!(cloud.requires_bearer());
+    assert!(!cloud.is_unmetered_remote());
+    assert!(!cloud.is_cost_free());
+    assert_eq!(
+        cloud.billed_microcents(1000, 1000),
+        cost_microcents("qwen-p100", 1000, 1000),
+        "billed cloud keeps the unchanged pricing table"
+    );
+    assert!(cloud.billed_microcents(1000, 1000) > 0);
+}
+
+#[test]
+fn p100_unmetered_recognition_is_exact_not_a_near_miss() {
+    let mut near = p100_endpoint();
+    near.base_url.push('/');
+    assert!(!near.is_unmetered_remote());
+    assert!(near.billed_microcents(1000, 1000) > 0);
+}
+
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+#[test]
+fn p100_debug_loopback_is_unmetered_remote_only_with_the_test_feature() {
+    let mut endpoint = p100_endpoint();
+    endpoint.base_url = crate::config::P100_LOOPBACK_BASE_URL.into();
+    assert!(endpoint.is_unmetered_remote());
+    assert_eq!(endpoint.billed_microcents(1000, 1000), 0);
+}
+
 #[test]
 fn cost_zero_tokens_is_zero() {
     assert_eq!(cost_microcents("claude-haiku-4-5", 0, 0), 0);
@@ -601,6 +672,64 @@ fn header<'a>(captured: &'a CapturedRequest, name: &str) -> Option<&'a str> {
         .iter()
         .find(|(key, _)| key.eq_ignore_ascii_case(name))
         .map(|(_, value)| value.as_str())
+}
+
+#[tokio::test]
+async fn compatible_draft_uses_the_typed_prefix_model_and_optional_bearer() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for token in ["", "test-draft-key"] {
+        let (url, captured) = serve_one_capture(
+            r#"{"choices":[{"message":{"content":"OK"}}]}"#,
+            "application/json",
+        );
+        let endpoint = AiEndpoint {
+            base_url: normalize_compatible_base_url(&format!("{url}/proxy/models")).unwrap(),
+            model: "manual/unlisted".into(),
+            bearer: token.into(),
+            is_local: false,
+            ..local_endpoint(String::new())
+        };
+        assert_eq!(probe_compatible_answer(&endpoint).await.unwrap(), "OK");
+        let request = captured.recv().unwrap();
+        assert_eq!(request.path, "/proxy/chat/completions");
+        let body: Value = serde_json::from_str(&request.body).unwrap();
+        assert_eq!(body["model"], "manual/unlisted");
+        assert!(body.get("chat_template_kwargs").is_none());
+        let auth = if token.is_empty() {
+            None
+        } else {
+            Some("Bearer test-draft-key")
+        };
+        assert_eq!(header(&request, "authorization"), auth);
+    }
+}
+
+#[tokio::test]
+async fn compatible_drafts_reject_http_errors_and_synthetic_answers_without_disclosing_the_body() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for status in [401, 404, 429] {
+        let (url, _) = serve_sequence(vec![(status, "a server may echo credentials here"); 2]);
+        let endpoint = local_endpoint(url);
+        let errors = [
+            list_models_endpoint(&endpoint).await.unwrap_err(),
+            probe_compatible_answer(&endpoint).await.unwrap_err(),
+        ];
+        for error in errors {
+            assert_eq!(
+                error.downcast_ref::<CompatibleHttpStatus>().unwrap().0,
+                status
+            );
+            assert_eq!(error.to_string(), format!("HTTP {status}"));
+        }
+    }
+    for response in [
+        r#"{"choices":[]}"#,
+        r#"{"choices":[{"message":{"content":"[no answer: exhausted token budget]"}}]}"#,
+        r#"{"choices":[{"message":{"content":"  "}}]}"#,
+    ] {
+        let endpoint = local_endpoint(serve_one_completion(response));
+        assert!(probe_compatible_answer(&endpoint).await.is_err());
+    }
 }
 
 #[tokio::test]
@@ -1162,6 +1291,59 @@ fn server_kind_comes_from_the_servers_own_status_paths() {
         kind_from_replies(Some(&json!({"status": "ok"})), None, None),
         ServerKind::Other
     );
+}
+
+#[tokio::test]
+async fn first_inkling_completion_discovers_strata_before_sending_fast_request() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let mut endpoint = local_endpoint(format!("http://{}/v1", server.server_addr()));
+    endpoint.model = "inkling-2-mini-sq-10".into();
+    let worker = std::thread::spawn(move || loop {
+        let mut request = server
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+            .unwrap();
+        if *request.method() == tiny_http::Method::Post {
+            let mut body = String::new();
+            request.as_reader().read_to_string(&mut body).unwrap();
+            request
+                .respond(tiny_http::Response::from_string(
+                    r#"{"choices":[{"message":{"content":"OK"}}]}"#,
+                ))
+                .unwrap();
+            return serde_json::from_str::<serde_json::Value>(&body).unwrap();
+        }
+        let response = if request.url() == "/health" {
+            tiny_http::Response::from_string(r#"{"service":"strata"}"#)
+        } else {
+            tiny_http::Response::from_string("").with_status_code(404)
+        };
+        request.respond(response).unwrap();
+    });
+    let answer = complete_endpoint(&endpoint, Vec::new(), 256).await.unwrap();
+    assert_eq!(answer, "OK");
+    let body = worker.join().unwrap();
+    assert_eq!(body["reasoning_effort"], "none");
+    assert_eq!(body["reasoning_budget_tokens"], 1);
+}
+
+#[test]
+fn strata_fast_inkling_bounds_hidden_reasoning_only_for_fast_requests() {
+    use super::local_server::{apply_kind_hints, ServerKind};
+    for model in ["inkling-2-mini-sq-10", "inkling-2-mini-sq-15"] {
+        let mut fast = json!({"model":model,"chat_template_kwargs":{"enable_thinking":false}});
+        let mut other_server = fast.clone();
+        apply_kind_hints(&mut fast, ServerKind::Strata);
+        apply_kind_hints(&mut other_server, ServerKind::LlamaCpp);
+        assert_eq!(fast["reasoning_effort"], "none");
+        assert_eq!(fast["reasoning_budget_tokens"], 1);
+        assert!(other_server.get("reasoning_budget_tokens").is_none());
+        let mut thinking = json!({"model":model,"reasoning_effort":"high"});
+        apply_kind_hints(&mut thinking, ServerKind::Strata);
+        assert_eq!(thinking["reasoning_effort"], "high");
+        assert!(thinking.get("reasoning_budget_tokens").is_none());
+    }
 }
 
 #[test]

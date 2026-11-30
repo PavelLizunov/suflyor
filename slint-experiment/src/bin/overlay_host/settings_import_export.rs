@@ -175,11 +175,10 @@ pub(crate) fn wire_import_export(
             let msg = match overlay_backend::config::save(&merged) {
                 Ok(()) => {
                     // Apply to the running session + refresh token-status.
-                    *cfg_c.write() = merged;
+                    let _ = msg_refresh_after_import(&w, &cfg_c, merged);
                     if let Some(o) = overlay.upgrade() {
                         refresh_lock_chip(&o, &cfg_c);
                     }
-                    let _ = msg_refresh_after_import(&w, &cfg_c);
                     if ru { "Настройки сервера применены. Профили, устройства, интерфейс, фрагменты и путь к GigaAM сохранены. Для полного применения перезапустите приложение." } else { "Server settings applied. Local profiles, devices, UI, snippets and the GigaAM path were kept. Restart the app for full effect." }.to_string()
                 }
                 Err(e) => {

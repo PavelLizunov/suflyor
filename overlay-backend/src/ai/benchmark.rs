@@ -30,6 +30,25 @@ pub async fn measure_model_speed(
     sample_size: u32,
     cancel: &AtomicBool,
 ) -> Result<ModelSpeedSample> {
+    measure(endpoint, sample_size, cancel, false).await
+}
+
+/// Measure the first visible answer and its completion on a short or extended
+/// synthetic meeting. Uses the same queue, cancellation and SSE reader as Settings.
+pub async fn meeting_sample(
+    endpoint: AiEndpoint,
+    longer: bool,
+    cancel: &AtomicBool,
+) -> Result<ModelSpeedSample> {
+    measure(endpoint, u32::from(longer), cancel, true).await
+}
+
+async fn measure(
+    endpoint: AiEndpoint,
+    sample_size: u32,
+    cancel: &AtomicBool,
+    meeting: bool,
+) -> Result<ModelSpeedSample> {
     if !endpoint.is_local || endpoint.protocol != AiProtocol::OpenAiCompatible {
         bail!("speed measurement requires a local OpenAI-compatible model");
     }
@@ -66,14 +85,27 @@ pub async fn measure_model_speed(
         // Change the very first user tokens between runs so a repeated sample
         // cannot silently turn a cached prefix into a claimed prefill speed.
         let mut input = format!("Sample {:016x}.\n", u64::from_le_bytes(nonce));
-        for row in 0..[24, 96, 384][size as usize] {
-            input.push_str(&format!(
-                "Record {row}: schedule budget storage deployment metrics routing capacity.\n"
-            ));
-        }
-        input.push_str(
+        if meeting {
+            for row in 0..if size == 0 { 3 } else { 40 } {
+                let line = [
+                    "Ana will check the demo on Thursday.",
+                    "Ilya owns the backup server.",
+                    "The sponsor decides on Friday after the pilot.",
+                ][row % 3];
+                input.push_str(line);
+                input.push('\n');
+            }
+            input.push_str("Give one agreed next step and its owner in a short sentence.");
+        } else {
+            for row in 0..[24, 96, 384][size as usize] {
+                input.push_str(&format!(
+                    "Record {row}: schedule budget storage deployment metrics routing capacity.\n"
+                ));
+            }
+            input.push_str(
             "Write a numbered explanation of these topics. Keep writing until the output limit.",
         );
+        }
         let messages = vec![ChatMessage {
             role: "user".into(),
             content: MessageContent::Text(input),
@@ -82,7 +114,7 @@ pub async fn measure_model_speed(
             endpoint.protocol,
             &endpoint.model,
             &messages,
-            128,
+            if meeting { 48 } else { 128 },
             true,
             false,
         )?;
@@ -179,12 +211,15 @@ pub async fn measure_model_speed(
                 }
                 let delta = choice.and_then(|c| c.get("delta"));
                 if sample.first_token_ms.is_none()
-                    && ["content", "reasoning_content"].iter().any(|name| {
-                        delta
-                            .and_then(|d| d.get(name))
-                            .and_then(Value::as_str)
-                            .is_some_and(|s| !s.is_empty())
-                    })
+                    && ["content", "reasoning_content"]
+                        .iter()
+                        .filter(|name| !meeting || **name == "content")
+                        .any(|name| {
+                            delta
+                                .and_then(|d| d.get(name))
+                                .and_then(Value::as_str)
+                                .is_some_and(|s| !s.is_empty())
+                        })
                 {
                     sample.first_token_ms = Some(start.elapsed().as_secs_f64() * 1000.0);
                 }

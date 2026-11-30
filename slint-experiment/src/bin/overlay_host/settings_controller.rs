@@ -44,6 +44,9 @@
 // `set_global_stealth`, `populate_diagnostics` / `build_diag_report`,
 // `open_wizard`, `try_acquire_mic` / `release_mic`, and `active_stack_label`
 // through it). That is intentional for the move; imports narrow in a later pass.
+#[path = "call_profile.rs"]
+mod call_profile;
+
 mod settings_mlx {
     include!("settings_mlx.rs");
 }
@@ -82,6 +85,13 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         ("codex", false) => 4,
         ("codex", true) => -1,
         ("mlx", true) => 4,
+        // Windows appends "Ninitux P100" after the four existing cloud-service
+        // entries (index 4 -> provider index 5), so the active P100 route is
+        // named instead of appearing as the selected bridge. The macOS provider
+        // combo has no P100 entry yet, so keep its legacy selection.
+        ("p100", false) => 5,
+        ("p100", true) => 0,
+        // "cloud" and unknown providers both use the legacy bridge page.
         _ => 0,
     }
 }
@@ -89,7 +99,7 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
 pub(crate) fn save_tile_idle_seconds(
     cfg: &overlay_backend::config::SharedConfig,
     seconds: i32,
-) -> i32 {
+) -> Result<i32, i32> {
     let seconds = seconds.clamp(0, 600) as u32;
     let mut c = cfg.write();
     let previous = c.omarchy_tile_idle_seconds;
@@ -97,8 +107,43 @@ pub(crate) fn save_tile_idle_seconds(
     if let Err(error) = config::save(&c) {
         c.omarchy_tile_idle_seconds = previous;
         eprintln!("[overlay-host] tile inactivity setting save failed: {error:#}");
+        return Err(previous.min(600) as i32);
     }
-    c.omarchy_tile_idle_seconds.min(600) as i32
+    Ok(seconds as i32)
+}
+
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
+    for tile in tiles.borrow().iter() {
+        tile.set_tile_idle_seconds(seconds);
+    }
+}
+
+#[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
+    if c.ai_provider == "cloud" && c.has_factory_bridge_example() {
+        return 0;
+    }
+    if c.ai_provider != "local" {
+        return 2;
+    }
+    if overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url)
+    {
+        0
+    } else {
+        1
+    }
+}
+
+fn open_model_source(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    {
+        let c = cfg.read();
+        super::settings_ai::open_server_form(win, &c, active_source_page(&c));
+    }
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    let _ = (win, cfg);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -125,6 +170,9 @@ pub(crate) fn open_settings(
         // Refresh token status + profiles — config might have changed since last open.
         reset_component_install_state(existing);
         populate_token_status(existing, cfg);
+        if !existing.window().is_visible() {
+            open_model_source(existing, cfg);
+        }
         #[cfg(any(windows, target_os = "linux"))]
         settings_audio::refresh(existing, cfg);
         {
@@ -171,6 +219,14 @@ pub(crate) fn open_settings(
             return;
         }
     };
+    win.on_model_options_with_prompt(|ids, prompt| {
+        use slint::Model;
+        ModelRc::new(VecModel::from(
+            std::iter::once(prompt)
+                .chain(ids.iter())
+                .collect::<Vec<_>>(),
+        ))
+    });
     win.global::<ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
     win.global::<ui::Platform>()
@@ -184,6 +240,7 @@ pub(crate) fn open_settings(
         }
     }
     populate_token_status(&win, cfg);
+    open_model_source(&win, cfg);
     {
         let snap = cfg.read();
         if !cfg!(target_os = "macos")
@@ -512,6 +569,36 @@ pub(crate) fn open_settings(
         });
     }
 
+    #[cfg(windows)]
+    {
+        win.set_hub_search_available(true);
+        let registry = registry.clone();
+        let (cfg, state, overlay, settings) = (
+            cfg.clone(),
+            state.clone(),
+            overlay_weak.clone(),
+            settings_ref.clone(),
+        );
+        win.on_open_model_search(move |query| {
+            open_wizard(
+                &registry.wizard,
+                &cfg,
+                &state,
+                &overlay,
+                &settings,
+                &registry,
+            );
+            if let Some(w) = registry.wizard.borrow().as_ref() {
+                if w.get_automatic_phase() == 0 {
+                    w.set_step(0);
+                    w.set_manual_mode(false);
+                    w.set_find_online_model(true);
+                    w.set_online_model_input(query);
+                }
+            }
+        });
+    }
+
     {
         let cfg = cfg.clone();
         let weak = win.as_weak();
@@ -646,10 +733,17 @@ pub(crate) fn open_settings(
             // strings do NOT — rebuild them in the new language: monitor
             // dropdown labels, Components hub names/hints, TTS voice labels,
             // and the bar lock chip's per-state description.
-            let snap = cfg_lang.read();
+            let snap = cfg_lang.read().clone();
             if let Some(w) = win_lang.upgrade() {
                 let codex_login_busy = w.get_codex_auth_busy();
+                w.set_ui_language_index(idx);
                 invalidate_codex_snapshot_ui();
+                #[cfg(any(windows, target_os = "linux"))]
+                {
+                    refresh_catalogue_hardware(&w, snap.ui_is_ru());
+                    super::refresh_now_answering(&w, &snap);
+                    w.invoke_catalogue_state_changed();
+                }
                 populate_tile_monitors(&w, &snap);
                 populate_component_rows(&w, &snap);
                 populate_tts_voices(&w, &snap);
@@ -689,7 +783,6 @@ pub(crate) fn open_settings(
                     refresh_codex_account_status(w.as_weak(), cfg_lang.clone());
                 }
             }
-            drop(snap);
             if let Some(o) = overlay_lang.upgrade() {
                 crate::refresh_lock_chip(&o, &cfg_lang);
             }
@@ -836,11 +929,11 @@ pub(crate) fn open_settings(
                                 // Push the freshly-loaded values into the shared
                                 // config so the running session sees them, then
                                 // refresh the token-status display.
-                                *cfg_c.write() = imported;
+                                let msg = msg_refresh_after_import(&w, &cfg_c, imported);
                                 if let Some(o) = overlay.upgrade() {
                                     crate::refresh_lock_chip(&o, &cfg_c);
                                 }
-                                msg_refresh_after_import(&w, &cfg_c)
+                                msg
                             }
                             Err(e) => {
                                 eprintln!("[overlay-host] settings import failed: {e:#}");
@@ -903,6 +996,7 @@ pub(crate) fn open_settings(
             }
         });
     }
+    call_profile::wire(&win, cfg);
     // Phase F — multi-profile picker handlers. Each mutates cfg, persists, and
     // refreshes the picker + editor from cfg so the UI mirrors config exactly.
     {
@@ -1165,13 +1259,31 @@ pub(crate) fn open_settings(
         let cfg_c = cfg.clone();
         let weak_settings = win.as_weak();
         let weak_bar = overlay_weak.clone();
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        let tiles = tiles_ref.clone();
         win.on_tile_idle_seconds_changed(move |seconds| {
-            let saved = save_tile_idle_seconds(&cfg_c, seconds);
+            let result = save_tile_idle_seconds(&cfg_c, seconds);
+            let (Ok(saved) | Err(saved)) = result;
             if let Some(w) = weak_settings.upgrade() {
                 w.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                {
+                    w.set_tile_idle_save_failed(result.is_err());
+                    if result.is_ok() {
+                        w.set_tile_idle_seconds_input(saved.to_string().into());
+                    }
+                }
             }
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                if result.is_ok() {
+                    bar.set_tile_idle_save_failed(false);
+                }
+            }
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if result.is_ok() {
+                apply_tile_idle_seconds(&tiles, saved);
             }
         });
     }
@@ -1239,17 +1351,18 @@ pub(crate) fn open_settings(
                 }));
                 return;
             }
-            let endpoint = {
+            let (endpoint, has_auth) = {
                 let c = cfg_c.read();
-                // Structuring uses the smarter "prep" model.
-                c.ai_endpoint(true)
+                let ep = c.ai_endpoint(true);
+                let has_auth = c.endpoint_has_auth(&ep);
+                (ep, has_auth)
             };
             if (!matches!(
                 endpoint.protocol,
                 overlay_backend::ai::AiProtocol::CodexSubscription
             ) && endpoint.base_url.is_empty())
                 || endpoint.model.is_empty()
-                || (endpoint.requires_bearer() && endpoint.bearer.is_empty())
+                || !has_auth
             {
                 w.set_meeting_context_result(SharedString::from(if ru {
                     "AI не настроен — откройте AI-провайдеры"
@@ -1505,6 +1618,8 @@ pub(crate) fn open_settings(
     let cfg_for_close = cfg.clone();
     win.on_close_clicked(move || {
         if let Some(w) = weak_close.upgrade() {
+            #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+            super::settings_ai::reset_server_form(&w);
             let _ = w.hide();
             slint_replay::win32::force_hide(w.window());
         }
@@ -1520,6 +1635,17 @@ pub(crate) fn open_settings(
         }
     });
 
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    {
+        let weak = win.as_weak();
+        win.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_close_clicked();
+            }
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+    }
+
     // Phase E6 v26 — apply DWM per-pixel alpha so the frameless window's rounded
     // corners composite over the desktop (otherwise the corners show black).
     // make_transparent_tile = WS_EX_TOOLWINDOW + DWM blur-behind, NO click-
@@ -1533,13 +1659,25 @@ pub(crate) fn open_settings(
     *settings_slot = Some(win);
 }
 
+/// Both import paths call this only after successfully persisting the replacement.
+pub(crate) fn apply_imported_config(
+    win: &SettingsWindow,
+    shared: &overlay_backend::config::SharedConfig,
+    imported: overlay_backend::config::Config,
+) {
+    *shared.write() = imported;
+    open_model_source(win, shared);
+}
+
 /// Phase E6 v28 — after a profile import, refresh the token-status +
 /// mic-opacity display so the user sees the new values, and return a
 /// confirmation string for the result line.
 pub(crate) fn msg_refresh_after_import(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
+    imported: overlay_backend::config::Config,
 ) -> String {
+    apply_imported_config(win, cfg, imported);
     populate_token_status(win, cfg);
     // Imported profiles may carry other addresses or reasoning levels.
     overlay_backend::ai::set_reasoning_efforts(cfg.read().reasoning_efforts());
@@ -1726,10 +1864,11 @@ pub(crate) fn populate_component_rows(
 }
 
 /// Display name of a text or screenshot provider id from the Settings lists.
-fn provider_name(provider: &str, ru: bool) -> &'static str {
+pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
     match (provider, ru) {
         ("local", true) => "Модель на этом ПК",
         ("local", false) => "Model on this PC",
+        ("p100", _) => "Ninitux P100",
         ("openai", _) => "OpenAI API",
         ("anthropic", _) => "Anthropic API",
         ("codex", true) => "ChatGPT через Codex",
@@ -1803,7 +1942,7 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     let answers = snap.ai_endpoint(false);
     let answers_row = row(
         if ru { "Ответы AI" } else { "AI answers" },
-        endpoint_ready(&answers, false),
+        endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
         endpoint_detail(&snap.ai_provider, &answers, ru),
         if ru {
             "Не настроено: укажите ключ и модель в AI-провайдерах"
@@ -2078,6 +2217,31 @@ fn populate_backup_status(win: &SettingsWindow, c: &overlay_backend::config::Con
     );
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn refresh_catalogue_hardware(win: &SettingsWindow, ru: bool) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    let ticket = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
+    win.set_local_hardware_line("".into());
+    win.set_strata_hardware_note("".into());
+    let weak = win.as_weak();
+    std::thread::spawn(move || {
+        let hw = overlay_backend::local_ai::StrataHardware::detect();
+        let short = hw.describe_short(ru);
+        let note = hw.describe(ru);
+        let fits = hw.meets_recommendation();
+        let _ = slint::invoke_from_event_loop(move || {
+            if GENERATION.load(Ordering::Relaxed) == ticket {
+                if let Some(w) = weak.upgrade() {
+                    w.set_local_hardware_line(short.into());
+                    w.set_strata_hardware_note(note.into());
+                    w.set_strata_hardware_fits(fits);
+                }
+            }
+        });
+    });
+}
+
 /// Populate the Settings window's token-status display properties
 /// from the current `cfg`. Phase E6 — gives the user a way to SEE
 /// whether ai_bearer / groq_api_key are configured without leaking
@@ -2086,6 +2250,12 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    {
+        super::settings_ai::reset_server_form(win);
+        win.set_server_status("".into());
+    }
+    win.set_call_draft_status("".into());
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);
@@ -2093,7 +2263,8 @@ pub(crate) fn populate_token_status(
     win.set_tts_test_status(SharedString::from(""));
     let codex_login_busy = win.get_codex_auth_busy();
     invalidate_codex_snapshot_ui();
-    let c = cfg.read();
+    // Updating controls may invoke host callbacks that need to reread configuration.
+    let c = cfg.read().clone();
     populate_backup_status(win, &c);
     let [ai_status, groq_status, openai_status, anthropic_status] = key_presence_statuses(&c);
     win.set_ai_bearer_status(SharedString::from(ai_status));
@@ -2159,7 +2330,13 @@ pub(crate) fn populate_token_status(
     // Phase E6 v20 — load tile opacity from config so the slider
     // reflects the saved value on Settings re-open.
     win.set_tile_body_opacity(c.tile_body_opacity);
-    win.set_tile_idle_seconds(c.omarchy_tile_idle_seconds.min(600) as i32);
+    let tile_idle_seconds = c.omarchy_tile_idle_seconds.min(600) as i32;
+    win.set_tile_idle_seconds(tile_idle_seconds);
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    {
+        win.set_tile_idle_seconds_input(tile_idle_seconds.to_string().into());
+        win.set_tile_idle_save_failed(false);
+    }
     // I1 — Stealth-tab EFFECTIVE-state line, reseeded on every open (reused-
     // window rule): a stale failure / active state from a previous session
     // must not survive the reopen. The Slint `@tr` ternary renders the line
@@ -2300,29 +2477,15 @@ pub(crate) fn populate_token_status(
     refresh_local_engine_controls(win, &c);
     #[cfg(any(windows, target_os = "linux"))]
     super::search_found_models(win, cfg);
-    // RAM/VRAM discovery runs PowerShell and nvidia-smi: off the UI thread.
-    win.set_strata_hardware_note(SharedString::from(""));
     #[cfg(any(windows, target_os = "linux"))]
     {
-        let ru = c.ui_is_ru();
-        let hardware_weak = win.as_weak();
+        refresh_catalogue_hardware(win, c.ui_is_ru());
+        let weak = win.as_weak();
         std::thread::spawn(move || {
             let running = overlay_backend::local_ai::strata_reachable();
-            let running_weak = hardware_weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = running_weak.upgrade() {
+                if let Some(w) = weak.upgrade() {
                     w.set_strata_running(running);
-                }
-            });
-            let hw = overlay_backend::local_ai::StrataHardware::detect();
-            let note = hw.describe(ru);
-            let short = hw.describe_short(ru);
-            let fits = hw.meets_recommendation();
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = hardware_weak.upgrade() {
-                    w.set_local_hardware_line(SharedString::from(short));
-                    w.set_strata_hardware_note(SharedString::from(note));
-                    w.set_strata_hardware_fits(fits);
                 }
             });
         });
@@ -2368,10 +2531,22 @@ pub(crate) fn populate_token_status(
     } else {
         c.ai_local_model.clone()
     };
-    win.set_ai_models(seed_one(&c.ai_model));
-    win.set_ai_model_index(0);
+    let advertised_bridge_seed = if cfg!(windows) { "" } else { &c.ai_model };
+    win.set_ai_models(seed_one(advertised_bridge_seed));
+    win.set_ai_model_input(c.ai_model.clone().into());
+    win.set_ai_model_index(if advertised_bridge_seed.is_empty() {
+        -1
+    } else {
+        0
+    });
+    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    win.set_server_model(c.ai_local_model.clone().into());
     win.set_ai_local_models(seed_one(&effective_local_model));
-    win.set_ai_local_model_index(0);
+    win.set_ai_local_model_index(if effective_local_model.is_empty() {
+        -1
+    } else {
+        0
+    });
     refresh_local_model_resource_warning(
         win,
         local_root.clone(),
@@ -2465,15 +2640,14 @@ pub(crate) fn populate_token_status(
     win.set_color_scheme_index(clamp_scheme(c.color_scheme));
     apply_scheme_settings(win, c.color_scheme);
 
-    // #E10.1 — release the config read guard, THEN fetch the model lists
-    // off-thread (the worker also reads cfg, so we must not hold the guard
-    // across the spawn). Cloud list always (the bridge field is always
-    // shown); local only when it's the active provider.
-    let is_local = c.ai_provider == "local";
-    drop(c);
-    fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Cloud);
-    if is_local {
-        fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Local);
+    // The native connection editor lists its draft endpoint on demand.
+    // The legacy frontends populate their provider dropdowns when opened.
+    if cfg!(any(target_os = "macos", feature = "remote-ui")) {
+        let is_local = c.ai_provider == "local";
+        fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Cloud);
+        if is_local {
+            fetch_models(win.as_weak(), cfg.clone(), ModelTarget::Local);
+        }
     }
 }
 
@@ -2579,5 +2753,35 @@ mod tests {
         assert_eq!(ai_provider_index("codex", false), 4);
         assert_eq!(ai_provider_index("cloud", true), 0);
         assert_eq!(ai_provider_index("local", true), 1);
+        assert_eq!(ai_provider_index("p100", true), 0);
+        assert_eq!(ai_provider_index("p100", false), 5);
+    }
+
+    #[test]
+    fn active_rows_show_the_p100_route_by_name_not_the_old_bridge() {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.ui_language = "en".into();
+        c.ai_base_url = "https://old-bridge.example/v1".into();
+        c.ai_bearer = "old-cloud-secret".into();
+        c.ai_model = "old-cloud-model".into();
+        c.set_p100_route(
+            overlay_backend::config::P100_RELEASE_BASE_URL,
+            "qwen-p100",
+            "scoped-p100-token",
+        );
+
+        assert_eq!(super::provider_name("p100", false), "Ninitux P100");
+        assert_eq!(super::provider_name("p100", true), "Ninitux P100");
+        let rows = active_rows(&c);
+        assert!(rows[0].installed, "a verified P100 route is set up");
+        assert!(
+            rows[0].detail.contains("Ninitux P100"),
+            "{}",
+            rows[0].detail
+        );
+        assert!(rows[0].detail.contains("qwen-p100"), "{}", rows[0].detail);
+        assert!(!rows[0].detail.contains("old-cloud-model"));
+        assert!(!rows[0].detail.contains("scoped-p100-token"));
+        assert!(!rows[0].detail.contains("ninitux.com"));
     }
 }

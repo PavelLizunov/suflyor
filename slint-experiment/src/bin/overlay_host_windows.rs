@@ -490,6 +490,10 @@ const AI_MAX_TOKENS: u32 = 600;
 pub(crate) const AI_STREAM_MAX_TOKENS: u32 = 4096;
 
 fn main() -> Result<(), slint::PlatformError> {
+    run_overlay_host().or_else(app_bootstrap::recover_renderer_initialization)
+}
+
+fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "linux")]
     {
         let args: Vec<String> = std::env::args().collect();
@@ -603,7 +607,7 @@ fn main() -> Result<(), slint::PlatformError> {
             } else {
                 "set"
             },
-            if active_ai.requires_bearer() && active_ai.bearer.is_empty() {
+            if !c.endpoint_has_auth(&active_ai) {
                 "MISSING"
             } else {
                 "set"
@@ -788,6 +792,10 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::set_xdg_app_id("suflyor")?;
     }
     let overlay = OverlayBarWindow::new()?;
+    #[cfg(target_os = "macos")]
+    overlay.global::<ui::Platform>().set_is_macos(true);
+    #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
+    overlay.global::<ui::Platform>().set_is_linux(true);
     overlay.set_tile_idle_seconds(cfg.read().omarchy_tile_idle_seconds.min(600) as i32);
     // Seed the process-global colour scheme from config, then apply to the bar's
     // Theme global so the very first paint uses the user's choice (default
@@ -2743,6 +2751,8 @@ fn main() -> Result<(), slint::PlatformError> {
         }
         Err(e) => eprintln!("[overlay-host] F8 capture overlay pre-create failed: {e}"),
     }
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    configure_windows_tile_idle(&cfg, &capture_overlay);
 
     // ===== Global hotkeys (Phase D2 + B3 extra) =====
     //
@@ -3719,15 +3729,16 @@ fn main() -> Result<(), slint::PlatformError> {
             // the cloud fields unconditionally, which silently failed for a
             // local-provider user (the cloud bridge wasn't even running).
             let ep = cfg_ref.read().ai_endpoint(false);
-            let is_local = ep.is_unmetered();
+            let requires_bearer = ep.requires_bearer();
             let (base_url, bearer, model) =
                 (ep.base_url.clone(), ep.bearer.clone(), ep.model.clone());
-            // Cloud needs a bearer; a LOCAL server (llama.cpp / Ollama) usually
-            // doesn't — so an empty LOCAL bearer must NOT block the ask. This is
-            // why "+ tile" wrongly said "AI не настроен" for a working local model.
+            // Cloud and the remote P100 subscription need a bearer; a LOCAL
+            // server (llama.cpp / Ollama) usually doesn't — so an empty LOCAL
+            // bearer must NOT block the ask. This is why "+ tile" wrongly said
+            // "AI не настроен" for a working local model.
             if (!matches!(ep.protocol, ai::AiProtocol::CodexSubscription)
                 && base_url.is_empty())
-                || (!is_local && bearer.is_empty())
+                || (requires_bearer && bearer.is_empty())
                 || model.is_empty()
             {
                 if let Some(t) = weak_for_ai.upgrade() {
@@ -3754,6 +3765,10 @@ fn main() -> Result<(), slint::PlatformError> {
             let question_for_task = question.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if let Some(tile) = weak_for_ai.upgrade() {
+                tile.set_followup_busy(true);
+            }
             let tile_spawn_handle = rt.spawn(async move {
                 let messages = vec![ai::ChatMessage {
                     role: "user".to_string(),
@@ -3766,16 +3781,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     let Some(tile) = weak_for_ai.upgrade() else {
                         return;
                     };
+                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    tile.set_followup_busy(false);
                     match result {
                         Ok((response, usage)) => {
-                            // Local inference is free — don't bill it (mirrors
-                            // every other ask path; otherwise a local "+ tile"
-                            // would inflate the meter at cloud Sonnet pricing).
-                            let cost_micro = if is_local {
-                                0
-                            } else {
-                                ai::cost_microcents(&model, usage.input, usage.output)
-                            };
+                            // Local, Codex and the owner's remote P100
+                            // subscription are free (the endpoint method owns
+                            // the rule; billed cloud keeps the existing price).
+                            let cost_micro = ep.billed_microcents(usage.input, usage.output);
                             let cost_usd = ai::microcents_to_usd(cost_micro);
                             let md = format!("# {heading_for_task}\n\n{response}\n");
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
@@ -4012,13 +4025,31 @@ fn main() -> Result<(), slint::PlatformError> {
         let cfg_idle = cfg.clone();
         let weak_bar = overlay.as_weak();
         let settings_idle = settings.clone();
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        let tiles_idle = tiles.clone();
         overlay.on_tile_idle_seconds_changed(move |seconds| {
-            let saved = save_tile_idle_seconds(&cfg_idle, seconds);
+            let result = save_tile_idle_seconds(&cfg_idle, seconds);
+            let (Ok(saved) | Err(saved)) = result;
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                bar.set_tile_idle_save_failed(result.is_err());
             }
             if let Some(win) = settings_idle.borrow().as_ref() {
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                if result.is_ok() {
+                    if win.get_tile_idle_seconds_input().as_str()
+                        == win.get_tile_idle_seconds().to_string()
+                    {
+                        win.set_tile_idle_seconds_input(saved.to_string().into());
+                    }
+                    win.set_tile_idle_save_failed(false);
+                }
                 win.set_tile_idle_seconds(saved);
+            }
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            if result.is_ok() {
+                apply_tile_idle_seconds(&tiles_idle, saved);
             }
         });
     }
@@ -4066,6 +4097,14 @@ fn main() -> Result<(), slint::PlatformError> {
     {
         // The menu must be its own native window: PopupWindow is clipped by the
         // intentionally 64px-high overlay bar on winit/Win32.
+        enum BarMenu {
+            Lock,
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            TileIdle,
+        }
+
+        const MENU_WIDTH: f32 = 210.0;
+        const TILE_IDLE_ERROR_HEIGHT: f32 = 32.0;
         let menu = match LockModeMenuWindow::new() {
             Ok(menu) => Rc::new(menu),
             Err(e) => {
@@ -4134,12 +4173,54 @@ fn main() -> Result<(), slint::PlatformError> {
                 EventResult::Propagate
             });
         }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        {
+            use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
+            use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+            let menu_weak = Rc::downgrade(&menu);
+            let focus_for_release = menu_focus.clone();
+            overlay.window().on_winit_window_event(move |_, event| {
+                if let WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } = event
+                {
+                    let (_, generation) = focus_for_release.borrow().diagnostic_snapshot();
+                    if focus_for_release.borrow().is_current_open(generation) {
+                        let menu_weak = menu_weak.clone();
+                        let focus = focus_for_release.clone();
+                        // The filter runs before Slint dispatches clicked. Give that
+                        // dispatch the same input turn to close or switch the menu.
+                        Timer::single_shot(Duration::ZERO, move || {
+                            if !focus.borrow().is_current_open(generation) {
+                                return;
+                            }
+                            focus.borrow_mut().close();
+                            diag!(
+                                "[overlay-host] lock-menu event=dismiss reason=owner-click-outside generation={generation}"
+                            );
+                            if let Some(menu) = menu_weak.upgrade() {
+                                if let Err(e) = menu.hide() {
+                                    diag!("[overlay-host] lock-menu event=error stage=hide-owner-click error={e}");
+                                }
+                            }
+                        });
+                    }
+                }
+                EventResult::Propagate
+            });
+        }
         {
             let menu = menu.clone();
             let menu_for_callback = menu.clone();
             let focus_for_callback = menu_focus.clone();
             let weak = overlay.as_weak();
             menu.on_mode_selected(move |mode| {
+                if menu_for_callback.get_show_tile_idle() {
+                    return;
+                }
                 focus_for_callback.borrow_mut().close();
                 diag!("[overlay-host] lock-menu event=select mode={mode}");
                 if let Err(e) = menu_for_callback.hide() {
@@ -4149,6 +4230,33 @@ fn main() -> Result<(), slint::PlatformError> {
                     bar.invoke_lock_mode_selected(mode);
                 } else {
                     diag!("[overlay-host] lock-menu event=error stage=select reason=bar-dropped");
+                }
+            });
+        }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        {
+            let menu_weak = Rc::downgrade(&menu);
+            let focus_for_callback = menu_focus.clone();
+            let bar_weak = overlay.as_weak();
+            menu.on_tile_idle_selected(move |seconds| {
+                let (Some(menu), Some(bar)) = (menu_weak.upgrade(), bar_weak.upgrade()) else {
+                    return;
+                };
+                if !menu.get_show_tile_idle() {
+                    return;
+                }
+                bar.invoke_tile_idle_seconds_changed(seconds);
+                menu.set_tile_idle_seconds(bar.get_tile_idle_seconds());
+                let failed = bar.get_tile_idle_save_failed();
+                menu.set_tile_idle_save_failed(failed);
+                if failed {
+                    menu.window()
+                        .set_size(slint::LogicalSize::new(MENU_WIDTH, menu.get_menu_height()));
+                } else {
+                    focus_for_callback.borrow_mut().close();
+                    if let Err(e) = menu.hide() {
+                        diag!("[overlay-host] lock-menu event=error stage=hide-tile-idle-selection error={e}");
+                    }
                 }
             });
         }
@@ -4169,8 +4277,15 @@ fn main() -> Result<(), slint::PlatformError> {
             let weak = overlay.as_weak();
             let cfg_for_menu = cfg.clone();
             let focus_for_open = menu_focus.clone();
-            overlay.on_lock_menu_opened(move |anchor_x, anchor_y| {
-                if focus_for_open.borrow_mut().consume_suppressed_open() {
+            let open_menu = Rc::new(move |kind: BarMenu, anchor_x: f32, anchor_y: f32| {
+                let show_tile_idle = match kind {
+                    BarMenu::Lock => false,
+                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    BarMenu::TileIdle => true,
+                };
+                let was_tile_idle = menu.get_show_tile_idle();
+                let same_menu = show_tile_idle == was_tile_idle;
+                if focus_for_open.borrow_mut().consume_suppressed_open() && same_menu {
                     diag!(
                         "[overlay-host] lock-menu event=dismiss reason=chip-toggle-after-owner-focus"
                     );
@@ -4184,9 +4299,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     focus_for_open.borrow_mut().close();
                     diag!("[overlay-host] lock-menu event=dismiss reason=chip-toggle");
                     if let Err(e) = menu.hide() {
-                        diag!("[overlay-host] lock-menu event=error stage=hide-chip-toggle error={e}");
+                        diag!(
+                            "[overlay-host] lock-menu event=error stage=hide-chip-toggle error={e}"
+                        );
+                        return;
                     }
-                    return;
+                    if same_menu {
+                        return;
+                    }
                 }
                 let Some(bar) = weak.upgrade() else {
                     diag!("[overlay-host] lock-menu event=error stage=open reason=bar-dropped");
@@ -4203,12 +4323,15 @@ fn main() -> Result<(), slint::PlatformError> {
                 };
                 menu.set_managed(managed);
                 menu.set_mode(mode);
+                menu.set_show_tile_idle(show_tile_idle);
+                if show_tile_idle {
+                    menu.set_tile_idle_seconds(bar.get_tile_idle_seconds());
+                    menu.set_tile_idle_save_failed(bar.get_tile_idle_save_failed());
+                }
                 menu.global::<ui::Theme>()
                     .set_scheme(clamp_scheme(snap.color_scheme));
                 drop(snap);
-                diag!(
-                    "[overlay-host] lock-menu event=prepared mode={mode} managed={managed}"
-                );
+                diag!("[overlay-host] lock-menu event=prepared mode={mode} managed={managed}");
 
                 {
                     let bar_hwnd = match grab_hwnd(bar.window()) {
@@ -4226,16 +4349,14 @@ fn main() -> Result<(), slint::PlatformError> {
                         } else {
                             get_window_rect(bar_hwnd)
                                 .map(|(l, t, _, _)| (l, t))
-                            .unwrap_or((pos.x, pos.y))
+                                .unwrap_or((pos.x, pos.y))
                         }
                     };
                     #[cfg(not(windows))]
                     let (bar_left, bar_top) = match get_window_rect(bar_hwnd) {
                         Ok((left, top, _, _)) => (left, top),
                         Err(e) => {
-                            diag!(
-                                "[overlay-host] lock-menu event=error stage=bar-rect error={e}"
-                            );
+                            diag!("[overlay-host] lock-menu event=error stage=bar-rect error={e}");
                             return;
                         }
                     };
@@ -4243,8 +4364,21 @@ fn main() -> Result<(), slint::PlatformError> {
                     let scale = bar.window().scale_factor().max(0.1);
                     #[cfg(not(windows))]
                     let scale = 1.0_f32;
-                    let menu_width = (210.0 * scale).round() as i32;
-                    let menu_height = ((if managed { 106.0 } else { 74.0 }) * scale).round() as i32;
+                    let menu_width = (MENU_WIDTH * scale).round() as i32;
+                    let logical_height = if show_tile_idle {
+                        menu.get_menu_height()
+                    } else if managed {
+                        106.0
+                    } else {
+                        74.0
+                    };
+                    // Leave room for the error row if saving a preset fails while the menu is open.
+                    let error_room = if show_tile_idle && !menu.get_tile_idle_save_failed() {
+                        TILE_IDLE_ERROR_HEIGHT
+                    } else {
+                        0.0
+                    };
+                    let menu_height = ((logical_height + error_room) * scale).round() as i32;
                     let anchor_x = bar_left + (anchor_x * scale) as i32;
                     let anchor_y = bar_top + (anchor_y * scale) as i32;
                     let monitor = enum_monitors()
@@ -4260,7 +4394,8 @@ fn main() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] lock-menu event=error stage=monitor reason=none");
                         return;
                     };
-                    let x = (anchor_x - menu_width).clamp(monitor.left, monitor.right - menu_width);
+                    let max_x = (monitor.right - menu_width).max(monitor.left);
+                    let x = (anchor_x - menu_width).clamp(monitor.left, max_x);
                     let below = anchor_y + (4.0 * scale) as i32;
                     let y = if below + menu_height <= monitor.bottom {
                         below
@@ -4272,6 +4407,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     // always available immediately after show(), hence the shared
                     // retry helper rather than a best-effort one-shot grab.
                     set_platform_window_position(menu.window(), -32000, -32000);
+                    if show_tile_idle || was_tile_idle {
+                        menu.window()
+                            .set_size(slint::LogicalSize::new(MENU_WIDTH, logical_height));
+                    }
                     let generation = focus_for_open.borrow_mut().begin_open();
                     if let Err(e) = menu.show() {
                         focus_for_open.borrow_mut().close();
@@ -4294,6 +4433,12 @@ fn main() -> Result<(), slint::PlatformError> {
                             }
                         };
                         set_window_owner(hwnd, bar_hwnd);
+                        #[cfg(all(windows, not(feature = "remote-ui")))]
+                        if let Err(e) = slint_replay::win32::preserve_dropdown_during_owner_click(
+                            bar_hwnd, hwnd,
+                        ) {
+                            diag!("[overlay-host] lock-menu event=error stage=owner-input-guard error={e}");
+                        }
                         if let Err(e) = set_skip_taskbar(hwnd, true) {
                             *error_for_reveal.borrow_mut() = Some(format!("skip-taskbar: {e}"));
                             return false;
@@ -4349,6 +4494,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     realize_with_retries(menu.as_ref(), reveal, fallback);
                 }
             });
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            {
+                let open_menu = open_menu.clone();
+                overlay.on_tile_idle_menu_opened(move |x, y| open_menu(BarMenu::TileIdle, x, y));
+            }
+            overlay.on_lock_menu_opened(move |x, y| open_menu(BarMenu::Lock, x, y));
         }
 
         let cfg_for_lock = cfg.clone();
@@ -5043,10 +5194,11 @@ fn main() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // V0.8.4 — Windows first launch (no config.json): auto-open the setup wizard
-    // a beat after the bar is up, so the bar has pinned + realized first. The
-    // wizard is created stealth-aware (centred on the picked monitor). Step 1's
-    // mode pick writes config.json, so this branch will not fire again next run.
+    // V0.8.4 — Windows first launch (no completed-setup marker): auto-open the
+    // setup wizard a beat after the bar is up, so the bar has pinned + realized
+    // first. The wizard is created stealth-aware (centred on the picked monitor).
+    // Choosing a mode creates config.json, but the pending marker keeps first-run
+    // detection alive until the user explicitly finishes (D-107).
     #[cfg(any(windows, target_os = "linux"))]
     if first_run {
         eprintln!("[overlay-host] first run detected — auto-opening setup wizard");

@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 
 use super::{
-    active_location, parse_json_file, spawn_owned, start_strata, stop_strata, strata_engine_path,
-    strata_python, strata_reachable, strata_running, terminate_child_tree, Progress, StrataStart,
+    active_location, config_engine_component, parse_json_file, spawn_owned, start_strata,
+    stop_strata, strata_engine_path, strata_python, strata_reachable, strata_running,
+    terminate_child_tree, Progress, StrataStart,
 };
 
 #[must_use]
@@ -48,6 +49,21 @@ pub fn update_strata_engine(
     if cancel.load(Ordering::Relaxed) {
         bail!("Strata update cancelled");
     }
+    let component = active_engine_component(root);
+    // 0.2.23's `strata update --check` reports the Qwen engine, Control and
+    // the app only; installed shape engines are updated by the real update.
+    // Never present the Qwen engine's offer as an Inkling update.
+    if check_only && component != "strata-engine" {
+        let version = strata_engine_version(root).unwrap_or_else(|| "unknown".to_string());
+        on(Progress::Step(
+            "Inkling engine updates are checked by Update Strata engine".to_string(),
+        ));
+        return Ok(StrataUpdate {
+            version,
+            release_version: None,
+            update_available: false,
+        });
+    }
     let owned = !check_only && strata_running();
     if !check_only && !owned && strata_reachable() {
         bail!("Stop the externally started Strata before updating its engine");
@@ -57,7 +73,7 @@ pub fn update_strata_engine(
         stop_strata();
     }
     let (dir, config) = active_location(root);
-    let result = run_updater(&dir, &config, check_only, cancel, on);
+    let result = run_updater(&dir, &config, &component, check_only, cancel, on);
     // Restore a previously running server after success, failure or cancellation.
     // A lock activated during the update still takes precedence over restart.
     if owned && !crate::deep_lock::deep_lock_active() {
@@ -70,7 +86,15 @@ pub fn update_strata_engine(
     result
 }
 
-fn stop_updater(mut child: Child) {
+fn active_engine_component(root: &Path) -> String {
+    let (_, config) = active_location(root);
+    let cfg = parse_json_file(&std::fs::read_to_string(config).unwrap_or_default());
+    config_engine_component(&cfg)
+}
+
+fn stop_updater(child: Child) {
+    #[cfg(unix)]
+    let mut child = child;
     #[cfg(unix)]
     {
         // Python's KeyboardInterrupt runs the official updater's finally block,
@@ -96,6 +120,7 @@ fn stop_updater(mut child: Child) {
 fn run_updater(
     dir: &Path,
     config: &Path,
+    component: &str,
     check_only: bool,
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
@@ -150,7 +175,7 @@ fn run_updater(
                 let json = std::fs::read_to_string(&output)
                     .map(|text| parse_json_file(&text))
                     .unwrap_or_default();
-                break parse_report(status.success(), &json, check_only);
+                break parse_report(status.success(), &json, check_only, component);
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(100)),
             Err(error) => {
@@ -163,42 +188,148 @@ fn run_updater(
     result
 }
 
-fn parse_report(success: bool, report: &serde_json::Value, check: bool) -> Result<StrataUpdate> {
-    if !success || report["ok"].as_bool() != Some(true) {
-        log::warn!("Strata updater failed: {}", report["error"]);
-        bail!("Strata engine update failed; see suflyor-update.log");
+fn report_version(value: &serde_json::Value) -> Option<String> {
+    value.as_str().map(str::to_owned).or_else(|| {
+        value
+            .get("version")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+fn parse_report(
+    success: bool,
+    report: &serde_json::Value,
+    check: bool,
+    component: &str,
+) -> Result<StrataUpdate> {
+    if check {
+        if !success || report["ok"].as_bool() != Some(true) {
+            log::warn!("Strata updater failed: {}", report["error"]);
+            bail!("Strata engine update failed; see suflyor-update.log");
+        }
+        if component != "strata-engine" {
+            bail!("this Strata release checks only the Qwen engine");
+        }
+        let engine = &report["engine"];
+        let status = engine["status"].as_str().unwrap_or_default();
+        if !matches!(status, "available" | "install" | "current" | "updated") {
+            bail!("Strata update has no compatible engine: {status}");
+        }
+        let version = engine
+            .pointer(if status == "current" {
+                "/installed/version"
+            } else {
+                "/offered/version"
+            })
+            .and_then(report_version)
+            .context("Strata engine version missing")?;
+        return Ok(StrataUpdate {
+            version,
+            release_version: report
+                .pointer("/app/offered")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
+            update_available: matches!(status, "available" | "install"),
+        });
     }
-    let engine = if check {
-        &report["engine"]
+    // A failed sibling step (the Qwen base engine, Control) gives the whole
+    // update a non-zero exit code; the component we asked about still counts
+    // when its own row says it was installed, updated or is current.
+    let result_component = if component == "strata-engine" {
+        "engine"
     } else {
-        report["results"]
-            .as_array()
-            .and_then(|rows| rows.iter().find(|row| row["component"] == "engine"))
-            .context("Strata updater returned no engine result")?
+        component
+    };
+    let engine = report["results"].as_array().and_then(|rows| {
+        rows.iter()
+            .find(|row| row["component"].as_str() == Some(result_component))
+    });
+    let Some(engine) = engine else {
+        if !success || report["ok"].as_bool() != Some(true) {
+            log::warn!("Strata updater failed: {}", report["error"]);
+            bail!("Strata engine update failed; see suflyor-update.log");
+        }
+        bail!("Strata updater returned no {component} result");
     };
     let status = engine["status"].as_str().unwrap_or_default();
-    if !matches!(status, "available" | "install" | "current" | "updated") {
-        bail!("Strata update has no compatible engine: {status}");
+    if !matches!(status, "installed" | "updated" | "current") {
+        let note = engine["note"].as_str().or_else(|| engine["error"].as_str());
+        bail!(
+            "Strata update did not install the {component} engine: {status}{}",
+            note.map_or_else(String::new, |text| format!(" ({text})"))
+        );
     }
-    let version = if check {
-        engine.pointer(if status == "current" {
-            "/installed/version"
-        } else {
-            "/offered/version"
-        })
-    } else {
-        engine
-            .pointer("/installed_after/version")
-            .or_else(|| engine.pointer("/installed_before/version"))
-    }
-    .and_then(serde_json::Value::as_str)
-    .context("Strata engine version missing")?;
+    let version = report_version(&engine["installed_after"])
+        .or_else(|| report_version(&engine["installed_before"]))
+        .context("Strata engine version missing")?;
     Ok(StrataUpdate {
-        version: version.into(),
+        version,
         release_version: report
             .pointer("/app/offered")
             .and_then(serde_json::Value::as_str)
             .map(str::to_owned),
-        update_available: matches!(status, "available" | "install"),
+        update_available: matches!(status, "installed" | "updated"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn shape_engine_result_uses_its_own_component_row() {
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "results": [
+                {"component": "engine", "status": "failed", "error": "no base engine"},
+                {"component": "strata-inkling", "status": "updated",
+                 "installed_before": "0.1.69", "installed_after": "0.1.70"},
+            ],
+        });
+        let update = parse_report(true, &report, false, "strata-inkling").unwrap();
+        assert_eq!(update.version, "0.1.70");
+        assert!(update.update_available);
+    }
+
+    #[test]
+    fn qwen_engine_result_keeps_its_engine_row_and_object_version() {
+        let report = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "results": [
+                {"component": "engine", "status": "current",
+                 "installed_before": {"version": "0.2.1"}},
+            ],
+        });
+        let update = parse_report(true, &report, false, "strata-engine").unwrap();
+        assert_eq!(update.version, "0.2.1");
+        assert!(!update.update_available);
+    }
+
+    #[test]
+    fn check_report_reads_the_offered_or_installed_version() {
+        let current = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "engine": {"status": "current", "installed": {"version": "0.2.1"}},
+        });
+        assert_eq!(
+            parse_report(true, &current, true, "strata-engine")
+                .unwrap()
+                .version,
+            "0.2.1"
+        );
+        let offered = serde_json::json!({
+            "schema_version": 1,
+            "ok": true,
+            "engine": {"status": "available", "offered": {"version": "0.2.2"}},
+        });
+        let update = parse_report(true, &offered, true, "strata-engine").unwrap();
+        assert_eq!(update.version, "0.2.2");
+        assert!(update.update_available);
+    }
 }

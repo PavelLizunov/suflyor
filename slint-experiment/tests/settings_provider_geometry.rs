@@ -2,92 +2,217 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use i_slint_backend_testing::ElementHandle;
-use slint::{ComponentHandle, LogicalPosition, LogicalSize};
+use slint::{
+    ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
+};
 
 mod ui {
     slint::include_modules!();
 }
 
-fn labelled(win: &ui::SettingsWindow, label: &str) -> ElementHandle {
-    ElementHandle::find_by_accessible_label(win, label)
-        .next()
-        .unwrap_or_else(|| panic!("missing Settings element: {label}"))
-}
-
-fn scroll_to_end(win: &ui::SettingsWindow, width: f32) {
+fn scroll(win: &ui::SettingsWindow, width: f32, delta: f32) {
     win.window()
         .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
             position: LogicalPosition::new(width - 40.0, 500.0),
             delta_x: 0.0,
-            delta_y: -100_000.0,
+            delta_y: delta,
         });
+    i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
     slint::platform::update_timers_and_animations();
 }
 
-fn card_for(win: &ui::SettingsWindow, title: &str) -> ElementHandle {
-    let title = labelled(win, title);
-    let pos = title.absolute_position();
-    ElementHandle::find_by_element_type_name(win, "SettingsCard")
-        .filter(|card| {
-            let origin = card.absolute_position();
-            let size = card.size();
-            pos.x >= origin.x
-                && pos.x < origin.x + size.width
-                && (pos.y - origin.y - 12.0).abs() < 1.0
-        })
-        .min_by(|a, b| a.size().width.total_cmp(&b.size().width))
-        .expect("card containing its title")
+// Slint's accessibility search returns only items intersecting the current
+// clip. Keep their handles as we scroll so positions from different viewports
+// can later be read at the same scroll offset.
+fn page_matches(win: &ui::SettingsWindow, width: f32, labels: &[&str]) -> Vec<Vec<ElementHandle>> {
+    scroll(win, width, 100_000.0);
+    let top = ElementHandle::find_by_element_type_name(win, "SettingsCard")
+        .next()
+        .expect("first visible settings card");
+    let mut found = vec![Vec::<ElementHandle>::new(); labels.len()];
+    for _ in 0..100 {
+        for (label, matches) in labels.iter().zip(&mut found) {
+            for item in ElementHandle::find_by_accessible_label(win, label) {
+                let y = item.absolute_position().y;
+                if !matches
+                    .iter()
+                    .any(|old| (old.absolute_position().y - y).abs() < 0.5)
+                {
+                    matches.push(item);
+                }
+            }
+        }
+        let y = top.absolute_position().y;
+        scroll(win, width, -250.0);
+        if (top.absolute_position().y - y).abs() < 0.5 {
+            return found;
+        }
+    }
+    panic!("scroll never reached the end of the settings page ({width}px)");
+}
+
+fn card_for(win: &ui::SettingsWindow, width: f32, title: &str) -> ElementHandle {
+    scroll(win, width, 100_000.0);
+    for _ in 0..100 {
+        if let Some(heading) = ElementHandle::find_by_accessible_label(win, title).next() {
+            let pos = heading.absolute_position();
+            if let Some(card) = ElementHandle::find_by_element_type_name(win, "SettingsCard")
+                .filter(|card| {
+                    let origin = card.absolute_position();
+                    let size = card.size();
+                    pos.x >= origin.x
+                        && pos.x < origin.x + size.width
+                        && (pos.y - origin.y - 12.0).abs() < 1.0
+                })
+                .min_by(|a, b| a.size().width.total_cmp(&b.size().width))
+            {
+                return card;
+            }
+        }
+        scroll(win, width, -250.0);
+    }
+    panic!("missing card containing its heading: {title} ({width}px)");
+}
+
+fn assert_inside(width: f32, item: &ElementHandle, label: &str) {
+    let x = item.absolute_position().x;
+    let right = x + item.size().width;
+    assert!(
+        x >= -0.5 && right <= width + 0.5 && item.size().width > 0.0,
+        "{label} outside {width}px window: {x}..{right}"
+    );
 }
 
 #[test]
-fn provider_cards_contain_wrapped_content_in_both_languages() {
+fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
     i_slint_backend_testing::init_no_event_loop();
-    for (language, test, models, capabilities, caption) in [
-        (
-            "",
-            "Test OpenAI connection",
-            "Models on this PC",
-            "What the model can do",
-            "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",
-        ),
-        (
-            "ru",
-            "Проверить подключение OpenAI",
-            "Модели на этом ПК",
-            "Возможности модели",
-            "Быстрые ответы тоже могут искать в интернете и читать публичные страницы, если поиск включён: до двух обращений с общим бюджетом поиска 15 секунд. Модель решает, когда искать; запросы отправляются в DuckDuckGo. Сервер без поддержки инструментов отвечает без веб-поиска.",
-        ),
-    ] {
-        if !language.is_empty() {
-            slint::select_bundled_translation(language).expect("select interface language");
+    for ru in [false, true] {
+        if ru {
+            slint::select_bundled_translation("ru").expect("Russian UI");
         }
+        let tr = |en, russian| if ru { russian } else { en };
+        let now = tr("Now answering", "Сейчас отвечает");
+        let source = tr("Choose a model source", "Выберите источник модели");
+        let catalogue = tr("Models on this PC", "Модели на этом ПК");
+        let address = tr("Server address", "Адрес сервера");
+        let token = tr("Token (optional)", "Токен (необязательно)");
+        let id = tr("Model ID", "ID модели");
+        let apply = tr(
+            "Test and use this server",
+            "Проверить и использовать сервер",
+        );
+        let list = tr("Available models", "Доступные модели");
+        let prompt = tr("Select a model…", "Выберите модель…");
+        let error = tr("The server could not verify the selected model. Check the address, token and model and try again.", "Сервер не смог проверить выбранную модель. Проверьте адрес, токен и название модели и повторите попытку.");
         let win = ui::SettingsWindow::new().expect("create Settings");
+        win.on_model_options_with_prompt(|ids, prompt| {
+            ModelRc::new(VecModel::from(
+                std::iter::once(prompt)
+                    .chain(ids.iter())
+                    .collect::<Vec<_>>(),
+            ))
+        });
         win.set_active_tab(11);
+        win.set_server_options(ModelRc::from([
+            SharedString::from("listed-first"),
+            SharedString::from("listed-second"),
+            SharedString::from(
+                "namespace/production-model-with-a-very-long-quantization-and-revision-identifier",
+            ),
+        ]));
+        win.set_server_model("manual-alias".into());
+        win.set_server_index(-1);
+        win.set_server_url("https://example.test/custom/v1/models".into());
+        win.set_cloud_service_index(0);
         win.show().expect("show Settings");
+
         for width in [720.0, 600.0, 480.0] {
             win.window().set_size(LogicalSize::new(width, 600.0));
             win.set_ai_provider_index(2);
-            scroll_to_end(&win, width);
-            let button = labelled(&win, test);
-            let card = card_for(&win, models);
-            let button_bottom = button.absolute_position().y + button.size().height;
-            assert!(
-                card.absolute_position().y >= button_bottom + 8.0 - 0.5,
-                "{language} {width}px: download card overlaps OpenAI test: button bottom={button_bottom}, card top={}",
-                card.absolute_position().y
-            );
-
+            win.set_model_source_page(0);
+            win.set_model_advanced_open(false);
+            let local = page_matches(&win, width, &[now, source, catalogue, address]);
+            assert_eq!(local[0].len(), 1);
+            assert!(local[0][0].absolute_position().y < local[1][0].absolute_position().y);
+            assert!(local[1][0].absolute_position().y < local[2][0].absolute_position().y);
+            assert!(local[3].is_empty());
+            for page in [1, 2] {
+                win.set_model_source_page(page);
+                win.set_server_status("".into());
+                let labels = [address, token, id, list, apply, error, catalogue, source];
+                let before = page_matches(&win, width, &labels);
+                assert!(before[5].is_empty() && before[6].is_empty());
+                let baseline: Vec<_> = before[..5]
+                    .iter()
+                    .zip(&labels)
+                    .map(|(items, label)| {
+                        let item = items.first().unwrap_or_else(|| {
+                            panic!("missing {label} on page {page} at {width}px")
+                        });
+                        (item.absolute_position().x, item.size().width)
+                    })
+                    .collect();
+                win.set_server_status(error.into());
+                let after = page_matches(&win, width, &labels);
+                for ((before, after), label) in baseline.iter().zip(&after[..5]).zip(&labels[..5]) {
+                    assert_eq!(after.len(), 1, "expected one {label}, {width}px");
+                    assert_inside(width, &after[0], label);
+                    assert!((before.0 - after[0].absolute_position().x).abs() <= 1.0);
+                    assert!((before.1 - after[0].size().width).abs() <= 1.0);
+                }
+                let selector = &after[7][0];
+                assert!(
+                    selector.absolute_position().x + selector.size().width <= width - 15.5,
+                    "source selector reaches the scrollbar on page {page} at {width}px"
+                );
+                let message = &after[5][0];
+                let button = &after[4][0];
+                assert_inside(width, message, error);
+                assert!(
+                    message.absolute_position().y
+                        >= button.absolute_position().y + button.size().height - 0.5
+                );
+                assert_eq!(after[3][0].accessible_value().as_deref(), Some(prompt));
+                assert_eq!(win.get_server_model().as_str(), "manual-alias");
+                assert_eq!(win.get_ai_provider_index(), 2);
+            }
             win.set_ai_provider_index(1);
-            scroll_to_end(&win, width);
-            let card = card_for(&win, capabilities);
-            let caption = labelled(&win, caption);
-            let caption_bottom = caption.absolute_position().y + caption.size().height;
-            let card_bottom = card.absolute_position().y + card.size().height;
+            win.set_model_source_page(0);
+            win.set_model_advanced_open(true);
+            let capabilities = tr("What the model can do", "Возможности модели");
+            let caption = tr(
+                "Fast answers can search the web and read public pages when enabled: at most two lookups with a 15-second lookup budget. The model decides when to look up; web queries go to DuckDuckGo. A server without tool support answers without web lookup.",
+                "Быстрые ответы тоже могут искать в интернете и читать публичные страницы, если поиск включён: до двух обращений с общим бюджетом поиска 15 секунд. Модель решает, когда искать; запросы отправляются в DuckDuckGo. Сервер без поддержки инструментов отвечает без веб-поиска.");
+            let card = card_for(&win, width, capabilities);
+            let captions = page_matches(&win, width, &[caption]);
+            let text = &captions[0][0];
             assert!(
-                caption_bottom <= card_bottom - 12.0 + 0.5,
-                "{language} {width}px: capability caption clipped: caption bottom={caption_bottom}, card bottom={card_bottom}"
+                text.absolute_position().y + text.size().height
+                    <= card.absolute_position().y + card.size().height - 11.5
             );
         }
+        let none = tr(
+            "No models match this filter.",
+            "Нет моделей по этому фильтру.",
+        );
+        let cancel = tr("Cancel", "Отмена");
+        win.set_model_advanced_open(false);
+        assert!(!page_matches(&win, 480.0, &[none])[0].is_empty());
+        win.set_catalogue_rows(ModelRc::from([ui::CatalogueRow {
+            title: "Fixture GGUF".into(),
+            job: 1,
+            ..Default::default()
+        }]));
+        let finding = page_matches(&win, 480.0, &[none, "Fixture GGUF", cancel]);
+        assert!(finding[0].is_empty());
+        assert!(!finding[1].is_empty() && !finding[2].is_empty());
+        win.set_model_source_page(1);
+        win.set_server_index(1);
+        let selected = page_matches(&win, 480.0, &[list]);
+        assert_eq!(
+            selected[0][0].accessible_value().as_deref(),
+            Some("listed-second")
+        );
         win.hide().expect("hide Settings");
     }
 }

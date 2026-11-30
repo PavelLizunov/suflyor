@@ -10,11 +10,17 @@
 ;   slint-experiment/target/release/bundle/suflyor-slint-setup.exe
 
 !define PRODUCT_NAME "suflyor"
-!define PRODUCT_VERSION "0.39.0"
+!define PRODUCT_VERSION "0.40.0"
 !define PRODUCT_PUBLISHER "x3d_mutant"
 !define PRODUCT_EXE "overlay-host.exe"
 !define PRODUCT_INSTALL_DIR "$LOCALAPPDATA\suflyor-slint"
 !define PRODUCT_UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\suflyor-slint"
+
+; Use the numeric SemVer core in the fixed resource and keep RC suffixes in the strings.
+!searchparse "${PRODUCT_VERSION}-0" "" PRODUCT_VERSION_CORE "-" PRODUCT_VERSION_SUFFIX
+VIProductVersion "${PRODUCT_VERSION_CORE}.0"
+VIAddVersionKey "ProductVersion" "${PRODUCT_VERSION}"
+VIAddVersionKey "FileVersion" "${PRODUCT_VERSION}"
 
 SetCompressor /SOLID lzma
 Unicode true

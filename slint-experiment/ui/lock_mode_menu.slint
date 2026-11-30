@@ -7,13 +7,22 @@ import { LockModeMenuRow } from "overlay_bar.slint";
 export component LockModeMenuWindow inherits Window {
     no-frame: true;
     always-on-top: true;
-    title: @tr("Lock mode");
+    title: root.show-tile-idle ? @tr("Tile auto-close") : @tr("Lock mode");
     background: transparent;
     preferred-width: 210px;
-    preferred-height: root.managed ? 106px : 74px;
+    preferred-height: root.menu-height;
+    out property <length> menu-height: root.show-tile-idle
+        ? (root.tile-idle-save-failed ? 232px : 200px)
+        : (root.managed ? 106px : 74px);
     in property <bool> managed: false;
     in property <int> mode: 0;
+    in property <bool> show-tile-idle: false;
+    in property <int> tile-idle-seconds: 30;
+    in property <bool> tile-idle-save-failed: false;
+    property <string> tile-idle-value: root.tile-idle-seconds == 0
+        ? @tr("Off") : @tr("{} s", root.tile-idle-seconds);
     callback mode-selected(int);
+    callback tile-idle-selected(int);
     callback dismissed();
     forward-focus: scope;
 
@@ -33,24 +42,50 @@ export component LockModeMenuWindow inherits Window {
             VerticalLayout {
                 padding: Metrics.space-xs;
                 spacing: 2px;
-                LockModeMenuRow {
+                if !root.show-tile-idle : LockModeMenuRow {
                     label: @tr("Unlocked");
                     current: root.mode == 0;
                     mode-color: Theme.text-secondary;
                     unlocked: true;
                     clicked => { root.mode-selected(0); }
                 }
-                LockModeMenuRow {
+                if !root.show-tile-idle : LockModeMenuRow {
                     label: @tr("Listening");
                     current: root.mode == 1;
                     mode-color: Theme.warning;
                     clicked => { root.mode-selected(1); }
                 }
-                if root.managed : LockModeMenuRow {
+                if !root.show-tile-idle && root.managed : LockModeMenuRow {
                     label: @tr("Unload local AI");
                     current: root.mode == 2;
                     mode-color: Theme.danger;
                     clicked => { root.mode-selected(2); }
+                }
+                if root.show-tile-idle : Text {
+                    text: @tr("Tile auto-close: {}", root.tile-idle-value);
+                    height: 24px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    font-size: Metrics.font-body;
+                    font-weight: 600;
+                    color: Theme.text-primary;
+                }
+                for preset in (root.show-tile-idle ? [5, 10, 15, 30, 60, 0] : []) : LockModeMenuRow {
+                    height: 26px;
+                    label: preset == 0 ? @tr("Off") : @tr("{} s", preset);
+                    leading-icon: @image-url("../assets/icons/clock.svg");
+                    current: root.tile-idle-seconds == preset;
+                    mode-color: root.tile-idle-seconds == preset ? Theme.accent : Theme.text-secondary;
+                    clicked => { root.tile-idle-selected(preset); }
+                }
+                if root.show-tile-idle && root.tile-idle-save-failed : Text {
+                    text: @tr("Could not save the tile timer.");
+                    height: 30px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                    font-size: Metrics.font-label;
+                    color: Theme.danger;
                 }
             }
         }

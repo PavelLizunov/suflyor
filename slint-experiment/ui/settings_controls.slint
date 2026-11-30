@@ -92,16 +92,17 @@ export component DarkCheck inherits Rectangle {
 
 export component SettingsCard inherits Rectangle {
     in property <string> title;
+    in property <bool> frameless;
     horizontal-stretch: 1;
-    background: Theme.bg-elevated;
+    background: root.frameless ? transparent : Theme.bg-elevated;
     border-radius: Metrics.radius-control;
-    border-width: Metrics.border-thin;
+    border-width: root.frameless ? 0px : Metrics.border-thin;
     border-color: Theme.border;
     clip: true;
     min-height: card-content.preferred-height;
     preferred-height: card-content.preferred-height;
     card-content := VerticalLayout {
-        padding: Metrics.space-md;
+        padding: root.frameless ? 0px : Metrics.space-md;
         spacing: Metrics.space-sm;
         if root.title != "" : Text {
             text: root.title;

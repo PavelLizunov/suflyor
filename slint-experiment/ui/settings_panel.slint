@@ -29,6 +29,25 @@ import {
 } from "settings_controls.slint";
 export { DarkCheck }
 
+// The native ComboBox clamps its index to zero on a model reset. Row zero
+// represents the prompt, while model-index addresses only advertised IDs.
+component OptionalModelPicker inherits SettingsComboBox {
+    min-width: 0px;
+    horizontal-stretch: 1;
+    in property <int> model-index: -1;
+    callback picked(int);
+    current-index: root.model-index + 1;
+    changed model-index => { root.current-index = root.model-index + 1; }
+    changed model => { root.current-index = root.model-index + 1; }
+    selected => {
+        if root.current-index > 0 {
+            root.picked(root.current-index - 1);
+        } else {
+            root.current-index = root.model-index + 1;
+        }
+    }
+}
+
 // Curated-memory row (Phase 3b.3) — a candidate OR an approved item rendered in
 // the 💭 Memory tab. `id` is the DB row id (passed back on approve/reject/
 // delete); `kind` is a glyph; `reason` is the heuristic hint (candidates) or
@@ -54,6 +73,18 @@ export struct FoundModel {
     detail: string,
     kind: int,
     active: bool,
+}
+
+export struct CatalogueRow {
+    title: string,
+    detail: string,
+    action: string,
+    enabled: bool,
+    active: bool,
+    section: string,
+    installed: bool,
+    // 0 idle, 1 engine install, 2 GGUF download, 3 projector, 4 Strata.
+    job: int,
 }
 
 export struct ComponentRow {
@@ -235,10 +266,28 @@ export component SettingsWindow inherits Window {
     // Phase E10.1 — cloud model dropdown from GET {ai_base_url}/models.
     in-out property <[string]> ai-models: [];
     in-out property <int> ai-model-index: 0;
+    in-out property <string> ai-model-input;
+    in-out property <string> server-url;
+    in-out property <string> server-token;
+    in-out property <bool> server-key-saved;
+    in-out property <bool> server-model-manual;
+    in-out property <int> cloud-service-index;
+    in-out property <string> server-model;
+    in-out property <[string]> server-options: [];
+    in-out property <int> server-index: -1;
+    in-out property <bool> server-busy: false;
+    in-out property <bool> server-verifying: false;
+    in-out property <bool> server-clear-key: false;
+    in-out property <string> server-status;
+    callback server-edited(bool);
+    callback server-request(bool);
     // E9 — experimental prompt-caching toggle (default off).
     in-out property <bool> ai-prompt-cache: false;
     // Local AI provider (Phase 1): 0 = cloud bridge, 1 = local (Ollama/llama.cpp).
     in-out property <int> ai-provider-index: 0;
+    in-out property <int> model-source-page;
+    in-out property <bool> model-advanced-open;
+    callback model-source-browse(int);
     in-out property <int> mlx-text-model-index: 0;
     callback mlx-text-model-changed(int);
     in-out property <bool> mlx-text-busy: false;
@@ -414,11 +463,13 @@ export component SettingsWindow inherits Window {
     in-out property <int> local-strata-job: -1;
     in-out property <string> local-choice-status: "";
     callback builtin-model-use(int);
-    // Which groups of the model list have rows (an empty group shows no header).
-    property <bool> local-has-on-pc: (root.llama-installed && (root.legacy-model-present || root.fallback-model-present || root.quality-model-present))
-        || root.ai-local-custom-active || root.strata-installed || root.found-models.length > 0;
-    property <bool> local-has-download: !root.llama-installed || root.local-ai-installing || !root.strata-installed
-        || !root.legacy-model-present || !root.fallback-model-present || !root.quality-model-present;
+    in-out property <[CatalogueRow]> catalogue-rows: [];
+    in-out property <string> catalogue-note;
+    in-out property <int> unavailable-model-count;
+    in-out property <bool> show-unavailable-models;
+    callback catalogue-state-changed();
+    callback catalogue-refresh();
+    callback catalogue-row-use(int);
     callback now-refresh-requested();
     in-out property <bool> llama-installed: false;
     in-out property <bool> local-more-open: false;
@@ -438,13 +489,37 @@ export component SettingsWindow inherits Window {
     in-out property <bool> strata-external: false;
     callback found-model-use(int);
     callback found-models-search();
+    // Searchable model catalogue (Windows native; ported from the Omarchy
+    // checkpoint 1df0ed82 / 30917aca). View-only state: applying a filter
+    // never changes the selected provider, route, or an active download.
+    in-out property <string> model-search: "";
+    in-out property <bool> models-installed-only: false;
+    pure callback model-options-with-prompt([string], string) -> [string];
+    changed show-unavailable-models => { root.catalogue-state-changed(); }
+    changed model-search => { root.catalogue-state-changed(); }
+    changed models-installed-only => { root.catalogue-state-changed(); }
+    changed ai-provider-index => { root.catalogue-state-changed(); }
+    changed ai-local-model-profile-index => { root.catalogue-state-changed(); }
+    changed llama-installed => { root.catalogue-state-changed(); }
+    changed fallback-model-present => { root.catalogue-state-changed(); }
+    changed legacy-model-present => { root.catalogue-state-changed(); }
+    changed quality-model-present => { root.catalogue-state-changed(); }
+    changed quality-vision-present => { root.catalogue-state-changed(); }
+    changed strata-running => { root.catalogue-state-changed(); }
+    changed strata-hardware-fits => { root.catalogue-state-changed(); }
+    changed ai-local-custom-active => { root.catalogue-state-changed(); }
+    changed local-ai-installing => { root.catalogue-state-changed(); }
+    changed quality-downloading => { root.catalogue-state-changed(); }
+    changed local-download-profile => { root.catalogue-state-changed(); }
+    changed vision12b-downloading => { root.catalogue-state-changed(); }
+    changed local-strata-job => { root.catalogue-state-changed(); }
     // Checked off the UI thread on open and after a switch: the saved engine
     // can be Strata while its server is down.
     in-out property <bool> strata-running: false;
     in-out property <bool> strata-busy: false;
     in-out property <string> strata-status: "";
     in-out property <string> strata-hardware-note: "";
-    in-out property <bool> strata-hardware-fits: true;
+    in-out property <bool> strata-hardware-fits: false;
     callback local-engine-activate(int);
     callback strata-install-clicked();
     callback strata-license-clicked();
@@ -483,7 +558,7 @@ export component SettingsWindow inherits Window {
     changed builtin-status => { root.local-choice-status = root.builtin-status; }
     changed strata-status => { root.local-choice-status = root.strata-status; }
     changed builtin-busy => { if !root.builtin-busy && !root.strata-busy { root.now-refresh-requested(); } }
-    changed strata-busy => { if !root.builtin-busy && !root.strata-busy { root.now-refresh-requested(); } }
+    changed strata-busy => { root.catalogue-state-changed(); if !root.builtin-busy && !root.strata-busy { root.now-refresh-requested(); } }
 
     // Phase E6 v20 — tile body opacity (50..100%). Slider on Stealth
     // tab; Rust writes to cfg.tile_body_opacity + applies to spawning
@@ -519,6 +594,8 @@ export component SettingsWindow inherits Window {
     callback stealth-changed(bool);
     callback tile-monitor-changed(int);
     callback open-wizard-clicked();
+    in property <bool> hub-search-available;
+    callback open-model-search(string);
     callback close-clicked();
     callback tab-selected(int);
     // Phase E6 v25 — frameless window drag (cursor-delta, wired in Rust).
@@ -678,6 +755,13 @@ export component SettingsWindow inherits Window {
     in-out property <[string]> profile-names: [];
     in-out property <int> active-profile-index: -1;
     in-out property <string> profile-name-input: "";
+    in-out property <string> call-seed;
+    in-out property <string> call-draft-name;
+    in-out property <string> call-draft-context;
+    in-out property <bool> call-draft-busy;
+    in-out property <string> call-draft-status;
+    callback draft-call-profile(string, string);
+    callback use-call-draft(string, string);
     callback profile-selected(int);
     callback profile-add(string);
     callback profile-rename(string);
@@ -705,9 +789,21 @@ export component SettingsWindow inherits Window {
     callback open-groq-keys-clicked();
     in-out property <bool> auto-tiles-enabled: true;
     callback auto-tiles-enabled-changed(bool);
-    // Omarchy-only setting; persisted by the shared controller.
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
+    in-out property <string> tile-idle-seconds-input;
+    in property <bool> tile-idle-save-failed: false;
+    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <int> tile-idle-input-value: root.tile-idle-seconds-input.to-float();
+    property <bool> tile-idle-input-valid: root.tile-idle-seconds-input == "\{root.tile-idle-input-value}"
+        && root.tile-idle-input-value >= 0 && root.tile-idle-input-value <= 600;
+    property <bool> can-save-tile-idle: root.tile-idle-input-valid
+        && root.tile-idle-input-value != root.tile-idle-seconds;
+    function save-tile-idle-input() {
+        if root.can-save-tile-idle {
+            root.tile-idle-seconds-changed(root.tile-idle-input-value);
+        }
+    }
     in-out property <bool> fast-answers: true;
     callback fast-answers-changed(bool);
     // "Listening mode" — mute auto-detected AI tiles (TileKind::Ai) so the user
@@ -757,26 +853,37 @@ export component SettingsWindow inherits Window {
     callback check-updates-clicked();
     callback install-update-clicked();
 
-    // Phase E6 v26 — rounded root. clip:true so the square-cornered
-    // sidebar + content get masked to the 12px radius. Border + bg
-    // moved here from the Window (which is now transparent).
     Rectangle {
-        background: Theme.bg-surface;
-        border-radius: Metrics.radius-panel;
-        border-width: Metrics.border-thin;
-        border-color: Theme.border;
         clip: true;
+
+        // Paint the outside corners directly. Slint's software renderer
+        // draws gradient fills and child clips as rectangles.
+        Rectangle {
+            x: 0px;
+            y: 0px;
+            width: sidebar.width + Metrics.border-thin;
+            height: parent.height;
+            background: Theme.bg-base;
+            border-top-left-radius: Metrics.radius-panel;
+            border-bottom-left-radius: Metrics.radius-panel;
+        }
+        Rectangle {
+            x: sidebar.width;
+            y: 0px;
+            width: parent.width - self.x;
+            height: parent.height;
+            background: Theme.bg-surface;
+            border-top-right-radius: Metrics.radius-panel;
+            border-bottom-right-radius: Metrics.radius-panel;
+        }
 
         HorizontalLayout {
         padding: 0px;
         spacing: 0px;
 
         // ----- Sidebar tab list -----
-        Rectangle {
+        sidebar := Rectangle {
             width: 200px;
-            background: Theme.bg-base;
-            border-color: Theme.border;
-            border-width: 0px;
 
             VerticalLayout {
                 padding: Metrics.space-sm;
@@ -969,7 +1076,6 @@ export component SettingsWindow inherits Window {
         // ----- Content area -----
         Rectangle {
             horizontal-stretch: 1;
-            background: Theme.bg-surface;
             clip: true;
             // Only short tabs leave enough clear space for the watermark.
             if root.active-tab == 0 || root.active-tab == 1 || root.active-tab == 9 : Image {
@@ -1003,8 +1109,11 @@ export component SettingsWindow inherits Window {
                 Rectangle { background: Theme.border; height: 1px; }
             }
             content-scroll := ScrollView {
+                // Keep the hovered scrollbar track within the bottom-right arc.
+                x: 0px;
                 y: page-head.height;
-                height: parent.height - page-head.height;
+                width: parent.width - 2 * Metrics.border-thin;
+                height: parent.height - self.y - 2 * Metrics.border-thin;
                 VerticalLayout {
                     padding: Metrics.space-lg;
                     padding-top: 0;
@@ -1324,7 +1433,10 @@ export component SettingsWindow inherits Window {
                                 label: @tr("Language");
                                 SettingsComboBox {
                                     model: ["Русский", "English"];
-                                    current-index: root.ui-language-index;
+                                    private property <int> saved-language: root.ui-language-index;
+                                    current-index: self.saved-language;
+                                    changed saved-language => { self.current-index = self.saved-language; }
+                                    accessible-label: @tr("Language");
                                     horizontal-stretch: 1;
                                     selected => { root.language-selected(self.current-index); }
                                 }
@@ -2158,6 +2270,44 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
+                        if root.windows-tile-idle : SettingsCard {
+                            title: @tr("Tile auto-close");
+                            Text {
+                                text: @tr("Inactivity (seconds)");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Metrics.space-sm;
+                                SettingsLineEdit {
+                                    width: 72px;
+                                    input-type: number;
+                                    accessible-label: @tr("Inactivity (seconds)");
+                                    text <=> root.tile-idle-seconds-input;
+                                    accepted => { root.save-tile-idle-input(); }
+                                }
+                                Button {
+                                    text: @tr("Save");
+                                    enabled: root.can-save-tile-idle;
+                                    clicked => { root.save-tile-idle-input(); }
+                                }
+                            }
+                            Text {
+                                text: @tr("Enter 1–600 seconds, or 0 to turn off.");
+                                font-size: Metrics.font-label;
+                                color: root.tile-idle-seconds-input != "" && !root.tile-idle-input-valid
+                                    ? Theme.danger : Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                            if root.tile-idle-save-failed : Text {
+                                text: @tr("Could not save the tile timer.");
+                                font-size: Metrics.font-label;
+                                color: Theme.danger;
+                                wrap: word-wrap;
+                            }
+                        }
                         SettingsCard {
                             Text {
                                 text: @tr("Trigger words in the transcript create answer tiles.");
@@ -2245,11 +2395,64 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                         Text {
-                            text: @tr("Persistent context sent with every AI request — your role, focus areas, vocabulary. Saved to config; applied to new AI calls immediately.");
+                            text: @tr("Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                             vertical-stretch: 0;
+                        }
+                        profile-link := SettingsLineEdit { input-type: password; placeholder-text: @tr("vpnctl subscription link (if needed)"); accessible-label: @tr("vpnctl subscription link (if needed)"); enabled: !root.call-draft-busy; }
+                        SettingsLineEdit { text <=> root.call-seed; placeholder-text: @tr("What is the call about, and what do you want to achieve?"); accessible-label: @tr("What is the call about, and what do you want to achieve?"); enabled: !root.call-draft-busy; }
+                        Button { text: root.call-draft-busy ? @tr("Preparing draft…") : @tr("Draft a profile with vpnctl"); enabled: !root.call-draft-busy && root.call-seed != ""; clicked => { root.draft-call-profile(profile-link.text, root.call-seed); profile-link.text = ""; } }
+                        if root.call-draft-status != "": Text { text: root.call-draft-status; wrap: word-wrap; color: Theme.text-secondary; }
+                        if root.call-draft-context != "" || root.call-draft-name != "": VerticalLayout {
+                            spacing: Metrics.space-sm;
+                            Text {
+                                text: @tr("Assistant draft");
+                                font-size: Metrics.font-body;
+                                font-weight: 700;
+                                color: Theme.text-secondary;
+                            }
+                            SettingsLineEdit {
+                                text <=> root.call-draft-name;
+                                placeholder-text: @tr("draft name");
+                                accessible-label: @tr("draft name");
+                            }
+                            TextEdit {
+                                text <=> root.call-draft-context;
+                                wrap: word-wrap;
+                                min-height: 96px;
+                                placeholder-text: @tr("draft context");
+                                accessible-label: @tr("draft context");
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Button {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    text: @tr("Use this call profile");
+                                    enabled: !root.call-draft-busy && root.call-draft-name != "" && root.call-draft-context != "";
+                                    clicked => { root.use-call-draft(root.call-draft-name, root.call-draft-context); }
+                                }
+                                Button {
+                                    min-width: 0px;
+                                    preferred-width: 0px;
+                                    horizontal-stretch: 1;
+                                    text: @tr("Discard draft");
+                                    clicked => {
+                                        root.call-draft-name = "";
+                                        root.call-draft-context = "";
+                                        root.call-draft-status = "";
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            text: @tr("Saved profiles");
+                            font-size: Metrics.font-body;
+                            font-weight: 700;
+                            color: Theme.text-secondary;
                         }
                         // Phase F — multi-profile picker. Row 1: select; row 2:
                         // add/rename/delete (split rows so the buttons never clip).
@@ -2373,45 +2576,225 @@ export component SettingsWindow inherits Window {
                         }
                     }
                     if root.active-tab == 11 : VerticalLayout {
+                        min-width: 0px;
+                        max-width: root.width - sidebar.width - 2 * Metrics.space-lg;
                         spacing: 10px;
-                        SettingsCard {
-                            title: @tr("Model storage");
-                            Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            SettingsLineEdit { text <=> root.models-directory; placeholder-text: @tr("Absolute model folder path; empty uses the default locations"); }
-                            HorizontalLayout {
-                                alignment: start;
+                        if !Platform.is-macos : SettingsCard {
+                            title: @tr("Now answering");
+                            Text { text: root.now-title; min-width: 0px; font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
+                            if root.now-detail != "" : Text { text: root.now-detail; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
+                            if root.ai-provider-index == 1 : HorizontalLayout {
                                 spacing: Metrics.space-sm;
-                                Button { text: @tr("Save"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-save(root.models-directory); } }
-                                Button { text: @tr("Choose folder…"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-browse(); } }
+                                alignment: start;
+                                Text {
+                                    property <int> state: root.strata-busy || (root.builtin-busy && !root.model-speed-running) ? 2 : root.now-state;
+                                    text: self.state == 1 ? @tr("Working") : self.state == 2 ? @tr("Starting/Loading") : self.state == 3 ? @tr("Not answering") : self.state == 4 ? @tr("Not set up") : self.state == 5 ? @tr("Configured") : @tr("Checking…");
+                                    color: self.state == 3 ? Theme.danger : self.state == 1 ? Theme.success : Theme.text-secondary;
+                                    font-size: Metrics.font-label;
+                                    vertical-alignment: center;
+                                    wrap: word-wrap;
+                                }
+                                Button { text: @tr("Check"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.ai-local-test-clicked(); } }
                             }
-                            if root.models-directory-status != "" : Text { text: root.models-directory-status == "Could not save the model folder. Choose an existing writable folder." ? @tr("Could not save the model folder. Choose an existing writable folder.") : @tr("Restart Suflyor to use the selected model folder. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
-                            Text { text: @tr("For existing Strata weights, select the parent of Strata-data here. The Strata folder below is for an installed engine, not weights alone."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.ai-provider-index == 1 && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
+                            if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
                         }
-                        SettingsCard {
-                        Text {
+                        if !Platform.is-macos : Button {
+                            text: @tr("Set up this computer");
+                            enabled: !root.builtin-busy && !root.strata-busy;
+                            clicked => { root.open-wizard-clicked(); }
+                        }
+                        if !Platform.is-macos : SettingsComboBox {
+                            accessible-label: @tr("Choose a model source");
+                            model: [@tr("This computer"), @tr("Model server"), @tr("Cloud services")];
+                            private property <int> page: root.model-source-page;
+                            current-index: self.page;
+                            changed page => { self.current-index = self.page; }
+                            selected => {
+                                root.model-source-browse(self.current-index);
+                                if self.current-index == 0 { root.found-models-search(); }
+                            }
+                        }
+                        if !Platform.is-macos && root.model-source-page == 0 : SettingsCard {
+                            title: root.ai-provider-index == 1 ? @tr("Choose a model") : @tr("Models on this PC");
+                            Text { text: root.local-hardware-line; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                SettingsLineEdit { min-width: 0px; horizontal-stretch: 1; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
+                                Button { text: @tr("Search again"); enabled: !root.found-models-searching; clicked => { root.catalogue-refresh(); } }
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                alignment: start;
+                                DarkCheck { text: @tr("Installed only"); checked <=> root.models-installed-only; }
+                                Button {
+                                    text: @tr("Clear filters");
+                                    enabled: root.model-search != "" || root.models-installed-only;
+                                    clicked => {
+                                        root.model-search = "";
+                                        root.models-installed-only = false;
+                                    }
+                                }
+                            }
+                            if root.hub-search-available : Button {
+                                text: @tr("Find a specific local model");
+                                enabled: !root.builtin-busy && !root.strata-busy;
+                                clicked => { root.open-model-search(root.model-search); }
+                            }
+                            if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.catalogue-rows.length == 0 && !root.found-models-searching : Text { text: @tr("No models match this filter."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            for m[i] in root.catalogue-rows : WrapBlock {
+                                if m.section != "" : Text {
+                                    text: m.section.to-uppercase();
+                                    font-size: Metrics.font-label; font-weight: 700; color: Theme.text-secondary;
+                                }
+                                LocalModelRow {
+                                    title: m.title;
+                                    detail: m.job == 1 ? root.local-ai-status : m.job == 2 ? root.quality-status : m.job == 3 ? root.vision12b-status : m.job == 4 ? root.strata-status : m.detail;
+                                    active: m.active;
+                                    action: m.action;
+                                    action-enabled: m.enabled && !root.builtin-busy && !root.strata-busy;
+                                    busy: m.job != 0;
+                                    progress-visible: m.job >= 1 && m.job <= 3;
+                                    progress: m.job == 1 ? root.local-ai-progress : root.quality-progress;
+                                    action-clicked => { root.catalogue-row-use(i); }
+                                    cancel-clicked => { root.cancel-local-ai-clicked(); }
+                                }
+                            }
+                            if root.unavailable-model-count > 0 && !root.models-installed-only && root.model-search == "" : DarkCheck {
+                                text: @tr("Show unavailable models ({})", root.unavailable-model-count);
+                                checked <=> root.show-unavailable-models;
+                            }
+                            if root.found-models-searching : Text { text: @tr("Looking for models on this PC…"); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
+                        }
+                        if Platform.is-macos || root.model-source-page != 0 || root.ai-provider-index == 1 : SettingsCard {
+                        frameless: !Platform.is-macos;
+                        if Platform.is-macos : Text {
                             text: @tr("Where answers come from");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                         }
-                        // ===== TYPE selector — gates everything below =====
-                        SettingsComboBox {
-                            model: Platform.is-macos ? [
+                        if Platform.is-macos : SettingsComboBox {
+                            accessible-label: @tr("Where answers come from");
+                            private property <int> configured-index: root.ai-provider-index;
+                            changed configured-index => { self.current-index = self.configured-index; }
+                            model: [
                                 @tr("Your server or bridge (OpenAI-compatible)"),
                                 @tr("Model on this PC"),
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("Managed MLX (Apple silicon)"),
-                            ] : [
-                                @tr("Your server or bridge (OpenAI-compatible)"),
-                                @tr("Model on this PC"),
-                                @tr("OpenAI API (Responses)"),
-                                @tr("Anthropic API (Messages)"),
-                                @tr("ChatGPT via Codex (experimental)"),
                             ];
                             current-index: root.ai-provider-index;
                             selected => {
                                 root.ai-provider-index = self.current-index;
                                 root.ai-provider-changed(self.current-index);
+                            }
+                        }
+                        if !Platform.is-macos && root.model-source-page == 2 : SettingsComboBox {
+                            accessible-label: @tr("Cloud service");
+                            private property <int> service: root.cloud-service-index;
+                            changed service => { self.current-index = self.service; }
+                            current-index: self.service;
+                            model: [
+                                @tr("OpenAI-compatible bridge"),
+                                @tr("OpenAI API (Responses)"),
+                                @tr("Anthropic API (Messages)"),
+                                @tr("ChatGPT via Codex (experimental)"),
+                                @tr("Ninitux P100"),
+                            ];
+                            selected => {
+                                root.cloud-service-index = self.current-index;
+                                root.ai-bridge-test-result = "";
+                                root.server-edited(true);
+                                if self.current-index == 3 { root.codex-models-refresh(); }
+                            }
+                        }
+                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index > 0 && root.cloud-service-index < 4 && root.ai-provider-index != root.cloud-service-index + 1 : Button {
+                            text: @tr("Use this service");
+                            clicked => { root.ai-provider-changed(root.cloud-service-index + 1); }
+                        }
+                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4 : SettingsCard {
+                            Text {
+                                text: @tr("Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                        }
+                        if !Platform.is-macos && (root.model-source-page == 1 || (root.model-source-page == 2 && root.cloud-service-index == 0)) : SettingsCard {
+                            title: root.model-source-page == 1 ? @tr("Model server") : @tr("OpenAI-compatible bridge");
+                            SettingsLineEdit {
+                                accessible-label: @tr("Server address");
+                                placeholder-text: @tr("Server address");
+                                text <=> root.server-url;
+                                edited(t) => {
+                                    if !root.server-model-manual { root.server-model = ""; }
+                                    root.server-edited(true);
+                                }
+                            }
+                            SettingsLineEdit {
+                                accessible-label: @tr("Token (optional)");
+                                placeholder-text: @tr("Token (optional)");
+                                input-type: password;
+                                text <=> root.server-token;
+                                edited(t) => {
+                                    root.server-clear-key = false;
+                                    if root.server-index >= 0 && !root.server-model-manual { root.server-model = ""; }
+                                    root.server-edited(true);
+                                }
+                            }
+                            Text {
+                                text: root.server-token != "" ? @tr("Token entered")
+                                    : root.server-key-saved && !root.server-clear-key ? @tr("Saved token for this address")
+                                    : @tr("No token");
+                                color: Theme.text-secondary;
+                                font-size: Metrics.font-caption;
+                            }
+                            if root.server-key-saved && root.server-token == "" : DarkCheck {
+                                text: @tr("Connect without a saved token");
+                                checked <=> root.server-clear-key;
+                                toggled(v) => { root.server-edited(true); }
+                            }
+                            OptionalModelPicker {
+                                accessible-label: @tr("Available models");
+                                model: root.model-options-with-prompt(root.server-options, @tr("Select a model…"));
+                                model-index: root.server-index;
+                                picked(i) => {
+                                    root.server-index = i;
+                                    root.server-model = root.server-options[i];
+                                    root.server-model-manual = false;
+                                    root.server-edited(false);
+                                }
+                            }
+                            Button {
+                                text: @tr("Load models");
+                                enabled: !root.server-busy && root.server-url != "";
+                                clicked => { root.server-request(false); }
+                            }
+                            SettingsLineEdit {
+                                accessible-label: @tr("Model ID");
+                                placeholder-text: @tr("Enter model ID");
+                                text <=> root.server-model;
+                                edited(t) => {
+                                    root.server-model-manual = true;
+                                    root.server-index = -1;
+                                    root.server-edited(false);
+                                }
+                            }
+                            Button {
+                                text: @tr("Test and use this server");
+                                enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy && root.server-url != "" && root.server-model != "";
+                                clicked => { root.server-request(true); }
+                            }
+                            if root.server-status != "" : Text {
+                                text: root.server-status;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                wrap: word-wrap;
+                                color: Theme.text-secondary;
+                                font-size: Metrics.font-label;
                             }
                         }
                         if Platform.is-macos && root.ai-provider-index < 0 : Text {
@@ -2503,10 +2886,10 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        Rectangle { background: Theme.border; height: 1px; }
+                        if Platform.is-macos : Rectangle { background: Theme.border; height: 1px; }
 
                         // ============================ CLOUD ============================
-                        if root.ai-provider-index == 0 : WrapBlock {
+                        if Platform.is-macos && root.ai-provider-index == 0 : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text {
@@ -2558,7 +2941,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             Text {
-                                text: @tr("AI model (Claude full ID):");
+                                text: Platform.is-macos ? @tr("AI model (Claude full ID):") : @tr("Model ID");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
@@ -2587,6 +2970,9 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
+                        }
+                        if (Platform.is-macos && root.ai-provider-index == 0) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 0 && root.ai-provider-index == 0 && root.model-advanced-open) : WrapBlock {
+                            spacing: Metrics.space-sm;
                             Text {
                                 text: @tr("Reasoning effort:");
                                 font-size: Metrics.font-label;
@@ -2613,7 +2999,7 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
+                            if Platform.is-macos : HorizontalLayout {
                                 spacing: 6px;
                                 Button {
                                     text: @tr("Test AI bridge connection");
@@ -2640,7 +3026,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ============================ OPENAI ============================
-                        if root.ai-provider-index == 2 : WrapBlock {
+                        if (Platform.is-macos && root.ai-provider-index == 2) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 1) : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text { text: @tr("OpenAI Responses API"); font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; }
@@ -2689,15 +3075,18 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button { text: @tr("Test OpenAI connection"); clicked => { root.ai-bridge-test-clicked(); } }
-                                if root.ai-bridge-test-result != "" : Text { text: root.ai-bridge-test-result; font-size: Metrics.font-label; color: Theme.accent; vertical-alignment: center; }
+                            Button { text: @tr("Test OpenAI connection"); clicked => { root.ai-bridge-test-clicked(); } }
+                            if root.ai-bridge-test-result != "" : Text {
+                                text: root.ai-bridge-test-result;
+                                min-width: 0px;
+                                wrap: word-wrap;
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
                             }
                         }
 
                         // ============================ ANTHROPIC ============================
-                        if root.ai-provider-index == 3 : WrapBlock {
+                        if (Platform.is-macos && root.ai-provider-index == 3) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 2) : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text { text: @tr("Anthropic Messages API"); font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; }
@@ -2720,10 +3109,13 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit { placeholder-text: @tr("Anthropic model ID"); text <=> root.anthropic-model-input; horizontal-stretch: 1; }
                                 Button { text: @tr("Save model"); clicked => { root.anthropic-model-save(root.anthropic-model-input); } }
                             }
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Button { text: @tr("Test Anthropic connection"); clicked => { root.ai-bridge-test-clicked(); } }
-                                if root.ai-bridge-test-result != "" : Text { text: root.ai-bridge-test-result; font-size: Metrics.font-label; color: Theme.accent; vertical-alignment: center; }
+                            Button { text: @tr("Test Anthropic connection"); clicked => { root.ai-bridge-test-clicked(); } }
+                            if root.ai-bridge-test-result != "" : Text {
+                                text: root.ai-bridge-test-result;
+                                min-width: 0px;
+                                wrap: word-wrap;
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
                             }
                             DarkCheck {
                                 text: @tr("Prompt caching");
@@ -2733,7 +3125,7 @@ export component SettingsWindow inherits Window {
                         }
 
                         // ============================ CODEX SUBSCRIPTION ============================
-                        if !Platform.is-macos && root.ai-provider-index == 4 : WrapBlock {
+                        if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 3 : WrapBlock {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             Text { text: @tr("Codex safe models (ChatGPT subscription)"); font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; }
@@ -2854,154 +3246,56 @@ export component SettingsWindow inherits Window {
                             }
                         }
 
-                        // Downloading assets is independent of the current answer provider.
-                        if !Platform.is-macos && root.ai-provider-index != 1 : SettingsCard {
-                            title: @tr("Models on this PC");
-                            Text {
-                                text: @tr("Download models ahead of time. Your current answer provider stays selected until you choose to use a local model.");
-                                font-size: Metrics.font-caption;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
-                            }
-                            if !root.llama-installed || root.local-ai-installing : LocalModelRow {
-                                title: @tr("Built-in engine + Gemma 4 12B");
-                                detail: root.local-ai-installing ? root.local-ai-status : @tr("llama.cpp · about 7 GB with speech components");
-                                action: root.local-ai-installing ? @tr("Installing…") : @tr("Install");
-                                action-enabled: !root.builtin-busy && !root.strata-busy;
-                                busy: root.local-ai-installing;
-                                progress-visible: true;
-                                progress: root.local-ai-progress;
-                                action-clicked => { root.install-local-ai-clicked(); }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            if root.llama-installed : LocalModelRow {
-                                title: @tr("Fast (4B)");
-                                detail: root.quality-downloading && root.local-download-profile == 0 ? root.quality-status : @tr("Gemma 4 E4B · 4.6 GB");
-                                chip: "";
-                                chip-tone: 0;
-                                active: root.ai-provider-index == 1 && root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 0 && root.legacy-model-present;
-                                action: self.active ? @tr("In use") : root.legacy-model-present ? @tr("Use") : @tr("Download model");
-                                action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                busy: root.quality-downloading && root.local-download-profile == 0;
-                                progress-visible: true;
-                                progress: root.quality-progress;
-                                action-clicked => {
-                                    if !root.legacy-model-present { root.download-model-clicked(0); }
-                                    else { root.builtin-model-use(0); }
-                                }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            if root.llama-installed : LocalModelRow {
-                                title: @tr("Balanced (12B QAT)");
-                                detail: root.quality-downloading && root.local-download-profile == 1 ? root.quality-status : @tr("Gemma 4 12B · 6.3 GB");
-                                chip: @tr("recommended");
-                                chip-tone: 1;
-                                active: root.ai-provider-index == 1 && root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 1 && root.fallback-model-present;
-                                action: self.active ? @tr("In use") : root.fallback-model-present ? @tr("Use") : @tr("Download model");
-                                action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                busy: root.quality-downloading && root.local-download-profile == 1;
-                                progress-visible: true;
-                                progress: root.quality-progress;
-                                action-clicked => {
-                                    if !root.fallback-model-present { root.download-model-clicked(1); }
-                                    else { root.builtin-model-use(1); }
-                                }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            if root.llama-installed : LocalModelRow {
-                                title: @tr("Maximum (26B-A4B)");
-                                detail: root.quality-downloading && root.local-download-profile == 2 ? root.quality-status : @tr("Gemma 4 26B-A4B · 9.8 GB");
-                                chip: !root.quality-selection-allowed ? @tr("heavy for this PC") : "";
-                                chip-tone: 2;
-                                active: root.ai-provider-index == 1 && root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 2 && root.quality-model-present;
-                                action: self.active ? @tr("In use") : root.quality-model-present ? @tr("Use") : @tr("Download model");
-                                action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                busy: root.quality-downloading && root.local-download-profile == 2;
-                                progress-visible: true;
-                                progress: root.quality-progress;
-                                action-clicked => {
-                                    if !root.quality-model-present { root.download-model-clicked(2); }
-                                    else { root.builtin-model-use(2); }
-                                }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            if root.local-ai-status != "" && !root.local-ai-installing : Text {
-                                text: root.local-ai-status;
-                                font-size: Metrics.font-label;
-                                color: Theme.text-secondary;
-                                wrap: word-wrap;
-                            }
-                            if root.quality-status != "" : Text {
-                                text: root.quality-status;
-                                font-size: Metrics.font-label;
-                                color: Theme.text-secondary;
-                                wrap: word-wrap;
-                            }
-                            if root.llama-installed && root.quality-model-present : LocalModelRow {
-                                title: @tr("Install Vision for 26B (~1.1 GiB)");
-                                detail: root.vision12b-status;
-                                action: root.vision12b-downloading ? @tr("Installing Vision…") : root.quality-vision-present ? @tr("Installed") : @tr("Download model");
-                                action-enabled: !root.quality-vision-present && !root.builtin-busy && !root.strata-busy;
-                                busy: root.vision12b-downloading;
-                                progress-visible: true;
-                                progress: root.quality-progress;
-                                action-clicked => { root.download-vision12b-clicked(); }
-                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                            }
-                            // Full card width, like the other Settings buttons.
-                            Button {
-                                text: @tr("Use for answers");
-                                enabled: root.llama-installed && (root.legacy-model-present || root.fallback-model-present || root.quality-model-present) && !root.builtin-busy && !root.strata-busy;
-                                clicked => {
-                                    root.builtin-model-use(root.fallback-model-present ? 1 : root.legacy-model-present ? 0 : 2);
-                                }
-                            }
-                        }
 
+                        if !Platform.is-macos : DarkCheck {
+                            text: @tr("Advanced model settings");
+                            checked <=> root.model-advanced-open;
+                        }
+                        if Platform.is-macos || root.model-advanced-open : SettingsCard {
+                            title: @tr("Model storage");
+                            Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            SettingsLineEdit { text <=> root.models-directory; placeholder-text: @tr("Absolute model folder path; empty uses the default locations"); }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Metrics.space-sm;
+                                Button { text: @tr("Save"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-save(root.models-directory); } }
+                                Button { text: @tr("Choose folder…"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.models-directory-browse(); } }
+                            }
+                            if root.models-directory-status != "" : Text { text: root.models-directory-status == "Could not save the model folder. Choose an existing writable folder." ? @tr("Could not save the model folder. Choose an existing writable folder.") : @tr("Restart Suflyor to use the selected model folder. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
+                            Text { text: @tr("For existing Strata weights, select the parent folder of Strata-data."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                        }
+                        if !Platform.is-macos && root.model-advanced-open : SettingsCard {
+                            title: @tr("Model files and engines");
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                alignment: start;
+                                Text { text: @tr("Strata folder…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.strata-find-folder-clicked(); } } }
+                                if root.llama-installed : Text { text: @tr(".gguf file…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.choose-custom-gguf-clicked(); } } }
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                SettingsLineEdit { horizontal-stretch: 1; text <=> root.strata-directory-input; placeholder-text: @tr("Absolute Strata folder path"); }
+                                Button { text: @tr("Use folder"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-folder-selected(root.strata-directory-input); } }
+                            }
+                            if root.strata-update-supported : WrapBlock {
+                                Text { text: @tr("Installed Strata engine: {}", root.strata-engine-version); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                                Text { text: @tr("Strata release and engine versions differ. Checks use the latest official feed; updates replace only the engine. Model weights are kept. A running server restarts."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Metrics.space-sm;
+                                    Button { text: @tr("Check engine updates"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-check(); } }
+                                    Button { text: @tr("Update Strata engine"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-update(); } }
+                                    if root.strata-update-job != 0 : Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
+                                }
+                                if root.strata-update-status != "" : Text { text: root.strata-update-status; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            }
+                            Text { text: @tr("Inkling 2 Mini model and licence"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { mouse-cursor: pointer; clicked => { root.strata-license-clicked(); } } }
+                        }
                         // ============================ LOCAL ============================
-                        if root.ai-provider-index == 1 : VerticalLayout {
+                        if root.ai-provider-index == 1 && (Platform.is-macos || root.model-advanced-open || root.model-speed-running) : VerticalLayout {
                             spacing: Metrics.space-sm;
                             vertical-stretch: 0;
                             if !Platform.is-macos : WrapBlock {
-                                SettingsCard {
-                                    title: @tr("Now answering");
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-sm;
-                                        VerticalLayout {
-                                            horizontal-stretch: 1;
-                                            alignment: center;
-                                            spacing: Metrics.space-xs;
-                                            Text { text: root.now-title; font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
-                                            Text { text: root.now-detail; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                        }
-                                        VerticalLayout {
-                                        alignment: center;
-                                        now-pill := Rectangle {
-                                            property <int> state: root.strata-busy || (root.builtin-busy && !root.model-speed-running) ? 2 : root.now-state;
-                                            property <color> tone: self.state == 1 ? Theme.success : self.state == 2 ? Theme.warning : self.state == 3 ? Theme.danger : Theme.text-muted;
-                                            min-width: pill.preferred-width;
-                                            min-height: pill.preferred-height;
-                                            border-radius: Metrics.radius-field;
-                                            background: self.tone.with-alpha(0.12);
-                                            pill := HorizontalLayout {
-                                                padding: Metrics.space-xs;
-                                                Text {
-                                                    vertical-alignment: center;
-                                                    text: now-pill.state == 1 ? @tr("Working") : now-pill.state == 2 ? @tr("Starting/Loading") : now-pill.state == 3 ? @tr("Not answering") : now-pill.state == 4 ? @tr("Not set up") : @tr("Checking…");
-                                                    color: now-pill.tone;
-                                                    font-size: Metrics.font-caption;
-                                                }
-                                            }
-                                        }
-                                        }
-                                        VerticalLayout {
-                                            alignment: center;
-                                            Button { height: 30px; text: @tr("Check"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.ai-local-test-clicked(); } }
-                                        }
-                                    }
-                                    if root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                                    if root.now-notice != "" : Text { text: root.now-notice; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
-                                }
                                 SettingsCard {
                                     title: @tr("Model speed");
                                     Text { text: @tr("Prefill reads the input; decode generates the answer. A synthetic sample uses the selected model and server timings. No server is started or reconfigured. Up to 128 output tokens; allow up to 3 minutes."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
@@ -3019,165 +3313,6 @@ export component SettingsWindow inherits Window {
                                     if root.model-speed-status != "" : Text { text: root.model-speed-status; font-size: Metrics.font-caption; color: Theme.text-secondary; wrap: word-wrap; }
                                     if root.model-speed-result != "" : Text { text: root.model-speed-result; font-size: Metrics.font-label; color: Theme.text-primary; wrap: word-wrap; }
                                     Text { text: @tr("Last measurement, not a guarantee: input length, cache, GPU load and engine settings change the speed. Missing server timings are shown as unavailable. First-token and total time may include waiting and model loading."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                }
-                                SettingsCard {
-                                    title: @tr("Choose a model");
-                                    Text { text: root.local-hardware-line; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                    for group in [0, 1] : WrapBlock {
-                                        if group == 0 ? root.local-has-on-pc : root.local-has-download : Text { text: (group == 0 ? @tr("On this PC") : @tr("Available to download")).to-uppercase(); font-size: Metrics.font-label; font-weight: 700; color: Theme.text-secondary; }
-                                        if group == 1 && (!root.llama-installed || root.local-ai-installing) : LocalModelRow {
-                                            title: @tr("Built-in engine + Gemma 4 12B");
-                                            detail: root.local-ai-installing ? root.local-ai-status : @tr("llama.cpp · about 7 GB with speech components");
-                                            action: root.local-ai-installing ? @tr("Installing…") : @tr("Install");
-                                            action-enabled: !root.builtin-busy && !root.strata-busy;
-                                            busy: root.local-ai-installing;
-                                            progress-visible: true;
-                                            progress: root.local-ai-progress;
-                                            action-clicked => { root.install-local-ai-clicked(); }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                        }
-                                        if root.llama-installed && (group == 0 ? root.legacy-model-present : !root.legacy-model-present) : LocalModelRow {
-                                            title: @tr("Fast (4B)");
-                                            detail: root.quality-downloading && root.local-download-profile == 0 ? root.quality-status : @tr("Gemma 4 E4B · 4.6 GB");
-                                            chip: "";
-                                            chip-tone: 0;
-                                            active: root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 0 && root.legacy-model-present;
-                                            action: self.active ? @tr("In use") : root.legacy-model-present ? @tr("Use") : @tr("Download model");
-                                            action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                            busy: root.quality-downloading && root.local-download-profile == 0;
-                                            progress-visible: true;
-                                            progress: root.quality-progress;
-                                            action-clicked => {
-                                                if !root.legacy-model-present { root.download-model-clicked(0); }
-                                                else if root.managed-local-server { root.model-profile-changed(0); }
-                                                else { root.builtin-model-use(0); }
-                                            }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                        }
-                                        if root.llama-installed && (group == 0 ? root.fallback-model-present : !root.fallback-model-present) : LocalModelRow {
-                                            title: @tr("Balanced (12B QAT)");
-                                            detail: root.quality-downloading && root.local-download-profile == 1 ? root.quality-status : @tr("Gemma 4 12B · 6.3 GB");
-                                            chip: @tr("recommended");
-                                            chip-tone: 1;
-                                            active: root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 1 && root.fallback-model-present;
-                                            action: self.active ? @tr("In use") : root.fallback-model-present ? @tr("Use") : @tr("Download model");
-                                            action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                            busy: root.quality-downloading && root.local-download-profile == 1;
-                                            progress-visible: true;
-                                            progress: root.quality-progress;
-                                            action-clicked => {
-                                                if !root.fallback-model-present { root.download-model-clicked(1); }
-                                                else if root.managed-local-server { root.model-profile-changed(1); }
-                                                else { root.builtin-model-use(1); }
-                                            }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                        }
-                                        if root.llama-installed && (group == 0 ? root.quality-model-present : !root.quality-model-present) : LocalModelRow {
-                                            title: @tr("Maximum (26B-A4B)");
-                                            detail: root.quality-downloading && root.local-download-profile == 2 ? root.quality-status : @tr("Gemma 4 26B-A4B · 9.8 GB");
-                                            chip: !root.quality-selection-allowed ? @tr("heavy for this PC") : "";
-                                            chip-tone: 2;
-                                            active: root.managed-local-server && !root.ai-local-custom-active && root.ai-local-model-profile-index == 2 && root.quality-model-present;
-                                            action: self.active ? @tr("In use") : root.quality-model-present ? @tr("Use") : @tr("Download model");
-                                            action-enabled: !self.active && !root.builtin-busy && !root.strata-busy;
-                                            busy: root.quality-downloading && root.local-download-profile == 2;
-                                            progress-visible: true;
-                                            progress: root.quality-progress;
-                                            action-clicked => {
-                                                if !root.quality-model-present { root.download-model-clicked(2); }
-                                                else if root.managed-local-server { root.model-profile-changed(2); }
-                                                else { root.builtin-model-use(2); }
-                                            }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                        }
-                                        if group == 0 && root.ai-local-custom-active : LocalModelRow {
-                                            title: @tr("Your GGUF file");
-                                            detail: root.ai-local-custom-model-name;
-                                            active: root.managed-local-server;
-                                            action: @tr("Choose GGUF…");
-                                            action-enabled: !root.builtin-busy && !root.strata-busy;
-                                            action-clicked => { root.choose-custom-gguf-clicked(); }
-                                        }
-                                        if (group == 0 ? root.strata-installed : !root.strata-installed) : LocalModelRow {
-                                            title: @tr("Qwen3.8-Flash-Next IQ2_XS");
-                                            detail: root.strata-busy && root.local-strata-job == 0 ? root.strata-status : root.strata-installed ? @tr("Strata engine · installed") : @tr("Strata engine · ~72 GB download");
-                                            chip: !root.strata-hardware-fits ? @tr("needs 48 GB RAM") : "";
-                                            chip-tone: 2;
-                                            active: root.strata-active && !root.strata-adopted && !root.strata-external && root.strata-installed;
-                                            action: root.strata-busy ? @tr("Working…") : self.active && root.strata-running ? @tr("In use") : self.active ? @tr("Start") : root.strata-installed ? @tr("Use") : @tr("Download model");
-                                            action-enabled: !(self.active && root.strata-running) && !root.strata-busy && !root.builtin-busy;
-                                            busy: root.strata-busy && root.local-strata-job == 0;
-                                            action-clicked => { if root.strata-installed { root.strata-choose(true); } else { root.strata-install-clicked(); } }
-                                            cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                        }
-                                        if group == 0 : WrapBlock {
-                                            for m[i] in root.found-models : LocalModelRow {
-                                                title: m.title;
-                                                detail: m.kind == 1 && root.strata-busy && root.local-strata-job == 1 ? root.strata-status : m.detail;
-                                                active: m.kind == 1 ? root.strata-active && root.strata-adopted : m.active;
-                                                action: m.kind == 1 ? (root.strata-busy ? @tr("Working…") : self.active && root.strata-running ? @tr("In use") : self.active ? @tr("Start") : @tr("Use")) : (self.active ? @tr("In use") : @tr("Connect"));
-                                                action-enabled: !(m.kind == 1 && self.active && root.strata-running) && !(m.kind == 0 && self.active) && !root.strata-busy && !root.builtin-busy;
-                                                busy: m.kind == 1 && root.strata-busy && root.local-strata-job == 1;
-                                                action-clicked => { root.found-model-use(i); }
-                                                cancel-clicked => { root.cancel-local-ai-clicked(); }
-                                            }
-                                        }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-sm;
-                                        alignment: start;
-                                        Text { text: @tr("Strata folder…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.strata-find-folder-clicked(); } } }
-                                        if root.llama-installed : Text { text: @tr(".gguf file…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.choose-custom-gguf-clicked(); } } }
-                                        Text { text: @tr("Connect by address…"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.local-connect-auto = false; root.local-connect-open = !root.local-connect-open; } } }
-                                        if !root.found-models-searching : Text { text: @tr("Search again"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { enabled: !root.builtin-busy && !root.strata-busy; mouse-cursor: pointer; clicked => { root.found-models-search(); } } }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: Metrics.space-sm;
-                                        SettingsLineEdit { horizontal-stretch: 1; text <=> root.strata-directory-input; placeholder-text: @tr("Absolute Strata folder path"); }
-                                        Button { text: @tr("Use folder"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-folder-selected(root.strata-directory-input); } }
-                                    }
-                                    if root.strata-update-supported : WrapBlock {
-                                        Text { text: @tr("Installed Strata engine: {}", root.strata-engine-version); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                        Text { text: @tr("Strata release and engine versions differ. Checks use the latest official feed; updates replace only the engine. Model weights are kept. A running server restarts."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                        HorizontalLayout {
-                                            alignment: start;
-                                            spacing: Metrics.space-sm;
-                                            Button { text: @tr("Check engine updates"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-check(); } }
-                                            Button { text: @tr("Update Strata engine"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.strata-engine-update(); } }
-                                            if root.strata-update-job != 0 : Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
-                                        }
-                                        if root.strata-update-status != "" : Text { text: root.strata-update-status; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                    }
-                                    if root.found-models-searching : Text { text: @tr("Looking for models on this PC…"); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                                    if root.local-connect-open : WrapBlock {
-                                        SettingsLineEdit { placeholder-text: @tr("local URL — http://127.0.0.1:11434/v1 (Ollama)"); text <=> root.ai-local-base-url-input; }
-                                        SettingsLineEdit { placeholder-text: @tr("local server bearer token (optional)"); text <=> root.ai-local-bearer-input; input-type: password; }
-                                        Text {
-                                            text: @tr("Clear saved token");
-                                            font-size: Metrics.font-caption;
-                                            color: Theme.accent;
-                                            TouchArea { mouse-cursor: pointer; clicked => { root.ai-local-bearer-save(""); root.ai-local-bearer-input = ""; } }
-                                        }
-                                        SettingsComboBox {
-                                            model: root.ai-local-models;
-                                            current-index: root.ai-local-model-index;
-                                            selected => { root.ai-local-model-index = self.current-index; root.ai-local-model-selected(self.current-value); }
-                                        }
-                                        HorizontalLayout {
-                                            alignment: start;
-                                            Button {
-                                                text: @tr("Connect");
-                                                enabled: !root.builtin-busy && !root.strata-busy;
-                                                clicked => {
-                                                    if root.ai-local-bearer-input != "" { root.ai-local-bearer-save(root.ai-local-bearer-input); root.ai-local-bearer-input = ""; }
-                                                    root.ai-local-base-url-save(root.ai-local-base-url-input);
-                                                    root.ai-local-test-clicked();
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
-                                    Text { text: @tr("Model licence: Qwen. Open the model page"); font-size: Metrics.font-caption; color: Theme.accent; wrap: word-wrap; TouchArea { mouse-cursor: pointer; clicked => { root.strata-license-clicked(); } } }
                                 }
                                 SettingsCard {
                                     title: @tr("What the model can do");
@@ -3445,7 +3580,7 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        if !Platform.is-macos : SettingsCard {
+                        if !Platform.is-macos && (root.strata-vision-installable || root.strata-vision-job != 0) : SettingsCard {
                             title: @tr("Add Vision to Strata");
                             Text {
                                 text: @tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8.");
@@ -4122,7 +4257,10 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.stt-provider-index == 1 : VerticalLayout {
+                        // The install job can start from the wizard while another
+                        // provider is selected; keep its progress, Cancel and the
+                        // failure reason visible until the tab is reopened.
+                        if root.stt-provider-index == 1 || root.stt-gigaam-installing || root.stt-gigaam-install-failed || root.stt-gigaam-install-cancelled : VerticalLayout {
                             spacing: 6px;
                             Text {
                                 text: root.stt-gigaam-installing ? @tr("Downloading and verifying…")
@@ -4506,6 +4644,12 @@ export component SettingsWindow inherits Window {
         }
         } // HorizontalLayout
 
+        Rectangle {
+            border-radius: Metrics.radius-panel;
+            border-width: Metrics.border-thin;
+            border-color: Theme.border;
+        }
+
         // Frameless-window close at the TOP-RIGHT corner — mirrors the corner X
         // in every other window (tile / archive / help / …). Declared AFTER the
         // HorizontalLayout so it floats on top; inset 12px to clear the 12px
@@ -4516,7 +4660,7 @@ export component SettingsWindow inherits Window {
             y: 12px;
             clicked => { root.close-clicked(); }
         }
-    } // rounded root Rectangle
+    }
 
     pure function tab-name-for(idx: int) -> string {
         return idx == 15 ? @tr("Components") :

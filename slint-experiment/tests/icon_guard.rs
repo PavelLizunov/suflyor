@@ -6,7 +6,7 @@ use std::path::Path;
 
 const ROOT_OPEN: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 16 16\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"1.6\" stroke-linecap=\"round\" stroke-linejoin=\"round\">";
 
-const ICONS: [&str; 50] = [
+const ICONS: [&str; 51] = [
     "ai.svg",
     "archive.svg",
     "arrow-up.svg",
@@ -15,6 +15,7 @@ const ICONS: [&str; 50] = [
     "bubble.svg",
     "camera.svg",
     "check.svg",
+    "clock.svg",
     "coach.svg",
     "copy.svg",
     "diag.svg",

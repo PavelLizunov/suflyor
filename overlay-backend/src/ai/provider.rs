@@ -26,6 +26,7 @@ pub(super) fn authorize(
     credential: &str,
 ) -> reqwest::RequestBuilder {
     match protocol {
+        AiProtocol::OpenAiCompatible if credential.is_empty() => request,
         AiProtocol::OpenAiCompatible | AiProtocol::OpenAiResponses => {
             request.bearer_auth(credential)
         }

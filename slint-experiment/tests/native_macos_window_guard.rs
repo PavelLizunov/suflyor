@@ -20,8 +20,8 @@ fn production_macos_window_uses_the_proven_minimal_appkit_bridge() {
     let tiles = fs::read_to_string(root.join("src/bin/overlay_host/tile_window.rs"))
         .expect("read tile placement");
     let lock_menu = host
-        .split_once("overlay.on_lock_menu_opened")
-        .expect("lock menu open handler")
+        .split_once("let open_menu = Rc::new(move |kind: BarMenu,")
+        .expect("shared bar menu open handler")
         .1
         .split_once("overlay.on_lock_mode_selected")
         .expect("lock menu selection handler follows open handler")
@@ -74,6 +74,8 @@ fn production_macos_window_uses_the_proven_minimal_appkit_bridge() {
     assert!(bar_tray.contains("set_platform_window_position(o.window(), x, y)"));
     assert!(bar_tray.contains("let target_width = target_w_logical.round() as i32"));
     assert!(bar_tray.contains("move_window_pos_only(hwnd, x, y)"));
+    assert!(lock_menu
+        .contains("overlay.on_lock_menu_opened(move |x, y| open_menu(BarMenu::Lock, x, y));"));
     assert!(lock_menu.contains("let (bar_left, bar_top) = match get_window_rect(bar_hwnd)"));
     let lock_tokens: Vec<_> = lock_menu.split_whitespace().collect();
     assert!(lock_tokens.windows(6).any(|tokens| tokens

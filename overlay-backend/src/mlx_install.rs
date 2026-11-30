@@ -1,12 +1,13 @@
 //! Pinned, on-demand MLX model installer for the macOS sidecar.
 
-use anyhow::{bail, Context, Result};
-use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::Read;
+use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(any(target_os = "macos", test))]
+use anyhow::Context;
+#[cfg(any(target_os = "macos", test))]
+use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::path::Component;
 #[cfg(target_os = "macos")]
@@ -15,6 +16,8 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
+#[cfg(any(target_os = "macos", test))]
+use std::{fs::File, io::Read};
 
 pub const DEFAULT_TEXT_MODEL: &str = "LiquidAI/LFM2.5-8B-A1B-MLX-4bit";
 pub const DEFAULT_VISION_MODEL: &str = "mlx-community/Qwen3.5-2B-4bit";
@@ -453,11 +456,13 @@ fn curl_download(
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn file_matches(path: &Path, file: &CatalogFile) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_file() && m.len() == file.size)
         && hash_file(path).is_ok_and(|hash| hash == file.sha256)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn hash_file(path: &Path) -> Result<String> {
     let mut input = File::open(path).context("read MLX model file")?;
     let mut hasher = Sha256::new();
@@ -483,6 +488,7 @@ fn check_snapshot_fast(model: &CatalogModel, path: &Path) -> bool {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn check_snapshot_verified(model: &CatalogModel, path: &Path) -> bool {
     check_snapshot_fast(model, path)
         && model

@@ -12,6 +12,7 @@
 import { Button, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
+import { Platform } from "platform.slint";
 
 global OverlayCursorPolicy {
     in-out property <bool> force-arrow: false;
@@ -132,6 +133,27 @@ component Chip inherits Rectangle {
     }
 }
 
+component TileIdleMenuChip inherits Chip {
+    in property <int> seconds;
+    callback menu-opened(length);
+    property <string> current-value: root.seconds == 0 ? @tr("Off") : @tr("{} s", root.seconds);
+
+    width: 24px;
+    height: 24px;
+    a11y: @tr("Tile auto-close: {}", root.current-value);
+    clicked => {
+        root.menu-opened(root.absolute-position.x + root.width);
+    }
+    Image {
+        source: @image-url("../assets/icons/clock.svg");
+        colorize: Theme.text-secondary;
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+}
+
 // Lock chip (v0.28) — toggles "listening mode" (config.suppress_tiles): auto AI tiles stop
 // popping (handy while recording a game — a tile would sit on top of it). When ACTIVE the
 // padlock TREMBLES so the user understands tiles are being held back on purpose — «где тайлы?»
@@ -144,6 +166,8 @@ export component LockModeMenuRow inherits Rectangle {
     // selection so the consequence of each choice is apparent.
     in property <color> mode-color: Theme.text-secondary;
     in property <bool> unlocked: false;
+    in property <image> leading-icon: root.unlocked
+        ? @image-url("../assets/icons/unlock.svg") : @image-url("../assets/icons/lock.svg");
     callback clicked();
 
     accessible-action-default => { root.clicked(); }
@@ -162,7 +186,7 @@ export component LockModeMenuRow inherits Rectangle {
         padding-right: Metrics.space-sm;
         spacing: Metrics.space-sm;
         Image {
-            source: root.unlocked ? @image-url("../assets/icons/unlock.svg") : @image-url("../assets/icons/lock.svg");
+            source: root.leading-icon;
             colorize: root.mode-color;
             width: 14px;
             height: 14px;
@@ -577,9 +601,11 @@ export component OverlayBarWindow inherits Window {
     // Question/Keyword triggers). Backend already supports it via
     // cfg.auto_tile_every_line; this just surfaces the switch.
     in-out property <bool> aggressive-active: false;
-    // The Omarchy shell owns its event-driven inactivity timer.
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
+    in property <bool> tile-idle-save-failed: false;
+    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    callback tile-idle-menu-opened(length, length);
     // E10.2 — stealth on/off, so the 🎯 chip lights up + reflects restored state.
     in-out property <bool> stealth-active: false;
     changed stealth-active => {
@@ -922,6 +948,10 @@ export component OverlayBarWindow inherits Window {
                 checkable: true;
                 accent: #fb923c;
                 clicked => { root.aggressive-toggle-clicked(); }
+            }
+            if root.windows-tile-idle && !root.confirming : TileIdleMenuChip {
+                seconds: root.tile-idle-seconds;
+                menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
             }
             // 🔒 Lock tiles (listening mode) — stop auto AI tiles popping (e.g. over a game).
             // Trembles while active so their absence is obviously ON PURPOSE. For the
@@ -1374,6 +1404,10 @@ export component OverlayBarWindow inherits Window {
                     checkable: true;
                     accent: #fbbf24;
                     clicked => { root.pause-toggle-clicked(); }
+                }
+                if root.windows-tile-idle : TileIdleMenuChip {
+                    seconds: root.tile-idle-seconds;
+                    menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
                 }
                 // 🔒 Lock tiles (listening mode) — same toggle as the full bar; trembles
                 // while active, turns red + still in the deep-lock state (v0.37).

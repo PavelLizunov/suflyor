@@ -82,6 +82,66 @@ impl RemoteValue for ArchiveRow {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogueRow {
+    pub action: slint::SharedString,
+    pub active: bool,
+    pub detail: slint::SharedString,
+    pub enabled: bool,
+    pub installed: bool,
+    pub job: i32,
+    pub section: slint::SharedString,
+    pub title: slint::SharedString,
+}
+impl RemoteValue for CatalogueRow {
+    fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("action".into(), self.action.to_json());
+        m.insert("active".into(), self.active.to_json());
+        m.insert("detail".into(), self.detail.to_json());
+        m.insert("enabled".into(), self.enabled.to_json());
+        m.insert("installed".into(), self.installed.to_json());
+        m.insert("job".into(), self.job.to_json());
+        m.insert("section".into(), self.section.to_json());
+        m.insert("title".into(), self.title.to_json());
+        Value::Object(m)
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        Some(Self {
+            action: o
+                .get("action")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            active: o
+                .get("active")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            detail: o
+                .get("detail")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            enabled: o
+                .get("enabled")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            installed: o
+                .get("installed")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            job: o.get("job").and_then(<i32>::from_json).unwrap_or_default(),
+            section: o
+                .get("section")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            title: o
+                .get("title")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ComponentRow {
     pub detail: slint::SharedString,
     pub hint: slint::SharedString,
@@ -1720,13 +1780,21 @@ impl slint::ComponentHandle for HelpWindow {
 // ---- LockModeMenuWindow
 struct LockModeMenuWindowProps {
     managed: bool,
+    menu_height: f32,
     mode: i32,
+    show_tile_idle: bool,
+    tile_idle_save_failed: bool,
+    tile_idle_seconds: i32,
 }
 impl Default for LockModeMenuWindowProps {
     fn default() -> Self {
         Self {
             managed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            menu_height: Default::default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            show_tile_idle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
         }
     }
 }
@@ -1734,6 +1802,7 @@ impl Default for LockModeMenuWindowProps {
 struct LockModeMenuWindowCallbacks {
     dismissed: Handler<dyn FnMut() -> ()>,
     mode_selected: Handler<dyn FnMut(i32) -> ()>,
+    tile_idle_selected: Handler<dyn FnMut(i32) -> ()>,
 }
 pub struct LockModeMenuWindowInner {
     base: RemoteBase,
@@ -1764,12 +1833,42 @@ impl LockModeMenuWindow {
     pub fn get_managed(&self) -> bool {
         self.0.props.borrow().managed.clone()
     }
+    pub fn set_menu_height(&self, value: f32) {
+        self.0.base.send_prop("menu-height", value.to_json());
+        self.0.props.borrow_mut().menu_height = value;
+    }
+    pub fn get_menu_height(&self) -> f32 {
+        self.0.props.borrow().menu_height.clone()
+    }
     pub fn set_mode(&self, value: i32) {
         self.0.base.send_prop("mode", value.to_json());
         self.0.props.borrow_mut().mode = value;
     }
     pub fn get_mode(&self) -> i32 {
         self.0.props.borrow().mode.clone()
+    }
+    pub fn set_show_tile_idle(&self, value: bool) {
+        self.0.base.send_prop("show-tile-idle", value.to_json());
+        self.0.props.borrow_mut().show_tile_idle = value;
+    }
+    pub fn get_show_tile_idle(&self) -> bool {
+        self.0.props.borrow().show_tile_idle.clone()
+    }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
+    }
+    pub fn set_tile_idle_seconds(&self, value: i32) {
+        self.0.base.send_prop("tile-idle-seconds", value.to_json());
+        self.0.props.borrow_mut().tile_idle_seconds = value;
+    }
+    pub fn get_tile_idle_seconds(&self) -> i32 {
+        self.0.props.borrow().tile_idle_seconds.clone()
     }
     pub fn on_dismissed(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
@@ -1797,6 +1896,20 @@ impl LockModeMenuWindow {
             .send_invoke("mode-selected", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_tile_idle_selected(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().tile_idle_selected = Handler(Some(f));
+    }
+    pub fn invoke_tile_idle_selected(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().tile_idle_selected.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("tile-idle-selected", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
         Default::default()
@@ -1812,12 +1925,20 @@ impl RemoteObject for LockModeMenuWindowInner {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
         m.insert("managed".into(), p.managed.to_json());
+        m.insert("menu-height".into(), p.menu_height.to_json());
         m.insert("mode".into(), p.mode.to_json());
+        m.insert("show-tile-idle".into(), p.show_tile_idle.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
+        m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
         let mut p = self.props.borrow_mut();
         match name {
+            "menu-height" => p.menu_height = <f32>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
         }
         Ok(())
@@ -1835,6 +1956,15 @@ impl RemoteObject for LockModeMenuWindowInner {
                 let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
                 let handler = self.callbacks.borrow().mode_selected.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "tile-idle-selected" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().tile_idle_selected.clone();
                 Ok(handler
                     .call(|f| f(a0))
                     .map(|v| v.to_json())
@@ -1921,6 +2051,7 @@ struct OverlayBarWindowProps {
     suppress_tiles: bool,
     sys_active: bool,
     sys_recording: bool,
+    tile_idle_save_failed: bool,
     tile_idle_seconds: i32,
     tiles_spawned: i32,
     timer_active: bool,
@@ -1973,6 +2104,7 @@ impl Default for OverlayBarWindowProps {
             suppress_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             sys_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             sys_recording: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
             tiles_spawned: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             timer_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -2016,6 +2148,7 @@ struct OverlayBarWindowCallbacks {
     summary_clicked: Handler<dyn FnMut() -> ()>,
     sys_toggle_clicked: Handler<dyn FnMut() -> ()>,
     text_ask_clicked: Handler<dyn FnMut() -> ()>,
+    tile_idle_menu_opened: Handler<dyn FnMut(f32, f32) -> ()>,
     tile_idle_seconds_changed: Handler<dyn FnMut(i32) -> ()>,
     timer_toggle_clicked: Handler<dyn FnMut() -> ()>,
 }
@@ -2291,6 +2424,15 @@ impl OverlayBarWindow {
     }
     pub fn get_sys_recording(&self) -> bool {
         self.0.props.borrow().sys_recording.clone()
+    }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
     }
     pub fn set_tile_idle_seconds(&self, value: i32) {
         self.0.base.send_prop("tile-idle-seconds", value.to_json());
@@ -2698,6 +2840,21 @@ impl OverlayBarWindow {
         self.0.base.send_invoke("text-ask-clicked", vec![]);
         Default::default()
     }
+    pub fn on_tile_idle_menu_opened(&self, f: impl FnMut(f32, f32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(f32, f32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().tile_idle_menu_opened = Handler(Some(f));
+    }
+    pub fn invoke_tile_idle_menu_opened(&self, arg0: f32, arg1: f32) -> () {
+        let handler = self.0.callbacks.borrow().tile_idle_menu_opened.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "tile-idle-menu-opened",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_tile_idle_seconds_changed(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().tile_idle_seconds_changed = Handler(Some(f));
@@ -2774,6 +2931,10 @@ impl RemoteObject for OverlayBarWindowInner {
         m.insert("suppress-tiles".into(), p.suppress_tiles.to_json());
         m.insert("sys-active".into(), p.sys_active.to_json());
         m.insert("sys-recording".into(), p.sys_recording.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
         m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
         m.insert("tiles-spawned".into(), p.tiles_spawned.to_json());
         m.insert("timer-active".into(), p.timer_active.to_json());
@@ -3075,6 +3236,19 @@ impl RemoteObject for OverlayBarWindowInner {
                 let handler = self.callbacks.borrow().text_ask_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "tile-idle-menu-opened" => {
+                let (a0, a1) = (
+                    <f32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <f32>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().tile_idle_menu_opened.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -3680,6 +3854,7 @@ struct SettingsWindowProps {
     ai_local_vision: bool,
     ai_local_vision_available: bool,
     ai_model_index: i32,
+    ai_model_input: slint::SharedString,
     ai_models: slint::ModelRc<slint::SharedString>,
     ai_prompt_cache: bool,
     ai_provider_index: i32,
@@ -3697,6 +3872,14 @@ struct SettingsWindowProps {
     audio_save_state: i32,
     auto_tiles_enabled: bool,
     backup_has_secrets: bool,
+    call_draft_busy: bool,
+    call_draft_context: slint::SharedString,
+    call_draft_name: slint::SharedString,
+    call_draft_status: slint::SharedString,
+    call_seed: slint::SharedString,
+    catalogue_note: slint::SharedString,
+    catalogue_rows: slint::ModelRc<CatalogueRow>,
+    cloud_service_index: i32,
     coaching_debrief: bool,
     coaching_live_tiles: bool,
     codex_auth_busy: bool,
@@ -3770,6 +3953,7 @@ struct SettingsWindowProps {
     hermes_plugin_install_status: slint::SharedString,
     hermes_profile_seed: slint::SharedString,
     hermes_profile_status: slint::SharedString,
+    hub_search_available: bool,
     journal_keep_value: slint::SharedString,
     journal_mb_value: slint::SharedString,
     kb_entry_count: i32,
@@ -3823,6 +4007,9 @@ struct SettingsWindowProps {
     mlx_vision_model_index: i32,
     mlx_vision_progress: f32,
     mlx_vision_total: slint::SharedString,
+    model_advanced_open: bool,
+    model_search: slint::SharedString,
+    model_source_page: i32,
     model_speed_result: slint::SharedString,
     model_speed_running: bool,
     model_speed_size: i32,
@@ -3830,6 +4017,7 @@ struct SettingsWindowProps {
     model_switching: bool,
     models_directory: slint::SharedString,
     models_directory_status: slint::SharedString,
+    models_installed_only: bool,
     now_detail: slint::SharedString,
     now_notice: slint::SharedString,
     now_state: i32,
@@ -3855,12 +4043,24 @@ struct SettingsWindowProps {
     record_audio: bool,
     retention_mode: i32,
     retention_value: slint::SharedString,
+    server_busy: bool,
+    server_clear_key: bool,
+    server_index: i32,
+    server_key_saved: bool,
+    server_model: slint::SharedString,
+    server_model_manual: bool,
+    server_options: slint::ModelRc<slint::SharedString>,
     server_preview_cloud: slint::SharedString,
     server_preview_gigaam: slint::SharedString,
     server_preview_local: slint::SharedString,
     server_preview_ready: bool,
     server_preview_stt: slint::SharedString,
     server_preview_vision: slint::SharedString,
+    server_status: slint::SharedString,
+    server_token: slint::SharedString,
+    server_url: slint::SharedString,
+    server_verifying: bool,
+    show_unavailable_models: bool,
     stealth_effective: bool,
     stealth_toggle: bool,
     strata_active: bool,
@@ -3910,7 +4110,9 @@ struct SettingsWindowProps {
     tera_installing: bool,
     tera_model_status: slint::SharedString,
     tile_body_opacity: f32,
+    tile_idle_save_failed: bool,
     tile_idle_seconds: i32,
+    tile_idle_seconds_input: slint::SharedString,
     tile_monitor_index: i32,
     tile_monitors: slint::ModelRc<slint::SharedString>,
     trigger_keywords_input: slint::SharedString,
@@ -3925,6 +4127,7 @@ struct SettingsWindowProps {
     tts_voice_index: i32,
     tts_voice_names: slint::ModelRc<slint::SharedString>,
     ui_language_index: i32,
+    unavailable_model_count: i32,
     update_available: bool,
     update_checking: bool,
     update_download_url: slint::SharedString,
@@ -3991,6 +4194,7 @@ impl Default for SettingsWindowProps {
             ai_local_vision_available: <bool>::from_json(&serde_json::json!(true))
                 .unwrap_or_default(),
             ai_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            ai_model_input: Default::default(),
             ai_models: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
             ai_prompt_cache: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4016,6 +4220,15 @@ impl Default for SettingsWindowProps {
             audio_save_state: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             auto_tiles_enabled: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
             backup_has_secrets: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            call_draft_busy: Default::default(),
+            call_draft_context: Default::default(),
+            call_draft_name: Default::default(),
+            call_draft_status: Default::default(),
+            call_seed: Default::default(),
+            catalogue_note: Default::default(),
+            catalogue_rows: <slint::ModelRc<CatalogueRow>>::from_json(&serde_json::json!([]))
+                .unwrap_or_default(),
+            cloud_service_index: Default::default(),
             coaching_debrief: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             coaching_live_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_auth_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4148,6 +4361,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             hermes_profile_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            hub_search_available: Default::default(),
             journal_keep_value: <slint::SharedString>::from_json(&serde_json::json!("100"))
                 .unwrap_or_default(),
             journal_mb_value: <slint::SharedString>::from_json(&serde_json::json!("500"))
@@ -4223,6 +4437,10 @@ impl Default for SettingsWindowProps {
             mlx_vision_progress: <f32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             mlx_vision_total: <slint::SharedString>::from_json(&serde_json::json!("1668"))
                 .unwrap_or_default(),
+            model_advanced_open: Default::default(),
+            model_search: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
+            model_source_page: Default::default(),
             model_speed_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             model_speed_running: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4234,6 +4452,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             models_directory_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            models_installed_only: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             now_detail: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             now_notice: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4273,6 +4492,16 @@ impl Default for SettingsWindowProps {
             retention_mode: <i32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
             retention_value: <slint::SharedString>::from_json(&serde_json::json!("10"))
                 .unwrap_or_default(),
+            server_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            server_clear_key: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            server_index: <i32>::from_json(&serde_json::json!(-1)).unwrap_or_default(),
+            server_key_saved: Default::default(),
+            server_model: Default::default(),
+            server_model_manual: Default::default(),
+            server_options: <slint::ModelRc<slint::SharedString>>::from_json(
+                &serde_json::json!([]),
+            )
+            .unwrap_or_default(),
             server_preview_cloud: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             server_preview_gigaam: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4284,6 +4513,11 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             server_preview_vision: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            server_status: Default::default(),
+            server_token: Default::default(),
+            server_url: Default::default(),
+            server_verifying: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            show_unavailable_models: Default::default(),
             stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_toggle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4294,7 +4528,7 @@ impl Default for SettingsWindowProps {
             strata_engine_version: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             strata_external: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            strata_hardware_fits: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
+            strata_hardware_fits: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_hardware_note: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             strata_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4352,7 +4586,9 @@ impl Default for SettingsWindowProps {
             tera_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tera_model_status: Default::default(),
             tile_body_opacity: <f32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
+            tile_idle_save_failed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             tile_idle_seconds: <i32>::from_json(&serde_json::json!(30.0)).unwrap_or_default(),
+            tile_idle_seconds_input: Default::default(),
             tile_monitor_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tile_monitors: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
@@ -4369,6 +4605,7 @@ impl Default for SettingsWindowProps {
             tts_voice_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             tts_voice_names: Default::default(),
             ui_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            unavailable_model_count: Default::default(),
             update_available: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             update_checking: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             update_download_url: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4425,6 +4662,9 @@ struct SettingsWindowCallbacks {
     cancel_local_ai_clicked: Handler<dyn FnMut() -> ()>,
     cancel_model_speed: Handler<dyn FnMut() -> ()>,
     cancel_server_settings_clicked: Handler<dyn FnMut() -> ()>,
+    catalogue_refresh: Handler<dyn FnMut() -> ()>,
+    catalogue_row_use: Handler<dyn FnMut(i32) -> ()>,
+    catalogue_state_changed: Handler<dyn FnMut() -> ()>,
     check_updates_clicked: Handler<dyn FnMut() -> ()>,
     choose_custom_gguf_clicked: Handler<dyn FnMut() -> ()>,
     close_clicked: Handler<dyn FnMut() -> ()>,
@@ -4452,6 +4692,7 @@ struct SettingsWindowCallbacks {
     diar_install_clicked: Handler<dyn FnMut() -> ()>,
     download_model_clicked: Handler<dyn FnMut(i32) -> ()>,
     download_vision12b_clicked: Handler<dyn FnMut() -> ()>,
+    draft_call_profile: Handler<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>,
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     export_profile_clicked: Handler<dyn FnMut() -> ()>,
@@ -4498,13 +4739,21 @@ struct SettingsWindowCallbacks {
     mlx_vision_download: Handler<dyn FnMut() -> ()>,
     mlx_vision_enable: Handler<dyn FnMut() -> ()>,
     mlx_vision_model_changed: Handler<dyn FnMut(i32) -> ()>,
+    model_options_with_prompt: Handler<
+        dyn FnMut(
+            slint::ModelRc<slint::SharedString>,
+            slint::SharedString,
+        ) -> slint::ModelRc<slint::SharedString>,
+    >,
     model_profile_changed: Handler<dyn FnMut(i32) -> ()>,
+    model_source_browse: Handler<dyn FnMut(i32) -> ()>,
     models_directory_browse: Handler<dyn FnMut() -> ()>,
     models_directory_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     now_refresh_requested: Handler<dyn FnMut() -> ()>,
     ocr_install_clicked: Handler<dyn FnMut() -> ()>,
     open_data_folder_clicked: Handler<dyn FnMut() -> ()>,
     open_groq_keys_clicked: Handler<dyn FnMut() -> ()>,
+    open_model_search: Handler<dyn FnMut(slint::SharedString) -> ()>,
     open_recordings_clicked: Handler<dyn FnMut() -> ()>,
     open_wizard_clicked: Handler<dyn FnMut() -> ()>,
     openai_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -4517,6 +4766,8 @@ struct SettingsWindowCallbacks {
     profile_selected: Handler<dyn FnMut(i32) -> ()>,
     record_audio_changed: Handler<dyn FnMut(bool) -> ()>,
     retention_changed: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
+    server_edited: Handler<dyn FnMut(bool) -> ()>,
+    server_request: Handler<dyn FnMut(bool) -> ()>,
     stealth_changed: Handler<dyn FnMut(bool) -> ()>,
     strata_choose: Handler<dyn FnMut(bool) -> ()>,
     strata_engine_check: Handler<dyn FnMut() -> ()>,
@@ -4553,6 +4804,7 @@ struct SettingsWindowCallbacks {
     tts_test_clicked: Handler<dyn FnMut() -> ()>,
     tts_voice_changed: Handler<dyn FnMut(i32) -> ()>,
     update_engine_clicked: Handler<dyn FnMut() -> ()>,
+    use_call_draft: Handler<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>,
     vision_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     vision_bearer_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     vision_local_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -4811,6 +5063,13 @@ impl SettingsWindow {
     pub fn get_ai_model_index(&self) -> i32 {
         self.0.props.borrow().ai_model_index.clone()
     }
+    pub fn set_ai_model_input(&self, value: slint::SharedString) {
+        self.0.base.send_prop("ai-model-input", value.to_json());
+        self.0.props.borrow_mut().ai_model_input = value;
+    }
+    pub fn get_ai_model_input(&self) -> slint::SharedString {
+        self.0.props.borrow().ai_model_input.clone()
+    }
     pub fn set_ai_models(&self, value: slint::ModelRc<slint::SharedString>) {
         self.0.base.send_prop("ai-models", value.to_json());
         self.0.props.borrow_mut().ai_models = value;
@@ -4945,6 +5204,64 @@ impl SettingsWindow {
     }
     pub fn get_backup_has_secrets(&self) -> bool {
         self.0.props.borrow().backup_has_secrets.clone()
+    }
+    pub fn set_call_draft_busy(&self, value: bool) {
+        self.0.base.send_prop("call-draft-busy", value.to_json());
+        self.0.props.borrow_mut().call_draft_busy = value;
+    }
+    pub fn get_call_draft_busy(&self) -> bool {
+        self.0.props.borrow().call_draft_busy.clone()
+    }
+    pub fn set_call_draft_context(&self, value: slint::SharedString) {
+        self.0.base.send_prop("call-draft-context", value.to_json());
+        self.0.props.borrow_mut().call_draft_context = value;
+    }
+    pub fn get_call_draft_context(&self) -> slint::SharedString {
+        self.0.props.borrow().call_draft_context.clone()
+    }
+    pub fn set_call_draft_name(&self, value: slint::SharedString) {
+        self.0.base.send_prop("call-draft-name", value.to_json());
+        self.0.props.borrow_mut().call_draft_name = value;
+    }
+    pub fn get_call_draft_name(&self) -> slint::SharedString {
+        self.0.props.borrow().call_draft_name.clone()
+    }
+    pub fn set_call_draft_status(&self, value: slint::SharedString) {
+        self.0.base.send_prop("call-draft-status", value.to_json());
+        self.0.props.borrow_mut().call_draft_status = value;
+    }
+    pub fn get_call_draft_status(&self) -> slint::SharedString {
+        self.0.props.borrow().call_draft_status.clone()
+    }
+    pub fn set_call_seed(&self, value: slint::SharedString) {
+        self.0.base.send_prop("call-seed", value.to_json());
+        self.0.props.borrow_mut().call_seed = value;
+    }
+    pub fn get_call_seed(&self) -> slint::SharedString {
+        self.0.props.borrow().call_seed.clone()
+    }
+    pub fn set_catalogue_note(&self, value: slint::SharedString) {
+        self.0.base.send_prop("catalogue-note", value.to_json());
+        self.0.props.borrow_mut().catalogue_note = value;
+    }
+    pub fn get_catalogue_note(&self) -> slint::SharedString {
+        self.0.props.borrow().catalogue_note.clone()
+    }
+    pub fn set_catalogue_rows(&self, value: slint::ModelRc<CatalogueRow>) {
+        self.0.base.send_prop("catalogue-rows", value.to_json());
+        self.0.props.borrow_mut().catalogue_rows = value;
+    }
+    pub fn get_catalogue_rows(&self) -> slint::ModelRc<CatalogueRow> {
+        self.0.props.borrow().catalogue_rows.clone()
+    }
+    pub fn set_cloud_service_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("cloud-service-index", value.to_json());
+        self.0.props.borrow_mut().cloud_service_index = value;
+    }
+    pub fn get_cloud_service_index(&self) -> i32 {
+        self.0.props.borrow().cloud_service_index.clone()
     }
     pub fn set_coaching_debrief(&self, value: bool) {
         self.0.base.send_prop("coaching-debrief", value.to_json());
@@ -5513,6 +5830,15 @@ impl SettingsWindow {
     pub fn get_hermes_profile_status(&self) -> slint::SharedString {
         self.0.props.borrow().hermes_profile_status.clone()
     }
+    pub fn set_hub_search_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("hub-search-available", value.to_json());
+        self.0.props.borrow_mut().hub_search_available = value;
+    }
+    pub fn get_hub_search_available(&self) -> bool {
+        self.0.props.borrow().hub_search_available.clone()
+    }
     pub fn set_journal_keep_value(&self, value: slint::SharedString) {
         self.0.base.send_prop("journal-keep-value", value.to_json());
         self.0.props.borrow_mut().journal_keep_value = value;
@@ -5914,6 +6240,29 @@ impl SettingsWindow {
     pub fn get_mlx_vision_total(&self) -> slint::SharedString {
         self.0.props.borrow().mlx_vision_total.clone()
     }
+    pub fn set_model_advanced_open(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("model-advanced-open", value.to_json());
+        self.0.props.borrow_mut().model_advanced_open = value;
+    }
+    pub fn get_model_advanced_open(&self) -> bool {
+        self.0.props.borrow().model_advanced_open.clone()
+    }
+    pub fn set_model_search(&self, value: slint::SharedString) {
+        self.0.base.send_prop("model-search", value.to_json());
+        self.0.props.borrow_mut().model_search = value;
+    }
+    pub fn get_model_search(&self) -> slint::SharedString {
+        self.0.props.borrow().model_search.clone()
+    }
+    pub fn set_model_source_page(&self, value: i32) {
+        self.0.base.send_prop("model-source-page", value.to_json());
+        self.0.props.borrow_mut().model_source_page = value;
+    }
+    pub fn get_model_source_page(&self) -> i32 {
+        self.0.props.borrow().model_source_page.clone()
+    }
     pub fn set_model_speed_result(&self, value: slint::SharedString) {
         self.0.base.send_prop("model-speed-result", value.to_json());
         self.0.props.borrow_mut().model_speed_result = value;
@@ -5966,6 +6315,15 @@ impl SettingsWindow {
     }
     pub fn get_models_directory_status(&self) -> slint::SharedString {
         self.0.props.borrow().models_directory_status.clone()
+    }
+    pub fn set_models_installed_only(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("models-installed-only", value.to_json());
+        self.0.props.borrow_mut().models_installed_only = value;
+    }
+    pub fn get_models_installed_only(&self) -> bool {
+        self.0.props.borrow().models_installed_only.clone()
     }
     pub fn set_now_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("now-detail", value.to_json());
@@ -6156,6 +6514,57 @@ impl SettingsWindow {
     pub fn get_retention_value(&self) -> slint::SharedString {
         self.0.props.borrow().retention_value.clone()
     }
+    pub fn set_server_busy(&self, value: bool) {
+        self.0.base.send_prop("server-busy", value.to_json());
+        self.0.props.borrow_mut().server_busy = value;
+    }
+    pub fn get_server_busy(&self) -> bool {
+        self.0.props.borrow().server_busy.clone()
+    }
+    pub fn set_server_clear_key(&self, value: bool) {
+        self.0.base.send_prop("server-clear-key", value.to_json());
+        self.0.props.borrow_mut().server_clear_key = value;
+    }
+    pub fn get_server_clear_key(&self) -> bool {
+        self.0.props.borrow().server_clear_key.clone()
+    }
+    pub fn set_server_index(&self, value: i32) {
+        self.0.base.send_prop("server-index", value.to_json());
+        self.0.props.borrow_mut().server_index = value;
+    }
+    pub fn get_server_index(&self) -> i32 {
+        self.0.props.borrow().server_index.clone()
+    }
+    pub fn set_server_key_saved(&self, value: bool) {
+        self.0.base.send_prop("server-key-saved", value.to_json());
+        self.0.props.borrow_mut().server_key_saved = value;
+    }
+    pub fn get_server_key_saved(&self) -> bool {
+        self.0.props.borrow().server_key_saved.clone()
+    }
+    pub fn set_server_model(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-model", value.to_json());
+        self.0.props.borrow_mut().server_model = value;
+    }
+    pub fn get_server_model(&self) -> slint::SharedString {
+        self.0.props.borrow().server_model.clone()
+    }
+    pub fn set_server_model_manual(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("server-model-manual", value.to_json());
+        self.0.props.borrow_mut().server_model_manual = value;
+    }
+    pub fn get_server_model_manual(&self) -> bool {
+        self.0.props.borrow().server_model_manual.clone()
+    }
+    pub fn set_server_options(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("server-options", value.to_json());
+        self.0.props.borrow_mut().server_options = value;
+    }
+    pub fn get_server_options(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().server_options.clone()
+    }
     pub fn set_server_preview_cloud(&self, value: slint::SharedString) {
         self.0
             .base
@@ -6207,6 +6616,43 @@ impl SettingsWindow {
     }
     pub fn get_server_preview_vision(&self) -> slint::SharedString {
         self.0.props.borrow().server_preview_vision.clone()
+    }
+    pub fn set_server_status(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-status", value.to_json());
+        self.0.props.borrow_mut().server_status = value;
+    }
+    pub fn get_server_status(&self) -> slint::SharedString {
+        self.0.props.borrow().server_status.clone()
+    }
+    pub fn set_server_token(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-token", value.to_json());
+        self.0.props.borrow_mut().server_token = value;
+    }
+    pub fn get_server_token(&self) -> slint::SharedString {
+        self.0.props.borrow().server_token.clone()
+    }
+    pub fn set_server_url(&self, value: slint::SharedString) {
+        self.0.base.send_prop("server-url", value.to_json());
+        self.0.props.borrow_mut().server_url = value;
+    }
+    pub fn get_server_url(&self) -> slint::SharedString {
+        self.0.props.borrow().server_url.clone()
+    }
+    pub fn set_server_verifying(&self, value: bool) {
+        self.0.base.send_prop("server-verifying", value.to_json());
+        self.0.props.borrow_mut().server_verifying = value;
+    }
+    pub fn get_server_verifying(&self) -> bool {
+        self.0.props.borrow().server_verifying.clone()
+    }
+    pub fn set_show_unavailable_models(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("show-unavailable-models", value.to_json());
+        self.0.props.borrow_mut().show_unavailable_models = value;
+    }
+    pub fn get_show_unavailable_models(&self) -> bool {
+        self.0.props.borrow().show_unavailable_models.clone()
     }
     pub fn set_stealth_effective(&self, value: bool) {
         self.0.base.send_prop("stealth-effective", value.to_json());
@@ -6603,12 +7049,30 @@ impl SettingsWindow {
     pub fn get_tile_body_opacity(&self) -> f32 {
         self.0.props.borrow().tile_body_opacity.clone()
     }
+    pub fn set_tile_idle_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("tile-idle-save-failed", value.to_json());
+        self.0.props.borrow_mut().tile_idle_save_failed = value;
+    }
+    pub fn get_tile_idle_save_failed(&self) -> bool {
+        self.0.props.borrow().tile_idle_save_failed.clone()
+    }
     pub fn set_tile_idle_seconds(&self, value: i32) {
         self.0.base.send_prop("tile-idle-seconds", value.to_json());
         self.0.props.borrow_mut().tile_idle_seconds = value;
     }
     pub fn get_tile_idle_seconds(&self) -> i32 {
         self.0.props.borrow().tile_idle_seconds.clone()
+    }
+    pub fn set_tile_idle_seconds_input(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("tile-idle-seconds-input", value.to_json());
+        self.0.props.borrow_mut().tile_idle_seconds_input = value;
+    }
+    pub fn get_tile_idle_seconds_input(&self) -> slint::SharedString {
+        self.0.props.borrow().tile_idle_seconds_input.clone()
     }
     pub fn set_tile_monitor_index(&self, value: i32) {
         self.0.base.send_prop("tile-monitor-index", value.to_json());
@@ -6709,6 +7173,15 @@ impl SettingsWindow {
     }
     pub fn get_ui_language_index(&self) -> i32 {
         self.0.props.borrow().ui_language_index.clone()
+    }
+    pub fn set_unavailable_model_count(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("unavailable-model-count", value.to_json());
+        self.0.props.borrow_mut().unavailable_model_count = value;
+    }
+    pub fn get_unavailable_model_count(&self) -> i32 {
+        self.0.props.borrow().unavailable_model_count.clone()
     }
     pub fn set_update_available(&self, value: bool) {
         self.0.base.send_prop("update-available", value.to_json());
@@ -7285,6 +7758,44 @@ impl SettingsWindow {
             .send_invoke("cancel-server-settings-clicked", vec![]);
         Default::default()
     }
+    pub fn on_catalogue_refresh(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_refresh = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_refresh(&self) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_refresh.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("catalogue-refresh", vec![]);
+        Default::default()
+    }
+    pub fn on_catalogue_row_use(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_row_use = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_row_use(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_row_use.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("catalogue-row-use", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_catalogue_state_changed(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().catalogue_state_changed = Handler(Some(f));
+    }
+    pub fn invoke_catalogue_state_changed(&self) -> () {
+        let handler = self.0.callbacks.borrow().catalogue_state_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("catalogue-state-changed", vec![]);
+        Default::default()
+    }
     pub fn on_check_updates_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().check_updates_clicked = Handler(Some(f));
@@ -7670,6 +8181,28 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("download-vision12b-clicked", vec![]);
+        Default::default()
+    }
+    pub fn on_draft_call_profile(
+        &self,
+        f: impl FnMut(slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>> =
+            Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().draft_call_profile = Handler(Some(f));
+    }
+    pub fn invoke_draft_call_profile(
+        &self,
+        arg0: slint::SharedString,
+        arg1: slint::SharedString,
+    ) -> () {
+        let handler = self.0.callbacks.borrow().draft_call_profile.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("draft-call-profile", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
     pub fn on_drag_moved(&self, f: impl FnMut() -> () + 'static) {
@@ -8293,6 +8826,39 @@ impl SettingsWindow {
             .send_invoke("mlx-vision-model-changed", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_model_options_with_prompt(
+        &self,
+        f: impl FnMut(
+                slint::ModelRc<slint::SharedString>,
+                slint::SharedString,
+            ) -> slint::ModelRc<slint::SharedString>
+            + 'static,
+    ) {
+        let f: Rc<
+            RefCell<
+                dyn FnMut(
+                    slint::ModelRc<slint::SharedString>,
+                    slint::SharedString,
+                ) -> slint::ModelRc<slint::SharedString>,
+            >,
+        > = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().model_options_with_prompt = Handler(Some(f));
+    }
+    pub fn invoke_model_options_with_prompt(
+        &self,
+        arg0: slint::ModelRc<slint::SharedString>,
+        arg1: slint::SharedString,
+    ) -> slint::ModelRc<slint::SharedString> {
+        let handler = self.0.callbacks.borrow().model_options_with_prompt.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "model-options-with-prompt",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_model_profile_changed(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().model_profile_changed = Handler(Some(f));
@@ -8305,6 +8871,20 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("model-profile-changed", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_model_source_browse(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().model_source_browse = Handler(Some(f));
+    }
+    pub fn invoke_model_source_browse(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().model_source_browse.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("model-source-browse", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_models_directory_browse(&self, f: impl FnMut() -> () + 'static) {
@@ -8379,6 +8959,20 @@ impl SettingsWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("open-groq-keys-clicked", vec![]);
+        Default::default()
+    }
+    pub fn on_open_model_search(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_model_search = Handler(Some(f));
+    }
+    pub fn invoke_open_model_search(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().open_model_search.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("open-model-search", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_open_recordings_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -8539,6 +9133,34 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("retention-changed", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
+    pub fn on_server_edited(&self, f: impl FnMut(bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().server_edited = Handler(Some(f));
+    }
+    pub fn invoke_server_edited(&self, arg0: bool) -> () {
+        let handler = self.0.callbacks.borrow().server_edited.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("server-edited", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_server_request(&self, f: impl FnMut(bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().server_request = Handler(Some(f));
+    }
+    pub fn invoke_server_request(&self, arg0: bool) -> () {
+        let handler = self.0.callbacks.borrow().server_request.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("server-request", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_stealth_changed(&self, f: impl FnMut(bool) -> () + 'static) {
@@ -9024,6 +9646,28 @@ impl SettingsWindow {
         self.0.base.send_invoke("update-engine-clicked", vec![]);
         Default::default()
     }
+    pub fn on_use_call_draft(
+        &self,
+        f: impl FnMut(slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString, slint::SharedString) -> ()>> =
+            Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().use_call_draft = Handler(Some(f));
+    }
+    pub fn invoke_use_call_draft(
+        &self,
+        arg0: slint::SharedString,
+        arg1: slint::SharedString,
+    ) -> () {
+        let handler = self.0.callbacks.borrow().use_call_draft.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("use-call-draft", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
     pub fn on_vision_base_url_save(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().vision_base_url_save = Handler(Some(f));
@@ -9251,6 +9895,7 @@ impl RemoteObject for SettingsWindowInner {
             p.ai_local_vision_available.to_json(),
         );
         m.insert("ai-model-index".into(), p.ai_model_index.to_json());
+        m.insert("ai-model-input".into(), p.ai_model_input.to_json());
         m.insert("ai-models".into(), p.ai_models.to_json());
         m.insert("ai-prompt-cache".into(), p.ai_prompt_cache.to_json());
         m.insert("ai-provider-index".into(), p.ai_provider_index.to_json());
@@ -9292,6 +9937,17 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("audio-save-state".into(), p.audio_save_state.to_json());
         m.insert("auto-tiles-enabled".into(), p.auto_tiles_enabled.to_json());
         m.insert("backup-has-secrets".into(), p.backup_has_secrets.to_json());
+        m.insert("call-draft-busy".into(), p.call_draft_busy.to_json());
+        m.insert("call-draft-context".into(), p.call_draft_context.to_json());
+        m.insert("call-draft-name".into(), p.call_draft_name.to_json());
+        m.insert("call-draft-status".into(), p.call_draft_status.to_json());
+        m.insert("call-seed".into(), p.call_seed.to_json());
+        m.insert("catalogue-note".into(), p.catalogue_note.to_json());
+        m.insert("catalogue-rows".into(), p.catalogue_rows.to_json());
+        m.insert(
+            "cloud-service-index".into(),
+            p.cloud_service_index.to_json(),
+        );
         m.insert("coaching-debrief".into(), p.coaching_debrief.to_json());
         m.insert(
             "coaching-live-tiles".into(),
@@ -9449,6 +10105,10 @@ impl RemoteObject for SettingsWindowInner {
             "hermes-profile-status".into(),
             p.hermes_profile_status.to_json(),
         );
+        m.insert(
+            "hub-search-available".into(),
+            p.hub_search_available.to_json(),
+        );
         m.insert("journal-keep-value".into(), p.journal_keep_value.to_json());
         m.insert("journal-mb-value".into(), p.journal_mb_value.to_json());
         m.insert("kb-entry-count".into(), p.kb_entry_count.to_json());
@@ -9547,6 +10207,12 @@ impl RemoteObject for SettingsWindowInner {
             p.mlx_vision_progress.to_json(),
         );
         m.insert("mlx-vision-total".into(), p.mlx_vision_total.to_json());
+        m.insert(
+            "model-advanced-open".into(),
+            p.model_advanced_open.to_json(),
+        );
+        m.insert("model-search".into(), p.model_search.to_json());
+        m.insert("model-source-page".into(), p.model_source_page.to_json());
         m.insert("model-speed-result".into(), p.model_speed_result.to_json());
         m.insert(
             "model-speed-running".into(),
@@ -9559,6 +10225,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "models-directory-status".into(),
             p.models_directory_status.to_json(),
+        );
+        m.insert(
+            "models-installed-only".into(),
+            p.models_installed_only.to_json(),
         );
         m.insert("now-detail".into(), p.now_detail.to_json());
         m.insert("now-notice".into(), p.now_notice.to_json());
@@ -9606,6 +10276,16 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("record-audio".into(), p.record_audio.to_json());
         m.insert("retention-mode".into(), p.retention_mode.to_json());
         m.insert("retention-value".into(), p.retention_value.to_json());
+        m.insert("server-busy".into(), p.server_busy.to_json());
+        m.insert("server-clear-key".into(), p.server_clear_key.to_json());
+        m.insert("server-index".into(), p.server_index.to_json());
+        m.insert("server-key-saved".into(), p.server_key_saved.to_json());
+        m.insert("server-model".into(), p.server_model.to_json());
+        m.insert(
+            "server-model-manual".into(),
+            p.server_model_manual.to_json(),
+        );
+        m.insert("server-options".into(), p.server_options.to_json());
         m.insert(
             "server-preview-cloud".into(),
             p.server_preview_cloud.to_json(),
@@ -9626,6 +10306,14 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "server-preview-vision".into(),
             p.server_preview_vision.to_json(),
+        );
+        m.insert("server-status".into(), p.server_status.to_json());
+        m.insert("server-token".into(), p.server_token.to_json());
+        m.insert("server-url".into(), p.server_url.to_json());
+        m.insert("server-verifying".into(), p.server_verifying.to_json());
+        m.insert(
+            "show-unavailable-models".into(),
+            p.show_unavailable_models.to_json(),
         );
         m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-toggle".into(), p.stealth_toggle.to_json());
@@ -9754,7 +10442,15 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tera-installing".into(), p.tera_installing.to_json());
         m.insert("tera-model-status".into(), p.tera_model_status.to_json());
         m.insert("tile-body-opacity".into(), p.tile_body_opacity.to_json());
+        m.insert(
+            "tile-idle-save-failed".into(),
+            p.tile_idle_save_failed.to_json(),
+        );
         m.insert("tile-idle-seconds".into(), p.tile_idle_seconds.to_json());
+        m.insert(
+            "tile-idle-seconds-input".into(),
+            p.tile_idle_seconds_input.to_json(),
+        );
         m.insert("tile-monitor-index".into(), p.tile_monitor_index.to_json());
         m.insert("tile-monitors".into(), p.tile_monitors.to_json());
         m.insert(
@@ -9772,6 +10468,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("tts-voice-index".into(), p.tts_voice_index.to_json());
         m.insert("tts-voice-names".into(), p.tts_voice_names.to_json());
         m.insert("ui-language-index".into(), p.ui_language_index.to_json());
+        m.insert(
+            "unavailable-model-count".into(),
+            p.unavailable_model_count.to_json(),
+        );
         m.insert("update-available".into(), p.update_available.to_json());
         m.insert("update-checking".into(), p.update_checking.to_json());
         m.insert(
@@ -9905,6 +10605,9 @@ impl RemoteObject for SettingsWindowInner {
                 p.ai_local_vision_available = <bool>::from_json(value).ok_or("bad value")?
             }
             "ai-model-index" => p.ai_model_index = <i32>::from_json(value).ok_or("bad value")?,
+            "ai-model-input" => {
+                p.ai_model_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "ai-models" => {
                 p.ai_models =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
@@ -9957,6 +10660,29 @@ impl RemoteObject for SettingsWindowInner {
             }
             "backup-has-secrets" => {
                 p.backup_has_secrets = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "call-draft-busy" => p.call_draft_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "call-draft-context" => {
+                p.call_draft_context = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "call-draft-name" => {
+                p.call_draft_name = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "call-draft-status" => {
+                p.call_draft_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "call-seed" => {
+                p.call_seed = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "catalogue-note" => {
+                p.catalogue_note = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "catalogue-rows" => {
+                p.catalogue_rows =
+                    <slint::ModelRc<CatalogueRow>>::from_json(value).ok_or("bad value")?
+            }
+            "cloud-service-index" => {
+                p.cloud_service_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "coaching-debrief" => {
                 p.coaching_debrief = <bool>::from_json(value).ok_or("bad value")?
@@ -10328,6 +11054,15 @@ impl RemoteObject for SettingsWindowInner {
             "mlx-vision-total" => {
                 p.mlx_vision_total = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "model-advanced-open" => {
+                p.model_advanced_open = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "model-search" => {
+                p.model_search = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "model-source-page" => {
+                p.model_source_page = <i32>::from_json(value).ok_or("bad value")?
+            }
             "model-speed-result" => {
                 p.model_speed_result = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -10347,6 +11082,9 @@ impl RemoteObject for SettingsWindowInner {
             "models-directory-status" => {
                 p.models_directory_status =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "models-installed-only" => {
+                p.models_installed_only = <bool>::from_json(value).ok_or("bad value")?
             }
             "now-detail" => {
                 p.now_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -10415,6 +11153,24 @@ impl RemoteObject for SettingsWindowInner {
             "retention-value" => {
                 p.retention_value = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "server-busy" => p.server_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "server-clear-key" => {
+                p.server_clear_key = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "server-index" => p.server_index = <i32>::from_json(value).ok_or("bad value")?,
+            "server-key-saved" => {
+                p.server_key_saved = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "server-model" => {
+                p.server_model = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-model-manual" => {
+                p.server_model_manual = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "server-options" => {
+                p.server_options =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
             "server-preview-cloud" => {
                 p.server_preview_cloud =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -10436,6 +11192,21 @@ impl RemoteObject for SettingsWindowInner {
             "server-preview-vision" => {
                 p.server_preview_vision =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-status" => {
+                p.server_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-token" => {
+                p.server_token = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-url" => {
+                p.server_url = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "server-verifying" => {
+                p.server_verifying = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "show-unavailable-models" => {
+                p.show_unavailable_models = <bool>::from_json(value).ok_or("bad value")?
             }
             "stealth-effective" => {
                 p.stealth_effective = <bool>::from_json(value).ok_or("bad value")?
@@ -10581,6 +11352,10 @@ impl RemoteObject for SettingsWindowInner {
             "tile-idle-seconds" => {
                 p.tile_idle_seconds = <i32>::from_json(value).ok_or("bad value")?
             }
+            "tile-idle-seconds-input" => {
+                p.tile_idle_seconds_input =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "tile-monitor-index" => {
                 p.tile_monitor_index = <i32>::from_json(value).ok_or("bad value")?
             }
@@ -10618,6 +11393,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "ui-language-index" => {
                 p.ui_language_index = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "unavailable-model-count" => {
+                p.unavailable_model_count = <i32>::from_json(value).ok_or("bad value")?
             }
             "update-available" => {
                 p.update_available = <bool>::from_json(value).ok_or("bad value")?
@@ -10969,6 +11747,29 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "catalogue-refresh" => {
+                let handler = self.callbacks.borrow().catalogue_refresh.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "catalogue-row-use" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().catalogue_row_use.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "catalogue-state-changed" => {
+                let handler = self.callbacks.borrow().catalogue_state_changed.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "check-updates-clicked" => {
                 let handler = self.callbacks.borrow().check_updates_clicked.clone();
                 Ok(handler
@@ -11193,6 +11994,19 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().download_vision12b_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "draft-call-profile" => {
+                let (a0, a1) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().draft_call_profile.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -11598,10 +12412,34 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "model-options-with-prompt" => {
+                let (a0, a1) = (
+                    <slint::ModelRc<slint::SharedString>>::from_json(
+                        args.get(0).unwrap_or(&Value::Null),
+                    )
+                    .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().model_options_with_prompt.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "model-profile-changed" => {
                 let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
                 let handler = self.callbacks.borrow().model_profile_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "model-source-browse" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().model_source_browse.clone();
                 Ok(handler
                     .call(|f| f(a0))
                     .map(|v| v.to_json())
@@ -11650,6 +12488,17 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().open_groq_keys_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "open-model-search" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().open_model_search.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -11766,6 +12615,24 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().retention_changed.clone();
                 Ok(handler
                     .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "server-edited" => {
+                let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().server_edited.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "server-request" => {
+                let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().server_request.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -12075,6 +12942,19 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "use-call-draft" => {
+                let (a0, a1) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().use_call_draft.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "vision-base-url-save" => {
                 let (a0,) = (
                     <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
@@ -12185,6 +13065,8 @@ impl RemoteObject for SettingsWindowInner {
             .poll_model("ai-local-models", p.ai_local_models.to_json());
         self.base.poll_model("ai-models", p.ai_models.to_json());
         self.base
+            .poll_model("catalogue-rows", p.catalogue_rows.to_json());
+        self.base
             .poll_model("codex-model-ids", p.codex_model_ids.to_json());
         self.base
             .poll_model("codex-model-labels", p.codex_model_labels.to_json());
@@ -12209,6 +13091,8 @@ impl RemoteObject for SettingsWindowInner {
         self.base.poll_model("mic-devices", p.mic_devices.to_json());
         self.base
             .poll_model("profile-names", p.profile_names.to_json());
+        self.base
+            .poll_model("server-options", p.server_options.to_json());
         self.base
             .poll_model("system-devices", p.system_devices.to_json());
         self.base
@@ -14988,13 +15872,24 @@ impl slint::ComponentHandle for TrayMenuWindow {
 struct WizardWindowProps {
     ai_detail: slint::SharedString,
     ai_level: i32,
+    automatic_available: bool,
+    automatic_phase: i32,
+    automatic_tune: bool,
+    find_online_model: bool,
+    gigaam_offer: bool,
+    manual_mode: bool,
     mic_detail: slint::SharedString,
     mic_level: i32,
     mode: i32,
+    online_model_input: slint::SharedString,
+    setup_action: i32,
+    setup_busy: bool,
+    setup_detail: slint::SharedString,
     stealth_on: bool,
     step: i32,
     stt_detail: slint::SharedString,
     stt_level: i32,
+    strata_tune_minutes: i32,
     summary_ai: slint::SharedString,
     summary_mic: slint::SharedString,
     summary_stt: slint::SharedString,
@@ -15007,13 +15902,24 @@ impl Default for WizardWindowProps {
         Self {
             ai_detail: Default::default(),
             ai_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            automatic_available: Default::default(),
+            automatic_phase: Default::default(),
+            automatic_tune: Default::default(),
+            find_online_model: Default::default(),
+            gigaam_offer: Default::default(),
+            manual_mode: Default::default(),
             mic_detail: Default::default(),
             mic_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            online_model_input: Default::default(),
+            setup_action: Default::default(),
+            setup_busy: Default::default(),
+            setup_detail: Default::default(),
             stealth_on: Default::default(),
             step: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_detail: Default::default(),
             stt_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            strata_tune_minutes: Default::default(),
             summary_ai: Default::default(),
             summary_mic: Default::default(),
             summary_stt: Default::default(),
@@ -15026,19 +15932,27 @@ impl Default for WizardWindowProps {
 #[derive(Default)]
 struct WizardWindowCallbacks {
     ai_test_clicked: Handler<dyn FnMut() -> ()>,
+    apply_setup: Handler<dyn FnMut() -> ()>,
+    automatic_continue: Handler<dyn FnMut() -> ()>,
+    automatic_start:
+        Handler<dyn FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> ()>,
+    automatic_stop: Handler<dyn FnMut() -> ()>,
     cancelled: Handler<dyn FnMut() -> ()>,
     drag_moved: Handler<dyn FnMut() -> ()>,
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     finished: Handler<dyn FnMut() -> ()>,
-    install_local_clicked: Handler<dyn FnMut() -> ()>,
+    install_gigaam_clicked: Handler<dyn FnMut() -> ()>,
     mic_test_clicked: Handler<dyn FnMut() -> ()>,
     mode_selected: Handler<dyn FnMut(i32) -> ()>,
     nav_back: Handler<dyn FnMut() -> ()>,
     nav_next: Handler<dyn FnMut() -> ()>,
     nav_skip: Handler<dyn FnMut() -> ()>,
     open_diagnostics: Handler<dyn FnMut() -> ()>,
+    open_model_server: Handler<dyn FnMut() -> ()>,
+    open_setup_settings: Handler<dyn FnMut(i32) -> ()>,
     stealth_toggled: Handler<dyn FnMut(bool) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
+    suggest_setup: Handler<dyn FnMut(slint::SharedString) -> ()>,
     sys_test_clicked: Handler<dyn FnMut() -> ()>,
 }
 pub struct WizardWindowInner {
@@ -15077,6 +15991,50 @@ impl WizardWindow {
     pub fn get_ai_level(&self) -> i32 {
         self.0.props.borrow().ai_level.clone()
     }
+    pub fn set_automatic_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("automatic-available", value.to_json());
+        self.0.props.borrow_mut().automatic_available = value;
+    }
+    pub fn get_automatic_available(&self) -> bool {
+        self.0.props.borrow().automatic_available.clone()
+    }
+    pub fn set_automatic_phase(&self, value: i32) {
+        self.0.base.send_prop("automatic-phase", value.to_json());
+        self.0.props.borrow_mut().automatic_phase = value;
+    }
+    pub fn get_automatic_phase(&self) -> i32 {
+        self.0.props.borrow().automatic_phase.clone()
+    }
+    pub fn set_automatic_tune(&self, value: bool) {
+        self.0.base.send_prop("automatic-tune", value.to_json());
+        self.0.props.borrow_mut().automatic_tune = value;
+    }
+    pub fn get_automatic_tune(&self) -> bool {
+        self.0.props.borrow().automatic_tune.clone()
+    }
+    pub fn set_find_online_model(&self, value: bool) {
+        self.0.base.send_prop("find-online-model", value.to_json());
+        self.0.props.borrow_mut().find_online_model = value;
+    }
+    pub fn get_find_online_model(&self) -> bool {
+        self.0.props.borrow().find_online_model.clone()
+    }
+    pub fn set_gigaam_offer(&self, value: bool) {
+        self.0.base.send_prop("gigaam-offer", value.to_json());
+        self.0.props.borrow_mut().gigaam_offer = value;
+    }
+    pub fn get_gigaam_offer(&self) -> bool {
+        self.0.props.borrow().gigaam_offer.clone()
+    }
+    pub fn set_manual_mode(&self, value: bool) {
+        self.0.base.send_prop("manual-mode", value.to_json());
+        self.0.props.borrow_mut().manual_mode = value;
+    }
+    pub fn get_manual_mode(&self) -> bool {
+        self.0.props.borrow().manual_mode.clone()
+    }
     pub fn set_mic_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("mic-detail", value.to_json());
         self.0.props.borrow_mut().mic_detail = value;
@@ -15097,6 +16055,34 @@ impl WizardWindow {
     }
     pub fn get_mode(&self) -> i32 {
         self.0.props.borrow().mode.clone()
+    }
+    pub fn set_online_model_input(&self, value: slint::SharedString) {
+        self.0.base.send_prop("online-model-input", value.to_json());
+        self.0.props.borrow_mut().online_model_input = value;
+    }
+    pub fn get_online_model_input(&self) -> slint::SharedString {
+        self.0.props.borrow().online_model_input.clone()
+    }
+    pub fn set_setup_action(&self, value: i32) {
+        self.0.base.send_prop("setup-action", value.to_json());
+        self.0.props.borrow_mut().setup_action = value;
+    }
+    pub fn get_setup_action(&self) -> i32 {
+        self.0.props.borrow().setup_action.clone()
+    }
+    pub fn set_setup_busy(&self, value: bool) {
+        self.0.base.send_prop("setup-busy", value.to_json());
+        self.0.props.borrow_mut().setup_busy = value;
+    }
+    pub fn get_setup_busy(&self) -> bool {
+        self.0.props.borrow().setup_busy.clone()
+    }
+    pub fn set_setup_detail(&self, value: slint::SharedString) {
+        self.0.base.send_prop("setup-detail", value.to_json());
+        self.0.props.borrow_mut().setup_detail = value;
+    }
+    pub fn get_setup_detail(&self) -> slint::SharedString {
+        self.0.props.borrow().setup_detail.clone()
     }
     pub fn set_stealth_on(&self, value: bool) {
         self.0.base.send_prop("stealth-on", value.to_json());
@@ -15125,6 +16111,15 @@ impl WizardWindow {
     }
     pub fn get_stt_level(&self) -> i32 {
         self.0.props.borrow().stt_level.clone()
+    }
+    pub fn set_strata_tune_minutes(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("strata-tune-minutes", value.to_json());
+        self.0.props.borrow_mut().strata_tune_minutes = value;
+    }
+    pub fn get_strata_tune_minutes(&self) -> i32 {
+        self.0.props.borrow().strata_tune_minutes.clone()
     }
     pub fn set_summary_ai(&self, value: slint::SharedString) {
         self.0.base.send_prop("summary-ai", value.to_json());
@@ -15180,6 +16175,67 @@ impl WizardWindow {
         self.0.base.send_invoke("ai-test-clicked", vec![]);
         Default::default()
     }
+    pub fn on_apply_setup(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().apply_setup = Handler(Some(f));
+    }
+    pub fn invoke_apply_setup(&self) -> () {
+        let handler = self.0.callbacks.borrow().apply_setup.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("apply-setup", vec![]);
+        Default::default()
+    }
+    pub fn on_automatic_continue(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_continue = Handler(Some(f));
+    }
+    pub fn invoke_automatic_continue(&self) -> () {
+        let handler = self.0.callbacks.borrow().automatic_continue.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("automatic-continue", vec![]);
+        Default::default()
+    }
+    pub fn on_automatic_start(
+        &self,
+        f: impl FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<
+            RefCell<dyn FnMut(slint::SharedString, slint::SharedString, slint::SharedString) -> ()>,
+        > = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_start = Handler(Some(f));
+    }
+    pub fn invoke_automatic_start(
+        &self,
+        arg0: slint::SharedString,
+        arg1: slint::SharedString,
+        arg2: slint::SharedString,
+    ) -> () {
+        let handler = self.0.callbacks.borrow().automatic_start.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "automatic-start",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
+        Default::default()
+    }
+    pub fn on_automatic_stop(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().automatic_stop = Handler(Some(f));
+    }
+    pub fn invoke_automatic_stop(&self) -> () {
+        let handler = self.0.callbacks.borrow().automatic_stop.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("automatic-stop", vec![]);
+        Default::default()
+    }
     pub fn on_cancelled(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().cancelled = Handler(Some(f));
@@ -15228,16 +16284,16 @@ impl WizardWindow {
         self.0.base.send_invoke("finished", vec![]);
         Default::default()
     }
-    pub fn on_install_local_clicked(&self, f: impl FnMut() -> () + 'static) {
+    pub fn on_install_gigaam_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
-        self.0.callbacks.borrow_mut().install_local_clicked = Handler(Some(f));
+        self.0.callbacks.borrow_mut().install_gigaam_clicked = Handler(Some(f));
     }
-    pub fn invoke_install_local_clicked(&self) -> () {
-        let handler = self.0.callbacks.borrow().install_local_clicked.clone();
+    pub fn invoke_install_gigaam_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().install_gigaam_clicked.clone();
         if handler.is_set() {
             return handler.call(|f| f()).unwrap_or_default();
         }
-        self.0.base.send_invoke("install-local-clicked", vec![]);
+        self.0.base.send_invoke("install-gigaam-clicked", vec![]);
         Default::default()
     }
     pub fn on_mic_test_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -15314,6 +16370,32 @@ impl WizardWindow {
         self.0.base.send_invoke("open-diagnostics", vec![]);
         Default::default()
     }
+    pub fn on_open_model_server(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_model_server = Handler(Some(f));
+    }
+    pub fn invoke_open_model_server(&self) -> () {
+        let handler = self.0.callbacks.borrow().open_model_server.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("open-model-server", vec![]);
+        Default::default()
+    }
+    pub fn on_open_setup_settings(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().open_setup_settings = Handler(Some(f));
+    }
+    pub fn invoke_open_setup_settings(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().open_setup_settings.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("open-setup-settings", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_stealth_toggled(&self, f: impl FnMut(bool) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().stealth_toggled = Handler(Some(f));
@@ -15338,6 +16420,20 @@ impl WizardWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("stt-test-clicked", vec![]);
+        Default::default()
+    }
+    pub fn on_suggest_setup(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().suggest_setup = Handler(Some(f));
+    }
+    pub fn invoke_suggest_setup(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().suggest_setup.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("suggest-setup", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_sys_test_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -15368,13 +16464,30 @@ impl RemoteObject for WizardWindowInner {
         let mut m = serde_json::Map::new();
         m.insert("ai-detail".into(), p.ai_detail.to_json());
         m.insert("ai-level".into(), p.ai_level.to_json());
+        m.insert(
+            "automatic-available".into(),
+            p.automatic_available.to_json(),
+        );
+        m.insert("automatic-phase".into(), p.automatic_phase.to_json());
+        m.insert("automatic-tune".into(), p.automatic_tune.to_json());
+        m.insert("find-online-model".into(), p.find_online_model.to_json());
+        m.insert("gigaam-offer".into(), p.gigaam_offer.to_json());
+        m.insert("manual-mode".into(), p.manual_mode.to_json());
         m.insert("mic-detail".into(), p.mic_detail.to_json());
         m.insert("mic-level".into(), p.mic_level.to_json());
         m.insert("mode".into(), p.mode.to_json());
+        m.insert("online-model-input".into(), p.online_model_input.to_json());
+        m.insert("setup-action".into(), p.setup_action.to_json());
+        m.insert("setup-busy".into(), p.setup_busy.to_json());
+        m.insert("setup-detail".into(), p.setup_detail.to_json());
         m.insert("stealth-on".into(), p.stealth_on.to_json());
         m.insert("step".into(), p.step.to_json());
         m.insert("stt-detail".into(), p.stt_detail.to_json());
         m.insert("stt-level".into(), p.stt_level.to_json());
+        m.insert(
+            "strata-tune-minutes".into(),
+            p.strata_tune_minutes.to_json(),
+        );
         m.insert("summary-ai".into(), p.summary_ai.to_json());
         m.insert("summary-mic".into(), p.summary_mic.to_json());
         m.insert("summary-stt".into(), p.summary_stt.to_json());
@@ -15390,17 +16503,38 @@ impl RemoteObject for WizardWindowInner {
                 p.ai_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "ai-level" => p.ai_level = <i32>::from_json(value).ok_or("bad value")?,
+            "automatic-available" => {
+                p.automatic_available = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "automatic-phase" => p.automatic_phase = <i32>::from_json(value).ok_or("bad value")?,
+            "automatic-tune" => p.automatic_tune = <bool>::from_json(value).ok_or("bad value")?,
+            "find-online-model" => {
+                p.find_online_model = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "gigaam-offer" => p.gigaam_offer = <bool>::from_json(value).ok_or("bad value")?,
+            "manual-mode" => p.manual_mode = <bool>::from_json(value).ok_or("bad value")?,
             "mic-detail" => {
                 p.mic_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "mic-level" => p.mic_level = <i32>::from_json(value).ok_or("bad value")?,
             "mode" => p.mode = <i32>::from_json(value).ok_or("bad value")?,
+            "online-model-input" => {
+                p.online_model_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "setup-action" => p.setup_action = <i32>::from_json(value).ok_or("bad value")?,
+            "setup-busy" => p.setup_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "setup-detail" => {
+                p.setup_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "stealth-on" => p.stealth_on = <bool>::from_json(value).ok_or("bad value")?,
             "step" => p.step = <i32>::from_json(value).ok_or("bad value")?,
             "stt-detail" => {
                 p.stt_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "stt-level" => p.stt_level = <i32>::from_json(value).ok_or("bad value")?,
+            "strata-tune-minutes" => {
+                p.strata_tune_minutes = <i32>::from_json(value).ok_or("bad value")?
+            }
             "summary-ai" => {
                 p.summary_ai = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -15425,6 +16559,42 @@ impl RemoteObject for WizardWindowInner {
         match name {
             "ai-test-clicked" => {
                 let handler = self.callbacks.borrow().ai_test_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "apply-setup" => {
+                let handler = self.callbacks.borrow().apply_setup.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-continue" => {
+                let handler = self.callbacks.borrow().automatic_continue.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-start" => {
+                let (a0, a1, a2) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <slint::SharedString>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
+                let handler = self.callbacks.borrow().automatic_start.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1, a2))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "automatic-stop" => {
+                let handler = self.callbacks.borrow().automatic_stop.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -15458,8 +16628,8 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
-            "install-local-clicked" => {
-                let handler = self.callbacks.borrow().install_local_clicked.clone();
+            "install-gigaam-clicked" => {
+                let handler = self.callbacks.borrow().install_gigaam_clicked.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -15509,6 +16679,22 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "open-model-server" => {
+                let handler = self.callbacks.borrow().open_model_server.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "open-setup-settings" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().open_setup_settings.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "stealth-toggled" => {
                 let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
@@ -15522,6 +16708,17 @@ impl RemoteObject for WizardWindowInner {
                 let handler = self.callbacks.borrow().stt_test_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "suggest-setup" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().suggest_setup.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

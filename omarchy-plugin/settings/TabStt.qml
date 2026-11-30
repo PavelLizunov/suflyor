@@ -12,6 +12,7 @@ Column {
   readonly property int provider: win ? win.prop("stt-provider-index", 0) : 0
   readonly property bool installing: win ? win.prop("stt-gigaam-installing", false) : false
   readonly property bool failed: win ? win.prop("stt-gigaam-install-failed", false) : false
+  readonly property bool cancelled: win ? win.prop("stt-gigaam-install-cancelled", false) : false
   readonly property bool installed: win ? win.prop("stt-gigaam-installed", false) : false
   height: implicitHeight
   padding: Style.space(20)
@@ -72,7 +73,9 @@ Column {
       }
     }
     C.WrapBlock {
-      visible: root.provider === 1
+      // The wizard can start the install while another provider is selected;
+      // keep progress, Cancel and the failure/cancel reason visible.
+      visible: root.provider === 1 || root.installing || root.failed || root.cancelled
       spacing: Style.space(6)
       C.SettingsFieldRow {
         C.SettingsLineEdit {
@@ -96,7 +99,7 @@ Column {
           if (root.failed) return root.service.tr("Download or activation failed. Retry when ready.", [])
             + " (" + root.service.tr(root.installed ? "Check files" : "Download / Resume", []) + ")"
           if (root.installed) return root.service.tr("Installed", [])
-          if (root.win && root.win.prop("stt-gigaam-install-cancelled", false))
+          if (root.cancelled)
             return root.service.tr("Download cancelled. Resume keeps verified files.", [])
           return root.service.tr("Not installed", [])
         }

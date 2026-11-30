@@ -234,9 +234,11 @@ jobs:
           cargo test --locked --no-default-features --features ui-mcp
           --manifest-path slint-experiment/Cargo.toml
           --lib --bin overlay-host --test linux_platform --test i18n_guard
-      - name: Omarchy plugin remote windows (generator freshness, runtime)
+      - name: Omarchy plugin remote windows (generator freshness, host, runtime)
         run: |
           python3 tools/remote-ui/generate.py --check
+          cargo check --locked --no-default-features --features remote-ui \
+            --manifest-path slint-experiment/Cargo.toml --bin overlay-host
           cargo test --no-default-features --features remote-ui \
             --manifest-path slint-experiment/Cargo.toml --lib remote_ui
 

@@ -434,6 +434,34 @@
         }
       }
     },
+    "CatalogueRow": {
+      "struct": {
+        "action": {
+          "prim": "string"
+        },
+        "active": {
+          "prim": "bool"
+        },
+        "detail": {
+          "prim": "string"
+        },
+        "enabled": {
+          "prim": "bool"
+        },
+        "installed": {
+          "prim": "bool"
+        },
+        "job": {
+          "prim": "int"
+        },
+        "section": {
+          "prim": "string"
+        },
+        "title": {
+          "prim": "string"
+        }
+      }
+    },
     "ComponentRow": {
       "struct": {
         "detail": {
@@ -1128,6 +1156,19 @@
           "ret": {
             "prim": "void"
           }
+        },
+        "tile-idle-selected": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
         }
       },
       "functions": {
@@ -1152,8 +1193,35 @@
             "prim": "bool"
           }
         },
+        "menu-height": {
+          "dir": "out",
+          "type": {
+            "prim": "length"
+          }
+        },
         "mode": {
           "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "show-tile-idle": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "tile-idle-seconds": {
+          "default": 30.0,
           "dir": "in",
           "type": {
             "prim": "int"
@@ -1558,6 +1626,25 @@
             "prim": "void"
           }
         },
+        "tile-idle-menu-opened": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "length"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "length"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "tile-idle-seconds-changed": {
           "args": [
             {
@@ -1820,6 +1907,13 @@
         "sys-recording": {
           "default": false,
           "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
           "type": {
             "prim": "bool"
           }
@@ -2385,6 +2479,31 @@
             "prim": "void"
           }
         },
+        "catalogue-refresh": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "catalogue-row-use": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "catalogue-state-changed": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "check-updates-clicked": {
           "args": [],
           "ret": {
@@ -2620,6 +2739,25 @@
         },
         "download-vision12b-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "draft-call-profile": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -3073,7 +3211,43 @@
             "prim": "void"
           }
         },
+        "model-options-with-prompt": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "array": {
+                  "prim": "string"
+                }
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
         "model-profile-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "model-source-browse": {
           "args": [
             {
               "name": "",
@@ -3125,6 +3299,19 @@
         },
         "open-groq-keys-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "open-model-search": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -3263,6 +3450,32 @@
               "name": "",
               "type": {
                 "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "server-edited": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "server-request": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
               }
             }
           ],
@@ -3633,6 +3846,25 @@
             "prim": "void"
           }
         },
+        "use-call-draft": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "vision-base-url-save": {
           "args": [
             {
@@ -3952,6 +4184,12 @@
             "prim": "int"
           }
         },
+        "ai-model-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
         "ai-models": {
           "default": [],
           "dir": "in-out",
@@ -4070,6 +4308,57 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "call-draft-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "call-draft-context": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-draft-name": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-draft-status": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "call-seed": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "catalogue-note": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "catalogue-rows": {
+          "default": [],
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "ref": "CatalogueRow"
+            }
+          }
+        },
+        "cloud-service-index": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "coaching-debrief": {
@@ -4598,6 +4887,12 @@
             "prim": "string"
           }
         },
+        "hub-search-available": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "journal-keep-value": {
           "default": "100",
           "dir": "in-out",
@@ -4977,6 +5272,25 @@
             "prim": "string"
           }
         },
+        "model-advanced-open": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "model-search": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "model-source-page": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
         "model-speed-result": {
           "default": "",
           "dir": "in-out",
@@ -5024,6 +5338,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "models-installed-only": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "now-detail": {
@@ -5203,6 +5524,54 @@
             "prim": "string"
           }
         },
+        "server-busy": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-clear-key": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-index": {
+          "default": -1,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "server-key-saved": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-model": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-model-manual": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-options": {
+          "default": [],
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
         "server-preview-cloud": {
           "default": "",
           "dir": "in-out",
@@ -5243,6 +5612,37 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "server-status": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-token": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-url": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "server-verifying": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "show-unavailable-models": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "stealth-effective": {
@@ -5302,7 +5702,7 @@
           }
         },
         "strata-hardware-fits": {
-          "default": true,
+          "default": false,
           "dir": "in-out",
           "type": {
             "prim": "bool"
@@ -5587,11 +5987,24 @@
             "prim": "float"
           }
         },
+        "tile-idle-save-failed": {
+          "default": false,
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "tile-idle-seconds": {
           "default": 30.0,
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "tile-idle-seconds-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "tile-monitor-index": {
@@ -5689,6 +6102,12 @@
         },
         "ui-language-index": {
           "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "unavailable-model-count": {
           "dir": "in-out",
           "type": {
             "prim": "int"
@@ -7051,6 +7470,49 @@
             "prim": "void"
           }
         },
+        "apply-setup": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "automatic-continue": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "automatic-start": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "automatic-stop": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "cancelled": {
           "args": [],
           "ret": {
@@ -7075,7 +7537,7 @@
             "prim": "void"
           }
         },
-        "install-local-clicked": {
+        "install-gigaam-clicked": {
           "args": [],
           "ret": {
             "prim": "void"
@@ -7124,6 +7586,25 @@
             "prim": "void"
           }
         },
+        "open-model-server": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "open-setup-settings": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "stealth-toggled": {
           "args": [
             {
@@ -7139,6 +7620,19 @@
         },
         "stt-test-clicked": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "suggest-setup": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -7178,6 +7672,42 @@
             "prim": "int"
           }
         },
+        "automatic-available": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "automatic-phase": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "automatic-tune": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "find-online-model": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "gigaam-offer": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "manual-mode": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "mic-detail": {
           "dir": "in-out",
           "type": {
@@ -7196,6 +7726,30 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "online-model-input": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "setup-action": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "setup-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "setup-detail": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "stealth-on": {
@@ -7219,6 +7773,12 @@
         },
         "stt-level": {
           "default": 3.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "strata-tune-minutes": {
           "dir": "in-out",
           "type": {
             "prim": "int"

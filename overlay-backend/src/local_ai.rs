@@ -27,12 +27,15 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
 mod hardware_profile;
+pub mod hub;
+mod inventory;
 mod model_choice;
 mod model_state;
 mod running;
 mod strata;
 
 pub use hardware_profile::*;
+pub use inventory::*;
 pub use model_choice::*;
 pub use model_state::*;
 pub use running::*;
@@ -99,7 +102,7 @@ pub(super) const WHISPER_FILE: &str = "ggml-large-v3-turbo-q8_0.bin";
 pub(super) const WHISPER_SIZE: u64 = 874_188_075;
 pub(super) const WHISPER_SHA256: &str =
     "317eb69c11673c9de1e1f0d459b253999804ec71ac4c23c17ecf5fbe24e259a1";
-pub(super) const WHISPER_MODEL_ID: &str = "whisper-large-v3-turbo";
+pub const WHISPER_MODEL_ID: &str = "whisper-large-v3-turbo";
 
 pub(super) const GIGAAM_MODEL_URL: &str =
     "https://huggingface.co/istupakov/gigaam-v3-onnx/resolve/main/v3_e2e_ctc.int8.onnx";
@@ -519,29 +522,7 @@ pub fn install(
     // ---- llama.cpp + Gemma -------------------------------------------------
     if !opts.skip_llama {
         on(Progress::Step("Installing llama.cpp".to_string()));
-        std::fs::create_dir_all(&llama_dir)?;
-        if find_exe(&llama_dir, "llama-server.exe").is_none() {
-            let rel = github_llama_release(gpu)?;
-            let pick = pick_llama(&rel.assets, gpu)?;
-            cuda_version = pick.version.clone();
-            let blabel = format!("llama.cpp {}", pick.version.as_deref().unwrap_or("CPU"));
-            download_and_extract(
-                &pick.build_url,
-                pick.build_size,
-                &blabel,
-                &llama_dir,
-                cancel,
-                on,
-            )?;
-            if let Some(cu) = &pick.cudart_url {
-                download_and_extract(cu, pick.cudart_size, "CUDA runtime", &llama_dir, cancel, on)?;
-            }
-            // Stamp the build tag (e.g. "b9626") so the engine-version gate knows
-            // whether this binary can load the 12B's gemma4uv vision projector, and
-            // so the updater can compare installed-vs-latest. Best-effort: a missing
-            // stamp just means 12B vision stays gated off (safe) until next update.
-            write_build_stamp(&llama_dir, &rel.tag_name);
-        }
+        cuda_version = ensure_llama_engine(&opts.root, gpu, cancel, on)?;
         if prefer_quality && !llama_build_supports_26b(&llama_dir) {
             on(Progress::Step(format!(
                 "llama.cpp build b{GEMMA26_MIN_BUILD}+ is required for Gemma 26B — using Gemma 12B until the engine is updated"
@@ -651,6 +632,7 @@ pub fn install(
                 on,
             )?;
         }
+        on(Progress::Step("Verifying the Whisper download".into()));
         verify_sha256(&whisper_dest, WHISPER_SHA256, "Whisper model")?;
     }
 
@@ -1894,6 +1876,103 @@ pub fn installed_engine_build(root: &Path) -> Option<u32> {
     installed_llama_build(&root.join("llama.cpp"))
 }
 
+pub fn has_local_gpu() -> bool {
+    detect_gpu() != GpuKind::None
+}
+
+/// Download estimate for the official engine build selected for this PC.
+pub fn gguf_engine_download_bytes(root: &Path) -> Result<u64> {
+    if llama_engine_installed(root) {
+        return Ok(0);
+    }
+    let gpu = detect_gpu();
+    let release = github_llama_release(gpu)?;
+    let pick = pick_llama(&release.assets, gpu)?;
+    Ok(pick.build_size.saturating_add(pick.cudart_size))
+}
+
+/// Install the engine for a downloaded or user-supplied GGUF, independently of any bundled weights.
+pub fn install_gguf_engine(root: &Path, cancel: &AtomicBool, on: &dyn Fn(Progress)) -> Result<()> {
+    ensure_llama_engine(root, detect_gpu(), cancel, on).map(|_| ())
+}
+
+fn ensure_llama_engine(
+    root: &Path,
+    gpu: GpuKind,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<Option<String>> {
+    bail_if_cancelled(cancel)?;
+    let dir = root.join("llama.cpp");
+    if find_exe(&dir, "llama-server.exe").is_some() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(root)?;
+    let release = github_llama_release(gpu)?;
+    let result = install_engine_build(root, &dir, gpu, &release, cancel, on);
+    if result.is_err() && gpu != GpuKind::None && !cancel.load(Ordering::Acquire) {
+        on(Progress::Step("Trying the CPU engine".into()));
+        return install_engine_build(root, &dir, GpuKind::None, &release, cancel, on);
+    }
+    result
+}
+
+fn install_engine_build(
+    root: &Path,
+    dir: &Path,
+    gpu: GpuKind,
+    release: &GhRelease,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<Option<String>> {
+    let pick = pick_llama(&release.assets, gpu)?;
+    ensure_disk_space(
+        root,
+        (pick.build_size + pick.cudart_size).saturating_mul(3),
+        on,
+    )?;
+    let staging = tempfile::Builder::new()
+        .prefix(".llama-install-")
+        .tempdir_in(root)?;
+    let binaries = staging.path().join("binaries");
+    std::fs::create_dir(&binaries)?;
+    download_and_extract(
+        &pick.build_url,
+        pick.build_size,
+        "llama.cpp",
+        &binaries,
+        cancel,
+        on,
+    )?;
+    if let Some(runtime) = &pick.cudart_url {
+        download_and_extract(
+            runtime,
+            pick.cudart_size,
+            "CUDA runtime",
+            &binaries,
+            cancel,
+            on,
+        )?;
+    }
+    // Publish a complete image, including CUDA libraries, as a unit. Existing weights
+    // and interrupted older layouts in the parent directory stay in place.
+    let prepared = staging.path().join("ready");
+    std::fs::create_dir(&prepared)?;
+    swap_engine_binaries(&binaries, &prepared, staging.path())?;
+    let exe = find_exe(&prepared, "llama-server.exe").context("missing llama.cpp server")?;
+    anyhow::ensure!(
+        run_capture(&exe.to_string_lossy(), &["--version"])?
+            .status
+            .success(),
+        "llama.cpp build could not start"
+    );
+    bail_if_cancelled(cancel)?;
+    std::fs::create_dir_all(dir)?;
+    std::fs::rename(prepared, dir.join(format!("engine-{}", release.tag_name)))?;
+    write_build_stamp(dir, &release.tag_name);
+    Ok(pick.version)
+}
+
 /// Update the installed llama.cpp engine to the latest ggml-org release **if
 /// newer**, verifying the new binaries actually run on THIS machine BEFORE
 /// swapping the live ones — a regressed build can never brick local AI.
@@ -1990,7 +2069,10 @@ pub fn update_llama_engine(
     // some machines → the swap failed on the FIRST "Update engine" click and
     // worked only on the 2nd (by then the server was already down). Retry with
     // backoff until the handle frees.
-    let mut result = swap_engine_binaries(&staging, &llama_dir, &backup_dir);
+    let live_bin_dir = find_exe(&llama_dir, "llama-server.exe")
+        .and_then(|path| path.parent().map(Path::to_owned))
+        .unwrap_or_else(|| llama_dir.clone());
+    let mut result = swap_engine_binaries(&staging, &live_bin_dir, &backup_dir);
     for attempt in 1..=7u32 {
         if result.is_ok() {
             break;
@@ -2000,7 +2082,7 @@ pub fn update_llama_engine(
             "Waiting for the old engine to close… ({attempt}/7)"
         )));
         std::thread::sleep(Duration::from_millis(750));
-        result = swap_engine_binaries(&staging, &llama_dir, &backup_dir);
+        result = swap_engine_binaries(&staging, &live_bin_dir, &backup_dir);
     }
     result.context("swap engine binaries (engine still locked after retries)")?;
     // P1-2: post-swap sanity — the live engine MUST now exist before we stamp the
@@ -3027,7 +3109,8 @@ fn download_and_extract(
     // Download the zip with LIVE byte progress + cancel support (was a silent
     // blocking curl before, so the bar sat empty during the binary downloads).
     curl_resumable(url, &zip, size, label, cancel, on)?;
-    #[cfg(target_os = "linux")]
+    if cfg!(target_os = "linux")
+        || url.starts_with("https://github.com/ggml-org/llama.cpp/releases/download/")
     {
         let digest = github_asset_digest(url)?;
         verify_sha256(&zip, &digest, label)?;
@@ -3037,7 +3120,6 @@ fn download_and_extract(
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
 fn github_asset_digest(url: &str) -> Result<String> {
     let path = url
         .strip_prefix("https://github.com/")
@@ -3672,19 +3754,30 @@ const WHISPER_BINARIES_ALLOWANCE: u64 = 1_000_000_000;
 /// error (the caller decides whether that's fatal). Shared by `verify_sha256`
 /// (the post-download gate) and `reuse_if_available` (the candidate check).
 fn sha256_hex_of(path: &Path) -> Option<String> {
+    sha256_hex_with_progress(path, |_| Ok(())).ok()
+}
+
+fn sha256_hex_with_progress(
+    path: &Path,
+    mut progress: impl FnMut(u64) -> Result<()>,
+) -> Result<String> {
     use sha2::{Digest, Sha256};
     use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1024 * 1024];
+    let mut done = 0;
+    progress(done)?;
     loop {
-        let n = file.read(&mut buf).ok()?;
+        let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done)?;
     }
-    Some(crate::download::hex(&hasher.finalize()))
+    Ok(crate::download::hex(&hasher.finalize()))
 }
 
 /// P1.5 — verify a downloaded OR size-reused model against its pinned SHA-256
@@ -3710,7 +3803,7 @@ fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
 /// culture-invariant integer — fsutil / dir print localized grouped numbers that
 /// break parsing on a non-English Windows. None when the query fails, so the
 /// caller skips the pre-check rather than blocking a possibly-valid install.
-fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
+pub fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
     #[cfg(windows)]
     {
         let root = _path.ancestors().last().unwrap_or(_path);

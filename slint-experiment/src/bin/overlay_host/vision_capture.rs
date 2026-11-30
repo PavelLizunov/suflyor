@@ -925,10 +925,11 @@ pub(crate) fn launch_vision_for_bgra(
             return;
         };
         let model = ep.model.clone();
-        let is_local = ep.is_unmetered();
+        let cost_free = ep.is_cost_free();
         let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-            // Local vision is free; cloud vision bills.
-            let micro = if is_local { 0 } else { micro };
+            // Local, Codex and the owner's P100 subscription are free; billed
+            // cloud vision is unchanged.
+            let micro = if cost_free { 0 } else { micro };
             let mut state = slint_replay::runtime_state::lock(&slint_rt_for_cost);
             state.session_cost_microcents = state.session_cost_microcents.saturating_add(micro);
             overlay_backend::ai::microcents_to_usd(state.session_cost_microcents)
@@ -1022,7 +1023,7 @@ pub(crate) fn launch_vision_for_bgra(
             ai_rx,
             model,
             purpose,
-            is_local,
+            cost_free,
             sys_full,
             usr_full,
             journal_for_loop,

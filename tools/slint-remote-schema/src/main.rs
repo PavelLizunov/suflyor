@@ -67,6 +67,16 @@ fn api(component: &Rc<Component>, types: &mut BTreeMap<String, Value>) -> Value 
         if !decl.expose_in_public_api {
             continue;
         }
+        // Native Windows owns the tile countdown. Omarchy manages its own
+        // tile lifetime using the shared interval on OverlayBarWindow.
+        if component.id.as_str() == "TileWindow"
+            && matches!(
+                name.as_str(),
+                "tile-idle-seconds" | "tile-idle-deciseconds" | "tile-idle-setting-updated"
+            )
+        {
+            continue;
+        }
         match &decl.property_type {
             Type::Callback(f) => {
                 callbacks.insert(

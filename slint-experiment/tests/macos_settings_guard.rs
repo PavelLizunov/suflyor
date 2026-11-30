@@ -64,12 +64,8 @@ fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
         .split_once("if Platform.is-macos : WrapBlock {")
         .unwrap();
     assert!(windows.contains("if !Platform.is-macos : WrapBlock {"));
-    for title in [
-        "Now answering",
-        "Choose a model",
-        "What the model can do",
-        "Show fine tuning",
-    ] {
+    assert!(ui.contains("if !Platform.is-macos : SettingsCard {\n                            title: @tr(\"Now answering\")"));
+    for title in ["What the model can do", "Show fine tuning"] {
         assert!(windows.contains(&format!("@tr(\"{title}\")")));
         assert!(!macos
             .split_once("if root.active-tab == 17 : VerticalLayout")
@@ -104,7 +100,8 @@ fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
         depth, 0,
         "Windows-only model card wrapper must close before macOS fields"
     );
-    assert!(windows.contains("LocalModelRow {"));
+    // A projector download can also be cancelled from the local capabilities card.
+    assert!(windows.contains("if root.vision12b-downloading : LocalModelRow {"));
     assert!(!windows.contains("current-index <=> root.local-engine-index"));
     let server = macos.split_once("// ----- switches").unwrap().0;
     assert!(server.contains("text <=> root.ai-local-base-url-input"));
@@ -120,12 +117,20 @@ fn local_model_cards_keep_jobs_actions_and_async_checks_reachable() {
     let controls = read("ui/settings_controls.slint");
     let local = read("src/bin/overlay_host/settings_local_ai.rs");
     let ai = read("src/bin/overlay_host/settings_ai.rs");
-    assert!(ui.contains("(!root.llama-installed || root.local-ai-installing)"));
-    assert!(ui.contains("root.ai-local-bearer-save(\"\")"));
-    assert!(ui.contains("root.local-connect-auto = false"));
-    for profile in 0..=2 {
-        assert!(ui.contains(&format!("root.local-download-profile == {profile}")));
-        assert!(ui.contains(&format!("root.builtin-model-use({profile})")));
+    let catalogue = read("src/bin/overlay_host/settings_catalogue.rs");
+    assert!(ui.contains("for m[i] in root.catalogue-rows"));
+    assert!(ui.contains("cancel-clicked => { root.cancel-local-ai-clicked(); }"));
+    assert!(ui.contains("checked <=> root.server-clear-key"));
+    for action in [
+        "invoke_install_local_ai_clicked",
+        "invoke_download_model_clicked",
+        "invoke_builtin_model_use",
+        "invoke_download_vision12b_clicked",
+    ] {
+        assert!(
+            catalogue.contains(action),
+            "catalogue dispatch missing {action}"
+        );
     }
     for width in ["width: 96px", "width: 132px", "height: 30px", "height: 6px"] {
         assert!(controls.contains(width));
@@ -145,33 +150,28 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     let local = read("src/bin/overlay_host/settings_local_ai.rs");
     let backend = read("../overlay-backend/src/local_ai.rs");
     let controller = read("src/bin/overlay_host/settings_controller.rs");
-    let card = ui
-        .split_once("if !Platform.is-macos && root.ai-provider-index != 1 : SettingsCard {")
-        .expect("download card is visible with any non-local Windows provider")
+    let providers = ui
+        .split_once("if root.active-tab == 11 : VerticalLayout")
+        .unwrap()
+        .1;
+    let card = providers
+        .split_once("if !Platform.is-macos && root.model-source-page == 0 : SettingsCard {")
+        .expect("the PC catalogue is available regardless of the selected provider")
         .1
-        .split_once("// ============================ LOCAL")
+        .split_once("if Platform.is-macos || root.model-source-page")
         .unwrap()
         .0;
-    assert!(card.contains("title: @tr(\"Models on this PC\")"));
-    for callback in [
-        "root.install-local-ai-clicked()",
+    for content in [
+        "@tr(\"Models on this PC\")",
+        "@tr(\"Choose a model\")",
+        "for m[i] in root.catalogue-rows",
+        "root.catalogue-row-use(i)",
         "root.cancel-local-ai-clicked()",
-        "root.download-model-clicked(0)",
-        "root.download-model-clicked(1)",
-        "root.download-model-clicked(2)",
-        "root.download-vision12b-clicked()",
-        "root.builtin-model-use(0)",
-        "root.builtin-model-use(1)",
-        "root.builtin-model-use(2)",
     ] {
-        assert!(
-            card.contains(callback),
-            "missing shared callback: {callback}"
-        );
+        assert!(card.contains(content), "missing catalogue item: {content}");
     }
-    assert!(card.contains("text: @tr(\"Use for answers\")"));
-    assert!(!card.contains("root.ai-provider-changed(1)"));
-    assert!(card.contains("root.builtin-model-use(root.fallback-model-present ? 1 : root.legacy-model-present ? 0 : 2)"));
+    assert_eq!(card.matches("LocalModelRow {").count(), 1);
+    assert!(!card.contains("ai-provider-changed"));
     let activation = local
         .split_once("let activate_answers = requested_choice.is_some()")
         .unwrap()
@@ -181,9 +181,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     assert!(activation.contains("switch_commits_choice(outcome)"));
     assert!(activation.contains("ModelSwitch::FallbackStarted"));
     assert!(activation.contains("ManagedModel::Fallback12B"));
-    assert!(card.contains(
-        "root.legacy-model-present || root.fallback-model-present || root.quality-model-present"
-    ));
+    assert!(card.contains("root.models-installed-only"));
     let download = local
         .split_once("Ok(res) if download_only => {")
         .unwrap()
@@ -200,11 +198,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .1;
     let guard = now.find("if cfg.ai_provider != \"local\"").unwrap();
     assert!(guard < now.find("overlay_backend::ai::list_models").unwrap());
-    assert!(now[guard..]
-        .split_once("let ru =")
-        .unwrap()
-        .0
-        .contains("return;"));
+    assert!(now[guard..now.find("overlay_backend::ai::list_models").unwrap()].contains("return;"));
     for forbidden in [
         "local_ai_servers",
         "set_ai_provider_index",
@@ -296,7 +290,7 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(settings.contains("if cfg!(target_os = \"macos\") { 1 } else { 3 }"));
     assert!(settings.contains("c.detail = \"Apple Vision\".into()"));
     assert!(settings.contains("\"whisper\" => !snap.stt_whisper_url.trim().is_empty()"));
-    assert!(ui.contains("if !Platform.is-macos && root.ai-provider-index == 4 : WrapBlock"));
+    assert!(ui.contains("if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 3 : WrapBlock"));
     assert!(ui.contains("if !Platform.is-macos && root.vision-provider-index == 6 : WrapBlock"));
     assert!(ui.contains("if root.stt-provider-index == 0 : WrapBlock"));
     assert!(ui.contains("if Platform.is-macos && root.ai-provider-index < 0 : Text"));
@@ -404,8 +398,11 @@ fn macos_gigaam_is_coreml_backed_and_primary_on_fresh_config() {
     assert!(settings.contains("win.on_stt_gigaam_install_cancel("));
     assert!(settings.contains("installed_gigaam_dir(&c.stt_gigaam_dir)"));
     assert!(controller.contains("set_stt_gigaam_installed(installed.is_some())"));
-    // The managed GigaAM download/check block serves Windows and macOS alike.
-    assert!(ui.contains("if root.stt-provider-index == 1 : VerticalLayout"));
+    // A wizard-started download stays visible until the provider can be selected.
+    assert!(ui.contains(concat!(
+        "if root.stt-provider-index == 1 || root.stt-gigaam-installing ",
+        "|| root.stt-gigaam-install-failed || root.stt-gigaam-install-cancelled : VerticalLayout"
+    )));
     assert!(ui
         .contains("root.stt-gigaam-installed ? @tr(\"Check files\") : @tr(\"Download / Resume\")"));
     assert!(ui.contains("root.stt-gigaam-install-progress"));

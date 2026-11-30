@@ -14,7 +14,7 @@ pub struct RunningServer {
     pub name: String,
     pub port: u16,
     pub base_url: String,
-    /// Chat models it serves; embedding models are left out.
+    /// Every nonempty model ID advertised by this endpoint.
     pub models: Vec<String>,
     /// Its `/health` says it is Strata with the model loaded.
     pub strata_ready: bool,
@@ -35,6 +35,11 @@ impl RunningServer {
         self.models
             .iter()
             .find(|m| m.as_str() == saved)
+            .or_else(|| {
+                self.models
+                    .iter()
+                    .find(|m| !m.to_ascii_lowercase().contains("embed"))
+            })
             .or_else(|| self.models.first())
             .cloned()
             .unwrap_or_default()
@@ -54,14 +59,14 @@ const KNOWN_PORTS: &[(u16, &str)] = &[
     (8090, ""),
 ];
 
-fn chat_models(body: &str) -> Vec<String> {
+fn advertised_models(body: &str) -> Vec<String> {
     serde_json::from_str::<serde_json::Value>(body)
         .ok()
         .and_then(|json| json.get("data")?.as_array().cloned())
         .into_iter()
         .flatten()
         .filter_map(|m| m.get("id")?.as_str().map(str::to_owned))
-        .filter(|id| !id.trim().is_empty() && !id.to_ascii_lowercase().contains("embed"))
+        .filter(|id| !id.trim().is_empty())
         .collect()
 }
 
@@ -77,7 +82,7 @@ fn probe(port: u16, name: &str) -> Option<RunningServer> {
         "2",
         &format!("{base_url}/models"),
     ])?;
-    let models = chat_models(&body);
+    let models = advertised_models(&body);
     if models.is_empty() {
         return None;
     }
@@ -130,11 +135,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn chat_models_skip_embeddings_and_blanks() {
+    fn catalogue_keeps_exact_advertised_ids_and_skips_blanks() {
         let body = r#"{"data":[{"id":"qwen3:8b"},{"id":"nomic-embed-text:latest"},{"id":""},{"id":"llama3.2"}]}"#;
-        assert_eq!(chat_models(body), vec!["qwen3:8b", "llama3.2"]);
-        assert!(chat_models("not json").is_empty());
-        assert!(chat_models(r#"{"data":[]}"#).is_empty());
+        assert_eq!(
+            advertised_models(body),
+            vec!["qwen3:8b", "nomic-embed-text:latest", "llama3.2"]
+        );
+        assert!(advertised_models("not json").is_empty());
+        assert!(advertised_models(r#"{"data":[]}"#).is_empty());
     }
 
     #[test]

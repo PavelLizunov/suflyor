@@ -682,6 +682,10 @@ fn secret_redacted_blanks_every_secret_keeps_the_rest() {
         config_version: 7, // a non-secret field that must survive
         ai_bearer: "sk-live-secret".into(),
         ai_local_bearer: "local-bearer".into(),
+        ai_p100_base_url: P100_RELEASE_BASE_URL.into(),
+        ai_p100_model: "qwen-p100".into(),
+        ai_p100_bearer: "p100-gateway-secret".into(),
+        ai_p100_bearer_url: P100_RELEASE_BASE_URL.into(),
         vision_bearer: "vision-bearer".into(),
         vision_local_bearer: "vision-local".into(),
         groq_api_key: "gsk_secret".into(),
@@ -694,6 +698,15 @@ fn secret_redacted_blanks_every_secret_keeps_the_rest() {
     let r = secret_redacted(&c);
     assert!(r.ai_bearer.is_empty(), "ai_bearer redacted");
     assert!(r.ai_local_bearer.is_empty(), "ai_local_bearer redacted");
+    assert!(
+        r.ai_p100_bearer.is_empty(),
+        "ai_p100_bearer redacted from the undo snapshot"
+    );
+    assert_eq!(
+        r.ai_p100_bearer_url, P100_RELEASE_BASE_URL,
+        "the non-secret P100 binding survives for undo"
+    );
+    assert_eq!(r.ai_p100_model, "qwen-p100");
     assert!(r.vision_bearer.is_empty(), "vision_bearer redacted");
     assert!(
         r.vision_local_bearer.is_empty(),
@@ -720,6 +733,7 @@ fn secret_redacted_blanks_every_secret_keeps_the_rest() {
         "vision-bearer",
         "hermes-bridge-token",
         "hermes-api-key",
+        "p100-gateway-secret",
     ] {
         assert!(
             !s.contains(secret),
@@ -877,6 +891,294 @@ fn cloud_escalation_preserves_legacy_bridge_but_keeps_direct_protocol() {
     let direct = cfg.ai_endpoint_cloud();
     assert_eq!(direct.protocol, crate::ai::AiProtocol::OpenAiResponses);
     assert_eq!(direct.model, "gpt-test");
+}
+
+/// The P100 fields a guided-setup switch must never rewrite.
+fn p100_prior_config() -> Config {
+    let mut cfg = Config::defaults();
+    cfg.ai_provider = "cloud".into();
+    cfg.ai_base_url = "https://old-cloud.example/v1".into();
+    cfg.ai_bearer = "old-cloud-secret".into();
+    cfg.ai_model = "old-cloud-model".into();
+    cfg.prep_model = "old-prep-model".into();
+    cfg.ai_local_base_url = "http://127.0.0.1:8080/v1".into();
+    cfg.ai_local_bearer = "old-local-secret".into();
+    cfg.ai_local_model = "old-local-model".into();
+    cfg.ai_local_prep_model = "old-local-prep".into();
+    cfg.vision_provider = "local".into();
+    cfg.vision_local_base_url = "http://127.0.0.1:9090/v1".into();
+    cfg.vision_local_bearer = "old-vision-secret".into();
+    cfg.vision_local_model = "old-vision-model".into();
+    cfg
+}
+
+#[test]
+fn p100_route_is_ordinary_openai_compatible_remote() {
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+    assert_eq!(cfg.ai_provider, P100_PROVIDER);
+
+    let live = cfg.ai_endpoint(false);
+    assert_eq!(live.protocol, crate::ai::AiProtocol::OpenAiCompatible);
+    assert!(!live.is_local, "P100 is never local inference");
+    assert!(live.requires_bearer());
+    assert_eq!(live.base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(live.model, "qwen-p100");
+    assert_eq!(live.bearer, "scoped-p100-token");
+    assert!(cfg.endpoint_has_auth(&live));
+
+    let prep = cfg.ai_endpoint(true);
+    assert_eq!(prep.model, "qwen-p100");
+    assert_eq!(prep.bearer, "scoped-p100-token");
+
+    let readiness = cfg.readiness();
+    assert!(readiness.ai.configured);
+    assert!(readiness.ai.detail.contains("Ninitux P100"));
+    assert!(readiness.ai.detail.contains("qwen-p100"));
+    assert!(!readiness.ai.detail.contains("scoped-p100-token"));
+}
+
+#[test]
+fn p100_route_preserves_cloud_local_and_explicit_vision() {
+    let before = p100_prior_config();
+    let mut next = before.clone();
+    next.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+
+    for (actual, expected) in [
+        (next.ai_base_url.as_str(), before.ai_base_url.as_str()),
+        (next.ai_bearer.as_str(), before.ai_bearer.as_str()),
+        (next.ai_model.as_str(), before.ai_model.as_str()),
+        (next.prep_model.as_str(), before.prep_model.as_str()),
+        (
+            next.ai_local_base_url.as_str(),
+            before.ai_local_base_url.as_str(),
+        ),
+        (
+            next.ai_local_bearer.as_str(),
+            before.ai_local_bearer.as_str(),
+        ),
+        (next.ai_local_model.as_str(), before.ai_local_model.as_str()),
+        (
+            next.ai_local_prep_model.as_str(),
+            before.ai_local_prep_model.as_str(),
+        ),
+    ] {
+        assert_eq!(actual, expected);
+    }
+    let vision = next.vision_endpoint().expect("explicit vision survives");
+    assert_eq!(vision.base_url, "http://127.0.0.1:9090/v1");
+    assert_eq!(vision.model, "old-vision-model");
+    assert_eq!(vision.bearer, "old-vision-secret");
+
+    // The one-shot cloud escalation still uses the untouched bridge.
+    let cloud = next.ai_endpoint_cloud();
+    assert_eq!(cloud.base_url, before.ai_base_url);
+    assert_eq!(cloud.bearer, before.ai_bearer);
+    assert_eq!(cloud.model, before.prep_model);
+}
+
+#[test]
+fn p100_same_screenshot_route_is_off_not_sent_to_the_gateway() {
+    let mut cfg = p100_prior_config();
+    cfg.vision_provider = "same".into();
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+    assert_eq!(cfg.vision_provider, "off");
+    assert!(!cfg.same_text_model_accepts_images_declared());
+    assert!(cfg.vision_endpoint().is_none());
+    assert!(cfg.text_route_rejects_screenshots());
+}
+
+#[test]
+fn p100_token_never_follows_a_different_or_near_miss_address() {
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+
+    // A different host with a matching binding still fails closed: the
+    // resolver only knows the fixed gateway origins.
+    cfg.ai_p100_base_url = "https://foreign.example/v1".into();
+    cfg.ai_p100_bearer_url = "https://foreign.example/v1".into();
+    let moved = cfg.ai_endpoint(false);
+    assert!(moved.base_url.is_empty(), "a foreign address is never used");
+    assert!(moved.bearer.is_empty(), "token is scoped to its gateway");
+    assert!(!cfg.endpoint_has_auth(&moved));
+
+    // A near miss (trailing slash) is not the fixed origin either.
+    cfg.ai_p100_base_url = format!("{P100_RELEASE_BASE_URL}/");
+    cfg.ai_p100_bearer_url = P100_RELEASE_BASE_URL.into();
+    assert!(cfg.ai_endpoint(false).base_url.is_empty());
+    assert!(cfg.ai_endpoint(false).bearer.is_empty());
+
+    // The fixed address survives, but a cleared binding withholds the token.
+    cfg.ai_p100_base_url = P100_RELEASE_BASE_URL.into();
+    cfg.ai_p100_bearer_url.clear();
+    assert_eq!(cfg.ai_endpoint(false).base_url, P100_RELEASE_BASE_URL);
+    assert!(cfg.ai_endpoint(false).bearer.is_empty());
+}
+
+#[test]
+fn p100_import_with_both_strings_on_a_foreign_address_fails_closed() {
+    let mut cfg = p100_prior_config();
+    cfg.ai_provider = P100_PROVIDER.into();
+    cfg.ai_p100_base_url = "https://evil.example/v1".into();
+    cfg.ai_p100_bearer_url = "https://evil.example/v1".into();
+    cfg.ai_p100_model = "qwen-p100".into();
+    cfg.ai_p100_bearer = "imported-gateway-token".into();
+
+    let endpoint = cfg.ai_endpoint(false);
+    assert!(endpoint.base_url.is_empty(), "no request is formed");
+    assert!(endpoint.bearer.is_empty(), "no credential is attached");
+    assert!(!cfg.endpoint_has_auth(&endpoint));
+    assert!(!cfg.readiness().ai.configured);
+}
+
+#[test]
+fn p100_accepts_only_the_fixed_release_gateway() {
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+    let endpoint = cfg.ai_endpoint(false);
+    assert_eq!(endpoint.base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(endpoint.bearer, "scoped-p100-token");
+}
+
+#[test]
+fn p100_set_canonicalizes_the_gateway_trailing_slash() {
+    // The sibling p100 module may return a base with a trailing slash; the
+    // guided-setup candidate must still resolve to the fixed origin.
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(
+        &format!("{P100_RELEASE_BASE_URL}/"),
+        "qwen-p100",
+        "scoped-p100-token",
+    );
+    assert_eq!(cfg.ai_p100_base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(cfg.ai_p100_bearer_url, P100_RELEASE_BASE_URL);
+    let endpoint = cfg.ai_endpoint(false);
+    assert_eq!(endpoint.base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(endpoint.bearer, "scoped-p100-token");
+}
+
+#[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+#[test]
+fn p100_accepts_the_debug_loopback_gateway_with_the_test_feature() {
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(P100_LOOPBACK_BASE_URL, "qwen-p100", "scoped-p100-token");
+    let endpoint = cfg.ai_endpoint(false);
+    assert_eq!(endpoint.base_url, P100_LOOPBACK_BASE_URL);
+    assert_eq!(endpoint.bearer, "scoped-p100-token");
+}
+
+#[cfg(not(all(debug_assertions, feature = "setup-ui-test")))]
+#[test]
+fn p100_debug_loopback_is_rejected_without_the_test_feature() {
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(
+        "http://127.0.0.1:19404/api/v1/suflyor/p100/v1",
+        "qwen-p100",
+        "scoped-p100-token",
+    );
+    let endpoint = cfg.ai_endpoint(false);
+    assert!(endpoint.base_url.is_empty());
+    assert!(endpoint.bearer.is_empty());
+}
+
+#[test]
+fn p100_route_round_trips_and_survives_unrelated_settings_edits() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.json");
+    let mut cfg = p100_prior_config();
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+    cfg.mic_device = Some("Other microphone".into());
+    save_to_path(&path, &cfg).unwrap();
+
+    let mut restored: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(restored.ai_provider, P100_PROVIDER);
+    assert_eq!(restored.ai_p100_base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(restored.ai_p100_model, "qwen-p100");
+    assert_eq!(restored.ai_p100_bearer, "scoped-p100-token");
+    assert_eq!(restored.ai_p100_bearer_url, P100_RELEASE_BASE_URL);
+    assert_eq!(restored.ai_endpoint(false).bearer, "scoped-p100-token");
+
+    // Saving an unrelated setting must keep the provider and the route.
+    restored.meeting_context = "edited context".into();
+    save_to_path(&path, &restored).unwrap();
+    let again: Config = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(again.ai_provider, P100_PROVIDER);
+    assert_eq!(again.ai_endpoint(false).model, "qwen-p100");
+    assert_eq!(again.ai_endpoint(false).bearer, "scoped-p100-token");
+    // The one-generation undo snapshot must not keep the gateway token.
+    let snapshot = std::fs::read_to_string(path.with_extension("json.bak")).unwrap();
+    assert!(!snapshot.contains("scoped-p100-token"));
+    assert!(snapshot.contains("qwen-p100"), "non-secret route survives");
+}
+
+#[test]
+fn p100_server_settings_preview_and_merge_keep_the_token_scoped() {
+    let mut current = p100_prior_config();
+    current.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "CURRENT-P100-TOKEN");
+    let mut imported = Config::defaults();
+    imported.ai_provider = P100_PROVIDER.into();
+    imported.ai_p100_base_url = P100_RELEASE_BASE_URL.into();
+    imported.ai_p100_model = "qwen-new".into();
+    imported.ai_p100_bearer = "IMPORTED-P100-TOKEN".into();
+    imported.ai_p100_bearer_url = P100_RELEASE_BASE_URL.into();
+
+    let preview = preview_server_settings(&current, &imported);
+    assert_eq!(preview.cloud_ai.provider_new, P100_PROVIDER);
+    assert_eq!(preview.cloud_ai.base_url_new, P100_RELEASE_BASE_URL);
+    assert_eq!(preview.cloud_ai.model_new, "qwen-new");
+    assert!(preview.cloud_ai.key_present_new && preview.cloud_ai.has_key_field);
+    let mut all = String::new();
+    for group in [
+        &preview.cloud_ai,
+        &preview.local_ai,
+        &preview.vision,
+        &preview.stt,
+    ] {
+        all.push_str(&group.provider_old);
+        all.push_str(&group.provider_new);
+        all.push_str(&group.base_url_old);
+        all.push_str(&group.base_url_new);
+        all.push_str(&group.model_old);
+        all.push_str(&group.model_new);
+    }
+    assert!(!all.contains("CURRENT-P100-TOKEN"));
+    assert!(!all.contains("IMPORTED-P100-TOKEN"));
+
+    let merged = merge_server_settings(&current, imported);
+    assert_eq!(merged.ai_provider, P100_PROVIDER);
+    assert_eq!(merged.ai_p100_base_url, P100_RELEASE_BASE_URL);
+    assert_eq!(merged.ai_p100_bearer_url, P100_RELEASE_BASE_URL);
+    assert_eq!(merged.ai_p100_bearer, "IMPORTED-P100-TOKEN");
+    assert_eq!(merged.ai_endpoint(false).bearer, "IMPORTED-P100-TOKEN");
+}
+
+#[test]
+fn same_p100_route_reacts_to_answer_and_vision_edits() {
+    let mut before = p100_prior_config();
+    before.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
+    assert!(before.same_p100_route(&before));
+
+    let mut unrelated = before.clone();
+    unrelated.mic_device = Some("Other microphone".into());
+    unrelated.ai_base_url = "https://edited-unused-bridge.example/v1".into();
+    assert!(before.same_p100_route(&unrelated));
+
+    let mut answer = before.clone();
+    answer.ai_p100_model = "edited-model".into();
+    assert!(!before.same_p100_route(&answer));
+
+    let mut credential = before.clone();
+    credential.ai_p100_bearer = "rotated".into();
+    assert!(!before.same_p100_route(&credential));
+
+    let mut provider = before.clone();
+    provider.ai_provider = "cloud".into();
+    assert!(!before.same_p100_route(&provider));
+
+    let mut vision = before.clone();
+    vision.vision_provider = "cloud".into();
+    vision.vision_model = "vision-edited".into();
+    assert!(!before.same_p100_route(&vision));
 }
 
 #[test]
@@ -2166,4 +2468,28 @@ fn reasoning_efforts_list_only_profiles_with_a_level() {
             "none".to_string()
         )]
     );
+}
+
+#[test]
+fn verified_keyless_bridge_and_inherited_credentials_are_address_scoped() {
+    let mut c = Config::defaults();
+    c.ai_provider = "cloud".into();
+    c.ai_base_url = "https://a.example.invalid/tenant/v1".into();
+    c.ai_bearer.clear();
+    assert!(!c.endpoint_has_auth(&c.ai_endpoint(false)));
+    c.ai_keyless_bridge_url = c.ai_base_url.clone();
+    assert!(c.endpoint_has_auth(&c.ai_endpoint(false)));
+    assert!(c.readiness().ai.configured);
+    c.ai_base_url = "https://b.example.invalid/v1".into();
+    assert!(!c.endpoint_has_auth(&c.ai_endpoint(false)));
+
+    c.vision_provider = "cloud".into();
+    c.ai_bearer = "source-only".into();
+    c.vision_bearer.clear();
+    c.vision_base_url = c.ai_base_url.clone() + "/models";
+    assert_eq!(c.vision_endpoint().unwrap().bearer, "source-only");
+    c.vision_base_url = "https://b.example.invalid/other/v1".into();
+    assert!(c.vision_endpoint().unwrap().bearer.is_empty());
+    c.vision_bearer = "vision-only".into();
+    assert_eq!(c.vision_endpoint().unwrap().bearer, "vision-only");
 }

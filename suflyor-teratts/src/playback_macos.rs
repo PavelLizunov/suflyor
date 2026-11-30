@@ -42,6 +42,11 @@ enum PlaybackControl {
     SetSpeed(f32),
 }
 
+struct PlaybackStartup {
+    sender: Sender<Result<()>>,
+    ready: Arc<AtomicBool>,
+}
+
 struct ExitNotifier {
     notify: Option<Box<dyn FnOnce() + Send>>,
     enabled: Arc<AtomicBool>,
@@ -165,8 +170,10 @@ impl Playback {
                         eos2,
                         stop2,
                         paused2,
-                        startup_tx,
-                        startup_ok2,
+                        PlaybackStartup {
+                            sender: startup_tx,
+                            ready: startup_ok2,
+                        },
                     );
                     if let Err(e) = result {
                         eprintln!("[suflyor-tts] macOS playback error: {e:#}");
@@ -423,8 +430,10 @@ fn render_loop(
     eos: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
-    startup_tx: Sender<Result<()>>,
-    startup_ok: Arc<AtomicBool>,
+    PlaybackStartup {
+        sender: startup_tx,
+        ready: startup_ok,
+    }: PlaybackStartup,
 ) -> Result<()> {
     let host = cpal::default_host();
     let device = match host.default_output_device() {

@@ -37,16 +37,16 @@ pub(crate) fn select_recent_labeled(
 /// continuation paths did not — so the per-session cap was silently ignored
 /// mid-conversation (the regression sticky-cloud introduced). This emits the
 /// SAME non-blocking warning (warn only — never block a continuation the user
-/// is mid-thread on). No-op for local ($0) calls, when no cap is set, or before
-/// any spend has accrued.
+/// is mid-thread on). No-op for cost-free endpoints (local, Codex, the owner's
+/// P100 subscription), when no cap is set, or before any spend has accrued.
 pub(crate) fn warn_if_over_cost_cap(
     events: &Arc<dyn RuntimeEvents>,
     cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
-    is_local: bool,
+    cost_free: bool,
     source: &str,
 ) {
-    if is_local {
+    if cost_free {
         return;
     }
     let cap_usd = cfg.read().max_session_cost_usd;

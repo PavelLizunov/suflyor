@@ -1236,7 +1236,8 @@ pub async fn reask_last(
     // Resolve the ACTIVE endpoint (local vs cloud). F3 was reading the RAW
     // cloud fields, so reask silently hit the offline cloud bridge for
     // local-provider users (the same bug fixed for F6/manual_spawn in #128 —
-    // F3 was missed). is_local also lets us zero the (free) local cost below.
+    // F3 was missed). `billed_microcents` also zeroes local/Codex/P100 cost
+    // below without changing the endpoint's remote flags.
     let (
         protocol,
         base_url,
@@ -1387,13 +1388,10 @@ pub async fn reask_last(
             return None;
         }
     };
-    // Local inference is free — don't bill it at the cloud fallback rate
-    // (cost_microcents maps an unknown local model id to Sonnet pricing).
-    let micro = if is_local || protocol == ai::AiProtocol::CodexSubscription {
-        0
-    } else {
-        ai::cost_microcents(&model, usage.input, usage.output)
-    };
+    // Local inference, Codex and the owner's remote P100 subscription are
+    // free — do not bill them at the cloud fallback rate (cost_microcents maps
+    // an unknown local model id to Sonnet pricing). Billed cloud is unchanged.
+    let micro = endpoint.billed_microcents(usage.input, usage.output);
     // cost:update emit + session_cost accumulation both happen in the
     // shim writeback (under one rt lock), so the port intentionally
     // does NOT emit cost:update — preserves wire-parity with the
@@ -1703,13 +1701,10 @@ pub async fn manual_spawn_tile(
             return None;
         }
     };
-    // Local inference is free (see reask_last) — zero it so F6 on a local
-    // model doesn't inflate the session cost meter / trip the cap.
-    let micro = if is_local || protocol == ai::AiProtocol::CodexSubscription {
-        0
-    } else {
-        ai::cost_microcents(&model, usage.input, usage.output)
-    };
+    // Local inference, Codex and the owner's remote P100 subscription are
+    // free (see reask_last) — zero it so F6 on one of them doesn't inflate the
+    // session cost meter / trip the cap. Billed cloud is unchanged.
+    let micro = endpoint.billed_microcents(usage.input, usage.output);
     let answer_trimmed = answer.trim().to_string();
 
     if let Some(j) = inputs.journal.as_ref() {
@@ -1821,18 +1816,19 @@ pub type CostApplyFn = Box<dyn FnOnce(u64) -> f64 + Send>;
 /// 5. AiEvent::Error path writes JournalEvent::Error AND still emits
 ///    the `ai:event` payload so the React side sees the error chip.
 ///
-/// `is_local` zeroes the JOURNALED cost for a local model (the live meter is
-/// already zeroed by the caller's `cost_apply` closure, but `cost_microcents`
-/// maps an unknown local model id to Sonnet pricing, so without this the
-/// markdown export + debrief tally would persist a phantom cost). Mirrors the
-/// non-streaming paths (`reask_last`, `manual_spawn_tile`). Cloud is unchanged.
+/// `cost_free` zeroes the JOURNALED cost for a local model, Codex, or the
+/// owner's remote P100 subscription (the live meter is already zeroed by the
+/// caller's `cost_apply` closure, but `cost_microcents` maps an unknown local
+/// model id to Sonnet pricing, so without this the markdown export + debrief
+/// tally would persist a phantom cost). Mirrors the non-streaming paths
+/// (`reask_last`, `manual_spawn_tile`). Billed cloud endpoints are unchanged.
 #[allow(clippy::too_many_arguments)]
 pub async fn ask_stream_loop(
     events: Arc<dyn RuntimeEvents>,
     mut ai_rx: tokio::sync::mpsc::Receiver<ai::AiEvent>,
     model: String,
     purpose: &'static str,
-    is_local: bool,
+    cost_free: bool,
     sys_full: String,
     usr_full: String,
     journal: Option<Journal>,
@@ -1897,12 +1893,13 @@ pub async fn ask_stream_loop(
     let input_tokens = ((sys_full.chars().count() + usr_full.chars().count()) as u64) / 4;
     let output_tokens = (accumulated.chars().count() as u64) / 4;
     let micro = ai::cost_microcents(&model, input_tokens, output_tokens);
-    // Local inference is free — zero the JOURNALED cost (mirrors reask_last /
-    // manual_spawn_tile). `cost_microcents` maps an unknown local model id to
-    // Sonnet pricing, so a non-zeroed `micro` would persist a phantom cost into
-    // the markdown export + debrief tally. The live meter is zeroed separately
-    // by the caller's `cost_apply` closure; cloud is unchanged.
-    let micro = if is_local { 0 } else { micro };
+    // Local inference, Codex and the remote P100 subscription are cost-free:
+    // zero the JOURNALED cost (mirrors reask_last / manual_spawn_tile).
+    // `cost_microcents` maps an unknown local model id to Sonnet pricing, so a
+    // non-zeroed `micro` would persist a phantom cost into the markdown export
+    // + debrief tally. The live meter is zeroed separately by the caller's
+    // `cost_apply` closure; billed cloud is unchanged.
+    let micro = if cost_free { 0 } else { micro };
     // Shim-provided closure: lock rt, add micro to session_cost,
     // return new total in USD. Single call, FnOnce, no re-entry.
     let total_usd = cost_apply(micro);

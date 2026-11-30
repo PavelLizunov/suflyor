@@ -4,10 +4,10 @@
 //! This module owns the 7-step setup wizard: `open_wizard` (created on demand
 //! like `open_text_ask` — centred + WDA-stealthed via
 //! `present_window_stealth_aware`), `wire_wizard_steps` (the per-step nav +
-//! live AI/STT/mic/sys checks, the "Install local AI" / "Open diagnostics"
-//! shortcuts, and the in-window stealth toggle routed through the shared
-//! `WindowRegistry`), and the wizard-only `refill_wizard_summary` (the step-7
-//! summary refill — secret-free, never the `ReadinessItem.detail`).
+//! live AI/STT/mic/sys checks, the "Open diagnostics" shortcut, and the
+//! in-window stealth toggle routed through the shared `WindowRegistry`), and
+//! the wizard-only `refill_wizard_summary` (the step-7 summary refill —
+//! secret-free, never the `ReadinessItem.detail`).
 //!
 //! The per-step live checks REUSE the backend test fns directly
 //! (`ai::test_connection` via the resolver, `stt::test_connection_backend`,
@@ -32,6 +32,9 @@ use super::{
     WindowRegistry, WizardWindow,
 };
 
+#[path = "wizard/guided.rs"]
+mod guided;
+
 /// Refill the step-7 summary rows. Renders ONLY secret-free values: the live
 /// check detail a step already painted (plain words, secret-free, same as the
 /// Diagnostics tab) or a status WORD from `readiness().configured`. NEVER the
@@ -42,10 +45,15 @@ use super::{
 pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::config::SharedConfig) {
     let r = cfg.read().readiness();
     let ru = cfg.read().ui_is_ru();
-    let pick = |live: SharedString, configured: bool| -> SharedString {
+    // Only a live probe that passed may use the "configured" fallback. A
+    // skipped (-default 3) or still-running check must never look green (D-106).
+    let pick = |live: SharedString, level: i32, configured: bool| -> SharedString {
+        if level == 3 || level == -1 {
+            return SharedString::default();
+        }
         if !live.is_empty() {
             live
-        } else if configured {
+        } else if level == 0 && configured {
             SharedString::from(if ru {
                 "настроено"
             } else {
@@ -55,10 +63,73 @@ pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::con
             SharedString::from("—")
         }
     };
-    w.set_summary_ai(pick(w.get_ai_detail(), r.ai.configured));
-    w.set_summary_stt(pick(w.get_stt_detail(), r.stt.configured));
-    w.set_summary_mic(pick(w.get_mic_detail(), r.mic.configured));
-    w.set_summary_sys(pick(w.get_sys_detail(), r.sys.configured));
+    w.set_summary_ai(pick(w.get_ai_detail(), w.get_ai_level(), r.ai.configured));
+    w.set_summary_stt(pick(
+        w.get_stt_detail(),
+        w.get_stt_level(),
+        r.stt.configured,
+    ));
+    w.set_summary_mic(pick(
+        w.get_mic_detail(),
+        w.get_mic_level(),
+        r.mic.configured,
+    ));
+    w.set_summary_sys(pick(
+        w.get_sys_detail(),
+        w.get_sys_level(),
+        r.sys.configured,
+    ));
+}
+
+/// Wizard draft and step checkpoint. Only the step/mode and the selected
+/// surface are stored here; the subscription link stays in the protected
+/// credential store, never in this file.
+const WIZARD_PROGRESS_FILE: &str = "setup-wizard.progress.json";
+
+pub(crate) fn save_wizard_progress(w: &WizardWindow) {
+    let Some(root) = overlay_backend::paths::data_root() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(&root);
+    let mut progress = serde_json::Map::new();
+    progress.insert("step".into(), w.get_step().into());
+    progress.insert("mode".into(), w.get_mode().into());
+    progress.insert("manual_mode".into(), w.get_manual_mode().into());
+    #[cfg(not(feature = "remote-ui"))]
+    progress.insert("p100_mode".into(), w.get_p100_mode().into());
+    let value = serde_json::Value::Object(progress);
+    if let Err(error) = overlay_backend::paths::replace_private(
+        &root.join(WIZARD_PROGRESS_FILE),
+        value.to_string().as_bytes(),
+    ) {
+        eprintln!("[overlay-host] wizard progress save failed: {error}");
+    }
+}
+
+fn load_wizard_progress() -> Option<serde_json::Value> {
+    let root = overlay_backend::paths::data_root()?;
+    let bytes = std::fs::read(root.join(WIZARD_PROGRESS_FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn restore_wizard_progress(w: &WizardWindow) {
+    let Some(value) = load_wizard_progress() else {
+        return;
+    };
+    let step = value["step"].as_i64().unwrap_or(0).clamp(0, 6) as i32;
+    let manual = value["manual_mode"].as_bool().unwrap_or(false);
+    let mode = value["mode"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
+    if manual {
+        w.set_manual_mode(true);
+    }
+    w.set_mode(mode);
+    if step > 0 || manual {
+        w.set_step(step);
+    }
+    #[cfg(not(feature = "remote-ui"))]
+    if value["p100_mode"].as_bool().unwrap_or(false) {
+        w.set_p100_mode(true);
+    }
 }
 
 /// Wire all 7 wizard steps. Each per-step check REUSES the Diagnostics backend
@@ -87,6 +158,7 @@ pub(crate) fn wire_wizard_steps(
             let Some(w) = weak.upgrade() else { return };
             let n = (w.get_step() + 1).min(6);
             w.set_step(n);
+            save_wizard_progress(&w);
             match n {
                 1 => w.invoke_ai_test_clicked(),
                 2 => w.invoke_stt_test_clicked(),
@@ -102,6 +174,7 @@ pub(crate) fn wire_wizard_steps(
         win.on_nav_back(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_step((w.get_step() - 1).max(0));
+                save_wizard_progress(&w);
             }
         });
     }
@@ -111,6 +184,7 @@ pub(crate) fn wire_wizard_steps(
         win.on_nav_skip(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_step((w.get_step() + 1).min(6));
+                save_wizard_progress(&w);
                 // Refill the summary if Skip lands on step 7 too — otherwise a
                 // fully-skipped run shows blank rows (caught in live testing).
                 if w.get_step() == 6 {
@@ -123,6 +197,7 @@ pub(crate) fn wire_wizard_steps(
     // Step 1: mode → write provider fields + save (this CREATES config.json).
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_mode_selected(move |m| {
             let mut c = cfg_c.write();
             match m {
@@ -148,6 +223,32 @@ pub(crate) fn wire_wizard_steps(
             }
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] wizard mode save failed: {e:#}");
+            }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                save_wizard_progress(&w);
+            }
+        });
+    }
+    // WizardView.qml manages its manual page locally.
+    #[cfg(not(feature = "remote-ui"))]
+    {
+        let weak = win.as_weak();
+        win.on_manual_mode_chosen(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_manual_mode(true);
+                save_wizard_progress(&w);
+            }
+        });
+    }
+    #[cfg(not(feature = "remote-ui"))]
+    {
+        let weak = win.as_weak();
+        win.on_manual_mode_cancelled(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_manual_mode(false);
+                w.set_step(0);
+                save_wizard_progress(&w);
             }
         });
     }
@@ -382,30 +483,9 @@ pub(crate) fn wire_wizard_steps(
         });
     }
 
-    // Steps 2/6: "Install local AI" / "Open diagnostics" — dismiss the wizard
-    // first (it's always-on-top, so otherwise the re-shown Settings opens BEHIND
-    // it and looks like nothing happened), then open Settings on the right tab.
-    {
-        let weak = win.as_weak();
-        let ow = overlay_weak.clone();
-        let set = settings_ref.clone();
-        win.on_install_local_clicked(move || {
-            if let Some(w) = weak.upgrade() {
-                w.invoke_cancelled();
-            }
-            if let Some(o) = ow.upgrade() {
-                o.invoke_open_settings_clicked();
-            }
-            // 🧠 AI bridge tab (index 11) — the local-AI installer lives there.
-            // Баг4 — actually START the install (mirrors "Open diagnostics" auto-
-            // running its check just below). The button previously only navigated,
-            // so the user landed in complex Settings with nothing installing.
-            if let Some(sw) = set.borrow().as_ref() {
-                sw.set_active_tab(11);
-                sw.invoke_install_local_ai_clicked();
-            }
-        });
-    }
+    // Step 6: "Open diagnostics" — dismiss the wizard first (it's always-on-top,
+    // so otherwise the re-shown Settings opens BEHIND it and looks like nothing
+    // happened), then open Settings on the right tab.
     {
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
@@ -524,12 +604,81 @@ pub(crate) fn open_wizard(
     };
     apply_scheme_wizard(&win, global_scheme());
     win.set_stealth_on(global_stealth());
+    restore_wizard_progress(&win);
+    let resumed = win.get_step() > 0 || win.get_manual_mode();
+    #[cfg(not(feature = "remote-ui"))]
+    let resumed = resumed || win.get_p100_mode();
+    if resumed {
+        super::app_bootstrap::mark_setup_pending();
+    }
+    if win.get_step() == 6 {
+        refill_wizard_summary(&win, cfg);
+    }
+    // Offer the managed Russian speech download only where the wizard is wired
+    // and no GigaAM model (managed or a custom folder) is present yet.
+    let gigaam_offer = !cfg!(target_os = "macos")
+        && super::settings_stt::installed_gigaam_dir(&cfg.read().stt_gigaam_dir).is_none();
+    win.set_gigaam_offer(gigaam_offer);
     wire_wizard_steps(&win, cfg, state, overlay_weak, settings_ref, registry);
+    let cancellation = guided::wire(&win, cfg, state);
+    {
+        let weak = win.as_weak();
+        let ow = overlay_weak.clone();
+        let settings = settings_ref.clone();
+        win.on_open_setup_settings(move |tab| {
+            let Some(w) = weak.upgrade() else { return };
+            w.invoke_cancelled();
+            if let Some(o) = ow.upgrade() {
+                o.invoke_open_settings_clicked();
+            }
+            if let Some(w) = settings.borrow().as_ref() {
+                w.set_active_tab(tab);
+                w.invoke_tab_selected(tab);
+            }
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let settings = settings_ref.clone();
+        win.on_open_model_server(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_open_setup_settings(11);
+                if let Some(panel) = settings.borrow().as_ref() {
+                    panel.invoke_model_source_browse(1);
+                }
+            }
+        });
+    }
+    {
+        // Same install job, progress and Cancel as the STT tab: open it for the
+        // progress, then start only when no GigaAM model is present. The job
+        // switches the saved provider after a verified install, never before.
+        let weak = win.as_weak();
+        let ow = overlay_weak.clone();
+        let settings = settings_ref.clone();
+        let cfg_c = cfg.clone();
+        win.on_install_gigaam_clicked(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.invoke_cancelled();
+            if let Some(o) = ow.upgrade() {
+                o.invoke_open_settings_clicked();
+            }
+            if let Some(w) = settings.borrow().as_ref() {
+                w.set_active_tab(12);
+                w.invoke_tab_selected(12);
+                if super::settings_stt::installed_gigaam_dir(&cfg_c.read().stt_gigaam_dir).is_none()
+                {
+                    w.invoke_stt_gigaam_install();
+                }
+            }
+        });
+    }
     {
         let weak = win.as_weak();
         let slot = slot_ref.clone();
         win.on_finished(move || {
             if let Some(w) = weak.upgrade() {
+                super::app_bootstrap::mark_setup_completed();
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
@@ -539,7 +688,13 @@ pub(crate) fn open_wizard(
         let weak = win.as_weak();
         let slot = slot_ref.clone();
         win.on_cancelled(move || {
+            cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
+                #[cfg(not(feature = "remote-ui"))]
+                if w.get_p100_mode() {
+                    w.invoke_p100_cancel();
+                }
+                save_wizard_progress(&w);
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;

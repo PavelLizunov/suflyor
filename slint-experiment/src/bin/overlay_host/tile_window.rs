@@ -39,6 +39,12 @@ use super::{
     TILE_DEFAULT_H, TILE_DEFAULT_W,
 };
 
+#[cfg(all(windows, not(feature = "remote-ui")))]
+#[path = "tile_idle.rs"]
+mod tile_idle;
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(super) use tile_idle::configure_windows_tile_idle;
+
 /// Atomic counter for tile-slot index — increments per spawn so
 /// successive tiles distribute across a 2-column grid on the right
 /// half of the chosen monitor.
@@ -278,11 +284,14 @@ pub(crate) fn wire_tile_drag(tile: &TileWindow) {
 pub(crate) fn present_tile_window(tile: &TileWindow) {
     // G1 — layout-independent Ctrl+C/V/X/A/Z/Y for the tile's editable fields (capture
     // editor + follow-up LineEdit) and copy/select-all on the read-only answer text.
+    #[cfg(not(all(windows, not(feature = "remote-ui"))))]
     crate::kbd_shortcuts::install(tile.window());
     if global_stealth() {
         set_platform_window_position(tile.window(), -32000, -32000);
     }
     let _ = tile.show();
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    tile_idle::install(tile);
 }
 
 /// Phase E6 fix v2 (2026-05-27): previous "right-edge stack" math
@@ -310,13 +319,8 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             return false;
         };
 
-        // Phase E6 fix v4 — use make_transparent_tile (no WS_EX_
-        // TRANSPARENT) so tiles accept clicks for buttons + drag.
-        // Previous make_transparent_overlay set WS_EX_TRANSPARENT
-        // which made every click pass through to underlying windows
-        // (Explorer/desktop), silently swallowing every chrome-row
-        // press → drag-to-move never fired. Same root cause as user
-        // complaint "тайлы нельзя двигать".
+        // Answer tiles need per-pixel alpha and receive mouse input for
+        // the chrome buttons and title-row drag.
         let _ = make_transparent_tile(hwnd);
         let _ = set_skip_taskbar(hwnd, true);
 

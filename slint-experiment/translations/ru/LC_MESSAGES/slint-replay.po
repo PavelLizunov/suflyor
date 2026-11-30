@@ -67,6 +67,15 @@ msgstr "Перезапустить?"
 msgid "Hide to tray"
 msgstr "Скрыть в трей"
 
+msgid "{} s"
+msgstr "{} с"
+
+msgid "Tile auto-close: {}"
+msgstr "Автозакрытие плиток: {}"
+
+msgid "Could not save the tile timer."
+msgstr "Не удалось сохранить таймер плиток."
+
 # === tile.slint ===
 
 msgid "#{}  {}"
@@ -75,6 +84,12 @@ msgstr "№{}  {}"
 # Phase E6 v45 — in-tile continue-dialog follow-up input placeholder.
 msgid "Continue the dialog…"
 msgstr "Продолжить диалог…"
+
+msgid "Closes in {}.{} s"
+msgstr "Закроется через {},{} с"
+
+msgid "Auto-close paused"
+msgstr "Автозакрытие приостановлено"
 
 # === palette.slint ===
 
@@ -99,6 +114,15 @@ msgstr "Нет результатов: «{}»."
 
 msgid "suflyor settings (Slint)"
 msgstr "Настройки suflyor (Slint)"
+
+msgid "Tile auto-close"
+msgstr "Автозакрытие плиток"
+
+msgid "Inactivity (seconds)"
+msgstr "Бездействие (секунды)"
+
+msgid "Enter 1–600 seconds, or 0 to turn off."
+msgstr "Введите 1–600 секунд или 0 для отключения."
 
 # === transcript.slint (ТЗ1 — transcript viewer) ===
 
@@ -2212,6 +2236,18 @@ msgstr "Модели на этом ПК"
 msgid "Download models ahead of time. Your current answer provider stays selected until you choose to use a local model."
 msgstr "Скачайте модели заранее. Ответы останутся у текущего провайдера, пока вы не выберете локальную модель."
 
+msgid "Search models…"
+msgstr "Поиск моделей…"
+
+msgid "Installed only"
+msgstr "Только установленные"
+
+msgid "No models match this filter."
+msgstr "Нет моделей по этому фильтру."
+
+msgid "Clear filters"
+msgstr "Сбросить фильтры"
+
 msgid "Use for answers"
 msgstr "Использовать для ответов"
 
@@ -2319,3 +2355,246 @@ msgstr "Обновить движок Strata"
 
 msgid "Strata release and engine versions differ. Checks use the latest official feed; updates replace only the engine. Model weights are kept. A running server restarts."
 msgstr "У релиза Strata и движка разные номера версий. Проверка использует последний официальный канал; обновляется только движок. Веса модели сохраняются. Работающий сервер перезапускается."
+
+msgid "Set up this computer"
+msgstr "Настроить этот компьютер"
+
+msgid "Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer."
+msgstr "Подберите локальную модель для быстрых ответов на созвоне. С подпиской vpnctl помощник подберёт профиль для вашего компьютера."
+
+msgid "vpnctl subscription link (if needed)"
+msgstr "Ссылка подписки vpnctl (при необходимости)"
+
+msgid "Check this computer"
+msgstr "Проверить компьютер"
+
+msgid "Apply and test model"
+msgstr "Применить и проверить модель"
+
+msgid "Connect a model server"
+msgstr "Подключить сервер модели"
+
+msgid "For a server on another computer, choose Model on this PC, then Connect by address…"
+msgstr "Для сервера на другом компьютере выберите «Модель на этом ПК», затем «Подключить по адресу…»."
+
+msgid "Choose providers manually"
+msgstr "Выбрать провайдеров вручную"
+
+msgid "What is the call about, and what do you want to achieve?"
+msgstr "О чём созвон и чего вы хотите добиться?"
+
+msgid "Preparing draft…"
+msgstr "Готовим черновик…"
+
+msgid "Draft a profile with vpnctl"
+msgstr "Подготовить профиль через vpnctl"
+
+msgid "Use this call profile"
+msgstr "Использовать этот профиль"
+
+msgid "Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers."
+msgstr "Опишите встречу для помощника по подписке. Черновик можно отредактировать перед использованием на созвоне."
+
+msgid "Assistant draft"
+msgstr "Черновик помощника"
+
+msgid "draft name"
+msgstr "имя черновика"
+
+msgid "draft context"
+msgstr "контекст черновика"
+
+msgid "Discard draft"
+msgstr "Отклонить черновик"
+
+msgid "Saved profiles"
+msgstr "Сохранённые профили"
+
+msgid "Managed Strata model"
+msgstr "Модель Strata"
+
+msgid "Inkling 2 Mini · SQ-10 or SQ-15 for this computer"
+msgstr "Inkling 2 Mini · SQ-10 или SQ-15 для этого компьютера"
+
+msgid "Check hardware"
+msgstr "Проверить железо"
+
+msgid "Test your model connection, or return to model setup."
+msgstr "Проверьте подключение к модели или вернитесь к её настройке."
+
+msgid "Test speech recognition or choose a speech model for your call."
+msgstr "Проверьте распознавание речи или выберите речевую модель для созвона."
+
+msgid "Set up speech"
+msgstr "Настроить распознавание"
+
+msgid "Install local Russian speech (GigaAM, 214 MiB)"
+msgstr "Установить локальную русскую речь (GigaAM, 214 МиБ)"
+
+msgid "Open settings"
+msgstr "Открыть настройки"
+
+msgid "Inkling 2 Mini model and licence"
+msgstr "Модель Inkling 2 Mini и её лицензия"
+
+msgid "Model ID"
+msgstr "ID модели"
+
+msgid "Enter model ID"
+msgstr "Введите ID модели"
+
+msgid "Model server"
+msgstr "Сервер модели"
+
+msgid "Connect without a saved token"
+msgstr "Подключиться без сохранённого токена"
+
+msgid "Available models"
+msgstr "Доступные модели"
+
+msgid "Load models"
+msgstr "Загрузить список"
+
+msgid "Test and use this server"
+msgstr "Проверить и использовать сервер"
+
+msgid "Select a model…"
+msgstr "Выберите модель…"
+
+msgid "Configured"
+msgstr "Настроено"
+
+msgid "Choose a model source"
+msgstr "Выберите источник модели"
+
+msgid "This computer"
+msgstr "Этот компьютер"
+
+msgid "Cloud services"
+msgstr "Облачные сервисы"
+
+msgid "Advanced model settings"
+msgstr "Дополнительные настройки моделей"
+
+msgid "For existing Strata weights, select the parent folder of Strata-data."
+msgstr "Для установленных моделей Strata выберите папку, в которой лежит Strata-data."
+
+msgid "Cloud service"
+msgstr "Облачный сервис"
+
+msgid "OpenAI-compatible bridge"
+msgstr "OpenAI-совместимый сервер"
+
+msgid "Ninitux P100"
+msgstr "Ninitux P100"
+
+msgid "Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link."
+msgstr "Ninitux P100 подключается через мастер настройки. Чтобы сменить модель или ссылку доступа, подключите её там заново."
+
+msgid "Use this service"
+msgstr "Использовать этот сервис"
+
+msgid "Token (optional)"
+msgstr "Токен (необязательно)"
+
+msgid "Token entered"
+msgstr "Токен введён"
+
+msgid "Saved token for this address"
+msgstr "Для этого адреса сохранён токен"
+
+msgid "No token"
+msgstr "Без токена"
+
+msgid "Model files and engines"
+msgstr "Файлы моделей и движки"
+
+msgid "Show unavailable models ({})"
+msgstr "Показать недоступные модели ({})"
+
+msgid "Prepare the model, speech recognition and sound for a call."
+msgstr "Подготовьте модель, распознавание речи и звук к созвону."
+
+msgid "What should Suflyor set up? For example, short answers (optional)"
+msgstr "Что настроить для созвона? Например, короткие ответы (необязательно)"
+
+msgid "Set up for me"
+msgstr "Настроить за меня"
+
+msgid "Model name or Hugging Face link"
+msgstr "Название модели или ссылка Hugging Face"
+
+msgid "Find a specific local model"
+msgstr "Найти конкретную локальную модель"
+
+msgid "Install and test"
+msgstr "Установить и проверить"
+
+msgid "Record the verification phrase"
+msgstr "Записать проверочную фразу"
+
+msgid "Choose another model"
+msgstr "Выбрать другую модель"
+
+msgid "Connect P100"
+msgstr "Подключить P100"
+
+msgid "Answers from the Ninitux P100 server under your Boosty subscription. No key or server address is needed."
+msgstr "Ответы с сервера Ninitux P100 по подписке Boosty. Ключ и адрес сервера указывать не нужно."
+
+msgid "Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."
+msgstr "Ответы идут с сервера Ninitux P100. Вставьте личную ссылку подписки один раз: приложение само найдёт модель и проверит сервер. Ссылка сохраняется только после распознавания подписки."
+
+msgid "Ninitux subscription link"
+msgstr "Ссылка на подписку Ninitux"
+
+msgid "Ninitux on Boosty"
+msgstr "Подписка Ninitux на Boosty"
+
+msgid "Check again"
+msgstr "Проверить снова"
+
+msgid "Request access in Telegram"
+msgstr "Запросить доступ в Telegram"
+
+msgid "Request again"
+msgstr "Запросить снова"
+
+msgid "Open Telegram"
+msgstr "Открыть Telegram"
+
+msgid "Choose another setup"
+msgstr "Выбрать другую настройку"
+
+msgid "Ask P100 a question (optional)"
+msgstr "Задайте вопрос P100 (необязательно)"
+
+msgid "Ask P100"
+msgstr "Спросить P100"
+
+msgid "P100 is answering…"
+msgstr "P100 отвечает…"
+
+msgid "P100 model: {}"
+msgstr "Модель P100: {}"
+
+msgid "Work with text only"
+msgstr "Работать только с текстом"
+
+msgid "Not verified"
+msgstr "Не проверено"
+
+msgid "Setup is not finished"
+msgstr "Настройка не завершена"
+
+msgid "Start anyway"
+msgstr "Начать всё равно"
+
+msgid "Ninitux subscription link (if needed)"
+msgstr "Ссылка подписки Ninitux (при необходимости)"
+
+msgid "Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer."
+msgstr "Подберите локальную модель для быстрых ответов на созвоне. С подпиской Ninitux помощник подберёт профиль для вашего компьютера."
+
+msgid "Record the phrase and tune Strata (about {} min)"
+msgstr "Записать фразу и оптимизировать Strata (около {} мин)"

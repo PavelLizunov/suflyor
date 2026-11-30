@@ -139,6 +139,14 @@ pub(crate) fn apply_kind_hints(body: &mut Value, kind: ServerKind) {
     if kind != ServerKind::Strata {
         return;
     }
+    if body["chat_template_kwargs"]["enable_thinking"] == false
+        && body["model"].as_str().is_some_and(is_guided_inkling)
+    {
+        // Inkling can still open a hidden thinking block at effort "none".
+        // A positive budget closes that block. Zero removes the Strata limit.
+        body["reasoning_effort"] = json!("none");
+        body["reasoning_budget_tokens"] = json!(1);
+    }
     let one_shot = body
         .get("max_tokens")
         .and_then(Value::as_u64)
@@ -168,13 +176,27 @@ pub(crate) fn apply_kind_hints(body: &mut Value, kind: ServerKind) {
     }
 }
 
-/// `apply_kind_hints` for a local endpoint whose kind is already known (a
-/// session start detects it); an undetected server gets no extra fields.
-pub(crate) fn apply_server_hints(body: &mut Value, endpoint: &AiEndpoint) {
-    if endpoint.protocol != AiProtocol::OpenAiCompatible || !endpoint.is_local {
-        return;
+fn is_guided_inkling(model: &str) -> bool {
+    matches!(model, "inkling-2-mini-sq-10" | "inkling-2-mini-sq-15")
+}
+
+/// A user can ask before the session warm-up has identified their server.
+/// Only probe an explicitly local Inkling endpoint on this first request.
+pub(crate) async fn local_request_kind(endpoint: &AiEndpoint) -> Option<ServerKind> {
+    if !endpoint.is_local || endpoint.protocol != AiProtocol::OpenAiCompatible {
+        return None;
     }
     if let Some(kind) = known_kind(&endpoint.base_url) {
+        return Some(kind);
+    }
+    if is_guided_inkling(&endpoint.model) {
+        return Some(detect_kind(&endpoint.base_url).await);
+    }
+    None
+}
+
+pub(crate) async fn apply_server_hints(body: &mut Value, endpoint: &AiEndpoint) {
+    if let Some(kind) = local_request_kind(endpoint).await {
         apply_kind_hints(body, kind);
     }
 }

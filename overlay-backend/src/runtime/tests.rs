@@ -918,10 +918,11 @@ async fn ask_stream_loop_journals_caller_supplied_purpose() {
 /// Sonnet-fallback price. `ask_stream_loop` hands the SAME `micro` to both
 /// `cost_apply` AND `JournalEvent::AiResponse`, so capturing the cost_apply
 /// arg proves the journaled value too. An unknown local model id maps to
-/// Sonnet pricing in `cost_microcents`, so WITHOUT the `is_local` gate this
-/// non-empty answer would carry a phantom > 0 cost. With `is_local=true` it
-/// must be exactly 0. (The non-`is_local` arm is covered by the cloud test
-/// above, which asserts a non-zero estimate for the same shape of input.)
+/// Sonnet pricing in `cost_microcents`, so WITHOUT the cost-free gate this
+/// non-empty answer would carry a phantom > 0 cost. A local endpoint is
+/// cost-free, so it must be exactly 0. (The billed-cloud arm is covered by the
+/// cloud test above, which asserts a non-zero estimate for the same shape of
+/// input.)
 #[tokio::test]
 async fn ask_stream_loop_local_journals_zero_cost() {
     use std::sync::Mutex as StdMutex;
@@ -977,6 +978,76 @@ async fn ask_stream_loop_local_journals_zero_cost() {
     assert_eq!(
         billed[0], 0,
         "FIX #4: local answer must journal/bill 0, not the Sonnet-fallback price ({phantom} µ¢)"
+    );
+}
+
+/// The remote P100 subscription gateway is unmetered but NOT local: the
+/// streaming journal/meter must still record zero cost, and the endpoint must
+/// keep `is_local = false` / `requires_bearer = true`.
+#[tokio::test]
+async fn ask_stream_loop_p100_remote_journals_zero_cost() {
+    use std::sync::Mutex as StdMutex;
+
+    let endpoint = ai::AiEndpoint {
+        protocol: ai::AiProtocol::OpenAiCompatible,
+        base_url: crate::config::P100_RELEASE_BASE_URL.into(),
+        bearer: "scoped-p100-token".into(),
+        model: "qwen-p100".into(),
+        reasoning_effort: None,
+        is_local: false,
+    };
+    assert!(endpoint.is_unmetered_remote());
+    assert!(!endpoint.is_local);
+    assert!(endpoint.requires_bearer());
+    let phantom = ai::cost_microcents("qwen-p100", 1000, 1000);
+    assert!(
+        phantom > 0,
+        "precondition: an unknown P100 model id would otherwise fall back to a price"
+    );
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<ai::AiEvent>(8);
+    let feeder = tokio::spawn(async move {
+        tx.send(ai::AiEvent::Delta {
+            text: "a fairly long P100 answer with many tokens".into(),
+        })
+        .await
+        .unwrap();
+        tx.send(ai::AiEvent::Done {
+            reason: "stop".into(),
+        })
+        .await
+        .unwrap();
+    });
+
+    let billed = Arc::new(StdMutex::new(Vec::<u64>::new()));
+    let billed_clone = billed.clone();
+    let cost_apply: CostApplyFn = Box::new(move |micro| {
+        billed_clone.lock().unwrap().push(micro);
+        0.0
+    });
+
+    let sink: Arc<dyn RuntimeEvents> = Arc::new(Noop);
+    ask_stream_loop(
+        sink,
+        rx,
+        "qwen-p100".into(),
+        "live_ask",
+        endpoint.is_cost_free(), // remote but unmetered — must NOT bill
+        "sys prompt".into(),
+        "usr prompt".into(),
+        None,
+        Arc::new(HealthSignals::default()),
+        std::time::Instant::now(),
+        cost_apply,
+    )
+    .await;
+    feeder.await.unwrap();
+
+    let billed = billed.lock().unwrap();
+    assert_eq!(billed.len(), 1, "cost_apply called exactly once");
+    assert_eq!(
+        billed[0], 0,
+        "P100 subscription answer must journal/bill 0, not {phantom} µ¢"
     );
 }
 

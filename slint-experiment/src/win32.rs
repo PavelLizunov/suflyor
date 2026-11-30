@@ -7,10 +7,8 @@
 //!   unwrap. Must be called AFTER the first event-loop tick, otherwise
 //!   slint returns `HandleError::NotSupported`.
 //! - `make_transparent_overlay(hwnd)` — applies WS_EX_TRANSPARENT +
-//!   WS_EX_TOOLWINDOW + DWM frame extension + DWM blur-behind region.
-//!   Result on Windows 11: window background composites with per-pixel
-//!   alpha, click events pass through, no taskbar entry. Confirmed
-//!   visually 2026-05-27 in commit e46df21.
+//!   WS_EX_TOOLWINDOW and enables DWM blur-behind for per-pixel alpha
+//!   with zero frame margins.
 //! - `set_always_on_top(hwnd, bool)` — toggles HWND_TOPMOST.
 //! - `set_stealth(hwnd, bool)` — toggles WDA_EXCLUDEFROMCAPTURE; window
 //!   becomes invisible to Print Screen + Teams/Meet screen-share.
@@ -46,6 +44,7 @@ mod windows_impl {
     const STEALTH_CURSOR_SUBCLASS_ID: usize = 0x55F1_0001;
     const STEALTH_CURSOR_TIMER_ID: usize = 0x55F1_0002;
     const CAPTION_GUARD_SUBCLASS_ID: usize = 0x55F1_0003;
+    const DROPDOWN_OWNER_SUBCLASS_ID: usize = 0x55F1_0005;
 
     fn strip_caption_buttons(style: u32) -> u32 {
         style & !(WS_SYSMENU.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0)
@@ -184,28 +183,13 @@ mod windows_impl {
         }
     }
 
-    /// Apply the overlay flag combination + DWM transparency wiring.
-    ///
-    /// After this call:
-    /// - WS_EX_TRANSPARENT — mouse/touch events pass through to underlying windows
-    /// - WS_EX_TOOLWINDOW — no taskbar / Alt-Tab entry
-    /// - DwmExtendFrameIntoClientArea with margins=-1 — DWM frame covers whole client area
-    /// - DwmEnableBlurBehindWindow with empty region — flags window for per-pixel alpha compositing
-    ///
-    /// Combined with Slint's `Window { background: transparent; }` declaration,
-    /// this yields a true transparent overlay on Windows 11. Confirmed
-    /// visually 2026-05-27.
+    /// Apply the bar's overlay styles and per-pixel alpha. Zero frame margins
+    /// keep the full-client DWM backdrop out of the bar's rounded corners.
     pub fn make_transparent_overlay(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
         apply_transparency(hwnd, /* click_through */ true)
     }
 
-    /// Apply the same transparency wiring as `make_transparent_overlay`
-    /// but WITHOUT `WS_EX_TRANSPARENT`, so the window accepts clicks +
-    /// drag interaction. Use for tile windows where the user needs to
-    /// click buttons (pin, close) and drag the chrome row. Phase E6 —
-    /// fixes user complaint "тайлы нельзя двигать": tiles inherited
-    /// click-through from make_transparent_overlay and silently
-    /// swallowed every TouchArea press.
+    /// Apply per-pixel DWM transparency while retaining mouse input for tiles and Settings.
     pub fn make_transparent_tile(hwnd: HWND) -> Result<(), Box<dyn std::error::Error>> {
         apply_transparency(hwnd, /* click_through */ false)
     }
@@ -294,13 +278,9 @@ mod windows_impl {
 
         install_caption_guard(hwnd);
 
-        let margins = MARGINS {
-            cxLeftWidth: -1,
-            cxRightWidth: -1,
-            cyTopHeight: -1,
-            cyBottomHeight: -1,
-        };
-        unsafe { DwmExtendFrameIntoClientArea(hwnd, &margins)? };
+        // Full-client frame extension places a white backdrop beneath Slint's
+        // transparent corners on Windows 10. Keep blur-behind for pixel alpha.
+        unsafe { DwmExtendFrameIntoClientArea(hwnd, &MARGINS::default())? };
 
         let h_rgn = unsafe { CreateRectRgn(0, 0, -1, -1) };
         let bb = DWM_BLURBEHIND {
@@ -453,6 +433,57 @@ mod windows_impl {
         unsafe {
             let _ = SetWindowLongPtrW(popup, GWLP_HWNDPARENT, owner.0 as isize);
         }
+    }
+
+    unsafe extern "system" fn dropdown_owner_subclass_proc(
+        hwnd: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        _id: usize,
+        popup: usize,
+    ) -> LRESULT {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, IsWindowVisible, HTCLIENT, MA_NOACTIVATE, WM_LBUTTONDOWN,
+            WM_MOUSEACTIVATE,
+        };
+
+        if message == WM_MOUSEACTIVATE {
+            let hit = (lparam.0 as usize & 0xffff) as u32;
+            let trigger = ((lparam.0 as usize >> 16) & 0xffff) as u32;
+            let popup = HWND(popup as *mut _);
+            // MA_NOACTIVATE preserves the mouse message while the dropdown keeps focus.
+            // Hiding on deactivation here would interrupt the owner's pending button press.
+            if hit == HTCLIENT
+                && trigger == WM_LBUTTONDOWN
+                && unsafe {
+                    GetForegroundWindow() == popup
+                        && IsWindowVisible(popup).as_bool()
+                        && GetWindowLongPtrW(popup, GWLP_HWNDPARENT) == hwnd.0 as isize
+                }
+            {
+                #[cfg(debug_assertions)]
+                crate::logging::line("[overlay-host] lock-menu event=owner-click-preserve-focus");
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        }
+        unsafe { DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// Keep an active owned dropdown focused while the bar handles a client-area left click.
+    pub fn preserve_dropdown_during_owner_click(
+        owner: HWND,
+        popup: HWND,
+    ) -> windows::core::Result<()> {
+        unsafe {
+            SetWindowSubclass(
+                owner,
+                Some(dropdown_owner_subclass_proc),
+                DROPDOWN_OWNER_SUBCLASS_ID,
+                popup.0 as usize,
+            )
+        }
+        .ok()
     }
 
     /// Pure ex-style transition behind `set_skip_taskbar` (I2), shared by every

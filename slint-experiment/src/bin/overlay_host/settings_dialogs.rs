@@ -66,7 +66,11 @@ pub(crate) fn populate_storage(win: &SettingsWindow) {
 
 fn save_storage(win: &SettingsWindow, value: &str) {
     let message = match overlay_backend::paths::save_model_storage_root(value) {
-        Ok(()) => "Restart Suflyor to use the selected model folder. Existing files are not moved.",
+        Ok(()) => {
+            #[cfg(any(windows, target_os = "linux"))]
+            win.invoke_found_models_search();
+            "Restart Suflyor to use the selected model folder. Existing files are not moved."
+        }
         Err(_) => "Could not save the model folder. Choose an existing writable folder.",
     };
     win.set_models_directory_status(SharedString::from(message));

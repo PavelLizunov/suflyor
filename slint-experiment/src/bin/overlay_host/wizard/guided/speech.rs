@@ -1,0 +1,832 @@
+//! Record one verification phrase, check the selected output using loopback, and
+//! recognize that recording with the configured speech provider. On Windows,
+//! repair uses local GigaAM for Russian or Whisper for English. Only a verified
+//! device and recognizer reach the saved configuration. Optional Strata tuning
+//! reuses the same in-memory phrase to test the candidate under speech load.
+
+use crate::try_acquire_mic;
+use overlay_backend::{
+    audio,
+    config::{self, Config, SharedConfig, SttBackendCfg},
+    deep_lock,
+    local_ai::{self, InstallOptions},
+    stt,
+};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub use overlay_backend::local_ai::Progress;
+
+/// How long the microphone stays open for the fixed phrase.
+const RECORD_MS: u64 = 5_000;
+/// Below this level the recording is not treated as speech (matches the
+/// wizard's own mic check and the diagnostics speech threshold).
+const MIN_SPEECH_DBFS: f64 = -45.0;
+/// Keywords that must appear in the transcript, whichever two of three match.
+const KEYWORDS_RU: [&str; 3] = ["зелен", "долин", "голос"];
+const KEYWORDS_EN: [&str; 3] = ["green", "valley", "voice"];
+const MATCHED_KEYWORDS: usize = 2;
+const MAX_SHOWN_CHARS: usize = 120;
+
+/// The exact phrase the user is asked to say.
+#[must_use]
+#[allow(dead_code, reason = "kept for the setup screen and keyword tests")]
+pub fn phrase(ru: bool) -> &'static str {
+    if ru {
+        "Зелёная долина слышит мой голос"
+    } else {
+        "The green valley hears my voice"
+    }
+}
+
+/// The complete instruction shown before the record button is pressed.
+#[must_use]
+pub fn prompt(ru: bool) -> &'static str {
+    if ru {
+        "Нажмите «Записать проверочную фразу» и произнесите: «Зелёная долина слышит мой голос»."
+    } else {
+        "Press \"Record the verification phrase\" and say: \"The green valley hears my voice\"."
+    }
+}
+
+pub(super) struct VerifiedSpeech {
+    pub words: String,
+    pcm: Vec<i16>,
+}
+
+impl VerifiedSpeech {
+    // The optional tuner reuses the explicitly recorded phrase. It never opens
+    // the microphone again or stores the recording on disk.
+    pub(super) fn recheck(&self, cfg: &Config) -> anyhow::Result<()> {
+        let ru = cfg.ui_is_ru();
+        let words = transcribe(
+            &cfg.stt_backend(),
+            &self.pcm,
+            if ru { "ru" } else { "en" },
+            ru,
+        )
+        .map_err(|_| anyhow::anyhow!("speech recognizer did not answer"))?;
+        anyhow::ensure!(
+            matched_phrase(&words, ru).is_some(),
+            "phrase was not recognized"
+        );
+        Ok(())
+    }
+}
+
+/// Verify output audio, microphone capture and real speech recognition.
+///
+/// Blocking; call it from a worker thread. Returns the recognized phrase on
+/// success and a localized, actionable sentence on failure. Honours `cancel`
+/// between phases, the single-microphone guard, the saved device selection
+/// (falling back to a working default), the selected recognizer first, and the
+/// deep lock for any install or settings write.
+pub(super) fn verify(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<VerifiedSpeech, String> {
+    verify_inner(cfg, state, cancel, ru, progress, false)
+}
+
+/// P100 Russian setup prepares GigaAM early and must verify the same phrase
+/// with that local recognizer, not with a previously configured cloud backend.
+pub(super) fn verify_p100(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<VerifiedSpeech, String> {
+    verify_inner(cfg, state, cancel, ru, progress, ru)
+}
+
+fn verify_inner(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+    prefer_local_gigaam: bool,
+) -> Result<VerifiedSpeech, String> {
+    let snapshot = Snapshot::read(cfg);
+    let language = if ru { "ru" } else { "en" };
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+
+    let (mic, system) = working_devices(&snapshot);
+
+    progress(Progress::Step(
+        "Speak the verification phrase now".to_string(),
+    ));
+    let guard = match try_acquire_mic() {
+        Some(guard) => guard,
+        None => return Err(microphone_busy(ru)),
+    };
+    let captured = audio::record_mic_blocking(RECORD_MS, mic.clone());
+    drop(guard);
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    let pcm = match captured {
+        Ok(pcm) => pcm,
+        Err(_) => {
+            // Device errors can name the user's hardware; the log stays generic.
+            log::warn!("guided speech: microphone capture failed");
+            return Err(no_audio(ru));
+        }
+    };
+    if pcm.is_empty() {
+        return Err(no_audio(ru));
+    }
+    let level = audio::rms_dbfs(&pcm);
+    if level < MIN_SPEECH_DBFS {
+        return Err(too_quiet(ru, level));
+    }
+
+    // The output probe plays sound, so it runs only after the microphone is
+    // closed: the tones can never bleed into the recorded phrase.
+    check_output(&system, cancel, ru, progress)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+
+    progress(Progress::Step(
+        "Recognizing the verification phrase".to_string(),
+    ));
+    let chosen = if prefer_local_gigaam {
+        None
+    } else if backend_available(&snapshot.backend) {
+        transcribe(&snapshot.backend, &pcm, language, ru).ok()
+    } else {
+        None
+    };
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if let Some(words) = chosen {
+        let verified = verified_or_retry(&words, ru)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::KeepCurrent,
+            cancel,
+            ru,
+        )?;
+        return Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        });
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).into());
+    }
+    let (busy, lifecycle) = {
+        let app = state.lock().unwrap_or_else(|err| err.into_inner());
+        (app.local_ai_busy.clone(), app.local_ai_lock.clone())
+    };
+    let _busy = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy)
+        .ok_or_else(|| model_install_failed(ru))?;
+    let _lifecycle =
+        local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
+    if cancel.load(Ordering::Acquire) || changed_settings(&cfg.read(), &snapshot) {
+        return Err(settings_changed(ru));
+    }
+    if ru {
+        let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::GigaAm(&dir),
+            cancel,
+            ru,
+        )?;
+        return Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        });
+    }
+    // Keep Whisper and its process handles only once it recognized the same recording.
+    progress(Progress::Step(
+        "Preparing local English speech recognition".into(),
+    ));
+    let options = InstallOptions {
+        skip_llama: true,
+        skip_gigaam: true,
+        force_cpu: true,
+        ..Default::default()
+    };
+    let installed =
+        local_ai::install(&options, cancel, progress).map_err(|_| model_install_failed(ru))?;
+    let whisper = SttBackendCfg::Whisper {
+        base_url: local_ai::WHISPER_BASE_URL.into(),
+        bearer: String::new(),
+        model: local_ai::WHISPER_MODEL_ID.into(),
+    };
+    let outcome = (|| {
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled(ru));
+        }
+        progress(Progress::Step("Recognizing the verification phrase".into()));
+        let words = transcribe(&whisper, &pcm, language, ru)?;
+        let verified = verified_or_retry(&words, ru)?;
+        save_verified(
+            cfg,
+            &snapshot,
+            &mic,
+            &system,
+            VerifiedProvider::Whisper,
+            cancel,
+            ru,
+        )?;
+        Ok(VerifiedSpeech {
+            words: verified,
+            pcm,
+        })
+    })();
+    if outcome.is_err() {
+        local_ai::terminate_servers(installed.servers);
+    } else {
+        state
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .local_ai_servers
+            .extend(installed.servers);
+    }
+    outcome
+}
+
+/// Values read once so a long recording or download never holds the lock.
+struct Snapshot {
+    mic: Option<String>,
+    system: Option<String>,
+    provider: String,
+    gigaam_dir: String,
+    language: Option<String>,
+    backend: SttBackendCfg,
+}
+
+impl Snapshot {
+    fn read(cfg: &SharedConfig) -> Self {
+        let current = cfg.read();
+        Self {
+            mic: current.mic_device.clone(),
+            system: current.system_audio_device.clone(),
+            provider: current.stt_provider.clone(),
+            gigaam_dir: current.stt_gigaam_dir.clone(),
+            language: current.stt_language.clone(),
+            backend: current.stt_backend(),
+        }
+    }
+}
+
+/// Keep a saved device only while it is still enumerated; otherwise fall back
+/// to the default endpoint, which is the device the app would actually open.
+fn working_devices(snapshot: &Snapshot) -> (Option<String>, Option<String>) {
+    let selected = |wanted: &Option<String>, known: &[String]| -> Option<String> {
+        wanted
+            .clone()
+            .filter(|name| !name.trim().is_empty())
+            .filter(|name| known.iter().any(|device| device == name))
+    };
+    match audio::list_devices() {
+        Ok(list) => (
+            selected(&snapshot.mic, &list.inputs),
+            snapshot
+                .system
+                .clone()
+                .filter(|name| !name.trim().is_empty())
+                .filter(|name| {
+                    list.outputs.iter().any(|device| device == name)
+                        || list.inputs.iter().any(|device| device == name)
+                }),
+        ),
+        // Enumeration itself failed; try the saved names and let the opener
+        // decide. An empty name already means "default endpoint".
+        Err(_) => (snapshot.mic.clone(), snapshot.system.clone()),
+    }
+}
+
+/// Confirm the selected output carries audio. Runs after the microphone has
+/// been closed, so the probe can never bleed into the recorded phrase.
+fn check_output(
+    device: &Option<String>,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<(), String> {
+    progress(Progress::Step(
+        "Checking the selected output device".to_string(),
+    ));
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    #[cfg(windows)]
+    {
+        match audio::verify_output_device(device.clone()) {
+            Ok(audio::OutputProbe::Confirmed) => {}
+            Ok(audio::OutputProbe::NoAudio) => return Err(output_silent(ru)),
+            Ok(audio::OutputProbe::NotDetected) => return Err(output_not_detected(ru)),
+            Err(error) => {
+                log::warn!("guided speech: output probe could not run: {error}");
+                return Err(output_unavailable(ru));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        // No loopback output probe in these seams. Keep the old cue-plus-level
+        // check so the module still compiles and reports honestly.
+        match audio::play_tone_and_capture(device.clone()) {
+            Ok(samples) if audio::rms_dbfs(&samples) > -60.0 => {}
+            Ok(_) => return Err(output_silent(ru)),
+            Err(error) => {
+                log::warn!("guided speech: output probe could not run: {error}");
+                return Err(output_unavailable(ru));
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    Ok(())
+}
+
+/// True when the configured recognizer has what it needs to run at all.
+/// A configured recognizer gets the first attempt before local repair.
+fn backend_available(backend: &SttBackendCfg) -> bool {
+    match backend {
+        SttBackendCfg::Cloud { api_key, .. } => !api_key.trim().is_empty(),
+        SttBackendCfg::Whisper { base_url, .. } => !base_url.trim().is_empty(),
+        SttBackendCfg::Gigaam { model_dir } => {
+            !model_dir.trim().is_empty() && local_ai::gigaam_model_present(Path::new(model_dir))
+        }
+    }
+}
+
+/// Ensure the managed GigaAM model is usable without touching the microphone
+/// or saving the speech provider. The P100 mode calls this as soon as a
+/// subscription is recognized, so the same downloaded weights are ready when
+/// the verification phrase is recorded.
+pub(super) fn prepare_russian_gigaam(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<PathBuf, String> {
+    let saved = cfg.read().stt_gigaam_dir.clone();
+    if let Some(dir) = installed_gigaam_dir(&saved) {
+        return Ok(dir);
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).into());
+    }
+    let (busy, lifecycle) = {
+        let app = state.lock().unwrap_or_else(|err| err.into_inner());
+        (app.local_ai_busy.clone(), app.local_ai_lock.clone())
+    };
+    let _busy = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy)
+        .ok_or_else(|| model_install_failed(ru))?;
+    let _lifecycle =
+        local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
+    ensure_gigaam(cfg, &saved, cancel, ru, progress)
+}
+
+/// Download the managed GigaAM only when it is not complete yet. The caller
+/// already owns the local-AI busy and lifecycle guards; this helper must never
+/// re-acquire them. The deep lock is re-checked immediately before the download
+/// because GigaAM-only install options skip the installer's own deep-lock gate.
+fn ensure_gigaam(
+    cfg: &SharedConfig,
+    saved: &str,
+    cancel: &AtomicBool,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+) -> Result<PathBuf, String> {
+    if let Some(dir) = installed_gigaam_dir(saved) {
+        return Ok(dir);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if cfg.read().deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
+    }
+    progress(Progress::Step(
+        "Downloading the Russian speech model".to_string(),
+    ));
+    let options = InstallOptions {
+        skip_llama: true,
+        skip_whisper: true,
+        ..Default::default()
+    };
+    let installed = local_ai::install(&options, cancel, progress);
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    match installed {
+        Ok(result) if !result.stt_gigaam_dir.trim().is_empty() => {
+            Ok(PathBuf::from(&result.stt_gigaam_dir))
+        }
+        Ok(_) => {
+            log::warn!("guided speech: Russian speech model install produced no model");
+            Err(model_install_failed(ru))
+        }
+        Err(_) => {
+            log::warn!("guided speech: Russian speech model install failed");
+            Err(model_install_failed(ru))
+        }
+    }
+}
+
+/// Use the installed GigaAM (or install it with STT-only options) to
+/// transcribe the SAME recording. Returns the verified phrase and the folder
+/// to select; the caller saves it only after the phrase verifies.
+fn repair_russian_speech(
+    cfg: &SharedConfig,
+    snapshot: &Snapshot,
+    pcm: &[i16],
+    ru: bool,
+    progress: &dyn Fn(Progress),
+    cancel: &AtomicBool,
+) -> Result<(String, String), String> {
+    let dir = ensure_gigaam(cfg, &snapshot.gigaam_dir, cancel, ru, progress)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    progress(Progress::Step(
+        "Loading the Russian speech model".to_string(),
+    ));
+    let dir = dir.to_string_lossy().into_owned();
+    let backend = SttBackendCfg::Gigaam {
+        model_dir: dir.clone(),
+    };
+    let transcript = transcribe(&backend, pcm, "ru", ru)?;
+    let verified = matched_phrase(&transcript, ru).ok_or_else(|| retry_phrase(ru, &transcript))?;
+    Ok((verified, dir))
+}
+
+/// The saved GigaAM folder when complete, else the managed install folder.
+fn installed_gigaam_dir(saved: &str) -> Option<PathBuf> {
+    let saved = Path::new(saved.trim());
+    if !saved.as_os_str().is_empty() && local_ai::gigaam_model_present(saved) {
+        return Some(saved.to_path_buf());
+    }
+    let managed = local_ai::gigaam_default_dir(&local_ai::default_root());
+    local_ai::gigaam_model_present(&managed).then_some(managed)
+}
+
+/// One bounded recognition call on a private runtime. The 60 s cap covers a
+/// cold GigaAM load and a slow cloud round trip without blocking setup forever.
+fn transcribe(
+    backend: &SttBackendCfg,
+    pcm: &[i16],
+    language: &str,
+    ru: bool,
+) -> Result<String, String> {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(_) => {
+            log::warn!("guided speech: speech runtime unavailable");
+            return Err(runtime_unavailable(ru));
+        }
+    };
+    let outcome = runtime.block_on(async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(60),
+            stt::transcribe_once(backend, pcm, Some(language), None),
+        )
+        .await
+    });
+    match outcome {
+        Ok(Ok(transcript)) => Ok(transcript),
+        Ok(Err(_)) => {
+            // Error chains may carry endpoints or paths; never forward them.
+            log::warn!("guided speech: speech recognition failed");
+            Err(recognizer_unavailable(backend, ru))
+        }
+        Err(_) => {
+            log::warn!("guided speech: speech recognition timed out");
+            Err(recognizer_unavailable(backend, ru))
+        }
+    }
+}
+
+fn verified_or_retry(transcript: &str, ru: bool) -> Result<String, String> {
+    match matched_phrase(transcript, ru) {
+        Some(verified) => Ok(verified),
+        None => Err(retry_phrase(ru, transcript)),
+    }
+}
+
+/// Accept the transcript only when at least two expected keywords appear.
+fn matched_phrase(transcript: &str, ru: bool) -> Option<String> {
+    if transcript.trim().is_empty() || stt::is_likely_hallucination(transcript) {
+        return None;
+    }
+    let words = normalized_words(transcript);
+    if words.len() < 2 {
+        return None;
+    }
+    let keywords = if ru { &KEYWORDS_RU } else { &KEYWORDS_EN };
+    let hits = keywords
+        .iter()
+        .copied()
+        .filter(|stem| words.iter().any(|word| word.starts_with(*stem)))
+        .count();
+    (hits >= MATCHED_KEYWORDS).then(|| shown(transcript))
+}
+
+/// Lowercase, ё→е, punctuation to spaces: lets «Зелёная» match the stem
+/// «зелен» and «voices» match «voice».
+fn normalized_words(text: &str) -> Vec<String> {
+    let mut normalized = String::with_capacity(text.len());
+    for character in text.chars() {
+        let character = if character == 'ё' || character == 'Ё' {
+            'е'
+        } else {
+            character
+        };
+        if character.is_alphanumeric() {
+            normalized.extend(character.to_lowercase());
+        } else {
+            normalized.push(' ');
+        }
+    }
+    normalized.split_whitespace().map(str::to_string).collect()
+}
+
+/// One safe line of the recognized text for the retry message.
+fn shown(text: &str) -> String {
+    let cleaned: String = text
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect();
+    let trimmed = cleaned.trim();
+    let mut shown: String = trimmed.chars().take(MAX_SHOWN_CHARS).collect();
+    if trimmed.chars().count() > MAX_SHOWN_CHARS {
+        shown.push('…');
+    }
+    shown
+}
+
+enum VerifiedProvider<'a> {
+    KeepCurrent,
+    GigaAm(&'a str),
+    Whisper,
+}
+
+/// Persist the working devices and verified recognizer, without
+/// clobbering edits made during the check. A stale saved device is replaced by
+/// the working default that this check actually recorded and probed, so the
+/// next session uses the same device the check verified.
+fn save_verified(
+    cfg: &SharedConfig,
+    snapshot: &Snapshot,
+    mic: &Option<String>,
+    system: &Option<String>,
+    provider: VerifiedProvider<'_>,
+    cancel: &AtomicBool,
+    ru: bool,
+) -> Result<(), String> {
+    let mut current = cfg.write();
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru));
+    }
+    if changed_settings(&current, snapshot) {
+        return Err(settings_changed(ru));
+    }
+    let mut next = current.clone();
+    let mut changed = false;
+    if next.mic_device.as_deref() != mic.as_deref() {
+        next.mic_device = mic.clone();
+        changed = true;
+    }
+    if next.system_audio_device.as_deref() != system.as_deref() {
+        next.system_audio_device = system.clone();
+        changed = true;
+    }
+    match provider {
+        VerifiedProvider::GigaAm(dir)
+            if next.stt_provider != "gigaam" || next.stt_gigaam_dir.as_str() != dir =>
+        {
+            next.stt_provider = "gigaam".to_string();
+            next.stt_gigaam_dir = dir.to_string();
+            changed = true;
+        }
+        VerifiedProvider::Whisper => {
+            next.stt_provider = "whisper".into();
+            next.stt_whisper_url = local_ai::WHISPER_BASE_URL.into();
+            next.stt_whisper_bearer.clear();
+            next.stt_whisper_model = local_ai::WHISPER_MODEL_ID.into();
+            changed = true;
+        }
+        VerifiedProvider::KeepCurrent | VerifiedProvider::GigaAm(_) => {}
+    }
+    if !changed {
+        return Ok(());
+    }
+    if current.deep_lock || deep_lock::deep_lock_active() {
+        return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
+    }
+    config::save(&next).map_err(|_| {
+        log::warn!("guided speech: verified sound setting save failed");
+        cannot_save(ru)
+    })?;
+    *current = next;
+    Ok(())
+}
+
+/// Only the fields this check depends on. Unrelated edits survive the save.
+fn changed_settings(current: &Config, snapshot: &Snapshot) -> bool {
+    current.mic_device != snapshot.mic
+        || current.system_audio_device != snapshot.system
+        || current.stt_provider != snapshot.provider
+        || current.stt_gigaam_dir != snapshot.gigaam_dir
+        || current.stt_language != snapshot.language
+        || current.stt_backend() != snapshot.backend
+}
+
+fn text(ru: bool, english: &str, russian: &str) -> String {
+    if ru {
+        russian.to_string()
+    } else {
+        english.to_string()
+    }
+}
+
+fn cancelled(ru: bool) -> String {
+    text(ru, "Verification was cancelled.", "Проверка отменена.")
+}
+
+fn microphone_busy(ru: bool) -> String {
+    text(
+        ru,
+        "The microphone is busy - finish voice input and try the check again.",
+        "Микрофон занят - завершите голосовую запись и повторите проверку.",
+    )
+}
+
+fn no_audio(ru: bool) -> String {
+    text(
+        ru,
+        "No audio was recorded. Check the selected microphone and Windows access in Settings - Privacy - Microphone.",
+        "Звук не записан. Проверьте выбранный микрофон и разрешение Windows: Параметры - Конфиденциальность - Микрофон.",
+    )
+}
+
+fn too_quiet(ru: bool, level: f64) -> String {
+    // A digital-silence buffer reads as -inf; show a bounded value instead.
+    let level = if level.is_finite() { level } else { -100.0 };
+    if ru {
+        format!(
+            "Речь почти не слышна ({level:.0} dBFS). Говорите ближе к микрофону и повторите фразу."
+        )
+    } else {
+        format!(
+            "Your voice was too quiet ({level:.0} dBFS). Move closer to the microphone and say the phrase again."
+        )
+    }
+}
+
+fn output_silent(ru: bool) -> String {
+    text(
+        ru,
+        "The selected output device produced no sound. Choose another output in Settings - Sound and retry.",
+        "Выбранное устройство вывода не воспроизвело звук. Выберите другой выход в Настройки - Звук и повторите.",
+    )
+}
+
+fn output_not_detected(ru: bool) -> String {
+    text(
+        ru,
+        "The test sound did not reach the selected output. Pick the device your meeting app actually uses.",
+        "Проверочный звук не дошёл до выбранного выхода. Выберите устройство, которое действительно использует приложение созвонов.",
+    )
+}
+
+fn output_unavailable(ru: bool) -> String {
+    text(
+        ru,
+        "The test sound could not be played. Check the output device in Settings - Sound.",
+        "Не удалось воспроизвести проверочный звук. Проверьте устройство вывода в Настройки - Звук.",
+    )
+}
+
+fn runtime_unavailable(ru: bool) -> String {
+    text(
+        ru,
+        "Speech recognition could not start. Retry, and reinstall the app if it repeats.",
+        "Не удалось запустить распознавание речи. Повторите, и переустановите приложение, если это повторится.",
+    )
+}
+
+fn recognizer_unavailable(backend: &SttBackendCfg, ru: bool) -> String {
+    match backend {
+        SttBackendCfg::Cloud { .. } => text(
+            ru,
+            "Speech recognition is unavailable. Check the internet connection and the Groq key in Settings - Speech.",
+            "Распознавание речи недоступно. Проверьте интернет и ключ Groq в Настройки - Речь.",
+        ),
+        SttBackendCfg::Whisper { .. } => text(
+            ru,
+            "The local speech server is not answering. Start it or choose another speech provider in Settings - Speech.",
+            "Локальный сервер распознавания не отвечает. Запустите его или выберите другой способ распознавания в Настройки - Речь.",
+        ),
+        SttBackendCfg::Gigaam { .. } => text(
+            ru,
+            "The local speech model could not be loaded. Reinstall it in Settings - Speech.",
+            "Не удалось загрузить локальную модель распознавания. Переустановите её в Настройки - Речь.",
+        ),
+    }
+}
+
+fn retry_phrase(ru: bool, transcript: &str) -> String {
+    let heard = shown(transcript);
+    if heard.is_empty() {
+        return text(
+            ru,
+            "No speech was recognized. Say the phrase again, a little louder and closer to the microphone.",
+            "Речь не распознана. Произнесите фразу ещё раз, чуть громче и ближе к микрофону.",
+        );
+    }
+    if ru {
+        format!("Услышано: \"{heard}\". Произнесите проверочную фразу ещё раз.")
+    } else {
+        format!("Heard: \"{heard}\". Say the verification phrase again.")
+    }
+}
+
+fn model_install_failed(ru: bool) -> String {
+    text(
+        ru,
+        "The speech recognition model could not be installed. Check the internet connection and free disk space, then retry.",
+        "Не удалось установить русскую модель распознавания. Проверьте интернет и свободное место на диске и повторите.",
+    )
+}
+
+fn settings_changed(ru: bool) -> String {
+    text(
+        ru,
+        "Sound or speech settings changed during the check. Run the verification again.",
+        "Настройки звука или речи изменились во время проверки. Запустите проверку ещё раз.",
+    )
+}
+
+fn cannot_save(ru: bool) -> String {
+    text(
+        ru,
+        "Could not save the verified sound and speech settings.",
+        "Не удалось сохранить проверенные настройки звука и речи.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    #[test]
+    fn known_phrase_matches_in_both_languages() {
+        assert_eq!(
+            matched_phrase("Зелёная долина слышит мой голос.", true).as_deref(),
+            Some("Зелёная долина слышит мой голос.")
+        );
+        assert_eq!(
+            matched_phrase("The green valley hears my voice.", false).as_deref(),
+            Some("The green valley hears my voice.")
+        );
+        // Stems tolerate normal inflection and casing.
+        assert!(matched_phrase("ЗЕЛЕНОЙ ДОЛИНЫ ГОЛОС", true).is_some());
+        assert!(matched_phrase("green valleys, quiet voice", false).is_some());
+    }
+
+    #[test]
+    fn unrelated_or_thin_transcripts_are_rejected() {
+        assert!(matched_phrase("The weather is nice today", false).is_none());
+        assert!(matched_phrase("green", false).is_none());
+        assert!(matched_phrase("Спасибо за просмотр", true).is_none());
+        assert!(matched_phrase("", true).is_none());
+    }
+
+    #[test]
+    fn shown_text_is_single_line_and_bounded() {
+        let long = "a".repeat(MAX_SHOWN_CHARS + 20);
+        let shown = shown(&format!("line one\nline two {long}"));
+        assert!(!shown.contains('\n'));
+        assert_eq!(shown.chars().count(), MAX_SHOWN_CHARS + 1);
+        assert!(shown.ends_with('…'));
+    }
+}

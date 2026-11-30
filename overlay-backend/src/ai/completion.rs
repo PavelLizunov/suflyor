@@ -57,6 +57,8 @@ pub async fn complete_with_usage_endpoint(
         .map_err(|_| anyhow!("Codex answer unavailable"))?;
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
+    check_deep_lock(&endpoint.base_url)?;
+    super::local_server::local_request_kind(&endpoint).await;
     complete_with_usage_inner(
         endpoint.protocol,
         &endpoint.base_url,
@@ -100,6 +102,8 @@ pub async fn complete_endpoint(
             .map(|(text, _)| text);
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
+    check_deep_lock(&endpoint.base_url)?;
+    super::local_server::local_request_kind(&endpoint).await;
     complete_with_usage_inner(
         endpoint.protocol,
         &endpoint.base_url,
