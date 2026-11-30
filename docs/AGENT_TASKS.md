@@ -26,6 +26,10 @@ private log, configuration or credential was inspected to establish this finding
 per-run truncation and existing optional-setup/required-server error handling.
 No append behavior, path changes, dependency/lock/policy changes, new platform
 support, live model setup or human PR edits. Human #313 does not touch strata.rs.
+If Unix chmod fails (including an unsupported filesystem), setup continues with
+no log and server start fails through its existing error path; old bytes remain.
+Keep the pre-existing symlink-follow behavior, using handle-based restriction
+without claiming protection from a malicious log path in an untrusted directory.
 **Search verdict:** Extend — reuse the existing write_private ordering and TTS
 opened-handle restriction pattern in a narrowly scoped Strata log helper.
 **Verification:** synthetic tests for fresh/reopened files and shorter new runs,
