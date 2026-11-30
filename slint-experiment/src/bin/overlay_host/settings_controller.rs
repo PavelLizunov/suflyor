@@ -119,6 +119,7 @@ pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
     }
 }
 
+#[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
 fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
     if c.ai_provider == "cloud" && c.has_factory_bridge_example() {
         return 0;

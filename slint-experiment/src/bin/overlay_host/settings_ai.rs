@@ -1536,17 +1536,21 @@ pub(crate) fn wire_ai_settings(
                 "Checking…"
             }));
             let selected_service = w.get_cloud_service_index();
-            let mut profile = cfg_c.read().clone();
+            let profile = cfg_c.read().clone();
             #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
-            if w.get_model_source_page() == 2 {
-                profile.ai_provider = match selected_service {
-                    1 => "openai",
-                    2 => "anthropic",
-                    3 => "codex",
-                    _ => "cloud",
+            let profile = {
+                let mut profile = profile;
+                if w.get_model_source_page() == 2 {
+                    profile.ai_provider = match selected_service {
+                        1 => "openai",
+                        2 => "anthropic",
+                        3 => "codex",
+                        _ => "cloud",
+                    }
+                    .into();
                 }
-                .into();
-            }
+                profile
+            };
             let endpoint = profile.ai_endpoint(false);
             let weak_res = w.as_weak();
             std::thread::spawn(move || {

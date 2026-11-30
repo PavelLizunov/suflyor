@@ -45,6 +45,7 @@ pub(crate) fn mark_setup_pending() {
 
 /// Called only by the wizard's explicit Finish action. Cancelling or closing
 /// the wizard never sets this marker.
+#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn mark_setup_completed() {
     if let Some(pending) = marker_path(SETUP_PENDING_MARKER) {
         let _ = std::fs::remove_file(pending);

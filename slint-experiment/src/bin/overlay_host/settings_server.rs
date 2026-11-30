@@ -53,8 +53,8 @@ fn draft_key(c: &Config, target: ModelTarget, url: &str, input: &str, clear: boo
     }
 }
 
+#[cfg(any(windows, target_os = "linux"))]
 fn catalogue(win: &SettingsWindow, c: &Config, endpoint: &str, ids: &[String]) {
-    #[cfg(any(windows, target_os = "linux"))]
     super::super::settings_local_ai::set_server_catalogue(
         win,
         c,
@@ -93,6 +93,7 @@ pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     win.set_server_model_manual(false);
     win.set_server_key_saved(saved_key(c, target, url).is_some());
     win.set_server_status("".into());
+    #[cfg(any(windows, target_os = "linux"))]
     catalogue(win, c, "", &[]);
 }
 
@@ -363,6 +364,7 @@ fn finish(
     }
     match outcome {
         Ok(Outcome::Models(ids)) => {
+            #[cfg(any(windows, target_os = "linux"))]
             catalogue(w, &c, &endpoint.base_url, &ids);
             show_models(w, ids, w.get_server_model().trim(), ru);
         }
@@ -539,6 +541,7 @@ pub(super) fn wire(
                 w.set_server_key_saved(
                     saved_key(&c, target(&w), w.get_server_url().as_str()).is_some(),
                 );
+                #[cfg(any(windows, target_os = "linux"))]
                 catalogue(&w, &c, "", &[]);
             }
             w.set_server_status("".into());

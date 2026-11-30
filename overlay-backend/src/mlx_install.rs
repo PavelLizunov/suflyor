@@ -1,9 +1,11 @@
 //! Pinned, on-demand MLX model installer for the macOS sidecar.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+#[cfg(any(target_os = "macos", test))]
+use anyhow::Context;
 #[cfg(any(target_os = "macos", test))]
 use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
