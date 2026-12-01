@@ -38,7 +38,11 @@ graph, the targeted Windows gate on the exact candidate, the macOS host
 and experiment checks after preflight, and a schema generator comparison.
 Check calendar tests, the vendor no_std compilation, dependency admission,
 and live baseline/candidate Slint MCP coverage on Windows including
-keyboard dispatch. Record any missing evidence before deciding PR readiness.
+keyboard dispatch. For D-018, reach the last AI providers control using
+Windows mouse-wheel input and activate it with a native click on both versions.
+Keep newer Slint versions out of automated updates until they are qualified
+together with the vendored core. Record missing evidence before deciding PR
+readiness.
 
 **Open points** include compiler and unstable winit API compatibility,
 new transitive dependency admissions, and worker availability for live QA.
