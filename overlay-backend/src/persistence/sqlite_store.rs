@@ -43,8 +43,10 @@ impl Store {
         let preexisting = catalog_files::prepare(path, true)?;
         let bak = path.with_extension("sqlite.bak");
         #[cfg(unix)]
-        if let Err(e) = catalog_files::restrict_existing(&bak) {
-            log::warn!("could not restrict pre-migration backup permissions: {e}");
+        if managed {
+            if let Err(e) = catalog_files::restrict_existing(&bak) {
+                log::warn!("could not restrict pre-migration backup permissions: {e}");
+            }
         }
         #[cfg(unix)]
         let mut conn = catalog_files::open_existing(path).context("open catalog")?;
@@ -67,7 +69,9 @@ impl Store {
             if current < migrations::LATEST_VERSION {
                 // Include committed WAL data in a consistent snapshot. As before,
                 // a failed backup does not block migration of a usable catalog.
-                if let Err(e) = catalog_files::vacuum_backup(&conn, &bak, true) {
+                // Only the default location reserves its existing .bak for us.
+                let replace = cfg!(not(unix)) || managed;
+                if let Err(e) = catalog_files::vacuum_backup(&conn, &bak, replace) {
                     log::warn!("catalog pre-migration backup failed: {e}");
                 }
             }
@@ -826,6 +830,21 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn catalog_permissions_refuse_managed_directory_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let managed = tmp.path().join("suflyor");
+        let external = tmp.path().join("external");
+        std::fs::create_dir(&external).unwrap();
+        set_mode(&external, 0o755);
+        std::os::unix::fs::symlink(&external, &managed).unwrap();
+
+        assert!(Store::open_at(&managed.join("catalog.sqlite"), true).is_err());
+        assert_eq!(mode(&external), 0o755);
+        assert_eq!(std::fs::read_dir(external).unwrap().count(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn catalog_permissions_reject_invalid_sidecar_without_chmod_or_creation() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("catalog.sqlite");
@@ -842,7 +861,9 @@ mod tests {
     #[test]
     fn pre_migration_backup_includes_committed_wal_and_preserves_old_schema() {
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("catalog.sqlite");
+        let root = tmp.path().join("suflyor");
+        std::fs::create_dir(&root).unwrap();
+        let path = root.join("catalog.sqlite");
         let backup = path.with_extension("sqlite.bak");
         let writer = Connection::open(&path).unwrap();
         writer
@@ -867,7 +888,7 @@ mod tests {
         #[cfg(unix)]
         set_mode(&backup, 0o644);
 
-        let store = Store::open(&path).unwrap();
+        let store = Store::open_at(&path, true).unwrap();
         let version: i32 = store
             .conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
@@ -891,9 +912,27 @@ mod tests {
             // Tighten an old backup on a normal open without redoing migration.
             let contents = std::fs::read(&backup).unwrap();
             set_mode(&backup, 0o644);
-            drop(Store::open(&path).unwrap());
+            drop(Store::open_at(&path, true).unwrap());
             assert_eq!(mode(&backup), 0o600);
             assert_eq!(std::fs::read(&backup).unwrap(), contents);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_catalog_leaves_existing_backup_alone_even_during_migration() {
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0o700);
+        let path = tmp.path().join("custom.db");
+        let backup = path.with_extension("sqlite.bak");
+        std::fs::write(&backup, b"unrelated file").unwrap();
+        set_mode(&backup, 0o644);
+        drop(Connection::open(&path).unwrap());
+
+        for _ in 0..2 {
+            drop(Store::open(&path).unwrap());
+            assert_eq!(mode(&backup), 0o644);
+            assert_eq!(std::fs::read(&backup).unwrap(), b"unrelated file");
         }
     }
 

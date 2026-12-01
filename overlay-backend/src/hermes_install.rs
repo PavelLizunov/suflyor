@@ -143,15 +143,16 @@ fn install_plugin_at(
 
     // 3. config.yaml enable.
     let cfg_path = home.join("config.yaml");
-    let cfg_old = read_config(&cfg_path)?;
-    match enable_in_config_text(&cfg_old) {
+    let config = ConfigFile::read(&cfg_path).map_err(io_at(&cfg_path))?;
+    match enable_in_config_text(&config.text) {
         EnableEdit::Updated(new_text) => {
-            crate::paths::write_private(&cfg_path, new_text.as_bytes())
+            config
+                .update(&cfg_path, new_text.as_bytes())
                 .map_err(io_at(&cfg_path))?;
             Ok(PluginInstalled::Enabled)
         }
         EnableEdit::AlreadyEnabled => {
-            crate::paths::restrict_to_owner(&cfg_path).map_err(io_at(&cfg_path))?;
+            config.restrict(&cfg_path).map_err(io_at(&cfg_path))?;
             Ok(PluginInstalled::Updated)
         }
         EnableEdit::Unsupported => Ok(PluginInstalled::FilesOnly),
@@ -170,26 +171,169 @@ pub fn ensure_api_server() -> Result<(String, bool), HermesError> {
     )
 }
 
-fn read_config(path: &Path) -> Result<String, HermesError> {
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Err(e) => Err(io_at(path)(e)),
+struct ConfigFile {
+    text: String,
+    #[cfg(unix)]
+    source: Option<(std::fs::File, std::fs::Metadata)>,
+}
+
+impl ConfigFile {
+    #[cfg(unix)]
+    fn read(path: &Path) -> std::io::Result<Self> {
+        use std::io::{self, Read};
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+        // The user can point HERMES_HOME at an existing directory via a link.
+        // The resolved layout must remain stable during the edit.
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = std::fs::metadata(parent)?;
+        // SAFETY: geteuid has no arguments.
+        let uid = unsafe { libc::geteuid() };
+        if !parent.is_dir() || parent.uid() != uid || parent.mode() & 0o022 != 0 {
+            return Err(io::Error::other(
+                "Hermes config requires a user-controlled directory",
+            ));
+        }
+        let entry = match std::fs::symlink_metadata(path) {
+            Ok(entry) => entry,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                return Ok(Self {
+                    text: String::new(),
+                    source: None,
+                });
+            }
+            Err(error) => return Err(error),
+        };
+        // Reject special files before open. NOFOLLOW protects the final name,
+        // and NONBLOCK protects against a concurrent substitution with a FIFO.
+        validate_config_inode(&entry, uid)?;
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        validate_config_inode(&metadata, uid)?;
+        check_config_unchanged(&entry, &metadata)?;
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        check_config_unchanged(&metadata, &file.metadata()?)?;
+        Ok(Self {
+            text,
+            source: Some((file, metadata)),
+        })
     }
+
+    #[cfg(not(unix))]
+    fn read(path: &Path) -> std::io::Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => Ok(Self { text }),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                text: String::new(),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    #[cfg(unix)]
+    fn restrict(&self, path: &Path) -> std::io::Result<()> {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        if let Some((file, original)) = &self.source {
+            check_config_unchanged(original, &std::fs::symlink_metadata(path)?)?;
+            if original.mode() & 0o7777 != 0o600 {
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn restrict(&self, path: &Path) -> std::io::Result<()> {
+        crate::paths::restrict_to_owner(path)
+    }
+
+    #[cfg(unix)]
+    fn update(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.as_file()
+            .set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        temp.write_all(bytes)?;
+        temp.as_file().sync_all()?;
+        if let Some((_, original)) = &self.source {
+            check_config_unchanged(original, &std::fs::symlink_metadata(path)?)?;
+            // Replace the directory entry atomically; the opened inode is
+            // never truncated. This check is not a filesystem compare-and-swap.
+            temp.persist(path).map_err(|error| error.error)?;
+        } else {
+            temp.persist_noclobber(path).map_err(|error| error.error)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn update(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        crate::paths::write_private(path, bytes)
+    }
+}
+
+#[cfg(unix)]
+fn validate_config_inode(metadata: &std::fs::Metadata, uid: libc::uid_t) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    if metadata.is_file() && metadata.uid() == uid && metadata.nlink() == 1 {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(
+            "Hermes config must be a singly linked, user-owned regular file",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn check_config_unchanged(
+    original: &std::fs::Metadata,
+    current: &std::fs::Metadata,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+
+    validate_config_inode(current, original.uid())?;
+    if original.dev() != current.dev()
+        || original.ino() != current.ino()
+        || original.size() != current.size()
+        || original.mtime() != current.mtime()
+        || original.mtime_nsec() != current.mtime_nsec()
+        || original.ctime() != current.ctime()
+        || original.ctime_nsec() != current.ctime_nsec()
+    {
+        return Err(std::io::Error::other("Hermes config changed during edit"));
+    }
+    Ok(())
 }
 
 fn ensure_api_server_at(
     cfg_path: &Path,
     generate_key: impl Fn() -> String,
 ) -> Result<(String, bool), HermesError> {
-    let old = read_config(cfg_path)?;
-    match ensure_api_server_text(&old, generate_key) {
+    let config = ConfigFile::read(cfg_path).map_err(io_at(cfg_path))?;
+    match ensure_api_server_text(&config.text, generate_key) {
         ApiEdit::Ready(key) => {
-            crate::paths::restrict_to_owner(cfg_path).map_err(io_at(cfg_path))?;
+            config.restrict(cfg_path).map_err(io_at(cfg_path))?;
             Ok((key, false))
         }
         ApiEdit::Updated(text, key) => {
-            crate::paths::write_private(cfg_path, text.as_bytes()).map_err(io_at(cfg_path))?;
+            config
+                .update(cfg_path, text.as_bytes())
+                .map_err(io_at(cfg_path))?;
             Ok((key, true))
         }
         ApiEdit::Unsupported => Err(HermesError::UnsupportedConfig),
@@ -657,6 +801,16 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    fn config_fixture_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(home.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        home
+    }
+
     #[cfg(unix)]
     fn unix_mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -693,9 +847,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn config_yaml_permissions_follow_both_hermes_entry_points() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
-        let home = tempfile::tempdir().unwrap();
+        let home = config_fixture_home();
         let path = home.path().join("config.yaml");
         let widen = || {
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -710,6 +864,7 @@ mod tests {
         assert_eq!(unix_mode(&path), 0o600);
 
         let configured = std::fs::read(&path).unwrap();
+        let configured_inode = std::fs::metadata(&path).unwrap().ino();
         widen();
         assert_eq!(install().unwrap(), PluginInstalled::Updated);
         assert_eq!(unix_mode(&path), 0o600);
@@ -717,6 +872,7 @@ mod tests {
         assert_eq!(ensure().unwrap(), ("fixture-api-key".to_string(), false));
         assert_eq!(unix_mode(&path), 0o600);
         assert_eq!(std::fs::read(&path).unwrap(), configured);
+        assert_eq!(std::fs::metadata(&path).unwrap().ino(), configured_inode);
 
         // The API path can create YAML before the installer is ever used.
         std::fs::remove_file(&path).unwrap();
@@ -727,9 +883,85 @@ mod tests {
         assert_eq!(unix_mode(&path), 0o600);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn config_yaml_rejects_links_and_fifo_without_touching_third_party_files() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let home = config_fixture_home();
+        let path = home.path().join("config.yaml");
+        let target = home.path().join("shared.yaml");
+        let missing = home.path().join("missing.yaml");
+        let configured = "plugins:\n  enabled:\n    - suflyor\nplatforms:\n  api_server:\n    enabled: true\n    extra:\n      key: fixture\n";
+        std::fs::write(&target, configured).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let assert_refused = || {
+            let install = install_plugin_at(home.path(), "http://127.0.0.1:8654", "fixture-token");
+            assert!(matches!(install, Err(HermesError::Io(p, _)) if p == path));
+            let server = ensure_api_server_at(&path, || "fixture-api-key".to_string());
+            assert!(matches!(server, Err(HermesError::Io(p, _)) if p == path));
+        };
+        symlink(&target, &path).unwrap();
+        assert_refused();
+        assert_eq!(std::fs::read_link(&path).unwrap(), target);
+        std::fs::remove_file(&path).unwrap();
+
+        symlink(&missing, &path).unwrap();
+        assert_refused();
+        assert_eq!(std::fs::read_link(&path).unwrap(), missing);
+        assert!(!missing.exists());
+        std::fs::remove_file(&path).unwrap();
+
+        std::fs::hard_link(&target, &path).unwrap();
+        assert_refused();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), configured);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), configured);
+        assert_eq!(unix_mode(&target), 0o644);
+
+        let name = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: name is a NUL-terminated path in the test's private directory.
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        assert_refused();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_yaml_update_preserves_a_file_changed_since_read() {
+        let home = config_fixture_home();
+        let path = home.path().join("config.yaml");
+        let missing = ConfigFile::read(&path).unwrap();
+        std::fs::write(&path, "original: true\n").unwrap();
+        assert!(missing.update(&path, b"plugins: {}\n").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "original: true\n");
+
+        let read = ConfigFile::read(&path).unwrap();
+        let replacement = "replacement: true\n";
+        std::fs::write(&path, replacement).unwrap();
+        assert!(read.update(&path, b"plugins: {}\n").is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), replacement);
+        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_yaml_can_use_a_symlinked_hermes_home() {
+        let home = config_fixture_home();
+        let temp = tempfile::tempdir().unwrap();
+        let alias = temp.path().join("alias");
+        std::os::unix::fs::symlink(home.path(), &alias).unwrap();
+
+        let result = ensure_api_server_at(&alias.join("config.yaml"), || "fixture".into()).unwrap();
+        assert_eq!(result, ("fixture".into(), true));
+        assert_eq!(unix_mode(&home.path().join("config.yaml")), 0o600);
+    }
+
     #[test]
     fn hermes_config_read_error_preserves_existing_bytes() {
-        let home = tempfile::tempdir().unwrap();
+        let home = config_fixture_home();
         let path = home.path().join("config.yaml");
         let invalid = [0xff, 0xfe, 0xf0];
         std::fs::write(&path, invalid).unwrap();
