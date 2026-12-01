@@ -591,10 +591,10 @@ mod tests {
              INSERT INTO damaged VALUES ('fixture');",
         )
         .unwrap();
-        let page_size: u64 = conn
+        let page_size: i64 = conn
             .query_row("PRAGMA page_size", [], |r| r.get(0))
             .unwrap();
-        let root_page: u64 = conn
+        let root_page: i64 = conn
             .query_row(
                 "SELECT rootpage FROM sqlite_schema WHERE name = 'damaged'",
                 [],
@@ -602,9 +602,10 @@ mod tests {
             )
             .unwrap();
         drop(conn);
+        assert!(root_page > 1 && page_size > 0);
+        let page_offset = u64::try_from((root_page - 1) * page_size).unwrap();
         let mut file = std::fs::OpenOptions::new().write(true).open(&db).unwrap();
-        file.seek(SeekFrom::Start((root_page - 1) * page_size))
-            .unwrap();
+        file.seek(SeekFrom::Start(page_offset)).unwrap();
         file.write_all(&[0]).unwrap(); // Invalid b-tree page type, schema remains readable.
         drop(file);
         let damaged = std::fs::read(&db).unwrap();
