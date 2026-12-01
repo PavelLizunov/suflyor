@@ -10,8 +10,11 @@
 //! none.
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, ErrorCode};
+use std::io;
 use std::path::{Path, PathBuf};
+
+use super::catalog_files;
 
 /// Outcome of a diagnose+repair pass. All strings are plain (the UI localizes its
 /// own labels); `actions`/`issues` are for showing the user what happened.
@@ -32,7 +35,7 @@ pub struct DbHealth {
 /// [`diagnose_and_repair_at`] for the mechanics.
 ///
 /// # Errors
-/// Only if the data root can't be resolved or the backups dir can't be created —
+/// If the data root can't be resolved or the catalog/backup directories can't be prepared —
 /// an unopenable/corrupt DB is reported IN the returned [`DbHealth`], not as `Err`.
 pub fn diagnose_and_repair_default() -> Result<DbHealth> {
     let path = default_catalog_path()?;
@@ -44,10 +47,11 @@ pub fn diagnose_and_repair_default() -> Result<DbHealth> {
 /// repair, re-check. Parameterized over paths so tests need no `data_root`.
 ///
 /// # Errors
-/// If `backups` can't be created. An unopenable DB is reported in [`DbHealth`].
+/// If the catalog path can't be checked or the catalog/backup directories can't
+/// be prepared. An unopenable DB is reported in [`DbHealth`].
 pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
     // (1) Nothing to repair if the file was never created.
-    if !path.exists() {
+    if !path.try_exists().context("check catalog path")? {
         return Ok(DbHealth {
             healthy: true,
             issues: Vec::new(),
@@ -57,9 +61,8 @@ pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
     }
 
     // (2) BACKUP FIRST — before ANY write to the live DB.
-    std::fs::create_dir_all(backups).context("create backups dir")?;
+    prepare_backup_dir(path, backups, super::Store::default_path().as_deref())?;
     let backup_path = backup_before_repair(path, backups);
-    prune_backups(backups, 5);
 
     // (2b) STRICT "backup before the operation" guarantee: if no backup could be
     // written, do NOT touch the live DB — report instead. The repair ops are
@@ -75,6 +78,7 @@ pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
             backup_path: None,
         });
     }
+    prune_backups(backups, 5);
 
     // (3) Open the MAIN db (no migrations). If it won't open we can't repair —
     // but the backup is safe, so report rather than bail.
@@ -112,7 +116,7 @@ pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
 /// Open the main catalog with the SAME pragmas as `Store::open` (WAL + FK +
 /// busy_timeout) but WITHOUT running migrations — repair must not mutate schema.
 fn open_main(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path).context("open catalog")?;
+    let conn = catalog_files::open_existing(path).context("open catalog")?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;",
     )
@@ -242,46 +246,93 @@ fn quote_ident(name: &str) -> String {
 /// Back up the live DB BEFORE any repair write. Prefer a consistent
 /// `VACUUM INTO` (self-contained, includes WAL); fall back to a raw file copy
 /// (+ -wal/-shm siblings) if the DB is too corrupt to VACUUM. Returns the backup
-/// path, or `None` if even the raw copy failed (repair still proceeds — the live
-/// DB is untouched by a failed backup).
+/// path, or `None` if a complete private copy could not be made.
 fn backup_before_repair(path: &Path, backups: &Path) -> Option<String> {
-    // Only used to make a unique backup filename.
+    match catalog_files::prepare(path, false) {
+        Ok(true) => {}
+        Ok(false) => return None,
+        Err(e) => {
+            log::warn!("maintenance: secure catalog for backup failed ({e:#})");
+            return None;
+        }
+    }
+
     let millis = crate::journal::now_unix_ms();
     let backup = backups.join(format!("catalog-{millis}.sqlite"));
 
     // Preferred: VACUUM INTO writes a clean, consistent copy (folds in WAL). Runs
     // on its own short-lived connection.
-    match Connection::open(path) {
-        Ok(conn) => {
-            let sql = format!("VACUUM INTO {}", quote_string(&backup.to_string_lossy()));
-            match conn.execute_batch(&sql) {
-                Ok(()) => return Some(backup.to_string_lossy().into_owned()),
-                Err(e) => log::warn!("maintenance: VACUUM INTO backup failed ({e}); raw-copying"),
+    match catalog_files::open_existing(path) {
+        Ok(conn) => match catalog_files::vacuum_backup(&conn, &backup, false) {
+            Ok(()) => return Some(backup.to_string_lossy().into_owned()),
+            Err(e) => {
+                if !e
+                    .downcast_ref::<rusqlite::Error>()
+                    .is_some_and(is_corruption)
+                {
+                    log::warn!("maintenance: VACUUM INTO backup failed ({e})");
+                    return None;
+                }
+                log::warn!("maintenance: VACUUM INTO backup failed ({e}); raw-copying");
             }
+        },
+        Err(e) if is_corruption(&e) => {
+            log::warn!("maintenance: open for VACUUM INTO failed ({e}); raw-copying");
         }
-        Err(e) => log::warn!("maintenance: open for VACUUM INTO failed ({e}); raw-copying"),
+        Err(e) => {
+            log::warn!("maintenance: open for VACUUM INTO failed ({e})");
+            return None;
+        }
     }
 
     // Fallback: raw file copy of the main DB + its WAL/SHM siblings (so the copy
     // is a complete WAL set even from a DB we couldn't open cleanly).
-    match std::fs::copy(path, &backup) {
-        Ok(_) => {
-            for ext in ["sqlite-wal", "sqlite-shm"] {
-                let sib = path.with_extension(ext);
-                if sib.exists() {
-                    let dst = backup.with_extension(ext);
-                    if let Err(e) = std::fs::copy(&sib, &dst) {
-                        log::warn!("maintenance: copy of {} failed: {e}", sib.display());
-                    }
-                }
-            }
-            Some(backup.to_string_lossy().into_owned())
-        }
+    match raw_backup(path, &backup) {
+        Ok(()) => Some(backup.to_string_lossy().into_owned()),
         Err(e) => {
             log::warn!("maintenance: raw backup copy failed: {e}");
             None
         }
     }
+}
+
+fn is_corruption(error: &rusqlite::Error) -> bool {
+    matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    )
+}
+
+fn raw_backup(path: &Path, backup: &Path) -> io::Result<()> {
+    copy_backup_file(std::fs::File::open(path)?, backup)?;
+    let mut created = vec![backup.to_path_buf()];
+    let result = ["-wal", "-shm"].into_iter().try_for_each(|suffix| {
+        let source = match std::fs::File::open(catalog_files::sidecar(path, suffix)) {
+            Ok(source) => source,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let dest = catalog_files::sidecar(backup, suffix);
+        copy_backup_file(source, &dest)?;
+        created.push(dest);
+        Ok(())
+    });
+    if result.is_err() {
+        for file in created.iter().rev() {
+            if let Err(e) = std::fs::remove_file(file) {
+                log::warn!("maintenance: remove incomplete backup file failed: {e}");
+            }
+        }
+    }
+    result
+}
+
+fn copy_backup_file(mut source: std::fs::File, destination: &Path) -> io::Result<()> {
+    let mut temp = catalog_files::private_temp_near(destination)?;
+    io::copy(&mut source, &mut temp)?;
+    temp.into_temp_path()
+        .persist_noclobber(destination)
+        .map_err(|error| error.error)
 }
 
 /// Keep only the newest `keep` `catalog-*.sqlite` backups (and their -wal/-shm),
@@ -310,8 +361,8 @@ fn prune_backups(backups: &Path, keep: usize) {
         if let Err(e) = std::fs::remove_file(&old) {
             log::warn!("maintenance: prune {} failed: {e}", old.display());
         }
-        for ext in ["sqlite-wal", "sqlite-shm"] {
-            let sib = old.with_extension(ext);
+        for suffix in ["-wal", "-shm"] {
+            let sib = catalog_files::sidecar(&old, suffix);
             if sib.exists() {
                 let _ = std::fs::remove_file(&sib);
             }
@@ -333,12 +384,6 @@ fn is_backup_file(p: &Path) -> bool {
         Some(rest) => !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()),
         None => false,
     }
-}
-
-/// Quote a SQL string literal (single-quote, doubling embedded `'`). For the
-/// `VACUUM INTO '<path>'` file path.
-fn quote_string(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "''"))
 }
 
 // ── USER-INITIATED targeted clears of the memory tables ────────────────────────
@@ -398,7 +443,7 @@ fn clear_table_at(path: &Path, backups: &Path, table: &str) -> Result<ClearResul
     }
 
     // (1) Nothing to clear if the DB was never created.
-    if !path.exists() {
+    if !path.try_exists().context("check catalog path")? {
         return Ok(ClearResult {
             cleared: 0,
             backup_path: String::new(),
@@ -406,7 +451,7 @@ fn clear_table_at(path: &Path, backups: &Path, table: &str) -> Result<ClearResul
     }
 
     // (2) BACKUP FIRST — before the DELETE. STRICT: no backup ⇒ no delete.
-    std::fs::create_dir_all(backups).context("create backups dir")?;
+    prepare_backup_dir(path, backups, super::Store::default_path().as_deref())?;
     let backup_path = match backup_before_repair(path, backups) {
         Some(bp) => bp,
         None => bail!("резервная копия не создана — очистка отменена"),
@@ -424,6 +469,16 @@ fn clear_table_at(path: &Path, backups: &Path, table: &str) -> Result<ClearResul
         cleared,
         backup_path,
     })
+}
+
+fn prepare_backup_dir(path: &Path, backups: &Path, default_catalog: Option<&Path>) -> Result<()> {
+    let root = catalog_files::parent_dir(path);
+    let managed_db = default_catalog == Some(path);
+    if managed_db {
+        catalog_files::create_dir(root, true).context("secure catalog dir")?;
+    }
+    let managed_backups = managed_db && backups == root.join("backups");
+    catalog_files::create_dir(backups, managed_backups).context("create backups dir")
 }
 
 /// Resolve the default catalog path via `Store::default_path`, erroring if the OS
@@ -447,6 +502,18 @@ fn backups_dir() -> Result<PathBuf> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
 
     /// Build a small, valid catalog with real user data + an FTS5 index at `path`.
     fn seed_db(path: &Path) {
@@ -485,6 +552,12 @@ mod tests {
         let db = tmp.path().join("catalog.sqlite");
         let backups = tmp.path().join("backups");
         seed_db(&db);
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&backups).unwrap();
+            set_mode(&db, 0o644);
+            set_mode(&backups, 0o755);
+        }
         assert_eq!(row_count(&db), 3, "precondition: 3 user rows");
 
         let health = diagnose_and_repair_at(&db, &backups).unwrap();
@@ -498,6 +571,13 @@ mod tests {
         // A backup was written and exists on disk.
         let bp = health.backup_path.expect("backup path recorded");
         assert!(Path::new(&bp).exists(), "backup file exists at {bp}");
+        assert_eq!(row_count(Path::new(&bp)), 3);
+        #[cfg(unix)]
+        {
+            assert_eq!(mode(&db), 0o600);
+            assert_eq!(mode(Path::new(&bp)), 0o600);
+            assert_eq!(mode(&backups), 0o755, "caller-owned directory");
+        }
         // The repair ops we promise actually ran.
         assert!(
             health.actions.iter().any(|a| a == "vacuum"),
@@ -516,6 +596,79 @@ mod tests {
         );
         // NO DATA LOSS — every user row still present after repair.
         assert_eq!(row_count(&db), 3, "repair must not lose any user row");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_backup_permissions_only_harden_managed_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0o755);
+        let root = tmp.path().join("suflyor");
+        let db = root.join("catalog.sqlite");
+        let backups = root.join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        set_mode(&root, 0o755);
+        set_mode(&backups, 0o755);
+
+        prepare_backup_dir(&db, &backups, Some(&db)).unwrap();
+
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&backups), 0o700);
+        assert_eq!(mode(tmp.path()), 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn raw_catalog_backup_permissions_cover_main_wal_and_shm() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("fixture.db");
+        let backup = tmp.path().join("catalog-123.sqlite");
+        for suffix in ["", "-wal", "-shm"] {
+            let source = catalog_files::sidecar(&db, suffix);
+            std::fs::write(&source, format!("fixture{suffix}")).unwrap();
+            set_mode(&source, 0o644);
+        }
+
+        raw_backup(&db, &backup).unwrap();
+
+        for suffix in ["", "-wal", "-shm"] {
+            let file = catalog_files::sidecar(&backup, suffix);
+            assert_eq!(mode(&file), 0o600);
+            assert_eq!(
+                std::fs::read_to_string(file).unwrap(),
+                format!("fixture{suffix}")
+            );
+        }
+    }
+
+    #[test]
+    fn raw_catalog_backup_preserves_an_unreadable_sqlite_image() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("catalog.sqlite");
+        std::fs::write(&db, b"not a database").unwrap();
+
+        let backup = backup_before_repair(&db, tmp.path()).unwrap();
+
+        assert_eq!(std::fs::read(&backup).unwrap(), b"not a database");
+        #[cfg(unix)]
+        assert_eq!(mode(Path::new(&backup)), 0o600);
+    }
+
+    #[test]
+    fn raw_catalog_backup_failure_removes_partial_set_and_preserves_existing_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("fixture.db");
+        let backup = tmp.path().join("catalog-123.sqlite");
+        for suffix in ["", "-wal", "-shm"] {
+            std::fs::write(catalog_files::sidecar(&db, suffix), b"fixture").unwrap();
+        }
+        let existing = catalog_files::sidecar(&backup, "-shm");
+        std::fs::write(&existing, b"existing").unwrap();
+
+        assert!(raw_backup(&db, &backup).is_err());
+        assert!(!backup.exists());
+        assert!(!catalog_files::sidecar(&backup, "-wal").exists());
+        assert_eq!(std::fs::read(existing).unwrap(), b"existing");
     }
 
     #[test]
@@ -616,6 +769,29 @@ mod tests {
         // The OTHER tables are untouched — proves only the queue was cleared.
         assert_eq!(count_of(&db, "memory_items"), 2, "curated items untouched");
         assert_eq!(count_of(&db, "sessions"), 1, "sessions untouched");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_backup_permissions_failure_stops_repair_and_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = tmp.path().join("catalog.sqlite");
+        let backups = tmp.path().join("backups");
+        seed_memory_db(&db);
+        let invalid = catalog_files::sidecar(&db, "-wal");
+        std::fs::create_dir(&invalid).unwrap();
+        set_mode(&invalid, 0o755);
+
+        let health = diagnose_and_repair_at(&db, &backups).unwrap();
+        assert!(!health.healthy);
+        assert!(health.backup_path.is_none());
+        assert!(health.actions.is_empty());
+        assert!(clear_table_at(&db, &backups, "memory_candidates").is_err());
+        assert_eq!(mode(&invalid), 0o755);
+        assert_eq!(std::fs::read_dir(backups).unwrap().count(), 0);
+
+        std::fs::remove_dir(invalid).unwrap();
+        assert_eq!(count_of(&db, "memory_candidates"), 3);
     }
 
     #[test]

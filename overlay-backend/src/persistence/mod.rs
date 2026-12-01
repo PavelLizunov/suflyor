@@ -21,6 +21,7 @@
 //! and [`Store`] — no `rusqlite` types or raw SQL leak out. The JSONL→SQLite
 //! indexer + FTS search land in follow-up commits.
 
+mod catalog_files;
 mod indexer;
 pub mod maintenance;
 mod migrations;

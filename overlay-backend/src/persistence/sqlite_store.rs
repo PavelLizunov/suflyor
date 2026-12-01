@@ -10,11 +10,11 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, Row};
 use std::path::{Path, PathBuf};
 
-use super::migrations;
 use super::models::{
     AiTurn, DiarSegment, Diarization, MemoryCandidate, MemoryItem, NewMemoryCandidate,
     NewMemoryItem, SearchHit, Session, Utterance,
 };
+use super::{catalog_files, migrations};
 
 /// The catalog handle. Owns one SQLite connection.
 pub struct Store {
@@ -34,10 +34,21 @@ impl Store {
     /// enable WAL + foreign keys, back up the file if a schema migration is
     /// pending, then migrate to [`migrations::LATEST_VERSION`].
     pub fn open(path: &Path) -> Result<Self> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).context("create catalog dir")?;
+        Self::open_at(path, Self::default_path().as_deref() == Some(path))
+    }
+
+    fn open_at(path: &Path, managed: bool) -> Result<Self> {
+        catalog_files::create_dir(catalog_files::parent_dir(path), managed)
+            .context("create catalog dir")?;
+        let preexisting = catalog_files::prepare(path, true)?;
+        let bak = path.with_extension("sqlite.bak");
+        #[cfg(unix)]
+        if let Err(e) = catalog_files::restrict_existing(&bak) {
+            log::warn!("could not restrict pre-migration backup permissions: {e}");
         }
-        let preexisting = path.exists();
+        #[cfg(unix)]
+        let mut conn = catalog_files::open_existing(path).context("open catalog")?;
+        #[cfg(not(unix))]
         let mut conn = Connection::open(path).context("open catalog")?;
         // WAL keeps reads non-blocking while the indexer writes; foreign keys
         // power the ON DELETE CASCADE that makes re-indexing clean.
@@ -54,12 +65,9 @@ impl Store {
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .context("read user_version")?;
             if current < migrations::LATEST_VERSION {
-                // Recoverable backup BEFORE migrating (doc rule). Checkpoint WAL
-                // first so the copied main file is self-contained. Best-effort:
-                // a failed backup must not block opening a usable catalog.
-                let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
-                let bak = path.with_extension("sqlite.bak");
-                if let Err(e) = std::fs::copy(path, &bak) {
+                // Include committed WAL data in a consistent snapshot. As before,
+                // a failed backup does not block migration of a usable catalog.
+                if let Err(e) = catalog_files::vacuum_backup(&conn, &bak, true) {
                     log::warn!("catalog pre-migration backup failed: {e}");
                 }
             }
@@ -763,6 +771,131 @@ fn row_to_item(row: &Row) -> rusqlite::Result<MemoryItem> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    #[cfg(unix)]
+    fn mode(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    #[cfg(unix)]
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_permissions_harden_live_files_but_leave_shared_parent_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let parent = tmp.path().join("shared");
+        std::fs::create_dir(&parent).unwrap();
+        set_mode(&parent, 0o755);
+        let path = parent.join("catalog.sqlite");
+        let wal = catalog_files::sidecar(&path, "-wal");
+        let shm = catalog_files::sidecar(&path, "-shm");
+
+        let store = Store::open(&path).unwrap();
+        for file in [&path, &wal, &shm] {
+            assert_eq!(mode(file), 0o600, "new file {file:?}");
+            set_mode(file, 0o644);
+        }
+        let reopened = Store::open(&path).unwrap();
+        for file in [&path, &wal, &shm] {
+            assert_eq!(mode(file), 0o600, "legacy file {file:?}");
+        }
+        assert_eq!(mode(&parent), 0o755);
+        assert!(reopened.list_sessions().unwrap().is_empty());
+        drop(store);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_permissions_secure_only_the_managed_leaf_directory() {
+        let tmp = tempfile::tempdir().unwrap();
+        set_mode(tmp.path(), 0o755);
+        let managed = tmp.path().join("suflyor");
+        let path = managed.join("catalog.sqlite");
+        drop(Store::open_at(&path, true).unwrap());
+        assert_eq!(mode(&managed), 0o700);
+        set_mode(&managed, 0o755);
+        drop(Store::open_at(&path, true).unwrap());
+        assert_eq!(mode(&managed), 0o700);
+        assert_eq!(mode(tmp.path()), 0o755);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn catalog_permissions_reject_invalid_sidecar_without_chmod_or_creation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.sqlite");
+        let unrelated = tmp.path().join("shared");
+        std::fs::create_dir(&unrelated).unwrap();
+        set_mode(&unrelated, 0o755);
+        std::os::unix::fs::symlink(&unrelated, catalog_files::sidecar(&path, "-wal")).unwrap();
+
+        assert!(Store::open(&path).is_err());
+        assert_eq!(mode(&unrelated), 0o755);
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn pre_migration_backup_includes_committed_wal_and_preserves_old_schema() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.sqlite");
+        let backup = path.with_extension("sqlite.bak");
+        let writer = Connection::open(&path).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+                 PRAGMA user_version = 1; CREATE TABLE fixture (value TEXT NOT NULL);",
+            )
+            .unwrap();
+        writer
+            .execute_batch(include_str!("../../migrations/0001_session_catalog.sql"))
+            .unwrap();
+        let reader = Connection::open(&path).unwrap();
+        reader.execute_batch("BEGIN").unwrap();
+        let before: i64 = reader
+            .query_row("SELECT COUNT(*) FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(before, 0);
+        writer
+            .execute_batch("INSERT INTO fixture VALUES ('committed in WAL')")
+            .unwrap();
+        std::fs::write(&backup, b"old backup").unwrap();
+        #[cfg(unix)]
+        set_mode(&backup, 0o644);
+
+        let store = Store::open(&path).unwrap();
+        let version: i32 = store
+            .conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, migrations::LATEST_VERSION);
+        #[cfg(unix)]
+        assert_eq!(mode(&backup), 0o600);
+        let snapshot = Connection::open(&backup).unwrap();
+        let old_version: i32 = snapshot
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(old_version, 1);
+        let value: String = snapshot
+            .query_row("SELECT value FROM fixture", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(value, "committed in WAL");
+        drop(snapshot);
+
+        #[cfg(unix)]
+        {
+            // Tighten an old backup on a normal open without redoing migration.
+            let contents = std::fs::read(&backup).unwrap();
+            set_mode(&backup, 0o644);
+            drop(Store::open(&path).unwrap());
+            assert_eq!(mode(&backup), 0o600);
+            assert_eq!(std::fs::read(&backup).unwrap(), contents);
+        }
+    }
 
     fn sample_session(id: &str) -> Session {
         Session {

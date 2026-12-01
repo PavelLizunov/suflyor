@@ -16,7 +16,7 @@
 //! `HERMES_HOME` env override, else the platform-native default —
 //! `%LOCALAPPDATA%\hermes` on Windows, `~/.hermes` elsewhere.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const PLUGIN_YAML: &str = include_str!("../../integrations/hermes-plugin/suflyor/plugin.yaml");
 const PLUGIN_INIT: &str = include_str!("../../integrations/hermes-plugin/suflyor/__init__.py");
@@ -65,7 +65,7 @@ pub fn bridge_url_for_env(bind_host: &str, port: u16) -> String {
 
 /// Bring the Hermes `.env`, which holds the bridge token, from `old` to `new`: owner-only
 /// on Unix. An unchanged file is not rewritten, only restricted.
-fn sync_env(path: &std::path::Path, old: &str, new: &str) -> std::io::Result<()> {
+fn sync_env(path: &Path, old: &str, new: &str) -> std::io::Result<()> {
     if new != old {
         return crate::paths::write_private(path, new.as_bytes());
     }
@@ -107,14 +107,20 @@ fn existing_home() -> Result<PathBuf, HermesError> {
     }
 }
 
-fn io_at(path: &std::path::Path) -> impl FnOnce(std::io::Error) -> HermesError + '_ {
+fn io_at(path: &Path) -> impl FnOnce(std::io::Error) -> HermesError + '_ {
     move |e| HermesError::Io(path.to_path_buf(), e)
 }
 
 /// Install the plugin into the local Hermes: files + `.env` + `config.yaml`.
 pub fn install_plugin(bridge_url: &str, token: &str) -> Result<PluginInstalled, HermesError> {
-    let home = existing_home()?;
+    install_plugin_at(&existing_home()?, bridge_url, token)
+}
 
+fn install_plugin_at(
+    home: &Path,
+    bridge_url: &str,
+    token: &str,
+) -> Result<PluginInstalled, HermesError> {
     // 1. Plugin files (overwrite = upgrade path).
     let pdir = home.join("plugins").join("suflyor");
     std::fs::create_dir_all(&pdir).map_err(io_at(&pdir))?;
@@ -137,18 +143,17 @@ pub fn install_plugin(bridge_url: &str, token: &str) -> Result<PluginInstalled, 
 
     // 3. config.yaml enable.
     let cfg_path = home.join("config.yaml");
-    let cfg_old = if cfg_path.is_file() {
-        Some(std::fs::read_to_string(&cfg_path).map_err(io_at(&cfg_path))?)
-    } else {
-        None
-    };
-    let outcome = enable_in_config_text(cfg_old.as_deref().unwrap_or(""));
-    match outcome {
+    let cfg_old = read_config(&cfg_path)?;
+    match enable_in_config_text(&cfg_old) {
         EnableEdit::Updated(new_text) => {
-            std::fs::write(&cfg_path, new_text).map_err(io_at(&cfg_path))?;
+            crate::paths::write_private(&cfg_path, new_text.as_bytes())
+                .map_err(io_at(&cfg_path))?;
             Ok(PluginInstalled::Enabled)
         }
-        EnableEdit::AlreadyEnabled => Ok(PluginInstalled::Updated),
+        EnableEdit::AlreadyEnabled => {
+            crate::paths::restrict_to_owner(&cfg_path).map_err(io_at(&cfg_path))?;
+            Ok(PluginInstalled::Updated)
+        }
         EnableEdit::Unsupported => Ok(PluginInstalled::FilesOnly),
     }
 }
@@ -159,16 +164,32 @@ pub fn install_plugin(bridge_url: &str, token: &str) -> Result<PluginInstalled, 
 /// Returns `(key, changed)`; `changed` says config.yaml was rewritten (⇒ the
 /// user must restart Hermes).
 pub fn ensure_api_server() -> Result<(String, bool), HermesError> {
-    let cfg_path = existing_home()?.join("config.yaml");
-    let old = match std::fs::read_to_string(&cfg_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(HermesError::Io(cfg_path, e)),
-    };
-    match ensure_api_server_text(&old, crate::bridge::generate_token) {
-        ApiEdit::Ready(key) => Ok((key, false)),
+    ensure_api_server_at(
+        &existing_home()?.join("config.yaml"),
+        crate::bridge::generate_token,
+    )
+}
+
+fn read_config(path: &Path) -> Result<String, HermesError> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(io_at(path)(e)),
+    }
+}
+
+fn ensure_api_server_at(
+    cfg_path: &Path,
+    generate_key: impl Fn() -> String,
+) -> Result<(String, bool), HermesError> {
+    let old = read_config(cfg_path)?;
+    match ensure_api_server_text(&old, generate_key) {
+        ApiEdit::Ready(key) => {
+            crate::paths::restrict_to_owner(cfg_path).map_err(io_at(cfg_path))?;
+            Ok((key, false))
+        }
         ApiEdit::Updated(text, key) => {
-            std::fs::write(&cfg_path, text).map_err(io_at(&cfg_path))?;
+            crate::paths::write_private(cfg_path, text.as_bytes()).map_err(io_at(cfg_path))?;
             Ok((key, true))
         }
         ApiEdit::Unsupported => Err(HermesError::UnsupportedConfig),
@@ -667,6 +688,57 @@ mod tests {
         assert_eq!(unix_mode(&wide), 0o600, "an unchanged .env is tightened");
         // Nothing to restrict when the file does not exist and nothing is to be written.
         sync_env(&temp.path().join("absent.env"), "", "").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn config_yaml_permissions_follow_both_hermes_entry_points() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.yaml");
+        let widen = || {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        let install = || install_plugin_at(home.path(), "http://127.0.0.1:8654", "fixture-token");
+        let ensure = || ensure_api_server_at(&path, || "fixture-api-key".to_string());
+
+        assert_eq!(install().unwrap(), PluginInstalled::Enabled);
+        assert_eq!(unix_mode(&path), 0o600);
+        widen();
+        assert_eq!(ensure().unwrap(), ("fixture-api-key".to_string(), true));
+        assert_eq!(unix_mode(&path), 0o600);
+
+        let configured = std::fs::read(&path).unwrap();
+        widen();
+        assert_eq!(install().unwrap(), PluginInstalled::Updated);
+        assert_eq!(unix_mode(&path), 0o600);
+        widen();
+        assert_eq!(ensure().unwrap(), ("fixture-api-key".to_string(), false));
+        assert_eq!(unix_mode(&path), 0o600);
+        assert_eq!(std::fs::read(&path).unwrap(), configured);
+
+        // The API path can create YAML before the installer is ever used.
+        std::fs::remove_file(&path).unwrap();
+        assert!(ensure().unwrap().1);
+        assert_eq!(unix_mode(&path), 0o600);
+        widen();
+        assert_eq!(install().unwrap(), PluginInstalled::Enabled);
+        assert_eq!(unix_mode(&path), 0o600);
+    }
+
+    #[test]
+    fn hermes_config_read_error_preserves_existing_bytes() {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("config.yaml");
+        let invalid = [0xff, 0xfe, 0xf0];
+        std::fs::write(&path, invalid).unwrap();
+
+        let install = install_plugin_at(home.path(), "http://127.0.0.1:8654", "fixture-token");
+        assert!(matches!(install, Err(HermesError::Io(p, _)) if p == path));
+        let server = ensure_api_server_at(&path, || "fixture-api-key".to_string());
+        assert!(matches!(server, Err(HermesError::Io(p, _)) if p == path));
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
     }
 
     #[test]
