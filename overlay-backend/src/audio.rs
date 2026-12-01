@@ -35,12 +35,12 @@ use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 // shim so we don't sprinkle `DeviceEnumerator::new()?` everywhere.
 fn get_default_device(dir: &Direction) -> Result<wasapi::Device> {
     let e = DeviceEnumerator::new().context("DeviceEnumerator::new")?;
-    e.get_default_device(dir).context("get_default_device")
+    e.get_default_device(*dir).context("get_default_device")
 }
 
 fn device_collection(dir: &Direction) -> Result<wasapi::DeviceCollection> {
     let e = DeviceEnumerator::new().context("DeviceEnumerator::new")?;
-    e.get_device_collection(dir)
+    e.get_device_collection(*dir)
         .context("get_device_collection")
 }
 
@@ -361,7 +361,7 @@ fn capture_thread(
     );
 
     // We ask wasapi to autoconvert to f32 mono at native sample rate.
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, actual_rate as usize, 1, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, actual_rate as usize, 1, None);
     let (_def_period, min_period) = client.get_device_period().context("get device period")?;
     let mode = StreamMode::EventsShared {
         autoconvert: true,
@@ -369,9 +369,8 @@ fn capture_thread(
     };
 
     // The loopback trick: render endpoint, but Capture direction in initialize.
-    let init_dir = Direction::Capture;
     client
-        .initialize_client(&desired, &init_dir, &mode)
+        .initialize_client(&desired, Direction::Capture, mode, None)
         .context("initialize_client")?;
 
     let event = client.set_get_eventhandle().context("event handle")?;
@@ -442,6 +441,8 @@ fn capture_thread(
             let _ = client.stop_stream();
             return Err(e).context("read_from_device_to_deque");
         }
+        // WASAPI fills silent packets with zero samples. Only an empty packet
+        // leaves the deque empty and skips the frame heartbeat.
         if byte_q.is_empty() {
             continue;
         }
@@ -563,7 +564,7 @@ pub fn record_source_until_stop(
     let mut client = device.get_iaudioclient()?;
     let mix_format = client.get_mixformat()?;
     let actual_rate = mix_format.get_samplespersec();
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, actual_rate as usize, 1, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, actual_rate as usize, 1, None);
     let (_def, min_period) = client.get_device_period()?;
     let mode = StreamMode::EventsShared {
         autoconvert: true,
@@ -572,7 +573,7 @@ pub fn record_source_until_stop(
 
     // The loopback trick: even for a render endpoint we init as Capture
     // so WASAPI gives us what's being PLAYED. Same as start_capture.
-    client.initialize_client(&desired, &Direction::Capture, &mode)?;
+    client.initialize_client(&desired, Direction::Capture, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let cap_client = client.get_audiocaptureclient()?;
     client.start_stream()?;
@@ -688,19 +689,12 @@ fn play_test_clip(stop: Arc<AtomicBool>) -> Result<()> {
     let (_def, min_period) = client.get_device_period()?;
     // Present our format as 44.1 kHz STEREO f32; autoconvert resamples/upmixes
     // to whatever the output device actually runs.
-    let desired = WaveFormat::new(
-        32,
-        32,
-        &SampleType::Float,
-        DIAG_CHIME_RATE as usize,
-        2,
-        None,
-    );
+    let desired = WaveFormat::new(32, 32, SampleType::Float, DIAG_CHIME_RATE as usize, 2, None);
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: min_period,
     };
-    client.initialize_client(&desired, &Direction::Render, &mode)?;
+    client.initialize_client(&desired, Direction::Render, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let render_client = client.get_audiorenderclient()?;
     let buffer_frames = client.get_buffer_size()?;
@@ -713,7 +707,7 @@ fn play_test_clip(stop: Arc<AtomicBool>) -> Result<()> {
     let mut cursor = 0_usize;
     // Pre-fill the entire buffer before starting, then top it up on each event.
     let pre = clip_frames_to_bytes(&clip, &mut cursor, buffer_frames as usize);
-    render_client.write_to_device(buffer_frames as usize, &pre, None)?;
+    render_client.write_to_device(&pre, None)?;
     client.start_stream()?;
     while !stop.load(Ordering::Acquire) {
         if event.wait_for_event(200).is_err() {
@@ -730,7 +724,7 @@ fn play_test_clip(stop: Arc<AtomicBool>) -> Result<()> {
             continue;
         }
         let chunk = clip_frames_to_bytes(&clip, &mut cursor, avail as usize);
-        let _ = render_client.write_to_device(avail as usize, &chunk, None);
+        let _ = render_client.write_to_device(&chunk, None);
     }
     let _ = client.stop_stream();
     Ok(())
@@ -854,19 +848,19 @@ fn play_probe_clip(device_name: Option<&str>, stop: Arc<AtomicBool>) -> Result<(
     };
     let mut client = device.get_iaudioclient()?;
     let (_def, min_period) = client.get_device_period()?;
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, PROBE_RATE as usize, 2, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, PROBE_RATE as usize, 2, None);
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: min_period,
     };
-    client.initialize_client(&desired, &Direction::Render, &mode)?;
+    client.initialize_client(&desired, Direction::Render, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let render_client = client.get_audiorenderclient()?;
     let buffer_frames = client.get_buffer_size()?;
     let clip = probe_clip();
     let mut cursor = 0_usize;
     let pre = clip_frames_to_bytes(&clip, &mut cursor, buffer_frames as usize);
-    render_client.write_to_device(buffer_frames as usize, &pre, None)?;
+    render_client.write_to_device(&pre, None)?;
     client.start_stream()?;
     while !stop.load(Ordering::Acquire) {
         if event.wait_for_event(200).is_err() {
@@ -881,7 +875,7 @@ fn play_probe_clip(device_name: Option<&str>, stop: Arc<AtomicBool>) -> Result<(
             continue;
         }
         let chunk = clip_frames_to_bytes(&clip, &mut cursor, available as usize);
-        let _ = render_client.write_to_device(available as usize, &chunk, None);
+        let _ = render_client.write_to_device(&chunk, None);
     }
     let _ = client.stop_stream();
     Ok(())
@@ -1034,14 +1028,14 @@ pub fn record_mic_blocking(duration_ms: u64, mic_device: Option<String>) -> Resu
     let mix_format = client.get_mixformat()?;
     let actual_rate = mix_format.get_samplespersec();
 
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, actual_rate as usize, 1, None);
+    let desired = WaveFormat::new(32, 32, SampleType::Float, actual_rate as usize, 1, None);
     let (_def, min_period) = client.get_device_period()?;
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: min_period,
     };
 
-    client.initialize_client(&desired, &Direction::Capture, &mode)?;
+    client.initialize_client(&desired, Direction::Capture, mode, None)?;
     let event = client.set_get_eventhandle()?;
     let cap_client = client.get_audiocaptureclient()?;
     client.start_stream()?;

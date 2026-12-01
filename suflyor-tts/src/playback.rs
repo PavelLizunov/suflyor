@@ -14,10 +14,16 @@ use std::thread::JoinHandle;
 use anyhow::{anyhow, Result};
 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
-fn samples_to_bytes(samples: &[f32]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(samples.len() * 4);
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
+const STEREO_CHANNELS: usize = 2;
+const BYTES_PER_FRAME: usize = STEREO_CHANNELS * size_of::<f32>();
+
+fn mono_to_stereo_bytes(samples: impl ExactSizeIterator<Item = f32>) -> Vec<u8> {
+    let mut out = Vec::with_capacity(samples.len() * BYTES_PER_FRAME);
+    for sample in samples {
+        let bytes = sample.to_le_bytes();
+        for _ in 0..STEREO_CHANNELS {
+            out.extend_from_slice(&bytes);
+        }
     }
     out
 }
@@ -212,7 +218,7 @@ fn render_loop(
     let _ = wasapi::initialize_mta();
     let device = DeviceEnumerator::new()
         .map_err(|e| anyhow!("device enumerator: {e}"))?
-        .get_default_device(&Direction::Render)
+        .get_default_device(Direction::Render)
         .map_err(|e| anyhow!("default render device: {e}"))?;
     let mut client = device
         .get_iaudioclient()
@@ -223,13 +229,20 @@ fn render_loop(
     // Declare STEREO and duplicate each mono sample to L+R. Declaring mono and
     // relying on WASAPI's mono→stereo upmix routed audio to a single channel on
     // some devices (one-ear playback); explicit stereo plays in both ears.
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, sample_rate as usize, 2, None);
+    let desired = WaveFormat::new(
+        32,
+        32,
+        SampleType::Float,
+        sample_rate as usize,
+        STEREO_CHANNELS,
+        None,
+    );
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: min_period,
     };
     client
-        .initialize_client(&desired, &Direction::Render, &mode)
+        .initialize_client(&desired, Direction::Render, mode, None)
         .map_err(|e| anyhow!("initialize_client: {e}"))?;
     let event = client
         .set_get_eventhandle()
@@ -247,8 +260,7 @@ fn render_loop(
     let mut speed = 1.0_f32;
     let mut stretcher: Option<suflyor_wsola::StreamingWsola> = None;
     let mut stretch_finished = false;
-    // Stereo silence: 2 samples (L+R) per frame.
-    let silence = samples_to_bytes(&vec![0.0_f32; buffer_frames * 2]);
+    let silence = vec![0_u8; buffer_frames * BYTES_PER_FRAME];
 
     client
         .start_stream()
@@ -293,8 +305,10 @@ fn render_loop(
             continue;
         }
 
+        // WASAPI infers the frame count from the entire byte slice.
+        let silence = &silence[..avail * BYTES_PER_FRAME];
         if paused.load(Ordering::Acquire) {
-            let _ = render_client.write_to_device(avail, &silence[..avail * 8], None);
+            let _ = render_client.write_to_device(silence, None);
             continue;
         }
 
@@ -320,23 +334,15 @@ fn render_loop(
                 EmptyQueueAction::Finish => break,
                 EmptyQueueAction::Drain => continue,
                 EmptyQueueAction::WriteSilence => {
-                    let _ = render_client.write_to_device(avail, &silence[..avail * 8], None);
+                    let _ = render_client.write_to_device(silence, None);
                     continue;
                 }
             }
         }
 
         let take = avail.min(output.len());
-        // Duplicate each mono sample into an L+R stereo frame.
-        let mut buf: Vec<f32> = Vec::with_capacity(take * 2);
-        for _ in 0..take {
-            if let Some(s) = output.pop_front() {
-                buf.push(s);
-                buf.push(s);
-            }
-        }
-        let bytes = samples_to_bytes(&buf);
-        let _ = render_client.write_to_device(take, &bytes, None);
+        let bytes = mono_to_stereo_bytes(output.drain(..take));
+        let _ = render_client.write_to_device(&bytes, None);
         if output.is_empty() {
             output_checkpoint = None;
             timeline.prune_played_history(sample_rate);
@@ -427,6 +433,16 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn render_payload_contains_only_the_requested_stereo_frames() {
+        let mut output = VecDeque::from([0.25_f32, -0.5, 1.0]);
+        let bytes = mono_to_stereo_bytes(output.drain(..2));
+        let expected = [0.25_f32, 0.25, -0.5, -0.5].map(f32::to_le_bytes);
+
+        assert_eq!(bytes.as_slice(), expected.as_flattened());
+        assert_eq!(output, VecDeque::from([1.0]));
+    }
 
     #[test]
     fn end_of_stream_drains_without_refilling_silence() {
