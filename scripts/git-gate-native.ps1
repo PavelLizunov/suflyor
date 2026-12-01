@@ -1,5 +1,5 @@
 # Agent-agnostic selective git gate used by .githooks/pre-commit and pre-push.
-# Docs use diff/syntax checks; commit hooks also check affected-crate fmt.
+# Docs use diff/syntax checks; code commits also check affected-crate fmt.
 # Development/prereleases use fast targeted fmt/compile/tests (Slint unit tests
 # + static guards, no Clippy).
 # Full CI (Clippy + all tests) is explicit for an owner-authorized stable release:
@@ -54,7 +54,7 @@ else {
     $includeUntracked = $true
 }
 
-$changedInput = @(Invoke-Git (@('diff') + $diffArguments + @('--name-only', '--diff-filter=ACMRD')))
+$changedInput = @(Invoke-Git (@('diff') + $diffArguments + @('--no-renames', '--name-only')))
 if ($includeUntracked) {
     $changedInput += @(Invoke-Git @('ls-files', '--others', '--exclude-standard'))
 }
@@ -73,8 +73,13 @@ $affectedCrates = @($crateOrder | Where-Object {
     @($changed | Where-Object { $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) }).Count -gt 0
 })
 
+$embeddedKnowledge = @(
+    'overlay-backend/knowledge/glossary.md',
+    'overlay-backend/knowledge/commands.md',
+    'overlay-backend/knowledge/patterns.md'
+)
 $docsOnly = @($changed | Where-Object {
-    $_ -notmatch '(^|/)[^/]+\.(md|html|txt)$'
+    $_ -notmatch '(^|/)[^/]+\.(md|html|txt)$' -or $_ -in $embeddedKnowledge
 }).Count -eq 0
 
 $tier = 'targeted'
@@ -120,6 +125,11 @@ Run 'git diff --check' {
 }
 Check-PowerShellSyntax
 
+if ($tier -eq 'docs') {
+    Write-Host "[gate:$Stage] OK (docs-only; no Cargo work)" -ForegroundColor Green
+    exit 0
+}
+
 if ($Stage -eq 'commit') {
     foreach ($crate in $affectedCrates) {
         $manifest = Join-Path $root "$crate\Cargo.toml"
@@ -128,11 +138,6 @@ if ($Stage -eq 'commit') {
         }
     }
     Write-Host "[gate:$Stage] OK ($tier)" -ForegroundColor Green
-    exit 0
-}
-
-if ($tier -eq 'docs') {
-    Write-Host "[gate:$Stage] OK (docs-only; no Cargo work)" -ForegroundColor Green
     exit 0
 }
 

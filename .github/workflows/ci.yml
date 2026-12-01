@@ -93,6 +93,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Verify the native gate classifier on staged changes
+        run: python .github/scripts/test-native-gate.py
+
       - name: Install Rust (1.97.1 + rustfmt + clippy)
         uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
         with:

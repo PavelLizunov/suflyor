@@ -12,6 +12,14 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
+## [~] Qualify the native gate classifier from PR #314
+
+**Claimed:** `codex/native-gate-pr314`. Preserve the PR history without reverting
+newer CI guards. The three Markdown files embedded by `kb.rs` require backend
+checks, including when renamed; ordinary crate documentation must not run Cargo.
+Check staged docs, each embedded input, a rename and a mixed diff using a
+disposable Git repository and the actual Windows gate before merge.
+
 ## [x] T13 — preserve private Strata logs without changing per-run truncation
 
 **Delivered:** PR #354, master `9945e737921c8a9fcf84ef30674e1467b0fcee7e`.
