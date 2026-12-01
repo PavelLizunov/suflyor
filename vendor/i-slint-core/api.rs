@@ -7,8 +7,8 @@ This module contains types that are public and re-exported in the slint-rs as we
 
 #![warn(missing_docs)]
 
-use crate::context::WindowEventDispatchResult;
-use crate::input::{InternalKeyEvent, KeyEventType, MouseEvent, TouchPhase};
+use crate::input::{BackendMouseEvent, InternalKeyEvent, KeyEventType, MouseEvent, TouchPhase};
+use crate::platform::WindowEventDispatchResult;
 use crate::window::{WindowAdapter, WindowInner};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -17,28 +17,12 @@ pub use crate::data_transfer::DataTransfer;
 #[cfg(target_has_atomic = "ptr")]
 pub use crate::future::*;
 pub use crate::graphics::{
-    Brush, Color, Image, LoadImageError, OklchColor, Rgb8Pixel, Rgba8Pixel, RgbaColor,
-    SharedPixelBuffer,
+    Brush, Color, Gray8Pixel, Image, LoadImageError, OklchColor, Rgb8Pixel, Rgb565Pixel,
+    Rgba8Pixel, RgbaColor, SharedPixelBuffer,
 };
 pub use crate::input::Keys;
 pub use crate::sharedvector::SharedVector;
 pub use crate::{format, string::SharedString, string::ToSharedString};
-
-impl From<crate::input::KeyEventResult> for WindowEventDispatchResult {
-    fn from(value: crate::input::KeyEventResult) -> Self {
-        match value {
-            crate::input::KeyEventResult::EventAccepted => Self::Accepted,
-            crate::input::KeyEventResult::EventIgnored => Self::Ignored,
-        }
-    }
-}
-
-impl From<Option<crate::window::MouseDispatchResult>> for WindowEventDispatchResult {
-    /// `None` (no component to dispatch to) and `accepted: false` both map to `Ignored`.
-    fn from(value: Option<crate::window::MouseDispatchResult>) -> Self {
-        if value.is_some_and(|r| r.accepted) { Self::Accepted } else { Self::Ignored }
-    }
-}
 
 /// A position represented in the coordinate space of logical pixels. That is the space before applying
 /// a display device specific scale factor.
@@ -296,22 +280,6 @@ pub enum GraphicsAPI<'a> {
     /// The rendering is based on WGPU 29.x. Use the provided fields to submit commits to the provided
     /// WGPU command queue.
     ///
-    /// *Note*: This function is behind the [`unstable-wgpu-28` feature flag](slint:rust:slint/docs/cargo_features/#backends)
-    ///         and may be removed or changed in future minor releases, as new major WGPU releases become available.
-    ///
-    /// See also the [`slint::wgpu_28`](slint:rust:slint/wgpu_28) module.
-    #[cfg(feature = "unstable-wgpu-28")]
-    #[non_exhaustive]
-    WGPU28 {
-        /// The WGPU instance used for rendering.
-        instance: wgpu_28::Instance,
-        /// The WGPU device used for rendering.
-        device: wgpu_28::Device,
-        /// The WGPU queue for used for command submission.
-        queue: wgpu_28::Queue,
-    },
-    /// WGPU command queue.
-    ///
     /// *Note*: This function is behind the [`unstable-wgpu-29` feature flag](slint:rust:slint/docs/cargo_features/#backends)
     ///         and may be removed or changed in future minor releases, as new major WGPU releases become available.
     ///
@@ -326,6 +294,23 @@ pub enum GraphicsAPI<'a> {
         /// The WGPU queue for used for command submission.
         queue: wgpu_29::Queue,
     },
+    /// The rendering is based on WGPU 30.x. Use the provided fields to submit commits to the provided
+    /// WGPU command queue.
+    ///
+    /// *Note*: This function is behind the [`unstable-wgpu-30` feature flag](slint:rust:slint/docs/cargo_features/#backends)
+    ///         and may be removed or changed in future minor releases, as new major WGPU releases become available.
+    ///
+    /// See also the [`slint::wgpu_30`](slint:rust:slint/wgpu_30) module.
+    #[cfg(feature = "unstable-wgpu-30")]
+    #[non_exhaustive]
+    WGPU30 {
+        /// The WGPU instance used for rendering.
+        instance: wgpu_30::Instance,
+        /// The WGPU device used for rendering.
+        device: wgpu_30::Device,
+        /// The WGPU queue for used for command submission.
+        queue: wgpu_30::Queue,
+    },
 }
 
 impl core::fmt::Debug for GraphicsAPI<'_> {
@@ -335,10 +320,10 @@ impl core::fmt::Debug for GraphicsAPI<'_> {
             GraphicsAPI::WebGL { context_type, .. } => {
                 write!(f, "GraphicsAPI::WebGL(context_type = {context_type})")
             }
-            #[cfg(feature = "unstable-wgpu-28")]
-            GraphicsAPI::WGPU28 { .. } => write!(f, "GraphicsAPI::WGPU28"),
             #[cfg(feature = "unstable-wgpu-29")]
             GraphicsAPI::WGPU29 { .. } => write!(f, "GraphicsAPI::WGPU29"),
+            #[cfg(feature = "unstable-wgpu-30")]
+            GraphicsAPI::WGPU30 { .. } => write!(f, "GraphicsAPI::WGPU30"),
         }
     }
 }
@@ -622,7 +607,7 @@ impl Window {
         size: LogicalSize,
         _: crate::InternalToken,
     ) {
-        self.0.set_window_item_virtual_keyboard(origin.to_euclid(), size.to_euclid());
+        self.0.set_window_item_virtual_keyboard(origin, size);
     }
 
     #[doc(hidden)]
@@ -630,9 +615,7 @@ impl Window {
         &self,
         _: crate::InternalToken,
     ) -> Option<(LogicalPosition, LogicalSize)> {
-        self.0.window_item_virtual_keyboard().map(|(origin, size)| {
-            (LogicalPosition::from_euclid(origin), LogicalSize::from_euclid(size))
-        })
+        self.0.window_item_virtual_keyboard()
     }
 
     /// Dispatch a window event to the scene.
@@ -643,10 +626,10 @@ impl Window {
     /// the top left corner of the window.
     ///
     /// This function panics if there is an error processing the event.
-    /// Use [`Self::try_dispatch_event()`] to handle the error.
+    /// Use [`Self::dispatch_event_with_result()`] to handle the error.
     #[track_caller]
     pub fn dispatch_event(&self, event: crate::platform::WindowEvent) {
-        self.try_dispatch_event(event).unwrap()
+        self.dispatch_event_with_result(event).unwrap();
     }
 
     /// Dispatch a window event to the scene.
@@ -655,15 +638,39 @@ impl Window {
     ///
     /// Any position fields in the event must be in the logical pixel coordinate system relative to
     /// the top left corner of the window.
+    #[deprecated(note = "use `dispatch_event_with_result` instead")]
     pub fn try_dispatch_event(
         &self,
         event: crate::platform::WindowEvent,
     ) -> Result<(), PlatformError> {
+        self.dispatch_event_with_result(event).map(|_| ())
+    }
+
+    /// Dispatch a window event to the scene.
+    ///
+    /// Use this when you're implementing your own backend and want to forward user input events.
+    ///
+    /// Any position fields in the event must be in the logical pixel coordinate system relative to
+    /// the top left corner of the window.
+    ///
+    /// Returns a [`WindowEventDispatchResult`] indicating how the event was handled.
+    pub fn dispatch_event_with_result(
+        &self,
+        event: crate::platform::WindowEvent,
+    ) -> Result<WindowEventDispatchResult, PlatformError> {
         // Only clone the event when a hook is installed to avoid allocation on the hot path.
-        let event_for_hook = self
+        // Events a backend delivers in the internal representation are reported as the public
+        // event they correspond to, if there is one.
+        let hook_installed = self
             .0
             .try_context()
-            .and_then(|ctx| ctx.0.window_event_hook.borrow().is_some().then(|| event.clone()));
+            .is_some_and(|ctx| ctx.platform_context().window_event_hook.borrow().is_some());
+        let event_for_hook = hook_installed
+            .then(|| match &event {
+                crate::platform::WindowEvent::Internal(event) => event.public_representation(),
+                event => Some(event.clone()),
+            })
+            .flatten();
         let dispatch_result = match event {
             crate::platform::WindowEvent::PointerPressed { position, button } => self
                 .0
@@ -672,6 +679,7 @@ impl Window {
                     button,
                     click_count: 0,
                     touch_finger_id: 0,
+                    event_time: None,
                 })
                 .into(),
             crate::platform::WindowEvent::PointerReleased { position, button } => self
@@ -681,15 +689,20 @@ impl Window {
                     button,
                     click_count: 0,
                     touch_finger_id: 0,
+                    event_time: None,
                 })
                 .into(),
-            crate::platform::WindowEvent::PointerMoved { position } => self
-                .0
-                .process_mouse_input(MouseEvent::Moved {
-                    position: position.to_euclid().cast(),
-                    touch_finger_id: 0,
-                })
-                .into(),
+            crate::platform::WindowEvent::PointerMoved { position } => {
+                self.0.software_cursor_position.set(Some(position.to_euclid().cast()));
+                self.0
+                    .process_mouse_input(MouseEvent::Moved {
+                        position: position.to_euclid().cast(),
+                        touch_finger_id: 0,
+                        event_time: None,
+                        history: Default::default(),
+                    })
+                    .into()
+            }
             crate::platform::WindowEvent::PointerScrolled { position, delta_x, delta_y } => self
                 .0
                 .process_mouse_input(MouseEvent::Wheel {
@@ -703,6 +716,7 @@ impl Window {
                 // Teardown event — the runtime always acts on it (clears hover/grab state
                 // and dispatches Exit to the item stack), so report Accepted unconditionally
                 // rather than asking the hit-test whether anything consumed it.
+                self.0.software_cursor_position.set(None);
                 self.0.process_mouse_input(MouseEvent::Exit);
                 WindowEventDispatchResult::Accepted
             }
@@ -739,12 +753,14 @@ impl Window {
                 self.0.set_window_item_geometry(size.to_euclid());
                 self.0.window_adapter().renderer().resize(size.to_physical(self.scale_factor()))?;
                 if let Some(item_rc) = self.0.focus_item.borrow().upgrade() {
-                    item_rc.try_scroll_into_visible();
+                    item_rc.try_scroll_into_visible(crate::items::ScrollBehavior::Instant);
                 }
                 WindowEventDispatchResult::Accepted
             }
             crate::platform::WindowEvent::CloseRequested => {
-                if self.0.request_close() {
+                if self.0.close_as_popup() {
+                    WindowEventDispatchResult::Accepted
+                } else if self.0.request_close() {
                     self.hide()?;
                     WindowEventDispatchResult::Accepted
                 } else {
@@ -755,20 +771,39 @@ impl Window {
                 self.0.set_active(bool);
                 WindowEventDispatchResult::Accepted
             }
+            crate::platform::WindowEvent::Internal(event) => match event.into_inner() {
+                crate::platform::InternalEvent::Mouse(BackendMouseEvent::Exit) => {
+                    // Teardown event, always accepted like `WindowEvent::PointerExited`.
+                    self.0.process_mouse_input(MouseEvent::Exit);
+                    WindowEventDispatchResult::Accepted
+                }
+                crate::platform::InternalEvent::Mouse(event) => {
+                    self.0.process_mouse_input(event.into()).into()
+                }
+                crate::platform::InternalEvent::Key(event) => {
+                    self.0.process_key_input(event).into()
+                }
+                crate::platform::InternalEvent::Touch {
+                    id,
+                    position,
+                    phase,
+                    event_time,
+                    history,
+                } => self.0.process_touch_input(id, position, phase, event_time, history).into(),
+            },
         };
         if let Some(event_for_hook) = event_for_hook
             && let Some(ctx) = self.0.try_context()
-            && let Some(hook) = ctx.0.window_event_hook.borrow().as_ref()
+            && let Some(hook) = ctx.platform_context().window_event_hook.borrow().as_ref()
         {
-            hook(&self.0.window_adapter(), &event_for_hook, dispatch_result);
+            hook(&self.0.window_adapter(), &event_for_hook, dispatch_result.clone());
         }
-        Ok(())
+        Ok(dispatch_result)
     }
 
-    /// Returns true if there is an animation currently active on any property in the Window; false otherwise.
+    /// Returns true if an active animation may change what this window renders.
     pub fn has_active_animations(&self) -> bool {
-        // TODO make it really per window.
-        crate::animations::CURRENT_ANIMATION_DRIVER.with(|driver| driver.has_active_animations())
+        self.0.has_active_animations()
     }
 
     /// Returns the visibility state of the window. This function can return false even if you previously called show()
@@ -809,6 +844,9 @@ impl Window {
     /// Takes a snapshot of the window contents and returns it as RGBA8 encoded pixel buffer.
     ///
     /// Note that this function may be slow to call as it may need to re-render the scene.
+    ///
+    /// Only available with the `std` feature.
+    #[cfg(feature = "std")]
     pub fn take_snapshot(&self) -> Result<SharedPixelBuffer<Rgba8Pixel>, PlatformError> {
         self.0.window_adapter().renderer().take_snapshot()
     }
@@ -826,6 +864,7 @@ impl Window {
 /// ```rust
 /// # i_slint_backend_testing::init_no_event_loop();
 /// slint::slint!{
+/// #[edition = "1.19"]
 /// export global Palette {
 ///     in property<color> foreground-color;
 ///     in property<color> background-color;
@@ -875,6 +914,7 @@ impl Window {
 /// ```rust
 /// # i_slint_backend_testing::init_no_event_loop();
 /// slint::slint!{
+/// #[edition = "1.19"]
 /// export global Palette {
 ///     in property<color> foreground-color;
 ///     in property<color> background-color;
@@ -929,6 +969,7 @@ pub trait Global<'a, Component> {
 /// ```
 /// # i_slint_backend_testing::init_no_event_loop();
 /// slint::slint!{
+///     #[edition = "1.19"]
 ///     export component App inherits Window {
 ///         in-out property <int> counter: 0;
 ///         callback do_something;
@@ -966,6 +1007,7 @@ pub trait Global<'a, Component> {
 /// ```
 /// # i_slint_backend_testing::init_no_event_loop();
 /// slint::slint!{
+///    #[edition = "1.19"]
 ///    export global MyGlobal {}
 ///
 ///    export component App inherits Window {}
@@ -1183,7 +1225,7 @@ mod weak_handle {
         /// # Example
         /// ```rust
         /// # i_slint_backend_testing::init_no_event_loop();
-        /// slint::slint! { export component MyApp inherits Window { in property <int> foo; /* ... */ } }
+        /// slint::slint! { #[edition = "1.19"] export component MyApp inherits Window { in property <int> foo; /* ... */ } }
         /// let handle = MyApp::new().unwrap();
         /// let handle_weak = handle.as_weak();
         /// let thread = std::thread::spawn(move || {
@@ -1243,7 +1285,7 @@ pub use weak_handle::*;
 ///
 /// # Example
 /// ```rust
-/// slint::slint! { export component MyApp inherits Window { in property <int> foo; /* ... */ } }
+/// slint::slint! { #[edition = "1.19"] export component MyApp inherits Window { in property <int> foo; /* ... */ } }
 /// # i_slint_backend_testing::init_no_event_loop();
 /// let handle = MyApp::new().unwrap();
 /// let handle_weak = handle.as_weak();
@@ -1344,7 +1386,7 @@ pub enum PlatformError {
     OtherError(Box<dyn core::error::Error + Send + Sync>),
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))]
 impl From<PlatformError> for wasm_bindgen::JsValue {
     fn from(err: PlatformError) -> wasm_bindgen::JsValue {
         wasm_bindgen::JsError::from(err).into()
@@ -1415,8 +1457,5 @@ fn error_is_send() {
 /// Sets the application id for use on Wayland or X11 with [xdg](https://specifications.freedesktop.org/desktop-entry-spec/latest/)
 /// compliant window managers. This must be set before the window is shown, and has only an effect on Wayland or X11.
 pub fn set_xdg_app_id(app_id: impl Into<SharedString>) -> Result<(), PlatformError> {
-    crate::context::with_global_context(
-        || Err(crate::platform::PlatformError::NoPlatform),
-        |ctx| ctx.set_xdg_app_id(app_id.into()),
-    )
+    crate::context::with_existing_context(|ctx| ctx.set_xdg_app_id(app_id.into()))
 }

@@ -6,12 +6,13 @@
 //! This module contains the ItemTree and code that helps navigating it
 
 use crate::SharedString;
+use crate::SlintContext;
 use crate::accessibility::{
     AccessibilityAction, AccessibleStringProperty, SupportedAccessibilityAction,
 };
-use crate::items::{AccessibleRole, ItemRef, ItemVTable};
+use crate::items::{AccessibleRole, ItemRef, ItemVTable, ScrollBehavior};
 use crate::layout::{LayoutInfo, Orientation};
-use crate::lengths::{ItemTransform, LogicalPoint, LogicalRect};
+use crate::lengths::{ItemTransform, LogicalPoint, LogicalRect, LogicalVector};
 use crate::slice::Slice;
 use crate::window::WindowAdapterRc;
 use alloc::vec::Vec;
@@ -145,12 +146,40 @@ pub struct ItemTreeVTable {
         result: &mut SharedString,
     ) -> bool,
 
+    /// Writes the names and types of the given item's testable properties into `result`,
+    /// one `name:type` pair per line.
+    /// Returns false when the item tree carries no testable-property debug info
+    /// (built without `SLINT_EMIT_DEBUG_INFO`).
+    /// An empty `result` with a true return means the item declares no `@testable` property.
+    pub element_testable_properties: extern "C" fn(
+        ::core::pin::Pin<VRef<ItemTreeVTable>>,
+        item_index: u32,
+        result: &mut SharedString,
+    ) -> bool,
+
+    /// Writes the current value of the given item's testable property `property_name`
+    /// (UTF-8 encoded) into `result`, in the encoding of [`crate::debug_info`].
+    /// Returns false when the property does not exist,
+    /// its value has no debug encoding,
+    /// or the item tree carries no testable-property debug info.
+    pub element_testable_property_value: extern "C" fn(
+        ::core::pin::Pin<VRef<ItemTreeVTable>>,
+        item_index: u32,
+        property_name: Slice<u8>,
+        result: &mut SharedString,
+    ) -> bool,
+
     /// Returns a Window, creating a fresh one if `do_create` is true.
     pub window_adapter: extern "C" fn(
         ::core::pin::Pin<VRef<ItemTreeVTable>>,
         do_create: bool,
         result: &mut Option<WindowAdapterRc>,
     ),
+
+    /// Returns the context the item tree was created with, or leaves `result` empty when it
+    /// doesn't know it.
+    pub slint_context:
+        extern "C" fn(::core::pin::Pin<VRef<ItemTreeVTable>>, result: &mut Option<SlintContext>),
 
     /// in-place destructor (for VRc)
     pub drop_in_place: unsafe extern "C" fn(VRefMut<ItemTreeVTable>) -> vtable::Layout,
@@ -209,27 +238,38 @@ pub fn unregister_item_tree<Base>(
     item_array: &[vtable::VOffset<Base, ItemVTable, vtable::AllowPin>],
     window_adapter: &WindowAdapterRc,
 ) {
-    item_array.iter().for_each(|item| {
-        item.apply_pin(base).as_ref().deinit(window_adapter);
-    });
-    window_adapter.renderer().free_graphics_resources(item_tree, &mut item_array.iter().map(|item| item.apply_pin(base))).expect(
-        "Fatal error encountered when freeing graphics resources while destroying Slint component",
-    );
+    // Only resolving the items via `apply_pin` needs `Base`; keep the rest in a non-generic
+    // helper so it isn't duplicated per component. Each consumer walks the items once.
+    fn unregister_item_tree_impl(
+        item_tree: ItemTreeRef,
+        items_to_deinit: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+        items_to_free: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+        items_to_unregister: &mut dyn Iterator<Item = Pin<ItemRef<'_>>>,
+        window_adapter: &WindowAdapterRc,
+    ) {
+        items_to_deinit.for_each(|item| item.as_ref().deinit(window_adapter));
+        window_adapter.renderer().free_graphics_resources(item_tree, items_to_free).expect(
+            "Fatal error encountered when freeing graphics resources while destroying Slint component",
+        );
 
-    if let Some(w) = window_adapter.internal(crate::InternalToken) {
-        w.unregister_item_tree(item_tree, &mut item_array.iter().map(|item| item.apply_pin(base)));
+        if let Some(w) = window_adapter.internal(crate::InternalToken) {
+            w.unregister_item_tree(item_tree, items_to_unregister);
+        }
+
+        // Close popups that were part of a component that just got deleted
+        let window_inner = crate::window::WindowInner::from_pub(window_adapter.window());
+        let to_close_popups = window_inner
+            .active_popups()
+            .iter()
+            .filter_map(|p| p.parent_item.upgrade().is_none().then_some(p.popup_id))
+            .collect::<Vec<_>>();
+        for popup_id in to_close_popups {
+            window_inner.close_popup(popup_id);
+        }
     }
 
-    // Close popups that were part of a component that just got deleted
-    let window_inner = crate::window::WindowInner::from_pub(window_adapter.window());
-    let to_close_popups = window_inner
-        .active_popups()
-        .iter()
-        .filter_map(|p| p.parent_item.upgrade().is_none().then_some(p.popup_id))
-        .collect::<Vec<_>>();
-    for popup_id in to_close_popups {
-        window_inner.close_popup(popup_id);
-    }
+    let items = || item_array.iter().map(|item| item.apply_pin(base));
+    unregister_item_tree_impl(item_tree, &mut items(), &mut items(), &mut items(), window_adapter)
 }
 
 fn find_sibling_outside_repeater(
@@ -307,6 +347,18 @@ impl core::fmt::Debug for ItemRc {
     }
 }
 
+/// Returns true if a `clip` rectangle leaves some of `geometry` visible.
+/// An empty clip hides everything, and a rectangle that only touches its edge counts as visible.
+fn clip_overlaps(clip: LogicalRect, geometry: LogicalRect) -> bool {
+    let clip = clip.to_box2d();
+    let geometry = geometry.to_box2d();
+    !clip.is_empty()
+        && clip.max.x >= geometry.min.x
+        && clip.max.y >= geometry.min.y
+        && clip.min.x <= geometry.max.x
+        && clip.min.y <= geometry.max.y
+}
+
 impl ItemRc {
     /// Create an ItemRc from a ItemTree and an index
     pub fn new(item_tree: vtable::VRc<ItemTreeVTable>, index: u32) -> Self {
@@ -358,6 +410,18 @@ impl ItemRc {
         }))
     }
 
+    /// Identifies compiler-added wrappers that take over a source element's geometry.
+    /// Skip these wrappers when recovering the source element's parent coordinate system.
+    /// Ordinary clips sit inside their source rectangle and don't take over its geometry.
+    pub fn is_geometry_wrapper(&self) -> bool {
+        let item = self.borrow();
+        ItemRef::downcast_pin::<crate::items::Transform>(item).is_some()
+            || ItemRef::downcast_pin::<crate::items::Opacity>(item).is_some()
+            || ItemRef::downcast_pin::<crate::items::Layer>(item).is_some()
+            || ItemRef::downcast_pin::<crate::items::Clip>(item)
+                .is_some_and(|clip| clip.is_visibility_clip())
+    }
+
     pub fn downgrade(&self) -> ItemWeak {
         ItemWeak { item_tree: VRc::downgrade(&self.item_tree), index: self.index }
     }
@@ -398,13 +462,21 @@ impl ItemRc {
     /// false for `Clip` elements with the `clip` property evaluating to true.
     pub fn is_visible(&self) -> bool {
         let (clip, geometry) = self.absolute_clip_rect_and_geometry();
-        let clip = clip.to_box2d();
-        let geometry = geometry.to_box2d();
-        !clip.is_empty()
-            && clip.max.x >= geometry.min.x
-            && clip.max.y >= geometry.min.y
-            && clip.min.x <= geometry.max.x
-            && clip.min.y <= geometry.max.y
+        clip_overlaps(clip, geometry)
+    }
+
+    pub(crate) fn visibility_clips(&self) -> Vec<VWeakMapped<ItemTreeVTable, crate::items::Clip>> {
+        let mut visibility_clips = Vec::new();
+        let mut current = Some(self.clone());
+        while let Some(item) = current {
+            if let Some(clip) = item.downcast::<crate::items::Clip>()
+                && clip.as_pin_ref().is_visibility_clip()
+            {
+                visibility_clips.push(VRcMapped::downgrade(&clip));
+            }
+            current = item.parent_item(ParentItemTraversalMode::StopAtPopups);
+        }
+        visibility_clips
     }
 
     /// Returns true if this item is visible or only clipped away by a `Flickable`.
@@ -413,23 +485,37 @@ impl ItemRc {
             return true;
         }
 
-        // The item is not visible. Walk toward the root and find the first
-        // clipping ancestor that actually hides the item: if it is a
-        // Flickable, scrolling can bring the item back into view.
-        let geometry = self.absolute_clip_rect_and_geometry().1.to_box2d();
+        // Walk toward the root to the clipping ancestor that hides the item, and ask whether
+        // it's a Flickable, which scrolling can undo. An ancestor hides the item with its own
+        // rectangle, or with that rectangle intersected with the clips above it. The first
+        // reading is needed for a LineEdit: once the Flickable scrolled it away, its own clip
+        // intersected with the Flickable's is empty, and the walk would stop there. The
+        // second is needed for a Flickable taller than a clip around it. Every ancestor that
+        // hides the item by its own rectangle also hides it by the intersection, so the
+        // intersection only has to be asked until it first hides the item.
+        let geometry = self.absolute_clip_rect_and_geometry().1;
+        let mut hidden_by_intersection = false;
         let mut parent = self.parent_item(ParentItemTraversalMode::StopAtPopups);
         while let Some(ancestor) = parent {
             if ancestor.borrow().as_ref().clips_children() {
                 let (clip, ancestor_geo) = ancestor.absolute_clip_rect_and_geometry();
-                let clip = ancestor_geo.intersection(&clip).unwrap_or_default().to_box2d();
-                let item_in_clip = !clip.is_empty()
-                    && clip.max.x >= geometry.min.x
-                    && clip.max.y >= geometry.min.y
-                    && clip.min.x <= geometry.max.x
-                    && clip.min.y <= geometry.max.y;
-                if !item_in_clip {
-                    return ancestor.downcast::<crate::items::Flickable>().is_some()
-                        && ancestor.is_visible_or_clipped_by_flickable();
+                let hidden_by_own_rect = !clip_overlaps(ancestor_geo, geometry);
+                if hidden_by_own_rect
+                    || (!hidden_by_intersection
+                        && !clip_overlaps(
+                            ancestor_geo.intersection(&clip).unwrap_or_default(),
+                            geometry,
+                        ))
+                {
+                    if ancestor.downcast::<crate::items::Flickable>().is_some()
+                        && ancestor.is_visible_or_clipped_by_flickable()
+                    {
+                        return true;
+                    }
+                    if hidden_by_own_rect {
+                        return false;
+                    }
+                    hidden_by_intersection = true;
                 }
             }
             parent = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
@@ -455,35 +541,51 @@ impl ItemRc {
             if stop_condition(&parent) {
                 break;
             }
-            if supports_transformations
-                && let Some(children_transform) = parent.children_transform()
-            {
-                transform = transform.then(&children_transform);
-            }
-            transform = transform.then_translate(parent.geometry().origin.to_vector().cast());
+            transform = transform.then(&parent.step_transform(supports_transformations));
             current = parent;
         }
         transform
     }
 
+    /// The transform from this item's children's coordinate space to its parent's:
+    /// the children transform (scale/rotate), then the translation to the item's origin.
+    fn step_transform(&self, supports_transformations: bool) -> ItemTransform {
+        let origin = self.geometry().origin.to_vector().cast();
+        let mut step = ItemTransform::translation(origin.x, origin.y);
+        if supports_transformations && let Some(children_transform) = self.children_transform() {
+            step = children_transform.then(&step);
+        }
+        step
+    }
+
     /// Returns the clip rect that applies to this item (in window coordinates) as well as the
     /// item's (unclipped) geometry (also in window coordinates).
     fn absolute_clip_rect_and_geometry(&self) -> (LogicalRect, LogicalRect) {
-        let geometry = self
-            .local_to_window_transform(|_| false)
-            .outer_transformed_rect(&self.geometry().cast())
-            .cast();
+        let supports_transformations = self
+            .window_adapter()
+            .is_none_or(|adapter| adapter.renderer().supports_transformations());
 
-        // Intersect the clip rects contributed by all clipping ancestors.
-        let mut clip = LogicalRect::from_size((crate::Coord::MAX, crate::Coord::MAX).into());
+        let mut ancestors = Vec::new();
         let mut cur = self.parent_item(ParentItemTraversalMode::StopAtPopups);
-        while let Some(ref ancestor) = cur {
+        while let Some(ancestor) = cur {
+            cur = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+            ancestors.push(ancestor);
+        }
+
+        // `transform` maps the ancestor's parent's space to window coordinates; each step
+        // composes before the accumulated chain, like in `local_to_window_transform`.
+        let mut clip = LogicalRect::from_size((crate::Coord::MAX, crate::Coord::MAX).into());
+        let mut transform = ItemTransform::identity();
+        for ancestor in ancestors.iter().rev() {
             if ancestor.borrow().as_ref().clips_children() {
-                let (_, ancestor_geom) = ancestor.absolute_clip_rect_and_geometry();
+                let ancestor_geom =
+                    transform.outer_transformed_rect(&ancestor.geometry().cast()).cast();
                 clip = ancestor_geom.intersection(&clip).unwrap_or_default();
             }
-            cur = ancestor.parent_item(ParentItemTraversalMode::StopAtPopups);
+            transform = ancestor.step_transform(supports_transformations).then(&transform);
         }
+
+        let geometry = transform.outer_transformed_rect(&self.geometry().cast()).cast();
 
         (clip, geometry)
     }
@@ -557,6 +659,43 @@ impl ItemRc {
                 })
                 .collect()
         })
+    }
+
+    /// The `@testable` properties declared on this item's element and its base components,
+    /// as `(name, type)` pairs.
+    /// `None` when the item tree carries no testable-property debug info.
+    pub fn element_testable_properties(&self) -> Option<Vec<(SharedString, SharedString)>> {
+        let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
+        let mut result = SharedString::new();
+        comp_ref_pin.as_ref().element_testable_properties(self.index, &mut result).then(|| {
+            result
+                .as_str()
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| {
+                    let (name, ty) = line.split_once(':').unwrap_or((line, ""));
+                    (name.into(), ty.into())
+                })
+                .collect()
+        })
+    }
+
+    /// The current value of the testable property `name` on this item's element,
+    /// in the string encoding of [`crate::debug_info`].
+    /// `None` when the property does not exist,
+    /// its value has no debug encoding,
+    /// or the item tree carries no testable-property debug info.
+    pub fn element_testable_property_value(&self, name: &str) -> Option<SharedString> {
+        let comp_ref_pin = vtable::VRc::borrow_pin(&self.item_tree);
+        let mut result = SharedString::new();
+        comp_ref_pin
+            .as_ref()
+            .element_testable_property_value(
+                self.index,
+                Slice::from_slice(name.as_bytes()),
+                &mut result,
+            )
+            .then_some(result)
     }
 
     pub fn element_layout_kind(&self, element_index: usize) -> Option<SharedString> {
@@ -636,12 +775,22 @@ impl ItemRc {
         p: LogicalPoint,
         item_tree: &vtable::VRc<ItemTreeVTable>,
     ) -> LogicalPoint {
-        self.map_to_item_tree_impl(p, |current| current.is_root_item_of(item_tree))
+        self.transform_to_item_tree(item_tree).transform_point(p.cast()).cast()
+    }
+
+    /// Returns the transform mapping this item's coordinate system to the `ItemTree`'s
+    /// (does not add this item's x and y).
+    ///
+    /// Use this over repeated [`Self::map_to_item_tree`] calls when mapping more than one point:
+    /// each of those walks the ancestor chain to build this transform and then drops it.
+    pub fn transform_to_item_tree(&self, item_tree: &vtable::VRc<ItemTreeVTable>) -> ItemTransform {
+        self.transform_to_ancestor_impl(|current| current.is_root_item_of(item_tree))
     }
 
     /// Returns an absolute position of `p` in the `ancestor`'s coordinate system
     /// (does not add this item's x and y)
     /// Don't rely on any specific behavior if `self` isn't a descendant of `ancestor`.
+    #[cfg(test)]
     fn map_to_ancestor(&self, p: LogicalPoint, ancestor: &Self) -> LogicalPoint {
         self.map_to_item_tree_impl(p, |parent| parent == ancestor)
     }
@@ -651,10 +800,14 @@ impl ItemRc {
         p: LogicalPoint,
         stop_condition: impl Fn(&Self) -> bool,
     ) -> LogicalPoint {
+        self.transform_to_ancestor_impl(stop_condition).transform_point(p.cast()).cast()
+    }
+
+    fn transform_to_ancestor_impl(&self, stop_condition: impl Fn(&Self) -> bool) -> ItemTransform {
         if stop_condition(self) {
-            return p;
+            return ItemTransform::identity();
         }
-        self.local_to_window_transform(stop_condition).transform_point(p.cast()).cast()
+        self.local_to_window_transform(stop_condition)
     }
 
     /// Return the index of the item within the ItemTree
@@ -921,6 +1074,11 @@ impl ItemRc {
         result
     }
 
+    /// The context of the item tree this item belongs to (see [`crate::window::context_for_root`]).
+    pub fn slint_context(&self) -> crate::SlintContext {
+        crate::window::context_for_root(&self.item_tree)
+    }
+
     /// Visit the children of this element and call the visitor to each of them, until the visitor returns [`ControlFlow::Break`].
     /// When the visitor breaks, the function returns the value. If it doesn't break, the function returns None.
     fn visit_descendants_impl<R>(
@@ -1002,36 +1160,37 @@ impl ItemRc {
             .and_then(|child_transform| child_transform.inverse())
     }
 
-    pub(crate) fn try_scroll_into_visible(&self) {
-        let mut parent = self.parent_item(ParentItemTraversalMode::StopAtPopups);
-        while let Some(item_rc) = parent.as_ref() {
-            let item_ref = item_rc.borrow();
-            if let Some(flickable) = vtable::VRef::downcast_pin::<crate::items::Flickable>(item_ref)
+    /// Scrolls every `Flickable` ancestor up to the nearest popup by the smallest amount that brings `self` into view.
+    /// Does nothing if no such ancestor is a `Flickable`.
+    pub fn try_scroll_into_visible(&self, scroll_behavior: ScrollBehavior) {
+        self.try_scroll_rect_into_visible(self.geometry(), scroll_behavior);
+    }
+
+    /// Like [`Self::try_scroll_into_visible`], but brings only `geo` into view.
+    /// `geo` is relative to the parent item, like [`Self::geometry`].
+    pub(crate) fn try_scroll_rect_into_visible(
+        &self,
+        geo: LogicalRect,
+        scroll_behavior: ScrollBehavior,
+    ) {
+        let supports_transformations = self
+            .window_adapter()
+            .is_none_or(|adapter| adapter.renderer().supports_transformations());
+        let mut points = [geo.min(), geo.max()];
+        let mut current = self.clone();
+        while let Some(parent) = current.parent_item(ParentItemTraversalMode::StopAtPopups) {
+            if let Some(flickable) =
+                vtable::VRef::downcast_pin::<crate::items::Flickable>(parent.borrow())
             {
-                let geo = self.geometry();
-
-                flickable.reveal_points(
-                    item_rc,
-                    &[
-                        self.map_to_ancestor(
-                            LogicalPoint::new(
-                                geo.origin.x - flickable.viewport_x().0,
-                                geo.origin.y - flickable.viewport_y().0,
-                            ),
-                            item_rc,
-                        ),
-                        self.map_to_ancestor(
-                            LogicalPoint::new(
-                                geo.max_x() - flickable.viewport_x().0,
-                                geo.max_y() - flickable.viewport_y().0,
-                            ),
-                            item_rc,
-                        ),
-                    ],
-                );
+                let offset =
+                    LogicalVector::from_lengths(flickable.content_x(), flickable.content_y());
+                let content_points = points.map(|p| p - offset);
+                let target = flickable.reveal_points(&parent, &content_points, scroll_behavior);
+                points = content_points.map(|p| p + target);
             }
-
-            parent = item_rc.parent_item(ParentItemTraversalMode::StopAtPopups);
+            let step = parent.step_transform(supports_transformations);
+            points = points.map(|p| step.transform_point(p.cast()).cast());
+            current = parent;
         }
     }
 }
@@ -1329,47 +1488,75 @@ fn visit_internal<State>(
     VRc::borrow_pin(item_tree).as_ref().visit_children_item(index, order, actual_visitor)
 }
 
-/// Visit the children within an array of ItemTreeNode
-///
-/// The dynamic visitor is called for the dynamic nodes, its signature is
-/// `fn(base: &Base, visitor: vtable::VRefMut<ItemVisitorVTable>, dyn_index: usize)`
-///
-/// FIXME: the design of this use lots of indirection and stack frame in recursive functions
-/// Need to check if the compiler is able to optimize away some of it.
-/// Possibly we should generate code that directly call the visitor instead
-pub fn visit_item_tree<Base>(
-    base: Pin<&Base>,
+/// One entry in the z-ordered traversal of an element's children: a plain child,
+/// or a single instance of a repeated child.
+#[derive(Clone, Copy, Debug)]
+struct ZSortedChild {
+    /// The z value used for sorting
+    z: f32,
+    /// Offset of the child within the parent's children (relative to children_index)
+    child_offset: u32,
+    /// The repeater instance (a model row index, as accepted by the `get_subtree`
+    /// vtable entry) when the child is a repeated element expanded per instance,
+    /// or `None` to visit the whole child
+    instance: Option<u32>,
+}
+
+/// Visit one child of `index`'s children (an item, or a dynamic node forwarded to
+/// `visit_dynamic`), shared between the sequential and the z-sorted traversal.
+fn visit_child_at_index(
     item_tree: &ItemTreeRc,
     item_tree_array: &[ItemTreeNode],
-    index: isize,
+    idx: u32,
     order: TraversalOrder,
-    mut visitor: vtable::VRefMut<ItemVisitorVTable>,
-    visit_dynamic: impl Fn(
-        Pin<&Base>,
+    visitor: &mut vtable::VRefMut<ItemVisitorVTable>,
+    visit_dynamic: &mut dyn FnMut(
         TraversalOrder,
         vtable::VRefMut<ItemVisitorVTable>,
         u32,
     ) -> VisitChildrenResult,
 ) -> VisitChildrenResult {
-    let mut visit_at_index = |idx: u32| -> VisitChildrenResult {
-        match &item_tree_array[idx as usize] {
-            ItemTreeNode::Item { .. } => {
-                let item = crate::items::ItemRc::new(item_tree.clone(), idx);
-                visitor.visit_item(item_tree, idx, item.borrow())
-            }
-            ItemTreeNode::DynamicTree { index, .. } => {
-                if let Some(sub_idx) =
-                    visit_dynamic(base, order, visitor.borrow_mut(), *index).aborted_index()
-                {
-                    VisitChildrenResult::abort(idx, sub_idx)
-                } else {
-                    VisitChildrenResult::CONTINUE
-                }
+    match &item_tree_array[idx as usize] {
+        ItemTreeNode::Item { .. } => {
+            let item = crate::items::ItemRc::new(item_tree.clone(), idx);
+            visitor.visit_item(item_tree, idx, item.borrow())
+        }
+        ItemTreeNode::DynamicTree { index, .. } => {
+            if let Some(sub_idx) =
+                visit_dynamic(order, visitor.borrow_mut(), *index).aborted_index()
+            {
+                VisitChildrenResult::abort(idx, sub_idx)
+            } else {
+                VisitChildrenResult::CONTINUE
             }
         }
-    };
+    }
+}
+
+/// Visit the children within an array of ItemTreeNode
+///
+/// The dynamic visitor is called for the dynamic nodes, its signature is
+/// `fn(order: TraversalOrder, visitor: vtable::VRefMut<ItemVisitorVTable>, dyn_index: u32)`.
+/// It is a `dyn` callback (capturing the component) rather than generic, so this function is
+/// not duplicated per component type.
+///
+/// FIXME: the design of this use lots of indirection and stack frame in recursive functions
+/// Need to check if the compiler is able to optimize away some of it.
+/// Possibly we should generate code that directly call the visitor instead
+pub fn visit_item_tree(
+    item_tree: &ItemTreeRc,
+    item_tree_array: &[ItemTreeNode],
+    index: isize,
+    order: TraversalOrder,
+    mut visitor: vtable::VRefMut<ItemVisitorVTable>,
+    visit_dynamic: &mut dyn FnMut(
+        TraversalOrder,
+        vtable::VRefMut<ItemVisitorVTable>,
+        u32,
+    ) -> VisitChildrenResult,
+) -> VisitChildrenResult {
     if index == -1 {
-        visit_at_index(0)
+        visit_child_at_index(item_tree, item_tree_array, 0, order, &mut visitor, visit_dynamic)
     } else {
         match &item_tree_array[index as usize] {
             ItemTreeNode::Item { children_index, children_count, .. } => {
@@ -1378,7 +1565,14 @@ pub fn visit_item_tree<Base>(
                         TraversalOrder::BackToFront => *children_index + c,
                         TraversalOrder::FrontToBack => *children_index + *children_count - c - 1,
                     };
-                    let maybe_abort_index = visit_at_index(idx);
+                    let maybe_abort_index = visit_child_at_index(
+                        item_tree,
+                        item_tree_array,
+                        idx,
+                        order,
+                        &mut visitor,
+                        visit_dynamic,
+                    );
                     if maybe_abort_index.has_aborted() {
                         return maybe_abort_index;
                     }
@@ -1388,6 +1582,94 @@ pub fn visit_item_tree<Base>(
         };
         VisitChildrenResult::CONTINUE
     }
+}
+
+/// Visit the children of the node at `index` (which must be an `ItemTreeNode::Item` whose
+/// children have dynamic z-ordering) sorted by their z value.
+///
+/// `collect_z` is invoked once with a `push(child_offset, instance, z)` sink and must push
+/// one entry for every child: either a single entry with `instance == None`, which visits
+/// the whole child (including a repeated child as one block), or one entry per instance of
+/// a repeated child that is expanded and sorted individually (`instance == Some(i)`), so
+/// the entries can outnumber the children. `collect_z` must be side-effect free: it runs on
+/// every children traversal, and property reads in it are what registers the dependencies
+/// that re-trigger rendering when a z value changes.
+///
+/// The entries are sorted by z, ties broken by declaration order (`child_offset`) then
+/// instance, and visited in that order — reversed for `FrontToBack`. An entry with a
+/// specific instance is visited directly through the `get_subtree` vtable entry of
+/// `item_tree` (so the instance index is a model row index, as used by `get_subtree`
+/// and `get_subtree_range`), without going through `visit_dynamic`.
+pub fn visit_item_tree_z_sorted(
+    item_tree: &ItemTreeRc,
+    item_tree_array: &[ItemTreeNode],
+    index: isize,
+    order: TraversalOrder,
+    mut visitor: vtable::VRefMut<ItemVisitorVTable>,
+    visit_dynamic: &mut dyn FnMut(
+        TraversalOrder,
+        vtable::VRefMut<ItemVisitorVTable>,
+        u32,
+    ) -> VisitChildrenResult,
+    collect_z: &mut dyn FnMut(&mut dyn FnMut(u32, Option<u32>, f32)),
+) -> VisitChildrenResult {
+    let ItemTreeNode::Item { children_index, children_count, .. } =
+        &item_tree_array[index as usize]
+    else {
+        panic!("should not be called with dynamic items")
+    };
+    let mut entries = alloc::vec::Vec::with_capacity(*children_count as usize);
+    collect_z(&mut |child_offset, instance, z| {
+        entries.push(ZSortedChild { z, child_offset, instance })
+    });
+    entries.sort_unstable_by(|a: &ZSortedChild, b: &ZSortedChild| {
+        a.z.total_cmp(&b.z)
+            .then(a.child_offset.cmp(&b.child_offset))
+            .then(a.instance.cmp(&b.instance))
+    });
+    for i in 0..entries.len() {
+        let entry = &entries[match order {
+            TraversalOrder::BackToFront => i,
+            TraversalOrder::FrontToBack => entries.len() - 1 - i,
+        }];
+        let idx = *children_index + entry.child_offset;
+        let maybe_abort_index = match (&item_tree_array[idx as usize], entry.instance) {
+            (ItemTreeNode::DynamicTree { index: dyn_index, .. }, Some(instance)) => {
+                // A single expanded instance: reach it through the vtable instead of the
+                // component's dynamic-visit dispatch. An instance that disappeared since
+                // `collect_z` ran is skipped.
+                let mut instance_tree: vtable::VWeak<ItemTreeVTable, Dyn> = Default::default();
+                VRc::borrow_pin(item_tree).as_ref().get_subtree(
+                    *dyn_index,
+                    instance as usize,
+                    &mut instance_tree,
+                );
+                match instance_tree.upgrade() {
+                    Some(t)
+                        if VRc::borrow_pin(&t)
+                            .as_ref()
+                            .visit_children_item(-1, order, visitor.borrow_mut())
+                            .has_aborted() =>
+                    {
+                        VisitChildrenResult::abort(idx, instance as usize)
+                    }
+                    _ => VisitChildrenResult::CONTINUE,
+                }
+            }
+            _ => visit_child_at_index(
+                item_tree,
+                item_tree_array,
+                idx,
+                order,
+                &mut visitor,
+                visit_dynamic,
+            ),
+        };
+        if maybe_abort_index.has_aborted() {
+            return maybe_abort_index;
+        }
+    }
+    VisitChildrenResult::CONTINUE
 }
 
 #[cfg(feature = "ffi")]
@@ -1444,14 +1726,70 @@ pub(crate) mod ffi {
             dyn_index: u32,
         ) -> VisitChildrenResult,
     ) -> VisitChildrenResult {
+        let base = VRc::as_pin_ref(item_tree).get_ref() as *const vtable::Dyn as *const c_void;
         crate::item_tree::visit_item_tree(
-            VRc::as_pin_ref(item_tree),
             item_tree,
             item_tree_array.as_slice(),
             index,
             order,
             visitor,
-            |a, b, c, d| visit_dynamic(a.get_ref() as *const vtable::Dyn as *const c_void, b, c, d),
+            &mut |order, visitor, dyn_index| visit_dynamic(base, order, visitor, dyn_index),
+        )
+    }
+
+    /// Expose `crate::item_tree::visit_item_tree_z_sorted` to C++.
+    ///
+    /// `collect_z` receives the component `base`, an opaque `push_ctx`, and a `push`
+    /// function; it must call `push(push_ctx, child_offset, instance, z)` once per entry,
+    /// with `instance == u32::MAX` for entries that visit the whole child. See
+    /// [`crate::item_tree::visit_item_tree_z_sorted`] for the contract.
+    ///
+    /// Safety: Assume a correct implementation of the item_tree array, and of the
+    /// `visit_dynamic` and `collect_z` callbacks: both must be valid function pointers,
+    /// `collect_z` must forward the given `push_ctx` unchanged to `push` and only call
+    /// `push` for the duration of the `collect_z` call, and it must only push
+    /// `child_offset` values that are within the children of the node at `index`.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn slint_visit_item_tree_z_sorted(
+        item_tree: &ItemTreeRc,
+        item_tree_array: Slice<ItemTreeNode>,
+        index: isize,
+        order: TraversalOrder,
+        visitor: VRefMut<ItemVisitorVTable>,
+        visit_dynamic: extern "C" fn(
+            base: *const c_void,
+            order: TraversalOrder,
+            visitor: vtable::VRefMut<ItemVisitorVTable>,
+            dyn_index: u32,
+        ) -> VisitChildrenResult,
+        collect_z: extern "C" fn(
+            base: *const c_void,
+            push_ctx: *mut c_void,
+            push: extern "C" fn(push_ctx: *mut c_void, child_offset: u32, instance: u32, z: f32),
+        ),
+    ) -> VisitChildrenResult {
+        let base = VRc::as_pin_ref(item_tree).get_ref() as *const vtable::Dyn as *const c_void;
+        crate::item_tree::visit_item_tree_z_sorted(
+            item_tree,
+            item_tree_array.as_slice(),
+            index,
+            order,
+            visitor,
+            &mut |order, visitor, dyn_index| visit_dynamic(base, order, visitor, dyn_index),
+            &mut |push| {
+                extern "C" fn push_trampoline(
+                    push_ctx: *mut c_void,
+                    child_offset: u32,
+                    instance: u32,
+                    z: f32,
+                ) {
+                    let push =
+                        unsafe { &mut **(push_ctx as *mut &mut dyn FnMut(u32, Option<u32>, f32)) };
+                    push(child_offset, (instance != u32::MAX).then_some(instance), z);
+                }
+                let mut push_ctx: &mut dyn FnMut(u32, Option<u32>, f32) = push;
+                collect_z(base, core::ptr::addr_of_mut!(push_ctx) as *mut c_void, push_trampoline);
+            },
         )
     }
 }
@@ -1466,7 +1804,7 @@ mod tests {
     use crate::lengths::LogicalLength;
     use crate::lengths::LogicalSize;
     use euclid::Point2D;
-    use std::{rc::Rc, vec};
+    use std::{boxed::Box, rc::Rc, vec};
 
     const GEOMETRY_POSITION_X: f32 = 6.;
     const GEOMETRY_POSITION_Y: f32 = 27.;
@@ -1630,6 +1968,19 @@ mod tests {
             false
         }
 
+        fn element_testable_properties(self: Pin<&Self>, _: u32, _: &mut SharedString) -> bool {
+            false
+        }
+
+        fn element_testable_property_value(
+            self: Pin<&Self>,
+            _: u32,
+            _: Slice<u8>,
+            _: &mut SharedString,
+        ) -> bool {
+            false
+        }
+
         fn window_adapter(
             self: Pin<&Self>,
             _do_create: bool,
@@ -1637,6 +1988,8 @@ mod tests {
         ) {
             *result = self.window_adapter.upgrade()
         }
+
+        fn slint_context(self: Pin<&Self>, _result: &mut Option<SlintContext>) {}
 
         fn item_geometry(self: Pin<&Self>, _: u32) -> LogicalRect {
             LogicalRect::new(
@@ -2599,6 +2952,23 @@ mod tests {
             false
         }
 
+        fn element_testable_properties(
+            self: Pin<&Self>,
+            _index: u32,
+            _result: &mut SharedString,
+        ) -> bool {
+            false
+        }
+
+        fn element_testable_property_value(
+            self: Pin<&Self>,
+            _index: u32,
+            _property_name: Slice<u8>,
+            _result: &mut SharedString,
+        ) -> bool {
+            false
+        }
+
         fn ensure_instantiated(self: Pin<&Self>) -> bool {
             false
         }
@@ -2610,6 +2980,8 @@ mod tests {
         ) {
             *result = self.window_adapter.upgrade()
         }
+
+        fn slint_context(self: Pin<&Self>, _result: &mut Option<SlintContext>) {}
 
         fn item_geometry(self: Pin<&Self>, index: u32) -> LogicalRect {
             self.geometries[index as usize]
@@ -2777,6 +3149,32 @@ mod tests {
     }
 
     #[test]
+    fn test_absolute_clip_rect_and_geometry_under_transform() {
+        let (_window_adapter, item_tree) = create_transform_test_items();
+        let root = ItemRc::new_root(item_tree);
+        let transform = root.first_child().unwrap();
+        let clip = transform.first_child().unwrap();
+        let leaf = clip.first_child().unwrap();
+
+        let (clip_rect, leaf_geometry) = leaf.absolute_clip_rect_and_geometry();
+        // The clip item (5,6,20x20) scaled by (2,3) and offset by the transform
+        // item's position (10,20).
+        assert_point_approx_eq(clip_rect.origin, Point2D::new(20., 38.));
+        assert_point_approx_eq(
+            Point2D::new(clip_rect.width(), clip_rect.height()),
+            Point2D::new(40., 60.),
+        );
+        // The leaf (8,4,10x10) offset by the clip item's position (5,6), scaled by (2,3),
+        // and offset by the transform item's position (10,20). The scale must apply to the
+        // clip item's offset too: it lives in the transform item's coordinate space.
+        assert_point_approx_eq(leaf_geometry.origin, Point2D::new(36., 50.));
+        assert_point_approx_eq(
+            Point2D::new(leaf_geometry.width(), leaf_geometry.height()),
+            Point2D::new(20., 30.),
+        );
+    }
+
+    #[test]
     fn test_map_to_native_window_popup() {
         const POPUP_LOCATION: LogicalPosition = LogicalPosition::new(20., 33.);
         let mut window_item = WindowItem::default();
@@ -2820,6 +3218,73 @@ mod tests {
     }
 
     #[test]
+    fn test_window_overlay_renders_above_child_popups_without_joining_popup_stack() {
+        let mut window_item = WindowItem::default();
+        window_item.width = Property::new(LogicalLength::new(30.));
+        window_item.height = Property::new(LogicalLength::new(30.));
+        let (window_adapter, component) = create_one_node_component(Some(window_item));
+        window_adapter
+            .window
+            .0
+            .set_context(crate::SlintContext::new(Box::new(crate::testing::NoWindowPlatform)));
+        window_adapter.window.0.set_component(&component);
+
+        let popup = create_subsubtree_items(Some(window_adapter.clone())).1;
+        window_adapter.window.0.show_popup(
+            &popup,
+            alloc::boxed::Box::new(|| LogicalPosition::new(10., 20.)),
+            crate::items::PopupClosePolicy::NoAutoClose,
+            &ItemRc::new_root(component.clone()),
+            crate::window::WindowKind::Popup,
+            alloc::boxed::Box::new(|_| {}),
+        );
+
+        let overlay = create_subsubtree_items(Some(window_adapter.clone())).1;
+        window_adapter.window.0.add_overlay(&overlay).unwrap();
+        let unrelated_overlay = create_subsubtree_items(None).1;
+        assert!(window_adapter.window.0.add_overlay(&unrelated_overlay).is_err());
+
+        let resized = LogicalSize::new(75., 65.);
+        window_adapter.window.0.set_window_item_geometry(resized);
+        let overlay_window = ItemRc::new_root(overlay.clone()).downcast::<WindowItem>().unwrap();
+        assert_eq!(overlay_window.as_pin_ref().width().0, resized.width);
+        assert_eq!(overlay_window.as_pin_ref().height().0, resized.height);
+
+        assert_eq!(window_adapter.window.0.active_popups().len(), 1);
+        let rendered_components = || {
+            window_adapter
+                .window
+                .0
+                .draw_contents(|components, _| {
+                    components
+                        .iter()
+                        .map(|(component, _)| component.upgrade().unwrap())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        for (actual, expected) in rendered_components().iter().zip([&component, &popup, &overlay]) {
+            assert!(VRc::ptr_eq(actual, expected));
+        }
+
+        window_adapter.window.0.close_top_popup();
+        assert!(window_adapter.window.0.active_popups().is_empty());
+        let components_without_popup = rendered_components();
+        assert_eq!(components_without_popup.len(), 2);
+        assert!(VRc::ptr_eq(&components_without_popup[1], &overlay));
+
+        window_adapter.window.0.clear_overlays();
+        assert_eq!(rendered_components().len(), 1);
+
+        window_adapter.window.0.add_overlay(&overlay).unwrap();
+        let replacement = create_subsubtree_items(Some(window_adapter.clone())).1;
+        window_adapter.window.0.set_component(&replacement);
+        let components_after_replacement = rendered_components();
+        assert_eq!(components_after_replacement.len(), 1);
+        assert!(VRc::ptr_eq(&components_after_replacement[0], &replacement));
+    }
+
+    #[test]
     fn test_map_to_window_popup() {
         const POPUP_LOCATION: LogicalPosition = LogicalPosition::new(20., 33.);
         let (window_adapter, item_tree) = create_subsubtree_items(None);
@@ -2849,6 +3314,49 @@ mod tests {
         //                         Root.x       +     first_child.x   + 3
         assert_eq!(point.x, GEOMETRY_POSITION_X + GEOMETRY_POSITION_X + 3.);
         assert_eq!(point.y, GEOMETRY_POSITION_Y + GEOMETRY_POSITION_Y - 82.);
+    }
+
+    #[test]
+    fn test_showing_and_closing_popups_bumps_popups_generation() {
+        let (window_adapter, item_tree) = create_subsubtree_items(None);
+        let window = &window_adapter.window.0;
+        let tracker = Box::pin(crate::properties::PropertyTracker::<false>::default());
+        let observe = || tracker.as_ref().evaluate(|| window.popups_generation());
+        let show = || {
+            window.show_popup(
+                &item_tree,
+                Box::new(LogicalPosition::default),
+                crate::items::PopupClosePolicy::NoAutoClose,
+                &ItemRc::new_root(item_tree.clone()),
+                crate::window::WindowKind::Popup,
+                Box::new(|_| {}),
+            )
+        };
+
+        let mut generation = observe();
+        let mut assert_bumped = |what: &str| {
+            assert!(tracker.is_dirty(), "{what} didn't dirty a dependent");
+            let next = observe();
+            assert_ne!(next, generation, "{what} didn't bump the generation");
+            generation = next;
+        };
+
+        let popup = show();
+        assert_bumped("showing a popup");
+        window.close_popup(popup);
+        assert_bumped("closing a popup");
+        show();
+        assert_bumped("showing a popup");
+        window.close_top_popup();
+        assert_bumped("closing the top popup");
+        show();
+        assert_bumped("showing a popup");
+        window.close_all_popups();
+        assert_bumped("closing all popups");
+
+        window.close_all_popups();
+        window.close_top_popup();
+        assert!(!tracker.is_dirty(), "closing no popup dirtied a dependent");
     }
 
     // Includes also dynamic elements
@@ -2969,8 +3477,8 @@ mod tests {
     impl crate::renderer::RendererSealed for Renderer {
         fn char_size(
             &self,
-            _text_item: Pin<&dyn crate::item_rendering::HasFont>,
-            _item_rc: &crate::item_tree::ItemRc,
+            _font_request: crate::graphics::FontRequest,
+            _line_height_factor: Option<f32>,
             _ch: char,
         ) -> LogicalSize {
             LogicalSize::new(5., 10.)
@@ -3032,7 +3540,6 @@ mod tests {
             &self,
             _window_adapter: &std::rc::Rc<dyn crate::window::WindowAdapter>,
         ) {
-            unimplemented!("Not required in this test");
         }
 
         fn slint_context(&self) -> Option<crate::SlintContext> {
@@ -3055,7 +3562,7 @@ mod tests {
             _text_input: Pin<&crate::items::TextInput>,
             _item_rc: &ItemRc,
             _pos: LogicalPoint,
-        ) -> usize {
+        ) -> (usize, crate::items::TextCursorAffinity) {
             unimplemented!("Not required in this test");
         }
 
@@ -3064,6 +3571,7 @@ mod tests {
             _text_input: Pin<&crate::items::TextInput>,
             _item_rc: &ItemRc,
             _byte_offset: usize,
+            _affinity: crate::items::TextCursorAffinity,
         ) -> LogicalRect {
             unimplemented!("Not required in this test");
         }

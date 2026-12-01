@@ -20,6 +20,7 @@ enum MenuNode {
     Separator,
     SubMenu { label: std::string::String, enabled: bool, children: std::vec::Vec<MenuNode> },
     Standard { label: std::string::String, enabled: bool, entry_index: usize },
+    Checkmark { label: std::string::String, enabled: bool, entry_index: usize, checked: bool },
 }
 
 enum Event {
@@ -95,13 +96,29 @@ fn node_to_ksni(
             }
             .into()
         }
+        MenuNode::Checkmark { label, enabled, entry_index, checked } => {
+            let tx = event_tx.clone();
+            let entry_index = *entry_index;
+            ::ksni::menu::CheckmarkItem {
+                label: label.clone(),
+                enabled: *enabled,
+                activate: std::boxed::Box::new(move |_tray: &mut KsniTray| {
+                    // ksni runs the callback on its own thread; the channel hands the
+                    // click off to the dispatcher task living on the Slint event loop.
+                    let _ = tx.try_send(Event::Menu(entry_index));
+                }),
+                checked: *checked,
+                ..Default::default()
+            }
+            .into()
+        }
     }
 }
 
 pub struct PlatformTray {
     // SNI has no hide operation: the only way to make the icon disappear is to
-    // drop the registered handle (which deregisters from the watcher), and the
-    // only way to bring it back is to spawn a new `KsniTray`. The state needed
+    // shut down the registered service (which deregisters from the watcher), and
+    // the only way to bring it back is to spawn a new `KsniTray`. The state needed
     // to rebuild a fresh tray therefore lives on `PlatformTray`, not inside
     // `KsniTray` itself.
     icon: core::cell::RefCell<::ksni::Icon>,
@@ -124,27 +141,44 @@ impl PlatformTray {
         let (event_tx, event_rx) = async_channel::unbounded();
         let tooltip: std::string::String = params.tooltip.into();
         let title: std::string::String = params.title.into();
-
-        let handle = spawn_tray(
-            icon.clone(),
-            tooltip.clone(),
-            title.clone(),
-            std::vec::Vec::new(),
-            &event_tx,
-        )?;
+        let menu = params
+            .menu
+            .map(|(menu, entries_out)| build_ksni_menu(menu, entries_out))
+            .unwrap_or_default();
 
         let dispatcher = context
             .spawn_local(dispatch_loop(event_rx, self_weak))
             .map_err(Error::EventLoopError)?;
 
-        Ok(Self {
+        let tray = Self {
             icon: core::cell::RefCell::new(icon),
             tooltip: core::cell::RefCell::new(tooltip),
             title: core::cell::RefCell::new(title),
             event_tx,
-            menu: core::cell::RefCell::new(std::vec::Vec::new()),
-            handle: core::cell::RefCell::new(Some(handle)),
+            menu: core::cell::RefCell::new(menu),
+            handle: core::cell::RefCell::new(None),
             _dispatcher: dispatcher,
+        };
+        if params.visible {
+            *tray.handle.borrow_mut() = Some(tray.spawn()?);
+        }
+        Ok(tray)
+    }
+
+    fn spawn(&self) -> Result<::ksni::blocking::Handle<KsniTray>, Error> {
+        let tray = KsniTray {
+            icon: self.icon.borrow().clone(),
+            tooltip: self.tooltip.borrow().clone(),
+            title: self.title.borrow().clone(),
+            menu: self.menu.borrow().clone(),
+            event_tx: self.event_tx.clone(),
+        };
+        // Blocks briefly on D-Bus name claim / service setup, then spawns the
+        // service loop on its own background thread.
+        tray.disable_dbus_name(*IN_SANDBOX).spawn().map_err(|e| {
+            Error::PlatformError(crate::platform::PlatformError::Other(std::format!(
+                "Failed to spawn ksni tray: {e}"
+            )))
         })
     }
 
@@ -153,7 +187,6 @@ impl PlatformTray {
         menu: vtable::VRef<'_, MenuVTable>,
         entries_out: &mut std::vec::Vec<MenuEntry>,
     ) {
-        entries_out.clear();
         let new_menu = build_ksni_menu(menu, entries_out);
         // Update the cache unconditionally so the next respawn picks up the
         // current menu even if we're hidden right now.
@@ -170,11 +203,7 @@ impl PlatformTray {
         let mut slot = self.handle.borrow_mut();
         match (visible, slot.is_some()) {
             (true, false) => {
-                let menu = self.menu.borrow().clone();
-                let icon = self.icon.borrow().clone();
-                let tooltip = self.tooltip.borrow().clone();
-                let title = self.title.borrow().clone();
-                match spawn_tray(icon, tooltip, title, menu, &self.event_tx) {
+                match self.spawn() {
                     Ok(handle) => *slot = Some(handle),
                     Err(_) => {
                         // Leave the slot empty; the next set_visible(true) retries.
@@ -184,9 +213,12 @@ impl PlatformTray {
                 }
             }
             (false, true) => {
-                // Drop the handle: the ksni service loop tears down and the
+                // The service loop runs detached and outlives dropped handles;
+                // only an explicit shutdown tears it down so the
                 // StatusNotifierWatcher removes the item.
-                slot.take();
+                if let Some(handle) = slot.take() {
+                    handle.shutdown();
+                }
             }
             _ => {}
         }
@@ -226,35 +258,43 @@ impl PlatformTray {
     }
 }
 
+impl Drop for PlatformTray {
+    fn drop(&mut self) {
+        // The service loop would otherwise keep the icon registered until the
+        // process exits.
+        self.set_visible(false);
+    }
+}
+
 fn image_to_argb_icon(image: &Image) -> Result<::ksni::Icon, Error> {
     let pixel_buffer = image.to_rgba8().ok_or(Error::Rgba8)?;
     let mut data = pixel_buffer.as_bytes().to_vec();
     let width = pixel_buffer.width() as i32;
     let height = pixel_buffer.height() as i32;
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         pixel.rotate_right(1) // rgba to argb
     }
     Ok(::ksni::Icon { width, height, data })
 }
 
-fn spawn_tray(
-    icon: ::ksni::Icon,
-    tooltip: std::string::String,
-    title: std::string::String,
-    menu: std::vec::Vec<MenuNode>,
-    event_tx: &async_channel::Sender<Event>,
-) -> Result<::ksni::blocking::Handle<KsniTray>, Error> {
-    let tray = KsniTray { icon, tooltip, title, menu, event_tx: event_tx.clone() };
-    // Blocks briefly on D-Bus name claim / service setup, then spawns the
-    // service loop on its own background thread. Returning the handle
-    // synchronously eliminates the pending-menu race an async spawn would
-    // otherwise create.
-    tray.spawn().map_err(|e| {
-        Error::PlatformError(crate::platform::PlatformError::Other(std::format!(
-            "Failed to spawn ksni tray: {e}"
-        )))
-    })
-}
+/// Whether the application runs in a Flatpak or Snap sandbox, where owning the D-Bus name
+/// the StatusNotifierItem specification asks for needs an extra permission.
+/// Matches `ashpd::is_sandboxed()` as of ashpd 0.13.13, without depending on a full portal client.
+static IN_SANDBOX: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+    std::path::Path::new("/.flatpak-info").exists()
+        // A snap runs in a cgroup unit named `snap.*`: the last segment of the cgroup v2 path,
+        // or of the v1 `freezer` or `name=systemd` path.
+        || std::fs::read_to_string("/proc/self/cgroup").is_ok_and(|cgroups| {
+            cgroups.lines().any(|line| {
+                let Some((id, rest)) = line.split_once(':') else { return false };
+                let Some((controllers, path)) = rest.split_once(':') else { return false };
+                let snap_hierarchy = matches!(controllers, "" | "freezer" | "name=systemd");
+                let snap_unit =
+                    path.rsplit('/').next().is_some_and(|unit| unit.starts_with("snap."));
+                id.parse::<u32>().is_ok() && snap_hierarchy && snap_unit
+            })
+        })
+});
 
 async fn dispatch_loop(rx: async_channel::Receiver<Event>, self_weak: crate::item_tree::ItemWeak) {
     while let Ok(event) = rx.recv().await {
@@ -313,10 +353,19 @@ fn entry_to_node(
     } else {
         let entry_index = entries_out.len();
         entries_out.push(entry.clone());
-        MenuNode::Standard {
-            label: entry.title.as_str().into(),
-            enabled: entry.enabled,
-            entry_index,
+        if entry.checkable {
+            MenuNode::Checkmark {
+                label: entry.title.as_str().into(),
+                enabled: entry.enabled,
+                entry_index,
+                checked: entry.checked,
+            }
+        } else {
+            MenuNode::Standard {
+                label: entry.title.as_str().into(),
+                enabled: entry.enabled,
+                entry_index,
+            }
         }
     }
 }

@@ -12,6 +12,37 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
+## [~] Upgrade Slint to 1.19.1
+
+**Claimed** by Codex on `codex/update-slint-stable`, based on
+`f73a365ffeba0fc2c2d32e4998fef26387e8c733`.
+The owner requested the latest stable Slint and assigned this migration a
+separate worktree.
+
+**Verdict: Extend** — [Slint 1.19.1](https://crates.io/crates/slint/1.19.1)
+is the highest non-yanked stable version in the crates.io index on 2026-12-01.
+The upstream [v1.19.1 tag](https://github.com/slint-ui/slint/releases/tag/v1.19.1)
+resolves to `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`. The published core
+still requires Chrono, so rebase the existing Jiff patch on the published
+source. The release requires Rust 1.95 and the pinned product CI uses 1.97.1.
+
+**Scope** includes the host runtime, build and test dependencies, the remote
+schema compiler and generated schema if its output changes, both macOS
+experiment manifests, and affected tracked locks. Preserve the existing
+calendar compatibility contract, product features, and dependency admission
+policy. Keep unrelated updates, audit work, releases and merges outside
+this task.
+
+**Verification** requires worker-generated locks and a coherent 1.19.1 Slint
+graph, the targeted Windows gate on the exact candidate, the macOS host
+and experiment checks after preflight, and a schema generator comparison.
+Check calendar tests, the vendor no_std compilation, dependency admission,
+and live baseline/candidate Slint MCP coverage on Windows including
+keyboard dispatch. Record any missing evidence before deciding PR readiness.
+
+**Open points** include compiler and unstable winit API compatibility,
+new transitive dependency admissions, and worker availability for live QA.
+
 ## [x] T13 — preserve private Strata logs without changing per-run truncation
 
 **Delivered:** PR #354, master `9945e737921c8a9fcf84ef30674e1467b0fcee7e`.
