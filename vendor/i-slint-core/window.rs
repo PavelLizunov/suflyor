@@ -9,19 +9,22 @@ use crate::api::{
     CloseRequestResponse, LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize,
     PlatformError, Window, WindowPosition, WindowSize,
 };
+use crate::cursor::{MouseCursorHandling, MouseCursorInner};
 use crate::input::{
-    ClickState, DragData, FocusEvent, FocusReason, InternalKeyEvent, KeyEventResult, KeyEventType,
-    Keys, MouseEvent, MouseInputState, PointerEventButton, TextCursorBlinker, TouchPhase,
-    TouchState, key_codes,
+    BackendDragEvent, ClickState, DragData, FocusEvent, FocusReason, InternalKeyEvent,
+    KeyEventResult, KeyEventType, KeyboardModifiers, Keys, MouseEvent, MouseInputState,
+    PointerEventButton, TextCursorBlinker, TouchHistory, TouchPhase, TouchState, key_codes,
 };
 use crate::item_tree::{
     ItemRc, ItemTreeRc, ItemTreeRef, ItemTreeRefPin, ItemTreeVTable, ItemTreeWeak, ItemWeak,
     ParentItemTraversalMode,
 };
-use crate::items::{InputType, ItemRef, MenuEntry, MouseCursor, PopupClosePolicy};
+use crate::items::{
+    BuiltInMouseCursor, InputMethodHints, InputType, ItemRef, MenuEntry, PopupClosePolicy,
+};
 use crate::lengths::{LogicalLength, LogicalPoint, LogicalRect, LogicalVector, SizeLengths};
 use crate::menus::MenuVTable;
-use crate::properties::{Property, PropertyTracker};
+use crate::properties::{ChangeTracker, Property, PropertyTracker};
 use crate::renderer::Renderer;
 use crate::{Callback, Coord, SharedString, SharedVector};
 use alloc::boxed::Box;
@@ -44,7 +47,7 @@ fn previous_focus_item(item: ItemRc) -> ItemRc {
 }
 
 /// The window kind when creating a new child window
-#[repr(C)]
+#[repr(u8)]
 pub enum WindowKind {
     /// Tooltip
     ToolTip,
@@ -62,7 +65,7 @@ pub enum WindowKind {
 ///
 /// - When receiving messages from the windowing system about state changes, such as the window being resized,
 ///   the user requested the window to be closed, input being received, etc. you need to create a
-///   [`WindowEvent`](crate::platform::WindowEvent) and send it to Slint via [`Window::try_dispatch_event()`].
+///   [`WindowEvent`](crate::platform::WindowEvent) and send it to Slint via [`Window::dispatch_event_with_result()`].
 ///
 /// - Slint sends requests to change visibility, position, size, etc. via functions such as [`Self::set_visible`],
 ///   [`Self::set_size`], [`Self::set_position`], or [`Self::update_window_properties()`]. Re-implement these functions
@@ -169,6 +172,51 @@ pub trait WindowAdapter {
     }
 }
 
+/// What a `DragArea` offers to start a native (OS-level) drag, passed to
+/// [`WindowAdapterInternal::start_drag`].
+///
+/// A read-only view: the backend reads the payload, allowed actions, and drag image; the source
+/// item and other routing data stay in the core.
+#[derive(Clone)]
+#[doc(hidden)]
+pub struct DragRequest {
+    pub(crate) data: crate::data_transfer::DataTransfer,
+    pub(crate) allowed: crate::items::AllowedDragActions,
+    pub(crate) drag_image: crate::graphics::Image,
+    pub(crate) drag_image_offset: euclid::default::Vector2D<i32>,
+}
+
+impl DragRequest {
+    /// The data being transferred.
+    pub fn data(&self) -> &crate::data_transfer::DataTransfer {
+        &self.data
+    }
+    /// The set of actions the drag source permits.
+    pub fn allowed_actions(&self) -> crate::items::AllowedDragActions {
+        self.allowed
+    }
+    /// The image to show under the cursor while dragging.
+    pub fn drag_image(&self) -> &crate::graphics::Image {
+        &self.drag_image
+    }
+    /// The offset of the drag image relative to the cursor, in pixels.
+    pub fn drag_image_offset(&self) -> euclid::default::Vector2D<i32> {
+        self.drag_image_offset
+    }
+}
+
+/// A drag a `DragArea` started, tracked by the core while in flight.
+/// The backend sees only the [`DragRequest`]; the source and seed position stay here to report
+/// completion and to arm the in-window fallback.
+#[derive(Clone)]
+pub(crate) struct NativePendingDrag {
+    pub(crate) request: DragRequest,
+    /// The `DragArea` that initiated the drag.
+    pub(crate) source: ItemWeak,
+    /// The pointer position that crossed the drag threshold, used to seed the in-window drag.
+    pub(crate) seed_position: LogicalPosition,
+}
+
 /// Implementation details behind [`WindowAdapter`], but since this
 /// trait is not exported in the public API, it is not possible for the
 /// users to call or re-implement these functions.
@@ -205,9 +253,16 @@ pub trait WindowAdapterInternal: core::any::Any {
         None
     }
 
-    /// Set the mouse cursor
+    /// Set the mouse cursor, and return how the window adapter shows it.
+    ///
+    /// With [`MouseCursorHandling::Render`], the window draws the cursor on top of its contents,
+    /// at the position last reported with [`WindowEvent::PointerMoved`](crate::platform::WindowEvent::PointerMoved).
+    /// The window calls this when the cursor changes, and once before the first change, so that
+    /// it knows how the initial cursor is shown.
     // TODO: Make the enum public and make public
-    fn set_mouse_cursor(&self, _cursor: MouseCursor) {}
+    fn set_mouse_cursor(&self, _cursor: MouseCursorInner) -> MouseCursorHandling {
+        MouseCursorHandling::Platform
+    }
 
     /// This method allow editable input field to communicate with the platform about input methods
     fn input_method_request(&self, _: InputMethodRequest) {}
@@ -222,6 +277,12 @@ pub trait WindowAdapterInternal: core::any::Any {
     }
 
     fn setup_menubar(&self, _menubar: vtable::VRc<MenuVTable>) {}
+
+    /// Returns whether the native menu bar shows menu items with an application menu role,
+    /// see [`MenuItemRole::is_application_menu_role`](crate::items::MenuItemRole::is_application_menu_role).
+    fn supports_application_menu_roles(&self) -> bool {
+        false
+    }
 
     fn show_native_popup_menu(
         &self,
@@ -263,6 +324,26 @@ pub trait WindowAdapterInternal: core::any::Any {
     fn safe_area_inset(&self) -> crate::lengths::PhysicalEdges {
         Default::default()
     }
+
+    /// Start a native (OS-level) drag-and-drop operation.
+    ///
+    /// Returns `true` if the backend took the drag over (it may defer the actual start).
+    /// Returns `false` (the default) when native drag is unsupported; the caller then arms the
+    /// in-window drag.
+    ///
+    /// On completion the backend calls [`WindowInner::report_drag_finished`]
+    /// (`DragAction::None` if cancelled), or [`WindowInner::start_in_window_drag`] if a native
+    /// start fails after returning `true`.
+    fn start_drag(&self, _request: &DragRequest) -> bool {
+        false
+    }
+
+    /// Ask the windowing system to start an interactive, user-driven move of the window,
+    /// as if the user had dragged the window's title bar.
+    ///
+    /// This is called while the user holds a mouse button pressed.
+    /// The default implementation does nothing; backends without support ignore the request.
+    fn start_window_move(&self) {}
 }
 
 /// This is the parameter from [`WindowAdapterInternal::input_method_request()`] which lets the editable text input field
@@ -305,6 +386,11 @@ pub struct InputMethodProperties {
     pub anchor_point: LogicalPosition,
     /// The type of input for the text edit.
     pub input_type: InputType,
+    /// The hints for the input method for the text edit.
+    pub input_method_hints: InputMethodHints,
+    /// Whether the item is a single-line field such as a `LineEdit`, not a multi-line editor.
+    /// The input method picks the keyboard layout and the action key from it.
+    pub single_line: bool,
     /// The clip rect in window coordinates
     pub clip_rect: Option<LogicalRect>,
 }
@@ -387,11 +473,15 @@ struct WindowPropertiesTracker {
 impl crate::properties::PropertyDirtyHandler for WindowPropertiesTracker {
     fn notify(self: Pin<&Self>) {
         let win = self.window_adapter_weak.clone();
-        crate::timers::Timer::single_shot(Default::default(), move || {
-            if let Some(window_adapter) = win.upgrade() {
-                WindowInner::from_pub(window_adapter.window()).update_window_properties();
-            };
-        })
+        let Some(adapter) = win.upgrade() else { return };
+        WindowInner::from_pub(adapter.window()).context().single_shot(
+            Default::default(),
+            move || {
+                if let Some(window_adapter) = win.upgrade() {
+                    WindowInner::from_pub(window_adapter.window()).update_window_properties();
+                };
+            },
+        )
     }
 }
 
@@ -406,13 +496,18 @@ impl crate::properties::PropertyDirtyHandler for PopupWindowPropertiesTracker {
     fn notify(self: Pin<&Self>) {
         let parent = self.parent_window_adapter_weak.clone();
         let popup_id = self.popup_id;
+        let Some(parent_adapter) = parent.upgrade() else { return };
         // Use a timer here, so if we change multiple properties at the same time not multiple notifications are send
         // This timer will delay for the next evaluation
-        crate::timers::Timer::single_shot(Default::default(), move || {
-            if let Some(parent_adapter) = parent.upgrade() {
-                WindowInner::from_pub(parent_adapter.window()).update_popup_properties(popup_id);
-            }
-        });
+        WindowInner::from_pub(parent_adapter.window()).context().single_shot(
+            Default::default(),
+            move || {
+                if let Some(parent_adapter) = parent.upgrade() {
+                    WindowInner::from_pub(parent_adapter.window())
+                        .update_popup_properties(popup_id);
+                }
+            },
+        );
     }
 }
 
@@ -467,6 +562,13 @@ pub struct PopupWindow {
     properties_tracker: Pin<Box<PropertyTracker<true, PopupWindowPropertiesTracker>>>,
 }
 
+impl PopupWindow {
+    /// Whether this popup is shown in the native window `window_adapter`.
+    fn is_native_window(&self, window_adapter: &Rc<dyn WindowAdapter>) -> bool {
+        matches!(&self.location, PopupWindowLocation::TopLevel(wa) if Rc::ptr_eq(wa, window_adapter))
+    }
+}
+
 impl Drop for PopupWindow {
     fn drop(&mut self) {
         // Dropping the `PopupWindow` is the single choke point that every close path funnels through
@@ -492,11 +594,13 @@ struct WindowPinnedFields {
     text_input_focused: Property<bool>,
     #[pin]
     menubar_shortcuts: Property<SharedVector<MenuEntry>>,
+    #[pin]
+    popups_generation: Property<u32>,
 }
 
 /// The outcome of dispatching a [`MouseEvent`] through [`WindowInner::process_mouse_input`].
 #[derive(Copy, Clone, Debug)]
-pub struct MouseDispatchResult {
+pub(crate) struct MouseDispatchResult {
     /// For `MouseEvent::DragMove` / `MouseEvent::Drop` events, the action negotiated with
     /// the accepting `DropArea` (or `None` if no `DropArea` accepted). Always `None` for
     /// other event kinds.
@@ -506,17 +610,100 @@ pub struct MouseDispatchResult {
     pub accepted: bool,
 }
 
+/// The program a path names, without its directory or the Windows `.exe` suffix.
+/// `None` for a path that names no file, or an empty name.
+#[cfg(feature = "std")]
+fn program_name(path: &std::path::Path) -> Option<SharedString> {
+    // A Windows program is called "foo", not "foo.exe"
+    let is_exe = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"));
+    let name = if is_exe { path.file_stem()? } else { path.file_name()? };
+    let name = name.to_string_lossy();
+    (!name.is_empty()).then(|| name.as_ref().into())
+}
+
+/// The name of the running program, used as the window title when the application doesn't set one.
+///
+/// It comes from argument zero, which is also what winit derives the X11 `WM_CLASS` from, so the
+/// two agree even when the program is started through a symlink.
+/// Empty where the platform names the program neither way, such as on the web.
+pub fn application_name() -> SharedString {
+    #[cfg(feature = "std")]
+    {
+        static NAME: std::sync::LazyLock<SharedString> = std::sync::LazyLock::new(|| {
+            std::env::args_os()
+                .next()
+                .and_then(|arg| program_name(std::path::Path::new(&arg)))
+                .or_else(|| std::env::current_exe().ok().as_deref().and_then(program_name))
+                .unwrap_or_default()
+        });
+        NAME.clone()
+    }
+    #[cfg(not(feature = "std"))]
+    SharedString::default()
+}
+
+crate::thread_local! {
+    static DEFAULT_WINDOW_TITLE: core::cell::RefCell<Option<SharedString>> = Default::default();
+}
+
+/// Override what [`default_window_title`] returns, for this thread.
+///
+/// A tool that hosts someone else's component, like the Slint viewer, says here what its windows
+/// are called.
+/// A window reads the title when it first applies its properties, so this only reaches windows
+/// that have yet to be shown.
+pub fn set_default_window_title(title: SharedString) {
+    DEFAULT_WINDOW_TITLE.with(|slot| slot.replace(Some(title)));
+}
+
+/// The title a window shows when the application doesn't set one: [`set_default_window_title`]
+/// if a host called it on this thread, otherwise the application name.
+///
+/// This is what the compiler binds `Window.title` to, through
+/// `BuiltinFunction::DefaultWindowTitle`.
+pub fn default_window_title() -> SharedString {
+    DEFAULT_WINDOW_TITLE.with(|slot| slot.borrow().clone()).unwrap_or_else(application_name)
+}
+
+/// An image the window draws on top of its contents, outside any item tree:
+/// the mouse cursor, or the image dragged from a `DragArea`.
+#[derive(Clone, PartialEq)]
+struct ImageOverlay {
+    image: crate::graphics::Image,
+    rect: LogicalRect,
+}
+
+impl ImageOverlay {
+    fn new(image: crate::graphics::Image, top_left: LogicalPoint) -> Self {
+        let size = crate::lengths::LogicalSize::from_untyped(image.size().cast());
+        Self { image, rect: LogicalRect::new(top_left, size) }
+    }
+}
+
 /// Inner datastructure for the [`crate::api::Window`]
 pub struct WindowInner {
     window_adapter_weak: Weak<dyn WindowAdapter>,
     component: RefCell<ItemTreeWeak>,
-    /// When the window is visible, keep a strong reference
-    strong_component_ref: RefCell<Option<ItemTreeRc>>,
+    /// When the window is visible, keep a strong reference, and keep the event loop running
+    strong_component_ref: RefCell<Option<(ItemTreeRc, crate::context::KeepAlive)>>,
     mouse_input_state: Cell<MouseInputState>,
     touch_state: RefCell<TouchState>,
+    /// How the window adapter shows the current mouse cursor, `None` before the window asked.
+    mouse_cursor_handling: RefCell<Option<MouseCursorHandling>>,
+    /// The pointer position for the mouse cursor the renderer draws, `None` before the pointer
+    /// moves or after it exits. See [`MouseCursorHandling::Render`].
+    /// Set when dispatching `PointerMoved` and `PointerExited`, whose processing then schedules
+    /// the frame that shows the cursor there.
+    pub(crate) software_cursor_position: Cell<Option<LogicalPoint>>,
+    /// The image overlays as the frames scheduled so far draw them.
+    cursor_image_overlay: RefCell<Option<ImageOverlay>>,
+    drag_image_overlay: RefCell<Option<ImageOverlay>>,
+    has_active_animations: Cell<bool>,
 
     /// ItemRC that currently have the focus (possibly an instance of TextInput)
     pub focus_item: RefCell<crate::item_tree::ItemWeak>,
+    focus_item_visibility_tracker: ChangeTracker,
+    focus_item_position_tracker: ChangeTracker,
     /// The last text that was sent to the input method
     pub(crate) last_ime_text: RefCell<SharedString>,
     /// Don't let ComponentContainers's instantiation change the focus.
@@ -531,12 +718,20 @@ pub struct WindowInner {
     menubar: RefCell<Option<vtable::VWeak<MenuVTable>>>,
 
     /// Stack of currently active popups
-    pub active_popups: RefCell<Vec<PopupWindow>>,
+    active_popups: RefCell<Vec<PopupWindow>>,
     next_popup_id: Cell<NonZeroU32>,
+    overlays: RefCell<Vec<ItemTreeRc>>,
     had_popup_on_press: Cell<bool>,
+    /// Bit mask of the buttons whose press an open menu blocked, indexed by `PointerEventButton as u8`.
+    buttons_blocked_by_menu: Cell<u8>,
     close_requested: Callback<(), CloseRequestResponse>,
     click_state: ClickState,
     ctx: core::cell::OnceCell<crate::SlintContext>,
+    /// The native drag we started, if one is in flight.
+    /// It holds the source and seed position to report completion and to arm the in-window
+    /// fallback, and lets a drop back onto this same window restore the source's `DataTransfer`:
+    /// the OS round-trip can't carry in-app `user_data`.
+    native_drag: RefCell<Option<NativePendingDrag>>,
 }
 
 impl Drop for WindowInner {
@@ -574,6 +769,11 @@ impl WindowInner {
             strong_component_ref: Default::default(),
             mouse_input_state: Default::default(),
             touch_state: Default::default(),
+            mouse_cursor_handling: Default::default(),
+            software_cursor_position: Default::default(),
+            cursor_image_overlay: Default::default(),
+            drag_image_overlay: Default::default(),
+            has_active_animations: Default::default(),
             pinned_fields: Box::pin(WindowPinnedFields {
                 redraw_tracker,
                 window_properties_tracker,
@@ -587,18 +787,27 @@ impl WindowInner {
                     SharedVector::default(),
                     "i_slint_core::Window::menubar_shortcuts",
                 ),
+                popups_generation: Property::new_named(
+                    0,
+                    "i_slint_core::Window::popups_generation",
+                ),
             }),
             focus_item: Default::default(),
+            focus_item_visibility_tracker: Default::default(),
+            focus_item_position_tracker: Default::default(),
             last_ime_text: Default::default(),
             cursor_blinker: Default::default(),
             active_popups: Default::default(),
             next_popup_id: Cell::new(NonZeroU32::MIN),
+            overlays: Default::default(),
             had_popup_on_press: Default::default(),
+            buttons_blocked_by_menu: Default::default(),
             close_requested: Default::default(),
             click_state: ClickState::default(),
             prevent_focus_change: Default::default(),
             ctx: Default::default(),
             menubar: Default::default(),
+            native_drag: Default::default(),
         }
     }
 
@@ -606,8 +815,12 @@ impl WindowInner {
     /// done with that component.
     pub fn set_component(&self, component: &ItemTreeRc) {
         self.close_all_popups();
+        self.clear_overlays();
+        self.focus_item_visibility_tracker.clear();
+        self.focus_item_position_tracker.clear();
         self.focus_item.replace(Default::default());
         self.mouse_input_state.replace(Default::default());
+        self.buttons_blocked_by_menu.set(0);
         self.touch_state.replace(Default::default());
         self.component.replace(ItemTreeRc::downgrade(component));
         self.pinned_fields.window_properties_tracker.set_dirty(); // component changed, layout constraints for sure must be re-calculated
@@ -622,7 +835,7 @@ impl WindowInner {
         self.set_window_item_safe_area(inset.to_logical(scale_factor));
         window_adapter.request_redraw();
         let weak = Rc::downgrade(&window_adapter);
-        crate::timers::Timer::single_shot(Default::default(), move || {
+        self.context().single_shot(Default::default(), move || {
             if let Some(window_adapter) = weak.upgrade() {
                 WindowInner::from_pub(window_adapter.window()).update_window_properties();
             }
@@ -656,6 +869,9 @@ impl WindowInner {
             for popup in self.active_popups.borrow().iter() {
                 changed |= crate::item_tree::ensure_item_tree_instantiated(&popup.component);
             }
+            for overlay in self.overlays.borrow().iter() {
+                changed |= crate::item_tree::ensure_item_tree_instantiated(overlay);
+            }
             changed |= crate::properties::ChangeTracker::run_change_handlers_once();
             if !changed {
                 return;
@@ -664,13 +880,34 @@ impl WindowInner {
         crate::debug_log!("Slint: long callback/instantiation chain detected");
     }
 
+    /// When this window is a native popup, the window that lists it in its active popups.
+    fn parent_window_adapter(&self) -> Option<WindowAdapterRc> {
+        self.window_adapter().internal(crate::InternalToken)?.get_parent()
+    }
+
     /// Returns a slice of the active popups.
     pub fn active_popups(&self) -> core::cell::Ref<'_, [PopupWindow]> {
         core::cell::Ref::map(self.active_popups.borrow(), |v| v.as_slice())
     }
 
+    /// Use this to make a binding re-evaluate when a popup opens or closes.
+    /// Read it before [`Self::active_popups()`]; only changes are meaningful, not the value.
+    pub fn popups_generation(&self) -> u32 {
+        self.pinned_fields.as_ref().project_ref().popups_generation.get()
+    }
+
+    fn bump_popups_generation(&self) {
+        let generation = self.pinned_fields.as_ref().project_ref().popups_generation;
+        generation.set(generation.get_untracked().wrapping_add(1));
+    }
+
     /// Receive a mouse event and pass it to the items of the component to
     /// change their state.
+    ///
+    /// This is the runtime's entry point for pointer input.
+    /// Backends don't call it directly, they dispatch [`crate::platform::InternalEvent::Mouse`]
+    /// through [`crate::api::Window::dispatch_event_with_result()`],
+    /// so that every event they deliver takes the same path and is observed by the window event hook.
     ///
     /// Returns `None` when there is no component to dispatch to; otherwise returns a
     /// [`MouseDispatchResult`] carrying:
@@ -682,20 +919,37 @@ impl WindowInner {
     /// `Drop` (if a `DropArea` had previously accepted the matching `DragMove`) or an
     /// `Exit` (if not). The reported `accepted` reflects the rewritten event, so a
     /// `Released` that completes a drop on a non-accepting target reports `accepted = false`.
-    pub fn process_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
-        crate::animations::update_animations();
+    pub(crate) fn process_mouse_input(&self, mut event: MouseEvent) -> Option<MouseDispatchResult> {
+        crate::animations::update_animations(crate::animations::Instant::now(self.context()));
 
         let item_tree = self.try_component()?;
         self.ensure_tree_instantiated();
 
+        // If the focused item became invisible (e.g. a TabWidget switched away from
+        // the tab holding it), drop the focus so that input methods get torn down.
+        // The key-event handler does the same, but a tab is switched with a pointer
+        // tap, not a key press, so it must also happen here.
+        // An item that a Flickable only scrolled out of view keeps the focus:
+        // the wheel that scrolled it away is pointer input too.
+        if self
+            .focus_item
+            .borrow()
+            .upgrade()
+            .is_some_and(|i| !i.is_visible_or_clipped_by_flickable())
+        {
+            self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
+        }
+
         // handle multiple press release
-        event = self.click_state.check_repeat(event, self.context().platform().click_interval());
+        event = self.click_state.check_repeat(event, self.context());
 
         let window_adapter = self.window_adapter();
         let mut mouse_input_state = self.mouse_input_state.take();
 
-        let was_dragging = mouse_input_state.drag_data.is_some();
-        let old_cursor = core::mem::replace(&mut mouse_input_state.cursor, MouseCursor::Default);
+        let old_cursor = core::mem::replace(
+            &mut mouse_input_state.cursor,
+            MouseCursorInner::BuiltIn(BuiltInMouseCursor::Default),
+        );
 
         // drag-finished firing is deferred until after dispatch so the DropArea has had
         // a chance to fire its own `dropped` callback first; that callback returns the
@@ -744,7 +998,7 @@ impl WindowInner {
                     // Recompute the proposed action from current modifier state so the target's
                     // `can-drop` callback sees an up-to-date `event.proposed-action`.
                     drop_event.proposed_action = crate::items::compute_proposed_action(
-                        self.context().0.modifiers.get().into(),
+                        self.context().modifiers().get().into(),
                         allowed,
                     );
                     // Mirror the position and proposed action into the persistent state so the
@@ -755,7 +1009,8 @@ impl WindowInner {
                         d.event.position = drop_event.position;
                         d.event.proposed_action = drop_event.proposed_action;
                     }
-                    mouse_input_state.cursor = MouseCursor::NoDrop;
+                    mouse_input_state.cursor =
+                        MouseCursorInner::BuiltIn(BuiltInMouseCursor::NoDrop);
                     event = MouseEvent::DragMove { event: drop_event, allowed };
                 }
                 MouseEvent::Exit => {
@@ -767,6 +1022,15 @@ impl WindowInner {
                 }
                 _ => {}
             }
+        } else if let MouseEvent::DragMove { event, .. } | MouseEvent::Drop { event, .. } =
+            &mut event
+        {
+            // An incoming native drag while our own is in flight: the same operation looping
+            // back onto the source window. Restore the full source data so a same-window drop
+            // sees the `user_data` the OS round-trip dropped.
+            if let Some(pending) = self.native_drag.borrow().as_ref() {
+                event.data = pending.request.data.clone();
+            }
         }
 
         let pressed_event = matches!(event, MouseEvent::Pressed { .. });
@@ -775,22 +1039,17 @@ impl WindowInner {
 
         let last_top_item = mouse_input_state.top_item_including_delayed();
         if released_event {
-            mouse_input_state =
-                crate::input::process_delayed_event(&window_adapter, mouse_input_state);
+            mouse_input_state = crate::input::resolve_delayed_event_on_release(
+                &window_adapter,
+                mouse_input_state,
+                &event,
+            );
         }
 
-        let parent_adapter = window_adapter
-            .internal(crate::InternalToken)
-            .and_then(|internal| internal.get_parent())
-            .unwrap_or_else(|| window_adapter.clone());
+        let parent_adapter = self.parent_window_adapter().unwrap_or_else(|| window_adapter.clone());
         let active_popups = &WindowInner::from_pub(parent_adapter.window()).active_popups;
-        let native_popup_index = active_popups.borrow().iter().position(|p| {
-            if let PopupWindowLocation::TopLevel(wa) = &p.location {
-                Rc::ptr_eq(wa, &window_adapter)
-            } else {
-                false
-            }
-        });
+        let native_popup_index =
+            active_popups.borrow().iter().position(|p| p.is_native_window(&window_adapter));
 
         if pressed_event {
             self.had_popup_on_press.set(!active_popups.borrow().is_empty());
@@ -840,12 +1099,14 @@ impl WindowInner {
             let mut item_tree = self.component.borrow().upgrade();
             let mut offset = LogicalPoint::default();
             let mut menubar_item = None;
+            let mut blocked_by_menu = false;
             for (idx, popup) in active_popups.borrow().iter().enumerate().rev() {
                 if matches!(popup.window_kind, WindowKind::ToolTip) {
                     continue;
                 }
                 item_tree = None;
                 menubar_item = None;
+                blocked_by_menu = false;
                 if let PopupWindowLocation::ChildWindow(coordinates) = &popup.location {
                     let geom = ItemTreeRc::borrow_pin(&popup.component).as_ref().item_geometry(0);
                     let mouse_inside_popup = event
@@ -868,18 +1129,41 @@ impl WindowInner {
                     popup_to_close = Some(popup.popup_id);
                 }
 
-                menubar_item = popup.parent_item.upgrade();
+                menubar_item = popup.parent_item.upgrade().filter(|item| {
+                    item.downcast::<crate::items::ContextMenu>()
+                        .is_some_and(|menu| menu.as_pin_ref().is_menu_bar())
+                });
+                blocked_by_menu = menubar_item.is_none();
             }
 
-            let root = match menubar_item {
-                None => item_tree.map(|item_tree| ItemRc::new_root(item_tree.clone())),
+            let blocked_buttons = self.buttons_blocked_by_menu.get();
+            let bit = |button: &PointerEventButton| 1u8 << *button as u8;
+            match &event {
+                MouseEvent::Pressed { button, .. } if blocked_by_menu => {
+                    self.buttons_blocked_by_menu.set(blocked_buttons | bit(button));
+                }
+                MouseEvent::Released { button, .. } if blocked_buttons & bit(button) != 0 => {
+                    self.buttons_blocked_by_menu.set(blocked_buttons & !bit(button));
+                    item_tree = None;
+                    menubar_item = None;
+                }
+                _ => {}
+            }
+
+            let (root, menu_owner_path) = match menubar_item {
+                None => {
+                    (item_tree.map(|item_tree| ItemRc::new_root(item_tree.clone())), Vec::new())
+                }
                 Some(menubar_item) => {
-                    event.translate(
-                        menubar_item
-                            .map_to_item_tree(Default::default(), &self.component())
-                            .to_vector(),
-                    );
-                    menubar_item.parent_item(ParentItemTraversalMode::StopAtPopups)
+                    let mut menu_owner_path: Vec<ItemWeak> = core::iter::successors(
+                        menubar_item.parent_item(ParentItemTraversalMode::StopAtPopups),
+                        |item| item.parent_item(ParentItemTraversalMode::StopAtPopups),
+                    )
+                    .map(|item| item.downgrade())
+                    .collect();
+                    let root = menu_owner_path.pop().and_then(|root| root.upgrade());
+                    menu_owner_path.reverse();
+                    (root, menu_owner_path)
                 }
             };
 
@@ -888,6 +1172,7 @@ impl WindowInner {
                 let crate::input::MouseInputResult { mut state, accepted } =
                     crate::input::process_mouse_input(
                         root,
+                        &menu_owner_path,
                         &event,
                         &window_adapter,
                         mouse_input_state,
@@ -910,34 +1195,36 @@ impl WindowInner {
             mouse_input_state
         };
 
+        let hover_position_after_drop =
+            matches!(event, MouseEvent::Drop { .. }).then(|| event.position()).flatten();
         let accepted = dispatch_accepted | grab_accepted;
 
         if last_top_item != mouse_input_state.top_item_including_delayed() {
             self.click_state.reset();
-            self.click_state.check_repeat(event, self.context().platform().click_interval());
+            self.click_state.check_repeat(event, self.context());
         }
 
         if !had_delay && mouse_input_state.has_delayed_event() {
             // A delay was just set up, preserve the old cursor
             mouse_input_state.cursor = old_cursor;
-        } else if old_cursor != mouse_input_state.cursor
+        } else if (old_cursor != mouse_input_state.cursor
+            || self.mouse_cursor_handling.borrow().is_none())
             && let Some(window_adapter) = window_adapter.internal(crate::InternalToken)
         {
-            window_adapter.set_mouse_cursor(mouse_input_state.cursor);
+            let handling = window_adapter.set_mouse_cursor(mouse_input_state.cursor.clone());
+            self.mouse_cursor_handling.replace(Some(handling));
         }
 
-        let is_dragging = mouse_input_state.drag_data.is_some();
         let drag_action = mouse_input_state.drop_target_action();
         self.mouse_input_state.set(mouse_input_state);
+        self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
+        self.set_image_overlay(&self.cursor_image_overlay, self.software_cursor_at_pointer());
 
-        // The drag-image overlay follows the cursor and lives outside any item tree, so
-        // partial renderers won't otherwise know to repaint it on mouse motion or after
-        // the drag ends. `render_drag_image_overlay` marks its painted rect dirty itself,
-        // we just need to schedule the redraw.
-        if was_dragging || is_dragging {
-            window_adapter.request_redraw();
+        if pending_drag_finished.is_some() {
+            // A drag ended in-window (including after a native start fell back), so drop the
+            // stash.
+            self.native_drag.borrow_mut().take();
         }
-
         if let Some((source_weak, target_weak)) = pending_drag_finished
             && let Some(source) = source_weak.upgrade()
             && let Some(drag_area) = source.downcast::<crate::items::DragArea>()
@@ -951,12 +1238,7 @@ impl WindowInner {
                 .as_ref()
                 .map(|d| d.as_pin_ref().current_action())
                 .unwrap_or(crate::items::DragAction::None);
-            let drag_area = drag_area.as_pin_ref();
-            drag_area.dragging.set(false);
-            crate::items::DragArea::FIELD_OFFSETS
-                .drag_finished()
-                .apply_pin(drag_area)
-                .call(&(action,));
+            drag_area.as_pin_ref().finish_drag(action);
             // The drag is over: reset the target's `current_action` so it matches
             // `has_drag` and the docstring ("none when no drag is hovering").
             if let Some(target) = target {
@@ -969,8 +1251,72 @@ impl WindowInner {
         }
 
         self.ensure_tree_instantiated();
+        if let Some(position) = hover_position_after_drop {
+            self.process_mouse_input(MouseEvent::Moved {
+                position,
+                touch_finger_id: 0,
+                event_time: None,
+                history: Default::default(),
+            });
+        }
 
         Some(MouseDispatchResult { drag_action, accepted })
+    }
+
+    /// Dispatch a drag and drop event.
+    /// Returns the action negotiated with the accepting `DropArea`, or `None` when none accepted.
+    ///
+    /// Drag and drop is the one kind of input that backends don't deliver through
+    /// [`crate::api::Window::dispatch_event_with_result()`]:
+    /// they need the negotiated action back, which [`crate::platform::WindowEventDispatchResult`] can't express,
+    /// and a drag leaving the window isn't the pointer leaving the window.
+    /// [`BackendDragEvent`] keeps this entry point to drag and drop,
+    /// so that nothing else bypasses the window event hook.
+    pub fn process_drag_event(&self, event: BackendDragEvent) -> Option<crate::items::DragAction> {
+        self.process_mouse_input(event.into()).and_then(|result| result.drag_action)
+    }
+
+    /// Remember (or clear) the in-flight native drag, so a backend can report completion or fall
+    /// back, and a drop back onto this window can restore the data. Set by `offer_native_drag`.
+    pub(crate) fn set_native_drag(&self, drag: Option<NativePendingDrag>) {
+        *self.native_drag.borrow_mut() = drag;
+    }
+
+    /// Report that the in-flight native drag finished with `action`.
+    ///
+    /// Backends call this when the OS drag completes (`DragAction::None` if cancelled); the
+    /// source `DragArea` clears `dragging` and fires `drag-finished`.
+    pub fn report_drag_finished(&self, action: crate::items::DragAction) {
+        let Some(pending) = self.native_drag.borrow_mut().take() else {
+            return;
+        };
+        if let Some(drag_area) =
+            pending.source.upgrade().and_then(|i| i.downcast::<crate::items::DragArea>())
+        {
+            drag_area.as_pin_ref().finish_drag(action);
+        }
+    }
+
+    /// Fall back to the in-window drag for the in-flight native drag.
+    ///
+    /// Backends call this when a native start fails after taking the drag over; subsequent mouse
+    /// moves then drive `DragMove`/`Drop` and the drag-image overlay, in-process.
+    pub fn start_in_window_drag(&self) {
+        let (source, seed_position) = {
+            let native_drag = self.native_drag.borrow();
+            let Some(drag) = native_drag.as_ref() else {
+                return;
+            };
+            (drag.source.clone(), drag.seed_position)
+        };
+        let Some(drag_area) = source.upgrade().and_then(|i| i.downcast::<crate::items::DragArea>())
+        else {
+            return;
+        };
+        let mut state = self.mouse_input_state.take();
+        state.arm_in_window_drag(drag_area.as_pin_ref(), source, seed_position);
+        self.mouse_input_state.set(state);
+        self.set_image_overlay(&self.drag_image_overlay, self.drag_image_at_pointer());
     }
 
     /// Receive a raw touch event from a backend and either forward it as a mouse
@@ -985,13 +1331,16 @@ impl WindowInner {
     /// `drag_action` reflects the current drop-target negotiation, not a per-event
     /// verdict to aggregate. For touch sequences that never produce a `DragMove`/`Drop`
     /// (the common case), this stays `None` throughout.
-    pub fn process_touch_input(
+    pub(crate) fn process_touch_input(
         &self,
         id: i32,
         position: LogicalPoint,
         phase: TouchPhase,
+        event_time: Option<crate::animations::Instant>,
+        history: TouchHistory,
     ) -> Option<MouseDispatchResult> {
-        let events = self.touch_state.borrow_mut().process(id, position, phase);
+        let events =
+            self.touch_state.borrow_mut().process(id, position, phase, event_time, history);
         let mut aggregate: Option<MouseDispatchResult> = None;
         for event in events.into_iter() {
             if let Some(r) = self.process_mouse_input(event) {
@@ -1017,7 +1366,7 @@ impl WindowInner {
     ///
     /// Arguments:
     /// * `event`: The key event received by the windowing system.
-    pub fn process_key_input(
+    pub(crate) fn process_key_input(
         &self,
         mut internal_key_event: InternalKeyEvent,
     ) -> crate::input::KeyEventResult {
@@ -1037,12 +1386,12 @@ impl WindowInner {
             }
         }
 
-        if let Some(updated_modifier) = self.context().0.modifiers.get().state_update(
+        if let Some(updated_modifier) = self.context().modifiers().get().state_update(
             internal_key_event.event_type == KeyEventType::KeyPressed,
             &internal_key_event.key_event.text,
         ) {
             // Updates the key modifiers depending on the key code and pressed state.
-            self.context().0.modifiers.set(updated_modifier);
+            self.context().modifiers().set(updated_modifier);
 
             // If a drag is in flight, synthesize a Moved at the last drag position so
             // the new modifier state flows into `event.proposed-action` and the target's
@@ -1058,12 +1407,14 @@ impl WindowInner {
                 self.process_mouse_input(MouseEvent::Moved {
                     position: crate::lengths::logical_point_from_api(pos),
                     touch_finger_id: 0,
+                    event_time: None,
+                    history: Default::default(),
                 });
             }
         }
 
         internal_key_event.key_event.modifiers =
-            self.context().0.modifiers.get().modifiers_for(&internal_key_event);
+            self.context().modifiers().get().modifiers_for(&internal_key_event);
 
         // Emulate macOS menubar behavior: The OS consumes the event before it reaches any
         // Slint widgets. Therefore we process the menubar shortcuts here first and abort event
@@ -1075,8 +1426,9 @@ impl WindowInner {
 
         let mut item = self.focus_item.borrow().clone().upgrade();
 
-        if item.as_ref().is_some_and(|i| !i.is_visible()) {
-            // Reset the focus... not great, but better than keeping it.
+        // A hidden item loses the focus. An item that a Flickable only scrolled out of view
+        // keeps it, and the key goes to it.
+        if item.as_ref().is_some_and(|i| !i.is_visible_or_clipped_by_flickable()) {
             self.take_focus_item(&FocusEvent::FocusOut(FocusReason::TabNavigation));
             item = None;
         }
@@ -1144,15 +1496,7 @@ impl WindowInner {
             && internal_key_event.key_event.text.starts_with(key_codes::Escape)
         {
             // Closes top most popup on ESC key pressed when policy is not no-auto-close
-
-            // Try to get the parent window in case `self` is the popup itself
-            let mut adapter = self.window_adapter();
-            let item_tree = self.component();
-            let mut a = None;
-            ItemTreeRc::borrow_pin(&item_tree).as_ref().window_adapter(false, &mut a);
-            if let Some(a) = a {
-                adapter = a;
-            }
+            let adapter = self.parent_window_adapter().unwrap_or_else(|| self.window_adapter());
             let window = WindowInner::from_pub(adapter.window());
 
             let close_on_escape = if let Some(popup) = window.active_popups.borrow().last() {
@@ -1214,11 +1558,8 @@ impl WindowInner {
             new_blinker
         });
 
-        TextCursorBlinker::set_binding(
-            blinker,
-            prop,
-            self.context().platform().cursor_flash_cycle(),
-        );
+        let ctx = self.context();
+        TextCursorBlinker::set_binding(blinker, prop, ctx, ctx.platform().cursor_flash_cycle());
     }
 
     /// Sets the focus to the item pointed to by item_ptr. This will remove the focus from any
@@ -1267,6 +1608,8 @@ impl WindowInner {
     ///
     /// This sends the event which must be either FocusOut or WindowLostFocus for popups
     fn take_focus_item(&self, event: &FocusEvent) -> Option<ItemRc> {
+        self.focus_item_visibility_tracker.clear();
+        self.focus_item_position_tracker.clear();
         let focus_item = self.focus_item.take();
         assert!(matches!(event, FocusEvent::FocusOut(_)));
 
@@ -1300,26 +1643,86 @@ impl WindowInner {
                 );
                 // Reveal offscreen item when it gains focus
                 if result == crate::input::FocusEventResult::FocusAccepted {
-                    item.try_scroll_into_visible();
+                    self.track_focus_item(item);
+                    item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
                 }
 
                 result
             }
             None => {
+                self.focus_item_visibility_tracker.clear();
+                self.focus_item_position_tracker.clear();
                 *self.focus_item.borrow_mut() = Default::default();
                 crate::input::FocusEventResult::FocusAccepted // We were removing the focus, treat that as OK
             }
         }
     }
 
+    fn track_focus_item(&self, item: &ItemRc) {
+        // Track visibility
+        let visibility_clips = item.visibility_clips();
+        self.focus_item_visibility_tracker.init(
+            (item.downgrade(), self.window_adapter_weak.clone(), visibility_clips),
+            |(_, _, visibility_clips)| {
+                visibility_clips
+                    .iter()
+                    .all(|clip| clip.upgrade().is_some_and(|clip| !clip.as_pin_ref().clip()))
+            },
+            |(item, window_adapter, _), visible| {
+                if *visible {
+                    return;
+                }
+                let Some(item) = item.upgrade() else { return };
+                let Some(window_adapter) = window_adapter.upgrade() else { return };
+                WindowInner::from_pub(window_adapter.window()).set_focus_item(
+                    &item,
+                    false,
+                    FocusReason::Programmatic,
+                );
+            },
+        );
+    }
+
+    /// Calls `on_moved` whenever the position of the focused `item` in the native window changes.
+    /// The tracking is reset when the item loses focus.
+    ///
+    /// This is called by the item itself (e.g. TextInput) rather than from `track_focus_item`,
+    /// so that the window doesn't reference the item's code and pull it into the binary of
+    /// applications that don't use that item.
+    pub(crate) fn track_focus_item_position(
+        &self,
+        item: &ItemRc,
+        on_moved: fn(&ItemRc, &Rc<dyn WindowAdapter>),
+    ) {
+        self.focus_item_position_tracker.init(
+            (item.downgrade(), self.window_adapter_weak.clone(), on_moved),
+            |(item, _, _)| {
+                let Some(item) = item.upgrade() else { return Default::default() };
+                Some(item.map_to_native_window(item.geometry().origin))
+            },
+            |(item, window_adapter, on_moved), _| {
+                let (Some(item), Some(window_adapter)) = (item.upgrade(), window_adapter.upgrade())
+                else {
+                    return;
+                };
+                on_moved(&item, &window_adapter);
+            },
+        );
+    }
+
     fn move_focus(
         &self,
         start_item: ItemRc,
         forward: impl Fn(ItemRc) -> ItemRc,
-        reason: FocusReason,
+        mut reason: FocusReason,
     ) -> Option<ItemRc> {
-        let mut current_item = start_item;
-        let mut visited = Vec::new();
+        let mut current_item = start_item.clone();
+        // The walk normally comes back to `start_item`, but ends in a cycle that misses it
+        // when the tree changed under it, e.g. when the focus was on a removed item.
+        // Comparing against a checkpoint (Brent's cycle detection) still terminates then.
+        let mut checkpoint = start_item.clone();
+        let mut steps = 0usize;
+        let mut next_checkpoint = 1usize;
 
         loop {
             let can_receive_focus = match reason {
@@ -1333,11 +1736,19 @@ impl WindowInner {
             {
                 return Some(current_item); // Item was just published.
             }
-            visited.push(current_item.clone());
             current_item = forward(current_item);
 
-            if visited.contains(&current_item) {
+            if current_item == start_item || current_item == checkpoint {
                 return None; // Nothing to do: We took the focus_item already
+            }
+            steps += 1;
+            if steps == next_checkpoint {
+                checkpoint = current_item.clone();
+                steps = 0;
+                next_checkpoint *= 2;
+            }
+            if reason == FocusReason::Programmatic {
+                reason = FocusReason::TabNavigation;
             }
         }
     }
@@ -1408,8 +1819,15 @@ impl WindowInner {
         // If we lost focus due to for example a global shortcut, then when we regain focus
         // should not assume that the modifiers are in the same state.
         if !have_focus {
-            self.context().0.modifiers.take();
+            self.context().modifiers().take();
         }
+    }
+
+    /// Releases the keyboard modifiers that the platform reports as not held.
+    /// Call it when the platform reports the modifier state.
+    pub fn release_modifiers_not_held(&self, held: KeyboardModifiers) {
+        let modifiers = self.context().modifiers();
+        modifiers.set(modifiers.get().release_not_held(held));
     }
 
     /// Returns true of the window is the active window. That typically implies having the
@@ -1472,7 +1890,10 @@ impl WindowInner {
                             let layout_info_h = component
                                 .as_ref()
                                 .layout_info(crate::layout::Orientation::Horizontal);
-                            let w = layout_info_h.min.min(layout_info_h.max);
+                            let w = layout_info_h
+                                .preferred
+                                .max(layout_info_h.min)
+                                .min(layout_info_h.max);
                             window_item.width.set(LogicalLength::new(w));
                             w
                         };
@@ -1481,7 +1902,10 @@ impl WindowInner {
                             let layout_info_v = component
                                 .as_ref()
                                 .layout_info(crate::layout::Orientation::Vertical);
-                            let h = layout_info_v.min.min(layout_info_v.max);
+                            let h = layout_info_v
+                                .preferred
+                                .max(layout_info_v.min)
+                                .min(layout_info_v.max);
                             window_item.height.set(LogicalLength::new(h));
                             h
                         };
@@ -1552,83 +1976,150 @@ impl WindowInner {
         ) -> T,
     ) -> Option<T> {
         crate::properties::evaluate_no_tracking(|| self.ensure_tree_instantiated());
+        #[cfg(feature = "shared-parley")]
+        if let Some(cache) = self.window_adapter().renderer().text_layout_cache() {
+            cache.begin_frame();
+        }
+        #[cfg(feature = "shared-parley")]
+        if let Some(ctx) = self.try_context() {
+            ctx.font_context().borrow_mut().begin_frame();
+        }
         let component_weak = ItemTreeRc::downgrade(&self.try_component()?);
         let post_render = |renderer: &mut dyn crate::item_rendering::ItemRenderer| {
-            self.render_drag_image_overlay(renderer);
+            Self::render_image_overlay(&self.drag_image_overlay, renderer);
+            Self::render_image_overlay(&self.cursor_image_overlay, renderer);
         };
-        Some(self.pinned_fields.as_ref().project_ref().redraw_tracker.evaluate_as_dependency_root(
-            || {
-                if !self
-                    .active_popups
-                    .borrow()
-                    .iter()
-                    .any(|p| matches!(p.location, PopupWindowLocation::ChildWindow(..)))
-                {
-                    render_components(&[(component_weak, LogicalPoint::default())], &post_render)
-                } else {
-                    let borrow = self.active_popups.borrow();
-                    let mut item_trees = Vec::with_capacity(borrow.len() + 1);
-                    item_trees.push((component_weak, LogicalPoint::default()));
-                    for popup in borrow.iter() {
-                        // If the popup is not a real window and does not have its own coordinate system.
-                        // We have to draw the popup and consider the location for subelements because everything must
-                        // be rendered relative to the main window position
-                        if let PopupWindowLocation::ChildWindow(location) = &popup.location {
-                            item_trees.push((ItemTreeRc::downgrade(&popup.component), *location));
-                        }
+        let render = || {
+            let has_child_popup = self
+                .active_popups
+                .borrow()
+                .iter()
+                .any(|popup| matches!(popup.location, PopupWindowLocation::ChildWindow(..)));
+            let has_overlay = !self.overlays.borrow().is_empty();
+            if !has_child_popup && !has_overlay {
+                render_components(&[(component_weak, LogicalPoint::default())], &post_render)
+            } else {
+                let active_popups = self.active_popups.borrow();
+                let overlays = self.overlays.borrow();
+                let mut item_trees = Vec::with_capacity(active_popups.len() + overlays.len() + 1);
+                item_trees.push((component_weak, LogicalPoint::default()));
+                for popup in active_popups.iter() {
+                    // If the popup is not a real window and does not have its own coordinate system.
+                    // We have to draw the popup and consider the location for subelements because everything must
+                    // be rendered relative to the main window position
+                    if let PopupWindowLocation::ChildWindow(location) = &popup.location {
+                        item_trees.push((ItemTreeRc::downgrade(&popup.component), *location));
                     }
-                    drop(borrow);
-                    render_components(&item_trees, &post_render)
                 }
-            },
-        ))
+                for overlay in overlays.iter() {
+                    item_trees.push((ItemTreeRc::downgrade(overlay), LogicalPoint::zero()));
+                }
+                drop(overlays);
+                drop(active_popups);
+                render_components(&item_trees, &post_render)
+            }
+        };
+        let (result, has_active_animations) =
+            crate::animations::CURRENT_ANIMATION_DRIVER.with(|driver| {
+                driver.track_active_animations(|| {
+                    self.pinned_fields
+                        .as_ref()
+                        .project_ref()
+                        .redraw_tracker
+                        .evaluate_as_dependency_root(render)
+                })
+            });
+        self.has_active_animations.set(has_active_animations);
+        Some(result)
     }
 
-    /// Draws the source `DragArea`'s `drag-image` under the cursor when a drag is in flight.
-    /// No-op when no drag is active or the source has no image set.
+    pub(crate) fn has_active_animations(&self) -> bool {
+        self.has_active_animations.get()
+            || crate::animations::CURRENT_ANIMATION_DRIVER
+                .with(|driver| driver.has_active_animations())
+    }
+
+    /// Replaces an image overlay with how the next frame should draw it.
     ///
-    /// Marks the painted rect dirty for partial renderers, so the next frame clears the area
-    /// before redrawing — same trick the linuxkms cursor injection uses, no per-frame state needed.
-    fn render_drag_image_overlay(
+    /// The partial renderers don't track image overlays since they're outside any item tree:
+    /// when the overlay changes, mark both where it was and where it goes as dirty, and request
+    /// a frame.
+    fn set_image_overlay(
         &self,
+        overlay: &RefCell<Option<ImageOverlay>>,
+        new: Option<ImageOverlay>,
+    ) {
+        if *overlay.borrow() == new {
+            return;
+        }
+        let new_rect = new.as_ref().map(|new| new.rect);
+        let old_rect = overlay.replace(new).map(|old| old.rect);
+        let window_adapter = self.window_adapter();
+        for rect in old_rect.into_iter().chain(new_rect) {
+            window_adapter.renderer().mark_dirty_region(rect.into());
+        }
+        window_adapter.request_redraw();
+    }
+
+    fn render_image_overlay(
+        overlay: &RefCell<Option<ImageOverlay>>,
         item_renderer: &mut dyn crate::item_rendering::ItemRenderer,
     ) {
+        let Some(overlay) = overlay.borrow().clone() else { return };
+        item_renderer.save_state();
+        item_renderer.translate(overlay.rect.origin.to_vector());
+        item_renderer.draw_image_direct(overlay.image);
+        item_renderer.restore_state();
+    }
+
+    /// The source `DragArea`'s `drag-image` under the pointer, while a drag is in flight and
+    /// the source has an image.
+    fn drag_image_at_pointer(&self) -> Option<ImageOverlay> {
         let state = self.mouse_input_state.take();
-        let cursor = state.drag_data.as_ref().map(|d| d.event.position);
+        let position = state.drag_data.as_ref().map(|d| d.event.position);
         let source = state.drag_source.as_ref().and_then(|w| w.upgrade());
         self.mouse_input_state.set(state);
 
-        let (Some(cursor), Some(source)) = (cursor, source) else { return };
-        let Some(drag_area) = source.downcast::<crate::items::DragArea>() else { return };
+        let drag_area = source?.downcast::<crate::items::DragArea>()?;
         let drag_area = drag_area.as_pin_ref();
         let image = drag_area.drag_image();
-        let size = crate::lengths::LogicalSize::from_untyped(image.size().cast());
-        if size.is_empty() {
-            return;
+        if image.size().is_empty() {
+            return None;
         }
-        let cursor = crate::lengths::logical_point_from_api(cursor);
         let offset = LogicalVector::new(
             drag_area.drag_image_offset_x() as Coord,
             drag_area.drag_image_offset_y() as Coord,
         );
-        let top_left = cursor - offset;
+        Some(ImageOverlay::new(image, crate::lengths::logical_point_from_api(position?) - offset))
+    }
 
-        item_renderer.save_state();
-        item_renderer.translate(top_left.to_vector());
-        item_renderer.draw_image_direct(image);
-        item_renderer.restore_state();
-
-        self.window_adapter().renderer().mark_dirty_region(LogicalRect::new(top_left, size).into());
+    /// The cursor the renderer draws at the pointer position, if the window adapter asked for
+    /// it and the pointer is in the window.
+    fn software_cursor_at_pointer(&self) -> Option<ImageOverlay> {
+        let position = self.software_cursor_position.get()?;
+        let Some(MouseCursorHandling::Render { image, hotspot_x, hotspot_y }) =
+            self.mouse_cursor_handling.borrow().clone()
+        else {
+            return None;
+        };
+        let size = image.size();
+        let hotspot = LogicalVector::new(
+            hotspot_x.clamp(0, size.width.saturating_sub(1) as i32) as Coord,
+            hotspot_y.clamp(0, size.height.saturating_sub(1) as i32) as Coord,
+        );
+        Some(ImageOverlay::new(image, position - hotspot))
     }
 
     /// Registers the window with the windowing system, in order to render the component's items and react
     /// to input events once the event loop spins.
     pub fn show(&self) -> Result<(), PlatformError> {
         if let Some(component) = self.try_component() {
-            let was_visible = self.strong_component_ref.replace(Some(component)).is_some();
-            if !was_visible {
-                self.context().acquire_keepalive();
-            }
+            let previous = self.strong_component_ref.take();
+            let keepalive = match previous {
+                Some((_, keepalive)) => keepalive,
+                None => self.context().keep_alive(),
+            };
+            self.strong_component_ref.replace(Some((component, keepalive)));
         }
 
         self.ensure_tree_instantiated();
@@ -1646,7 +2137,9 @@ impl WindowInner {
             .unwrap_or_default();
         self.set_window_item_safe_area(inset.to_logical(scale_factor));
         self.window_adapter().renderer().resize(size).unwrap();
-        if let Some(hook) = self.context().0.window_shown_hook.borrow_mut().as_mut() {
+        if let Some(hook) =
+            self.context().platform_context().window_shown_hook.borrow_mut().as_mut()
+        {
             hook(&self.window_adapter());
         }
         Ok(())
@@ -1655,10 +2148,7 @@ impl WindowInner {
     /// De-registers the window with the windowing system.
     pub fn hide(&self) -> Result<(), PlatformError> {
         let result = self.window_adapter().set_visible(false);
-        let was_visible = self.strong_component_ref.borrow_mut().take().is_some();
-        if was_visible {
-            self.context().release_keepalive();
-        }
+        self.strong_component_ref.take();
         result
     }
 
@@ -1704,16 +2194,25 @@ impl WindowInner {
             };
             flatten_menu(VRc::borrow(&menubar), None)
                 .into_iter()
-                .filter(|entry| entry.enabled && entry.shortcut != Keys::default())
+                .filter(|entry| {
+                    entry.enabled
+                        && entry.shortcut != Keys::default()
+                        && !entry.role.is_application_menu_role()
+                })
                 .collect()
         });
     }
     /// Create a new popup window adapter
     /// This window adapter can be used on a popup component and shown with show_popup()
     pub fn create_child_window_adapter(&self, kind: WindowKind) -> Option<Rc<dyn WindowAdapter>> {
-        self.window_adapter()
+        let adapter = self
+            .window_adapter()
             .internal(crate::InternalToken)
-            .and_then(|s| s.create_child_window_adapter(kind))
+            .and_then(|s| s.create_child_window_adapter(kind))?;
+        if let Some(ctx) = self.try_context() {
+            WindowInner::from_pub(adapter.window()).set_context(ctx.clone());
+        }
+        Some(adapter)
     }
 
     /// Show a popup at the given position relative to the `parent_item` and returns its ID.
@@ -1895,6 +2394,7 @@ impl WindowInner {
             is_open_setter,
             properties_tracker,
         });
+        self.bump_popups_generation();
 
         self.update_popup_properties(popup_id);
 
@@ -1959,6 +2459,7 @@ impl WindowInner {
         if let Some(popup_index) = maybe_index {
             let p = active_popups.remove(popup_index);
             drop(active_popups);
+            self.bump_popups_generation();
             self.close_popup_impl(&p);
             if matches!(p.window_kind, WindowKind::Menu) {
                 // close all sub-menus
@@ -1969,15 +2470,41 @@ impl WindowInner {
                     .is_some_and(|p| matches!(p.window_kind, WindowKind::Menu))
                 {
                     let p = self.active_popups.borrow_mut().remove(popup_index);
+                    self.bump_popups_generation();
                     self.close_popup_impl(&p);
                 }
             }
         }
     }
 
+    /// If this window is a popup of another window, closes it through that parent and returns true.
+    ///
+    /// The platform may close a popup window on its own, for example a Wayland compositor
+    /// when the user starts moving the parent window.
+    pub fn close_as_popup(&self) -> bool {
+        let window_adapter = self.window_adapter();
+        let Some(parent_adapter) = self.parent_window_adapter() else {
+            return false;
+        };
+        let parent = WindowInner::from_pub(parent_adapter.window());
+        let popup_id = parent
+            .active_popups
+            .borrow()
+            .iter()
+            .find(|p| p.is_native_window(&window_adapter))
+            .map(|p| p.popup_id);
+        let Some(popup_id) = popup_id else { return false };
+        parent.close_popup(popup_id);
+        true
+    }
+
     /// Close all active popups.
     pub fn close_all_popups(&self) {
-        for popup in self.active_popups.take() {
+        let popups = self.active_popups.take();
+        if !popups.is_empty() {
+            self.bump_popups_generation();
+        }
+        for popup in popups {
             self.close_popup_impl(&popup);
         }
     }
@@ -1986,8 +2513,60 @@ impl WindowInner {
     pub fn close_top_popup(&self) {
         let popup = self.active_popups.borrow_mut().pop();
         if let Some(popup) = popup {
+            self.bump_popups_generation();
             self.close_popup_impl(&popup);
         }
+    }
+
+    /// Adds an item tree that renders above the component and embedded popups.
+    ///
+    /// The item tree must have a `Window` root and use this window's adapter.
+    /// Overlays don't participate in input, focus, popup closing, or accessibility.
+    pub fn add_overlay(&self, component: &ItemTreeRc) -> Result<(), PlatformError> {
+        let mut overlay_window_adapter = None;
+        ItemTreeRc::borrow_pin(component)
+            .as_ref()
+            .window_adapter(false, &mut overlay_window_adapter);
+        let Some(overlay_window_adapter) = overlay_window_adapter else {
+            return Err(PlatformError::Other("The overlay has no window adapter".into()));
+        };
+        if !Rc::ptr_eq(&self.window_adapter(), &overlay_window_adapter) {
+            return Err(PlatformError::Other(
+                "The overlay must use the target window's adapter".into(),
+            ));
+        }
+
+        crate::item_tree::ensure_item_tree_instantiated(component);
+        let overlay_component = ItemTreeRc::borrow_pin(component);
+        let overlay_root = overlay_component.as_ref().get_item_ref(0);
+        let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(overlay_root)
+        else {
+            return Err(PlatformError::Other("The overlay root must be a Window".into()));
+        };
+        let size = self.window_adapter().size().to_logical(self.scale_factor()).to_euclid();
+        window_item.width.set(size.width_length());
+        window_item.height.set(size.height_length());
+
+        self.overlays.borrow_mut().push(component.clone());
+        self.window_adapter().request_redraw();
+        Ok(())
+    }
+
+    /// Removes all overlays.
+    pub fn clear_overlays(&self) {
+        if self.overlays.take().is_empty() {
+            return;
+        }
+        self.mark_overlay_region_dirty();
+    }
+
+    fn mark_overlay_region_dirty(&self) {
+        let window_adapter = self.window_adapter();
+        let size = window_adapter.size().to_logical(self.scale_factor()).to_euclid();
+        if !size.is_empty() {
+            window_adapter.renderer().mark_dirty_region(LogicalRect::from_size(size).into());
+        }
+        window_adapter.request_redraw();
     }
 
     /// Returns the scale factor set on the window, as provided by the windowing system.
@@ -2054,13 +2633,19 @@ impl WindowInner {
     /// window resize event from the windowing system.
     pub(crate) fn set_window_item_geometry(&self, size: crate::lengths::LogicalSize) {
         if let Some(component_rc) = self.try_component() {
-            let component = ItemTreeRc::borrow_pin(&component_rc);
-            let root_item = component.as_ref().get_item_ref(0);
-            if let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item)
-            {
-                window_item.width.set(size.width_length());
-                window_item.height.set(size.height_length());
-            }
+            Self::set_item_tree_window_geometry(&component_rc, size);
+        }
+        for overlay in self.overlays.borrow().iter() {
+            Self::set_item_tree_window_geometry(overlay, size);
+        }
+    }
+
+    fn set_item_tree_window_geometry(component: &ItemTreeRc, size: crate::lengths::LogicalSize) {
+        let component = ItemTreeRc::borrow_pin(component);
+        let root_item = component.as_ref().get_item_ref(0);
+        if let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item) {
+            window_item.width.set(size.width_length());
+            window_item.height.set(size.height_length());
         }
     }
 
@@ -2071,15 +2656,15 @@ impl WindowInner {
             let root_item = component.as_ref().get_item_ref(0);
             if let Some(window_item) = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item)
             {
-                window_item.safe_area_insets.set(inset);
+                window_item.safe_area_insets.set(inset.into());
             }
         }
     }
 
     pub(crate) fn set_window_item_virtual_keyboard(
         &self,
-        origin: crate::lengths::LogicalPoint,
-        size: crate::lengths::LogicalSize,
+        origin: crate::api::LogicalPosition,
+        size: crate::api::LogicalSize,
     ) {
         let Some(component_rc) = self.try_component() else {
             return;
@@ -2092,20 +2677,20 @@ impl WindowInner {
         window_item.virtual_keyboard_position.set(origin);
         window_item.virtual_keyboard_size.set(size);
         if let Some(focus_item) = self.focus_item.borrow().upgrade() {
-            focus_item.try_scroll_into_visible();
+            focus_item.try_scroll_into_visible(crate::items::ScrollBehavior::Smooth);
         }
     }
 
     // Get geometry of the virtual keyboard if available
     pub(crate) fn window_item_virtual_keyboard(
         &self,
-    ) -> Option<(crate::lengths::LogicalPoint, crate::lengths::LogicalSize)> {
+    ) -> Option<(crate::api::LogicalPosition, crate::api::LogicalSize)> {
         let component_rc = self.try_component()?;
         let component = ItemTreeRc::borrow_pin(&component_rc);
         let root_item = component.as_ref().get_item_ref(0);
         let window_item = ItemRef::downcast_pin::<crate::items::WindowItem>(root_item)?;
         let keyboard_size = window_item.virtual_keyboard_size();
-        if keyboard_size.width == 0. as Coord || keyboard_size.height == 0. as Coord {
+        if keyboard_size.width == 0. || keyboard_size.height == 0. {
             None
         } else {
             Some((window_item.virtual_keyboard_position(), keyboard_size))
@@ -2203,35 +2788,30 @@ impl WindowInner {
     }
 
     /// Set the SlintContext.
-    /// This needs to be called once before any other functions that would use the context.
+    /// This needs to be called before any other functions that would use the context.
+    /// A platform may hand out the same window again, so setting the window's own context
+    /// again is allowed, but setting a different one panics.
     pub fn set_context(&self, ctx: crate::SlintContext) {
-        self.ctx.set(ctx).map_err(|_| ()).expect("context shouldn't have been set before")
+        if let Err(ctx) = self.ctx.set(ctx) {
+            assert!(
+                core::ptr::eq(&*self.ctx.get().unwrap().0, &*ctx.0),
+                "the window already belongs to another context"
+            );
+        }
     }
 }
 
 /// Internal alias for `Rc<dyn WindowAdapter>`.
 pub type WindowAdapterRc = Rc<dyn WindowAdapter>;
 
-/// Resolve the [`crate::SlintContext`] associated with a component root by
-/// asking it for (or creating) its window adapter and reading the context off
-/// the resulting window. Returns `None` only when no adapter can be produced.
-pub fn context_for_root(root: &ItemTreeRc) -> Option<crate::SlintContext> {
-    let comp_ref_pin = vtable::VRc::borrow_pin(root);
-    let mut adapter = None;
-    comp_ref_pin.as_ref().window_adapter(true, &mut adapter);
-    adapter.map(|a| WindowInner::from_pub(a.window()).context().clone())
-}
-
-/// Runtime entry point for `BuiltinFunction::AccentColor`. Returns the accent color
-/// from the component's [`crate::SlintContext`] reached via its window adapter, or
-/// transparent if none is associated.
-pub fn accent_color(root: &crate::item_tree::ItemTreeRc) -> crate::graphics::Color {
-    let comp_ref_pin = vtable::VRc::borrow_pin(root);
-    let mut adapter = None;
-    comp_ref_pin.as_ref().window_adapter(true, &mut adapter);
-    adapter.map_or(crate::graphics::Color::default(), |a| {
-        WindowInner::from_pub(a.window()).context().accent_color()
-    })
+/// The [`crate::SlintContext`] of the item tree `root`, or the current one when the item
+/// tree doesn't know its context (C++).
+pub fn context_for_root(root: &ItemTreeRc) -> crate::SlintContext {
+    let mut result = None;
+    vtable::VRc::borrow_pin(root).as_ref().slint_context(&mut result);
+    result
+        .or_else(crate::SlintContext::current)
+        .expect("an item tree exists, so there is a current context")
 }
 
 /// This module contains the functions needed to interface with the event loop and window traits
@@ -2243,10 +2823,13 @@ pub mod ffi {
     #![allow(missing_docs)]
 
     use super::*;
+    #[cfg(feature = "std")]
     use crate::SharedVector;
     use crate::api::{RenderingNotifier, RenderingState, SetRenderingNotifierError};
+    use crate::graphics::IntSize;
+    #[cfg(feature = "std")]
+    use crate::graphics::Rgba8Pixel;
     use crate::graphics::Size;
-    use crate::graphics::{IntSize, Rgba8Pixel};
     use crate::items::WindowItem;
     use core::ffi::c_void;
 
@@ -2254,10 +2837,22 @@ pub mod ffi {
     /// by the renderer.
     #[repr(u8)]
     pub enum GraphicsAPI {
-        /// The rendering is done using OpenGL.
-        NativeOpenGL,
         /// The rendering is done using APIs inaccessible from C++, such as WGPU.
         Inaccessible,
+        /// The rendering is done using OpenGL.
+        OpenGL,
+        #[cfg(cbindgen)]
+        /// \deprecated Use OpenGL instead.
+        #[deprecated(note = "Use OpenGL instead")]
+        NativeOpenGL = OpenGL,
+        /// The rendering is done using OpenGL ES.
+        OpenGLES,
+        /// The rendering is done using Apple's Metal framework.
+        Metal,
+        /// The rendering is done using Vulkan.
+        Vulkan,
+        /// The rendering is done using Direct3D.
+        Direct3D,
     }
 
     struct WithUserData<T> {
@@ -2557,12 +3152,12 @@ pub mod ffi {
                     graphics_api: &crate::api::GraphicsAPI,
                 ) {
                     let cpp_graphics_api = match graphics_api {
-                        crate::api::GraphicsAPI::NativeOpenGL { .. } => GraphicsAPI::NativeOpenGL,
+                        crate::api::GraphicsAPI::NativeOpenGL { .. } => GraphicsAPI::OpenGL,
                         crate::api::GraphicsAPI::WebGL { .. } => unreachable!(), // We don't support wasm with C++
-                        #[cfg(feature = "unstable-wgpu-28")]
-                        crate::api::GraphicsAPI::WGPU28 { .. } => GraphicsAPI::Inaccessible, // There is no C++ API for wgpu (maybe wgpu c in the future?)
                         #[cfg(feature = "unstable-wgpu-29")]
                         crate::api::GraphicsAPI::WGPU29 { .. } => GraphicsAPI::Inaccessible, // There is no C++ API for wgpu (maybe wgpu c in the future?)
+                        #[cfg(feature = "unstable-wgpu-30")]
+                        crate::api::GraphicsAPI::WGPU30 { .. } => GraphicsAPI::Inaccessible, // There is no C++ API for wgpu (maybe wgpu c in the future?)
                     };
                     (self.callback)(state, cpp_graphics_api, self.user_data)
                 }
@@ -2756,15 +3351,17 @@ pub mod ffi {
     ) {
         unsafe {
             let window_adapter = &*(handle as *const Rc<dyn WindowAdapter>);
-            window_adapter.window().0.process_key_input(InternalKeyEvent {
-                event_type,
-                key_event: crate::items::KeyEvent {
-                    text: text.clone(),
-                    repeat,
+            window_adapter.window().dispatch_event(crate::platform::WindowEvent::internal(
+                InternalKeyEvent {
+                    event_type,
+                    key_event: crate::items::KeyEvent {
+                        text: text.clone(),
+                        repeat,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..Default::default()
-            });
+            ));
         }
     }
 
@@ -2772,11 +3369,11 @@ pub mod ffi {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn slint_windowrc_dispatch_pointer_event(
         handle: *const WindowAdapterRcOpaque,
-        event: &crate::input::MouseEvent,
+        event: &crate::input::BackendMouseEvent,
     ) {
         unsafe {
             let window_adapter = &*(handle as *const Rc<dyn WindowAdapter>);
-            window_adapter.window().0.process_mouse_input(event.clone());
+            window_adapter.window().dispatch_event(crate::platform::WindowEvent::internal(*event));
         }
     }
 
@@ -2856,6 +3453,7 @@ pub mod ffi {
     }
 
     /// Takes a snapshot of the window contents and returns it as RGBA8 encoded pixel buffer.
+    #[cfg(feature = "std")]
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn slint_windowrc_take_snapshot(
         handle: *const WindowAdapterRcOpaque,
@@ -2994,5 +3592,40 @@ pub mod ffi_window {
         } else {
             null_mut()
         }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    fn name_of(path: &str) -> Option<SharedString> {
+        program_name(std::path::Path::new(path))
+    }
+
+    #[test]
+    fn a_program_name_is_the_bare_file_name() {
+        assert_eq!(name_of("/usr/bin/gallery").as_deref(), Some("gallery"));
+        assert_eq!(name_of("gallery").as_deref(), Some("gallery"));
+        assert_eq!(name_of("./gallery").as_deref(), Some("gallery"));
+        assert_eq!(name_of("/opt/my-tool.v2").as_deref(), Some("my-tool.v2"));
+        // Windows spells the suffix either way, and its file names don't care
+        assert_eq!(name_of("gallery.exe").as_deref(), Some("gallery"));
+        assert_eq!(name_of("GALLERY.EXE").as_deref(), Some("GALLERY"));
+        // A leading dot makes it the whole name, not a suffix
+        assert_eq!(name_of(".exe").as_deref(), Some(".exe"));
+        assert_eq!(name_of(""), None);
+        assert_eq!(name_of("/"), None);
+        assert_eq!(name_of("some/dir/").as_deref(), Some("dir"));
+    }
+
+    #[test]
+    fn a_host_overrides_the_default_title() {
+        // The test binary is the running program, so the name is never empty here
+        assert!(!default_window_title().is_empty());
+        set_default_window_title("Some Viewer".into());
+        assert_eq!(default_window_title(), "Some Viewer");
+        DEFAULT_WINDOW_TITLE.with(|slot| slot.replace(None));
+        assert_eq!(default_window_title(), application_name());
     }
 }

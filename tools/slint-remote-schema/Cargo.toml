@@ -6,8 +6,11 @@ publish = false
 description = "Dumps the public API of the Slint windows as JSON for the Omarchy remote UI"
 
 [dependencies]
-# Same compiler as slint-build 1.17 in slint-experiment, so the schema matches
+# Same compiler as slint-build in slint-experiment, so the schema matches
 # the generated Rust API the host code is written against.
-i-slint-compiler = "=1.17.1"
+i-slint-compiler = "=1.19.1"
 serde_json = "1"
 spin_on = "0.1"
+
+[patch.crates-io]
+spin_on = { path = "../../vendor/spin_on" }
