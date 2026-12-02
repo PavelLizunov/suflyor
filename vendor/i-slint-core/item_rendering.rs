@@ -5,11 +5,14 @@
 //! module for rendering the tree of items
 
 use super::items::*;
-use crate::graphics::{Color, FontRequest, Image, IntRect};
+use crate::graphics::{
+    Color, FontRequest, Image, IntRect, adjust_rect_and_border_for_inner_drawing,
+};
 use crate::item_tree::ItemTreeRc;
 use crate::item_tree::{ItemVisitor, ItemVisitorVTable, VisitChildrenResult};
 use crate::lengths::{
     LogicalBorderRadius, LogicalLength, LogicalPoint, LogicalRect, LogicalSize, LogicalVector,
+    PhysicalBorderRadius, PhysicalPx, ScaleFactor, SizeLengths,
 };
 pub use crate::partial_renderer::CachedRenderingData;
 use crate::window::WindowAdapterRc;
@@ -48,6 +51,23 @@ impl<T> Default for ItemCache<T> {
 
 #[cfg(feature = "std")]
 impl<T: Clone> ItemCache<T> {
+    /// Like [`Self::get_or_update_cache_entry`], but drops a value for which `is_stale` returns
+    /// `true` and computes it again: for values whose validity depends on state the dependency
+    /// tracker doesn't see, such as the renderer's current transform.
+    pub fn get_or_update_cache_entry_unless(
+        &self,
+        item_rc: &ItemRc,
+        mut update_fn: impl FnMut() -> T,
+        is_stale: impl FnOnce(&T) -> bool,
+    ) -> T {
+        let value = self.get_or_update_cache_entry(item_rc, &mut update_fn);
+        if !is_stale(&value) {
+            return value;
+        }
+        self.release(item_rc);
+        self.get_or_update_cache_entry(item_rc, update_fn)
+    }
+
     /// Returns the cached value associated to the `item_rc` if it is still valid.
     /// Otherwise call the `update_fn` to compute that value, and track property access
     /// so it is automatically invalided when property becomes dirty.
@@ -123,8 +143,13 @@ impl<T> ItemCache<T> {
     ///
     /// Usually can be called from [`crate::window::WindowAdapterInternal::unregister_item_tree`]
     pub fn component_destroyed(&self, component: crate::item_tree::ItemTreeRef) {
-        let component_ptr: *const _ =
-            crate::item_tree::ItemTreeRef::as_ptr(component).cast().as_ptr();
+        self.component_destroyed_at(crate::item_tree::ItemTreeRef::as_ptr(component));
+    }
+
+    /// Like [`Self::component_destroyed`], for a component that is already gone,
+    /// given the address that [`crate::item_tree::ItemTreeRef::as_ptr`] returned for it.
+    pub fn component_destroyed_at(&self, component_ptr: core::ptr::NonNull<u8>) {
+        let component_ptr: *const _ = component_ptr.cast().as_ptr();
         self.map.borrow_mut().remove(&component_ptr);
     }
 
@@ -141,6 +166,18 @@ impl<T> ItemCache<T> {
         self.map.borrow().is_empty()
     }
 
+    /// Calls `f` on every cached value.
+    ///
+    /// Use this to shrink values in place rather than removing their entries:
+    /// whatever depends on an entry is only notified of later changes while the entry exists.
+    pub fn for_each_mut(&self, mut f: impl FnMut(&mut T)) {
+        for per_component in self.map.borrow_mut().values_mut() {
+            for entry in per_component.values_mut() {
+                f(&mut entry.data);
+            }
+        }
+    }
+
     /// Returns a [`RefMut`](std::cell::RefMut) referencing the cached value associated with
     /// `item_rc`, updating the cache entry first if necessary using `update_fn`.
     ///
@@ -153,6 +190,19 @@ impl<T> ItemCache<T> {
         item_rc: &ItemRc,
         update_fn: impl FnOnce() -> T,
     ) -> std::cell::RefMut<'_, T> {
+        self.get_or_update_cache_entry_ref_unless(item_rc, update_fn, |_| false)
+    }
+
+    /// Like [`Self::get_or_update_cache_entry_ref`], but also computes the value again when
+    /// `is_stale` returns `true` for the cached one.
+    ///
+    /// The entry is updated in place, so whatever depends on it keeps being notified of changes.
+    pub fn get_or_update_cache_entry_ref_unless(
+        &self,
+        item_rc: &ItemRc,
+        update_fn: impl FnOnce() -> T,
+        is_stale: impl FnOnce(&T) -> bool,
+    ) -> std::cell::RefMut<'_, T> {
         let component = &(**item_rc.item_tree()) as *const _;
         let index = item_rc.index();
 
@@ -160,12 +210,17 @@ impl<T> ItemCache<T> {
             let mut borrowed = self.map.borrow_mut();
             match borrowed.entry(component).or_default().entry(index) {
                 std::collections::hash_map::Entry::Occupied(mut entry) => {
-                    let mut tracker = entry.get_mut().dependency_tracker.take();
+                    let entry = entry.get_mut();
+                    let stale = is_stale(&entry.data);
+                    let mut tracker = entry.dependency_tracker.take();
                     drop(borrowed);
-                    let maybe_new_data = tracker
-                        .get_or_insert_with(|| Box::pin(Default::default()))
-                        .as_ref()
-                        .evaluate_if_dirty(update_fn);
+                    let pinned_tracker =
+                        tracker.get_or_insert_with(|| Box::pin(Default::default())).as_ref();
+                    let maybe_new_data = if stale {
+                        Some(pinned_tracker.evaluate(update_fn))
+                    } else {
+                        pinned_tracker.evaluate_if_dirty(update_fn)
+                    };
                     let mut borrowed = self.map.borrow_mut();
                     let e = borrowed.get_mut(&component).unwrap().get_mut(&index).unwrap();
                     e.dependency_tracker = tracker;
@@ -199,14 +254,16 @@ pub fn render_item_children(
             renderer.save_state();
             let item_rc = ItemRc::new(component.clone(), index);
 
-            let (do_draw, item_geometry) = renderer.filter_item(&item_rc, window_adapter);
+            let (do_draw, item_origin, item_size) = renderer.filter_item(&item_rc, window_adapter);
 
-            let item_origin = item_geometry.origin;
             renderer.translate(item_origin.to_vector());
 
             // Don't render items that are clipped, with the exception of the Clip or Flickable since
             // they themselves clip their content.
-            let render_result = if do_draw
+            let render_result = if renderer.global_alpha_transparent() {
+                // apply_opacity only multiplies, so the whole subtree stays transparent.
+                RenderingResult::ContinueRenderingWithoutChildren
+            } else if do_draw
                || item.as_ref().clips_children()
                // HACK, the geometry of the box shadow does not include the shadow, because when the shadow is the root for repeated elements it would translate the children
                || ItemRef::downcast_pin::<BoxShadow>(item).is_some()
@@ -215,11 +272,10 @@ pub fn render_item_children(
                || ItemRef::downcast_pin::<Opacity>(item).is_some()
                || ItemRef::downcast_pin::<Layer>(item).is_some()
             {
-                item.as_ref().render(
-                    &mut (renderer as &mut dyn ItemRenderer),
-                    &item_rc,
-                    item_geometry.size,
-                )
+                let size = item_size.unwrap_or_else(|| {
+                    crate::properties::evaluate_no_tracking(|| item_rc.geometry()).size
+                });
+                item.as_ref().render(&mut (renderer as &mut dyn ItemRenderer), &item_rc, size)
             } else {
                 RenderingResult::ContinueRenderingChildren
             };
@@ -334,6 +390,113 @@ pub trait RenderBorderRectangle {
     fn border_color(self: Pin<&Self>) -> Brush;
 }
 
+/// The geometry for drawing a [`RenderBorderRectangle`] in the CSS box model, shared by
+/// the renderers that stroke the border centered on a path: the border is drawn entirely
+/// inside the item's geometry, the background doesn't extend under an opaque border, and
+/// brushes are resolved against the full border box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BorderRectLayout {
+    /// The size of the border box, for resolving the background and border brushes.
+    pub brush_size: euclid::Size2D<f32, PhysicalPx>,
+    /// The corner radii of the outer border box, adjusted for the border width.
+    pub outer_radius: PhysicalBorderRadius,
+    /// The rectangle to fill with the background brush.
+    pub background_rect: euclid::Rect<f32, PhysicalPx>,
+    /// The corner radii of `background_rect`.
+    pub background_radius: PhysicalBorderRadius,
+    /// The rectangle to stroke with `border_color` when `border_width` is positive.
+    pub border_rect: euclid::Rect<f32, PhysicalPx>,
+    /// The corner radii of `border_rect`.
+    pub border_radius: PhysicalBorderRadius,
+    /// The stroke width of the border; zero for transparent borders.
+    pub border_width: euclid::Length<f32, PhysicalPx>,
+    /// The border brush.
+    pub border_color: Brush,
+}
+
+impl BorderRectLayout {
+    /// Computes the layout for a border rectangle of `size`, or `None` when the
+    /// geometry is empty.
+    pub fn new(
+        rect: Pin<&dyn RenderBorderRectangle>,
+        size: LogicalSize,
+        scale_factor: ScaleFactor,
+    ) -> Option<Self> {
+        // `cast()`: the logical Coord type can be i32, the physical geometry is f32.
+        let mut geometry = euclid::Rect::from_size(size.cast() * scale_factor);
+        if geometry.is_empty() {
+            return None;
+        }
+        let brush_size = geometry.size;
+
+        let border_color = rect.border_color();
+        let opaque_border = border_color.is_opaque();
+        let mut border_width = if border_color.is_transparent() {
+            euclid::Length::new(0.)
+        } else {
+            rect.border_width().cast() * scale_factor
+        };
+
+        // The stroke is centered on the path (50% inside, 50% outside), while in CSS the
+        // border is entirely inside the geometry. Ensure positive corner radii are at
+        // least half the border width, so that the outer edge keeps a radius at all;
+        // this is incorrect when the radius is smaller than that, but that can't be
+        // helped - better a radius a bit too big than no radius.
+        let fill_radius = (rect.border_radius().cast() * scale_factor)
+            .outer(border_width / 2. + euclid::Length::new(0.01));
+        let border_radius = fill_radius.inner(border_width / 2.);
+
+        let (background_rect, background_radius) = if opaque_border {
+            // The fill doesn't need to extend under an opaque border, so fill and
+            // stroke share the inset geometry.
+            adjust_rect_and_border_for_inner_drawing(&mut geometry, &mut border_width);
+            (geometry, border_radius)
+        } else {
+            // A (semi-)transparent border must not cover the background, so the fill
+            // covers the full rectangle.
+            let background = (geometry, fill_radius);
+            adjust_rect_and_border_for_inner_drawing(&mut geometry, &mut border_width);
+            background
+        };
+
+        Some(Self {
+            brush_size,
+            outer_radius: fill_radius,
+            background_rect,
+            background_radius,
+            border_rect: geometry,
+            border_radius,
+            border_width,
+            border_color,
+        })
+    }
+}
+
+/// The region children are clipped to when `clip` is enabled on an element with a
+/// border: the rectangle inside the border ring, with the corner radii reduced
+/// accordingly. See <https://github.com/slint-ui/slint/issues/1988>.
+pub fn clip_content_box(
+    size: LogicalSize,
+    radius: LogicalBorderRadius,
+    border_width: LogicalLength,
+) -> (LogicalRect, LogicalBorderRadius) {
+    // A border covering half the size or more leaves no content region. Integer
+    // arithmetic, as the logical Coord type can be i32.
+    let two = 2 as crate::Coord;
+    let border_width = border_width
+        .max(LogicalLength::default())
+        .min(size.width_length() / two)
+        .min(size.height_length() / two);
+    let rect = LogicalRect::new(
+        LogicalPoint::from_lengths(border_width, border_width),
+        LogicalSize::from_lengths(
+            size.width_length() - border_width * two,
+            size.height_length() - border_width * two,
+        ),
+    );
+    (rect, radius.inner(border_width))
+}
+
 /// Trait for an item that represents an Image towards the renderer
 #[allow(missing_docs)]
 pub trait RenderImage {
@@ -347,9 +510,9 @@ pub trait RenderImage {
     fn tiling(self: Pin<&Self>) -> (ImageTiling, ImageTiling);
 }
 
-/// Trait for an item has font properties
-#[allow(missing_docs)]
+/// Trait for an item that has font properties.
 pub trait HasFont {
+    /// The font to shape the item's text with, falling back to the enclosing `Window`'s defaults.
     fn font_request(self: Pin<&Self>, self_rc: &crate::items::ItemRc) -> FontRequest;
 }
 
@@ -359,10 +522,99 @@ pub enum PlainOrStyledText {
     Styled(crate::styled_text::StyledText),
 }
 
-/// Trait for an item that represents an string towards the renderer
-#[allow(missing_docs)]
+/// Trait for an item that represents a string towards the renderer.
 pub trait RenderString: HasFont {
+    /// The text to lay out.
     fn text(self: Pin<&Self>) -> PlainOrStyledText;
+    /// The `max-lines` property; see [`Self::line_limit`].
+    fn max_lines(self: Pin<&Self>) -> i32 {
+        0
+    }
+    /// The maximum number of lines to lay out and render, from the `max-lines` property.
+    /// Property values less than or equal to zero mean no limit.
+    fn line_limit(self: Pin<&Self>) -> Option<usize> {
+        usize::try_from(self.max_lines()).ok().filter(|max_lines| *max_lines > 0)
+    }
+    /// Stroke brush, width and style. The style is baked into the shaped glyphs, so it lives
+    /// here (rather than in `RenderText`) to keep measuring and drawing shaping-identical.
+    fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle) {
+        Default::default()
+    }
+    /// Color of `Style::Link` spans. Like `stroke`, it's baked into the shaped glyphs.
+    fn link_color(self: Pin<&Self>) -> Color {
+        Default::default()
+    }
+    /// The factor applied to the font's natural line height, or `None` for the natural height.
+    ///
+    /// Width measurement goes through `TextForWidth`, which never calls this: the line height
+    /// can't change the width, and a factor bound to the width would loop there (#13799).
+    fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
+        None
+    }
+    /// Whether the renderer only measures the width, so a layout shaped with any line height serves.
+    fn measures_width_only(self: Pin<&Self>) -> bool {
+        false
+    }
+}
+
+/// Maps a `line-height-factor` property value to [`RenderString::line_height_factor`].
+/// Negative and non-finite values behave like `1`, the natural line height; `0` collapses lines.
+pub fn resolve_line_height_factor(factor: f32) -> Option<f32> {
+    (factor.is_finite() && factor >= 0.0 && factor != 1.0).then_some(factor)
+}
+
+/// Presents a text to the renderer for measuring its width: like the text itself, but with the
+/// natural line height. See [`RenderString::line_height_factor`].
+pub(crate) struct TextForWidth<'a>(pub Pin<&'a dyn RenderString>);
+
+impl HasFont for TextForWidth<'_> {
+    fn font_request(self: Pin<&Self>, self_rc: &crate::items::ItemRc) -> FontRequest {
+        self.0.font_request(self_rc)
+    }
+}
+
+impl RenderString for TextForWidth<'_> {
+    fn text(self: Pin<&Self>) -> PlainOrStyledText {
+        self.0.text()
+    }
+    fn max_lines(self: Pin<&Self>) -> i32 {
+        self.0.max_lines()
+    }
+    fn line_limit(self: Pin<&Self>) -> Option<usize> {
+        self.0.line_limit()
+    }
+    fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle) {
+        self.0.stroke()
+    }
+    fn link_color(self: Pin<&Self>) -> Color {
+        self.0.link_color()
+    }
+    fn line_height_factor(self: Pin<&Self>) -> Option<f32> {
+        None
+    }
+    fn measures_width_only(self: Pin<&Self>) -> bool {
+        true
+    }
+}
+
+/// Returns the text box's alignment anchor in physical pixels.
+/// Renderers can snap this point while preserving the box dimensions used for layout.
+pub fn text_alignment_anchor(
+    size: euclid::Size2D<f32, PhysicalPx>,
+    horizontal: TextHorizontalAlignment,
+    vertical: TextVerticalAlignment,
+) -> euclid::Point2D<f32, PhysicalPx> {
+    let x = match horizontal {
+        TextHorizontalAlignment::Start | TextHorizontalAlignment::Left => 0.0,
+        TextHorizontalAlignment::Center => size.width / 2.0,
+        TextHorizontalAlignment::End | TextHorizontalAlignment::Right => size.width,
+    };
+    let y = match vertical {
+        TextVerticalAlignment::Top => 0.0,
+        TextVerticalAlignment::Center => size.height / 2.0,
+        TextVerticalAlignment::Bottom => size.height,
+    };
+    euclid::Point2D::new(x, y)
 }
 
 /// Trait for an item that represents an Text towards the renderer
@@ -373,9 +625,23 @@ pub trait RenderText: RenderString {
     fn alignment(self: Pin<&Self>) -> (TextHorizontalAlignment, TextVerticalAlignment);
     fn wrap(self: Pin<&Self>) -> TextWrap;
     fn overflow(self: Pin<&Self>) -> TextOverflow;
-    fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle);
     fn is_markdown(self: Pin<&Self>) -> bool;
-    fn link_color(self: Pin<&Self>) -> Color;
+    /// The part of the text drawn as selected, if any.
+    fn selection(self: Pin<&Self>) -> Option<TextSelection> {
+        None
+    }
+}
+
+/// A stretch of a text item's text drawn as selected.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextSelection {
+    /// Byte offsets into the raw text.
+    /// For styled text, that is its paragraphs joined by `'\n'`.
+    pub range: core::ops::Range<usize>,
+    /// The highlight behind the selected glyphs.
+    pub background: Color,
+    /// The color of the selected glyphs, whatever their own.
+    pub foreground: Color,
 }
 
 impl HasFont for (SharedString, Brush) {
@@ -406,10 +672,6 @@ impl RenderText for (SharedString, Brush) {
         self.1.clone()
     }
 
-    fn link_color(self: Pin<&Self>) -> Color {
-        Default::default()
-    }
-
     fn alignment(
         self: Pin<&Self>,
     ) -> (crate::items::TextHorizontalAlignment, crate::items::TextVerticalAlignment) {
@@ -421,10 +683,6 @@ impl RenderText for (SharedString, Brush) {
     }
 
     fn overflow(self: Pin<&Self>) -> crate::items::TextOverflow {
-        Default::default()
-    }
-
-    fn stroke(self: Pin<&Self>) -> (Brush, LogicalLength, TextStrokeStyle) {
         Default::default()
     }
 
@@ -488,6 +746,13 @@ pub trait ItemRenderer {
         _self_rc: &ItemRc,
         _size: LogicalSize,
     );
+    fn draw_backdrop_blur(
+        &mut self,
+        _backdrop_blur: Pin<&BackdropBlur>,
+        _self_rc: &ItemRc,
+        _size: LogicalSize,
+    ) {
+    }
     fn visit_opacity(
         &mut self,
         opacity_item: Pin<&Opacity>,
@@ -517,11 +782,9 @@ pub trait ItemRenderer {
         size: LogicalSize,
     ) -> RenderingResult {
         if clip_item.clip() {
-            let clip_region_valid = self.combine_clip(
-                LogicalRect::new(LogicalPoint::default(), size),
-                clip_item.logical_border_radius(),
-                clip_item.border_width(),
-            );
+            let (clip_rect, clip_radius) =
+                clip_content_box(size, clip_item.logical_border_radius(), clip_item.border_width());
+            let clip_region_valid = self.combine_clip(clip_rect, clip_radius);
 
             // If clipping is enabled but the clip element is outside the visible range, then we don't
             // need to bother doing anything, not even rendering the children.
@@ -533,16 +796,10 @@ pub trait ItemRenderer {
     }
 
     /// Clip the further call until restore_state.
-    /// radius/border_width can be used for border rectangle clip.
-    /// (FIXME: consider removing radius/border_width and have another  function that take a path instead)
+    /// (FIXME: consider removing radius and have another function that take a path instead)
     /// Returns a boolean indicating the state of the new clip region: true if the clip region covers
     /// an area; false if the clip region is empty.
-    fn combine_clip(
-        &mut self,
-        rect: LogicalRect,
-        radius: LogicalBorderRadius,
-        border_width: LogicalLength,
-    ) -> bool;
+    fn combine_clip(&mut self, rect: LogicalRect, radius: LogicalBorderRadius) -> bool;
     /// Get the current clip bounding box in the current transformed coordinate.
     fn get_current_clip(&self) -> LogicalRect;
 
@@ -556,12 +813,16 @@ pub trait ItemRenderer {
     fn scale(&mut self, scale_x_factor: f32, scale_y_factor: f32);
     /// Apply the opacity (between 0 and 1) for all following items until the next call to restore_state.
     fn apply_opacity(&mut self, opacity: f32);
+    /// Returns true when the opacity accumulated via [`Self::apply_opacity`] is zero.
+    fn global_alpha_transparent(&self) -> bool {
+        false
+    }
 
     fn save_state(&mut self);
     fn restore_state(&mut self);
 
     /// Returns the scale factor
-    fn scale_factor(&self) -> f32;
+    fn scale_factor(&self) -> ScaleFactor;
 
     /// Draw a pixmap in position indicated by the `pos`.
     /// The pixmap will be taken from cache if the cache is valid, otherwise, update_fn will be called
@@ -582,19 +843,24 @@ pub trait ItemRenderer {
     /// This is called before it is being rendered (before the draw_* function).
     /// Returns
     ///  - if the item needs to be drawn (false means it is clipped or doesn't need to be drawn)
-    ///  - the geometry of the item
+    ///  - the origin of the item
+    ///  - the size of the item, or None if it doesn't need to be drawn and the size wasn't computed
     fn filter_item(
         &mut self,
         item: &ItemRc,
         window_adapter: &WindowAdapterRc,
-    ) -> (bool, LogicalRect) {
+    ) -> (bool, LogicalPoint, Option<LogicalSize>) {
         let item_geometry = item.geometry();
         // Query bounding rect untracked, as properties that affect the bounding rect are already tracked
         // when rendering the item.
         let bounding_rect = crate::properties::evaluate_no_tracking(|| {
             item.bounding_rect(&item_geometry, window_adapter)
         });
-        (self.get_current_clip().intersects(&bounding_rect), item_geometry)
+        (
+            self.get_current_clip().intersects(&bounding_rect),
+            item_geometry.origin,
+            Some(item_geometry.size),
+        )
     }
 
     fn window(&self) -> &crate::window::WindowInner;
@@ -650,7 +916,7 @@ where
     R: LayerRenderer<'cache> + ?Sized + 'cache,
 {
     let cache = renderer.layer_cache();
-    let scale_factor = crate::lengths::ScaleFactor::new(renderer.scale_factor());
+    let scale_factor = renderer.scale_factor();
 
     let compute_bounds = |r: &R| -> LogicalRect {
         item_children_bounding_rect(item_rc, &r.window().window_adapter())
@@ -685,4 +951,6 @@ where
 pub trait ItemRendererFeatures {
     /// The renderer supports applying 2D transformations to items.
     const SUPPORTS_TRANSFORMATIONS: bool;
+    /// The renderer draws [`BackdropBlur`] items, see [`ItemRenderer::draw_backdrop_blur`].
+    const SUPPORTS_BACKDROP_BLUR: bool = false;
 }

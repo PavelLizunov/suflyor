@@ -76,7 +76,7 @@ pub(super) fn install_with_observer(
         // Core recomputes modifiers from its own tracked state, so the physically-held
         // Ctrl still applies → the synthetic letter arrives as Ctrl+<letter> on the
         // focused item. Swallow the original so the "м" isn't also handled.
-        let _ = slint_win.try_dispatch_event(synth);
+        let _ = slint_win.dispatch_event_with_result(synth);
         EventResult::PreventDefault
     });
 }
@@ -135,7 +135,7 @@ pub(crate) fn install(win: &slint::Window) {
             ElementState::Pressed => slint::platform::WindowEvent::KeyPressed { text },
             ElementState::Released => slint::platform::WindowEvent::KeyReleased { text },
         };
-        let _ = window.try_dispatch_event(event);
+        let _ = window.dispatch_event_with_result(event);
         EventResult::PreventDefault
     });
 }

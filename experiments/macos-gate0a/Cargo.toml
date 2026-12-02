@@ -9,13 +9,18 @@ ui-mcp = ["slint/mcp"]
 
 [build-dependencies]
 cc = "1"
-slint-build = "1.17"
+slint-build = "=1.19.1"
 
 [dependencies]
 raw-window-handle = "0.6"
-slint = { version = "1.17", features = ["raw-window-handle-06"] }
+slint = { version = "=1.19.1", features = ["raw-window-handle-06"] }
 
 [lints.clippy]
 expect_used = "deny"
 panic = "deny"
 unwrap_used = "deny"
+
+[patch.crates-io]
+# Use the same calendar and build-helper patches as the production host.
+i-slint-core = { path = "../../vendor/i-slint-core" }
+spin_on = { path = "../../vendor/spin_on" }

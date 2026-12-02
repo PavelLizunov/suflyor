@@ -20,6 +20,44 @@ checks, including when renamed; ordinary crate documentation must not run Cargo.
 Check staged docs, each embedded input, a rename and a mixed diff using a
 disposable Git repository and the actual Windows gate before merge.
 
+## [x] Upgrade Slint to 1.19.1
+
+**Claimed** by Codex on `codex/update-slint-stable`, based on
+`f73a365ffeba0fc2c2d32e4998fef26387e8c733`.
+The owner requested the latest stable Slint and assigned this migration a
+separate worktree.
+
+**Verdict: Extend** — [Slint 1.19.1](https://crates.io/crates/slint/1.19.1)
+is the highest non-yanked stable version in the crates.io index on 2026-12-01.
+The upstream [v1.19.1 tag](https://github.com/slint-ui/slint/releases/tag/v1.19.1)
+resolves to `5d235f5fbf237c74d18c1c6af4dd1821fe46acd0`. The published core
+still requires Chrono, so rebase the existing Jiff patch on the published
+source. The release requires Rust 1.95 and the pinned product CI uses 1.97.1.
+
+**Scope** includes the host runtime, build and test dependencies, the remote
+schema compiler and generated schema if its output changes, both macOS
+experiment manifests, and affected tracked locks. Preserve the existing
+calendar compatibility contract, product features, and dependency admission
+policy. Keep unrelated updates, audit work, releases and merges outside
+this task.
+
+**Verification** requires worker-generated locks and a coherent 1.19.1 Slint
+graph, the targeted Windows gate on the exact candidate, the macOS host
+and experiment checks after preflight, and a schema generator comparison.
+Check calendar tests, the vendor no_std compilation, dependency admission,
+and live baseline/candidate Slint MCP coverage on Windows including
+keyboard dispatch. For D-018, reach the last AI providers control using
+Windows mouse-wheel input and activate it with a native click on both versions.
+Keep newer Slint versions out of automated updates until they are qualified
+together with the vendored core. Record missing evidence before deciding PR
+readiness.
+
+**Delivered:** PR #359, master `970080952b47de44b74e02e59e68d0ea93a0af2e`.
+Candidate `92a645a7d74587beec2c3c367cd9526782da64dc` passed the Windows
+targeted gate (386 passed, 2 ignored) and macOS host tests (93 passed, 1
+ignored). Windows native input exercised D-018 in English and Russian and all
+13 hotkey handlers. Audible TTS pause/resume was not verified without a voice.
+
 ## [x] T13 — preserve private Strata logs without changing per-run truncation
 
 **Delivered:** PR #354, master `9945e737921c8a9fcf84ef30674e1467b0fcee7e`.
