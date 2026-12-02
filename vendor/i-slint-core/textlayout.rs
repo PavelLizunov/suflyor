@@ -1,6 +1,8 @@
 // Copyright © SixtyFPS GmbH <info@slint.dev>
 // SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
 
+// cspell:ignore longestword nlongestword
+
 // cSpell: ignore sharedparley
 //! module for basic text layout
 //!
@@ -52,7 +54,7 @@ mod shaping;
 /// cbindgen:ignore
 pub mod sharedparley;
 use shaping::ShapeBuffer;
-pub use shaping::{AbstractFont, FontMetrics, Glyph, TextShaper};
+pub use shaping::{AbstractFont, CheckedAdd, DivCount, FontMetrics, Glyph, MulCount, TextShaper};
 
 mod linebreaker;
 pub use linebreaker::TextLine;
@@ -62,9 +64,34 @@ pub use linebreaker::TextLineBreaker;
 pub struct TextLayout<'a, Font: AbstractFont> {
     pub font: &'a Font,
     pub letter_spacing: Option<<Font as TextShaper>::Length>,
+    /// The absolute line height, or `None` to use [`FontMetrics::height`].
+    pub line_height: Option<<Font as TextShaper>::Length>,
 }
 
 impl<Font: AbstractFont> TextLayout<'_, Font> {
+    fn line_height(&self) -> Font::Length {
+        self.line_height.unwrap_or_else(|| self.font.height())
+    }
+
+    /// The offset from the top of a line box to the top of the glyph box within it: half of
+    /// the leading, following the CSS convention of centering the glyphs in the line box,
+    /// like the parley based layout. Negative when the line height is smaller than the
+    /// natural font height.
+    pub fn half_leading(&self) -> Font::Length {
+        let two = Font::LengthPrimitive::one() + Font::LengthPrimitive::one();
+        (self.line_height() - self.font.height()) / two
+    }
+
+    /// The origin (relative to the top of the line box) and height of cursor and selection
+    /// rectangles: the full line box, but never smaller than the glyph box, mirroring
+    /// parley's clamping for negative leading.
+    pub fn cursor_band(&self) -> (Font::Length, Font::Length) {
+        (
+            euclid::approxord::min(Font::Length::zero(), self.half_leading()),
+            euclid::approxord::max(self.line_height(), self.font.height()),
+        )
+    }
+
     // Measures the size of the given text when rendered with the specified font and optionally constrained
     // by the provided `max_width`.
     // Returns a tuple of the width of the longest line as well as height of all lines.
@@ -73,20 +100,64 @@ impl<Font: AbstractFont> TextLayout<'_, Font> {
         text: &str,
         max_width: Option<Font::Length>,
         text_wrap: TextWrap,
+        max_lines: Option<usize>,
     ) -> (Font::Length, Font::Length)
     where
         Font::Length: core::fmt::Debug,
     {
         let mut max_line_width = Font::Length::zero();
-        let mut line_count: i16 = 0;
+        let mut line_count = 0;
         let shape_buffer = ShapeBuffer::new(self, text);
 
-        for line in TextLineBreaker::<Font>::new(text, &shape_buffer, max_width, None, text_wrap) {
+        for line in
+            TextLineBreaker::<Font>::new(text, &shape_buffer, max_width, max_lines, text_wrap)
+        {
             max_line_width = euclid::approxord::max(max_line_width, line.text_width);
             line_count += 1;
         }
 
-        (max_line_width, self.font.height() * line_count.into())
+        (max_line_width, self.line_height().mul_count(line_count))
+    }
+
+    // The min- and max-content width: the width of the widest chunk that cannot be broken
+    // up (the longest word), and the width the text takes without wrapping. Both are
+    // measured from a single shaping pass.
+    //
+    // `max_lines` drops the paragraphs that are not drawn, from both widths, so the minimum
+    // never asks for room that a word on a dropped line would need.
+    pub fn content_widths(
+        &self,
+        text: &str,
+        max_lines: Option<usize>,
+    ) -> (Font::Length, Font::Length)
+    where
+        Font::Length: core::fmt::Debug,
+    {
+        let shape_buffer = ShapeBuffer::new(self, text);
+
+        // Fragments end at line break opportunities, and their width excludes the
+        // trailing whitespace, so the widest one is the longest word.
+        let mut min = Font::Length::zero();
+        let mut lines = 0;
+        for fragment in fragments::TextFragmentIterator::new(text, &shape_buffer) {
+            if max_lines.is_some_and(|max_lines| lines >= max_lines) {
+                break;
+            }
+            min = euclid::approxord::max(min, fragment.width);
+            if fragment.trailing_mandatory_break {
+                lines += 1;
+            }
+        }
+
+        // Without wrapping every paragraph is one line, so this is the max-content width.
+        let mut max = Font::Length::zero();
+        for line in
+            TextLineBreaker::<Font>::new(text, &shape_buffer, None, max_lines, TextWrap::NoWrap)
+        {
+            max = euclid::approxord::max(max, line.text_width);
+        }
+
+        (min, max)
     }
 }
 
@@ -108,23 +179,25 @@ pub struct TextParagraphLayout<'a, Font: AbstractFont> {
     pub wrap: TextWrap,
     pub overflow: TextOverflow,
     pub single_line: bool,
+    pub max_lines: Option<usize>,
 }
 
 impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
     /// Layout the given string in lines, and call the `layout_line` callback with the line to draw at position y.
     /// The signature of the `layout_line` function is: `(glyph_iterator, line_x, line_y, text_line, selection)`.
-    /// Returns the baseline y coordinate as Ok, or the break value if `line_callback` returns `core::ops::ControlFlow::Break`.
-    pub fn layout_lines<R>(
+    /// Stops early when `line_callback` returns `core::ops::ControlFlow::Break`.
+    /// Returns the baseline y coordinate.
+    pub fn layout_lines(
         &self,
-        mut line_callback: impl FnMut(
+        line_callback: &mut dyn FnMut(
             &mut dyn Iterator<Item = PositionedGlyph<Font::Length>>,
             Font::Length,
             Font::Length,
             &TextLine<Font::Length>,
             Option<core::ops::Range<Font::Length>>,
-        ) -> core::ops::ControlFlow<R>,
+        ) -> core::ops::ControlFlow<()>,
         selection: Option<core::ops::Range<usize>>,
-    ) -> Result<Font::Length, R> {
+    ) -> Font::Length {
         let wrap = self.wrap != TextWrap::NoWrap;
         let elide = self.overflow == TextOverflow::Elide;
         let elide_glyph = if elide {
@@ -137,17 +210,21 @@ impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
 
         let shape_buffer = ShapeBuffer::new(&self.layout, self.string);
 
+        // When eliding, always keep at least the first line: when it is taller than the box,
+        // dropping it would render nothing at all, which is more confusing than a clipped line.
+        // The software renderer already clips glyphs to the Text geometry, so the vertical
+        // overflow is trimmed; horizontal elision still places an ellipsis if it is too
+        // wide. Mirrors the parley path, which always keeps line index 0.
+        let line_height = self.layout.line_height();
+        let max_lines_from_height = elide.then(|| self.max_lines_that_fit(line_height).max(1));
+        let max_lines = [self.max_lines, max_lines_from_height].into_iter().flatten().min();
+
         let new_line_break_iter = || {
             TextLineBreaker::<Font>::new(
                 self.string,
                 &shape_buffer,
                 if wrap { Some(self.max_width) } else { None },
-                // Always keep at least the first line: when it is taller than the box, dropping it
-                // would render nothing at all, which is more confusing than a clipped line. The
-                // software renderer already clips glyphs to the Text geometry, so the vertical
-                // overflow is trimmed; horizontal elision still places an ellipsis if it is too
-                // wide. Mirrors the parley path, which always keeps line index 0.
-                if elide { Some(self.layout.font.max_lines(self.max_height).max(1)) } else { None },
+                max_lines,
                 self.wrap,
             )
         };
@@ -155,10 +232,10 @@ impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
 
         let mut text_height = || {
             if self.single_line {
-                self.layout.font.height()
+                line_height
             } else {
-                text_lines = Some(new_line_break_iter().collect::<Vec<_>>());
-                self.layout.font.height() * (text_lines.as_ref().unwrap().len() as i16).into()
+                let lines = text_lines.insert(new_line_break_iter().collect::<Vec<_>>());
+                line_height.mul_count(lines.len())
             }
         };
 
@@ -171,13 +248,17 @@ impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
         };
 
         let mut y = baseline_y;
+        let mut line_index = 0usize;
 
         let mut process_line = |line: &TextLine<Font::Length>, glyphs: &[Glyph<Font::Length>]| {
             let elide_long_line =
                 elide && (self.single_line || !wrap) && line.text_width > self.max_width;
+            // The last line before the line limit carries the ellipsis just like the last line
+            // that fits the height, so `max-lines` truncation is signalled the same way.
+            let reached_line_limit = max_lines.is_some_and(|max_lines| line_index + 1 == max_lines);
             let elide_last_line = elide
                 && line.glyph_range.end < glyphs.len()
-                && y + self.layout.font.height() * two > self.max_height;
+                && (y + line_height * two > self.max_height || reached_line_limit);
 
             // On a vertically truncated line the ellipsis is anchored right after the text by
             // ignoring trailing whitespace, so it reads "please…" rather than "please   …". The
@@ -303,69 +384,69 @@ impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
                 output.into_iter().flatten()
             });
 
-            if let core::ops::ControlFlow::Break(break_val) =
-                line_callback(&mut positioned_glyph_it, x, y, line, selection)
-            {
-                return core::ops::ControlFlow::Break(break_val);
-            }
-            y += self.layout.font.height();
+            line_callback(&mut positioned_glyph_it, x, y, line, selection)?;
+            y += line_height;
+            line_index += 1;
 
             core::ops::ControlFlow::Continue(())
         };
 
         if let Some(lines_vec) = text_lines.take() {
             for line in lines_vec {
-                if let core::ops::ControlFlow::Break(break_val) =
-                    process_line(&line, &shape_buffer.glyphs)
-                {
-                    return Err(break_val);
+                if process_line(&line, &shape_buffer.glyphs).is_break() {
+                    break;
                 }
             }
         } else {
             for line in new_line_break_iter() {
-                if let core::ops::ControlFlow::Break(break_val) =
-                    process_line(&line, &shape_buffer.glyphs)
-                {
-                    return Err(break_val);
+                if process_line(&line, &shape_buffer.glyphs).is_break() {
+                    break;
                 }
             }
         }
 
-        Ok(baseline_y)
+        baseline_y
+    }
+
+    /// How many lines of `line_height` fit within `self.max_height`, rounded down. A line
+    /// height of zero (from `line-height-factor: 0`) collapses all lines onto each other,
+    /// so any number of them fit.
+    fn max_lines_that_fit(&self, line_height: Font::Length) -> usize {
+        if line_height <= Font::Length::zero() {
+            return usize::MAX;
+        }
+        self.max_height.div_count(line_height)
     }
 
     /// Returns the leading edge of the glyph at the given byte offset
     pub fn cursor_pos_for_byte_offset(&self, byte_offset: usize) -> (Font::Length, Font::Length) {
-        let mut last_glyph_right_edge = Font::Length::zero();
-        let mut last_line_y = Font::Length::zero();
+        let mut cursor_x = Font::Length::zero();
+        let mut cursor_y = Font::Length::zero();
 
-        match self.layout_lines(
-            |glyphs, line_x, line_y, line, _| {
-                last_glyph_right_edge = euclid::approxord::min(
+        self.layout_lines(
+            &mut |glyphs, line_x, line_y, line, _| {
+                cursor_x = euclid::approxord::min(
                     self.max_width,
                     line_x + line.width_including_trailing_whitespace(),
                 );
-                last_line_y = line_y;
+                cursor_y = line_y;
                 if byte_offset >= line.byte_range.end + line.trailing_whitespace_bytes {
                     return core::ops::ControlFlow::Continue(());
                 }
 
                 for positioned_glyph in glyphs {
                     if positioned_glyph.text_byte_offset == byte_offset {
-                        return core::ops::ControlFlow::Break((
-                            euclid::approxord::min(self.max_width, line_x + positioned_glyph.x),
-                            last_line_y,
-                        ));
+                        cursor_x =
+                            euclid::approxord::min(self.max_width, line_x + positioned_glyph.x);
+                        break;
                     }
                 }
 
-                core::ops::ControlFlow::Break((last_glyph_right_edge, last_line_y))
+                core::ops::ControlFlow::Break(())
             },
             None,
-        ) {
-            Ok(_) => (last_glyph_right_edge, last_line_y),
-            Err(position) => position,
-        }
+        );
+        (cursor_x, cursor_y)
     }
 
     /// Returns the bytes offset for the given position
@@ -373,38 +454,38 @@ impl<Font: AbstractFont> TextParagraphLayout<'_, Font> {
         let mut byte_offset = 0;
         let two = Font::LengthPrimitive::one() + Font::LengthPrimitive::one();
 
-        match self.layout_lines(
-            |glyphs, line_x, line_y, line, _| {
-                if pos_y >= line_y + self.layout.font.height() {
+        self.layout_lines(
+            &mut |glyphs, line_x, line_y, line, _| {
+                if pos_y >= line_y + self.layout.line_height() {
                     byte_offset = line.byte_range.end;
                     return core::ops::ControlFlow::Continue(());
                 }
 
                 if line.is_empty() {
-                    return core::ops::ControlFlow::Break(line.byte_range.start);
+                    byte_offset = line.byte_range.start;
+                    return core::ops::ControlFlow::Break(());
                 }
 
+                byte_offset = line.byte_range.end;
                 while let Some(positioned_glyph) = glyphs.next() {
                     if pos_x >= line_x + positioned_glyph.x
                         && pos_x <= line_x + positioned_glyph.x + positioned_glyph.advance
                     {
                         if pos_x < line_x + positioned_glyph.x + positioned_glyph.advance / two {
-                            return core::ops::ControlFlow::Break(
-                                positioned_glyph.text_byte_offset,
-                            );
+                            byte_offset = positioned_glyph.text_byte_offset;
+                            break;
                         } else if let Some(next_glyph) = glyphs.next() {
-                            return core::ops::ControlFlow::Break(next_glyph.text_byte_offset);
+                            byte_offset = next_glyph.text_byte_offset;
+                            break;
                         }
                     }
                 }
 
-                core::ops::ControlFlow::Break(line.byte_range.end)
+                core::ops::ControlFlow::Break(())
             },
             None,
-        ) {
-            Ok(_) => byte_offset,
-            Err(position) => position,
-        }
+        );
+        byte_offset
     }
 }
 
@@ -456,11 +537,6 @@ impl TextShaper for FixedTestFont {
         }
         .into()
     }
-
-    fn max_lines(&self, max_height: f32) -> usize {
-        let height = self.ascent() - self.descent();
-        (max_height / height).floor() as _
-    }
 }
 
 #[cfg(test)]
@@ -491,7 +567,7 @@ fn test_elision() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 13. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -499,18 +575,16 @@ fn test_elision() {
         wrap: TextWrap::NoWrap,
         overflow: TextOverflow::Elide,
         single_line: true,
+        max_lines: None,
     };
-    paragraph
-        .layout_lines::<()>(
-            |glyphs, _, _, _, _| {
-                lines.push(
-                    glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>(),
-                );
-                core::ops::ControlFlow::Continue(())
-            },
-            None,
-        )
-        .unwrap();
+    paragraph.layout_lines(
+        &mut |glyphs, _, _, _, _| {
+            lines
+                .push(glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>());
+            core::ops::ControlFlow::Continue(())
+        },
+        None,
+    );
 
     assert_eq!(lines.len(), 1);
     let rendered_text = lines[0]
@@ -536,7 +610,7 @@ fn test_elision_vertical_truncation() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 4. * 10., // room for "AB…" (3 glyphs) and more
         max_height: 10.,     // one line tall
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -544,18 +618,16 @@ fn test_elision_vertical_truncation() {
         wrap: TextWrap::NoWrap,
         overflow: TextOverflow::Elide,
         single_line: false,
+        max_lines: None,
     };
-    paragraph
-        .layout_lines::<()>(
-            |glyphs, _, _, _, _| {
-                lines.push(
-                    glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>(),
-                );
-                core::ops::ControlFlow::Continue(())
-            },
-            None,
-        )
-        .unwrap();
+    paragraph.layout_lines(
+        &mut |glyphs, _, _, _, _| {
+            lines
+                .push(glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>());
+            core::ops::ControlFlow::Continue(())
+        },
+        None,
+    );
 
     // Only the first line is drawn (the box is one line tall).
     assert_eq!(lines.len(), 1);
@@ -579,7 +651,7 @@ fn test_exact_fit() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 4. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -587,18 +659,16 @@ fn test_exact_fit() {
         wrap: TextWrap::NoWrap,
         overflow: TextOverflow::Elide,
         single_line: true,
+        max_lines: None,
     };
-    paragraph
-        .layout_lines::<()>(
-            |glyphs, _, _, _, _| {
-                lines.push(
-                    glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>(),
-                );
-                core::ops::ControlFlow::Continue(())
-            },
-            None,
-        )
-        .unwrap();
+    paragraph.layout_lines(
+        &mut |glyphs, _, _, _, _| {
+            lines
+                .push(glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>());
+            core::ops::ControlFlow::Continue(())
+        },
+        None,
+    );
 
     assert_eq!(lines.len(), 1);
     let rendered_text = lines[0]
@@ -621,7 +691,7 @@ fn test_no_line_separators_characters_rendered() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 13. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -629,20 +699,20 @@ fn test_no_line_separators_characters_rendered() {
         wrap: TextWrap::NoWrap,
         overflow: TextOverflow::Clip,
         single_line: true,
+        max_lines: None,
     };
-    paragraph
-        .layout_lines::<()>(
-            |glyphs, _, _, _, _| {
-                lines.push(
-                    glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>(),
-                );
-                core::ops::ControlFlow::Continue(())
-            },
-            None,
-        )
-        .unwrap();
+    paragraph.layout_lines(
+        &mut |glyphs, _, _, _, _| {
+            lines
+                .push(glyphs.map(|positioned_glyph| positioned_glyph.glyph_id).collect::<Vec<_>>());
+            core::ops::ControlFlow::Continue(())
+        },
+        None,
+    );
 
-    assert_eq!(lines.len(), 2);
+    // The text ends with a separator, so it ends on an empty line.
+    // That line renders nothing, which is what this test is about.
+    assert_eq!(lines.len(), 3);
     let rendered_text = lines
         .iter()
         .map(|glyphs_per_line| {
@@ -656,7 +726,154 @@ fn test_no_line_separators_characters_rendered() {
                 .collect::<std::string::String>()
         })
         .collect::<Vec<_>>();
-    debug_assert_eq!(rendered_text, std::vec!["Hello", "World"]);
+    debug_assert_eq!(rendered_text, std::vec!["Hello", "World", ""]);
+}
+
+#[test]
+fn test_max_lines_limits_visible_lines() {
+    let font = FixedTestFont;
+    let text = "Hello\nWorld\nAgain";
+
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
+        max_width: 100. * 10.,
+        max_height: 100.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::NoWrap,
+        overflow: TextOverflow::Clip,
+        single_line: false,
+        max_lines: Some(2),
+    };
+    assert_eq!(render_lines(&paragraph), std::vec!["Hello", "World"]);
+}
+
+#[cfg(test)]
+fn render_lines(paragraph: &TextParagraphLayout<'_, FixedTestFont>) -> Vec<std::string::String> {
+    let mut lines = Vec::new();
+    paragraph.layout_lines(
+        &mut |glyphs, _, _, _, _| {
+            lines.push(
+                glyphs
+                    .flat_map(|positioned_glyph| {
+                        core::char::decode_utf16(core::iter::once(positioned_glyph.glyph_id.get()))
+                            .map(|r| r.unwrap())
+                            .collect::<Vec<char>>()
+                    })
+                    .collect::<std::string::String>(),
+            );
+            core::ops::ControlFlow::Continue(())
+        },
+        None,
+    );
+    lines
+}
+
+#[test]
+fn test_max_lines_with_word_wrap() {
+    let font = FixedTestFont;
+    // Wraps to one word per line at 60px; the line limit counts the wrapped lines.
+    let text = "Hello World Again";
+
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
+        max_width: 6. * 10.,
+        max_height: 100.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::WordWrap,
+        overflow: TextOverflow::Clip,
+        single_line: false,
+        max_lines: Some(2),
+    };
+    assert_eq!(render_lines(&paragraph), std::vec!["Hello ", "World "]);
+}
+
+#[test]
+fn test_max_lines_elide_marks_cut_line() {
+    let font = FixedTestFont;
+    let text = "Hello\nWorld\nAgain";
+
+    // The box is tall enough for all three lines, but the line limit cuts after the second:
+    // with `overflow: elide` the ellipsis goes on the last kept line.
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
+        max_width: 100. * 10.,
+        max_height: 100.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::NoWrap,
+        overflow: TextOverflow::Elide,
+        single_line: false,
+        max_lines: Some(2),
+    };
+    assert_eq!(render_lines(&paragraph), std::vec!["Hello", "World…"]);
+}
+
+#[test]
+fn test_text_size_with_max_lines() {
+    let font = FixedTestFont;
+    let layout = TextLayout { font: &font, letter_spacing: None, line_height: None };
+    let text = "On\nFour\nLonger";
+
+    let (width, height) = layout.text_size(text, None, TextWrap::NoWrap, None);
+    assert_eq!((width, height), (6. * 10., 3. * 10.));
+
+    // With a line limit, both the height and the longest-line width only cover the kept lines.
+    let (width, height) = layout.text_size(text, None, TextWrap::NoWrap, Some(2));
+    assert_eq!((width, height), (4. * 10., 2. * 10.));
+}
+
+#[test]
+fn test_line_height() {
+    let font = FixedTestFont;
+    let layout = TextLayout { font: &font, letter_spacing: None, line_height: Some(15.) };
+    let text = "One\nTwo";
+
+    assert_eq!(layout.text_size(text, None, TextWrap::NoWrap, None), (3. * 10., 2. * 15.));
+
+    // The extra leading is split half above, half below the glyphs, like the parley path.
+    assert_eq!(layout.half_leading(), 2.5);
+    assert_eq!(layout.cursor_band(), (0., 15.));
+
+    // With negative leading the cursor band is clamped to the glyph box.
+    let tight = TextLayout { font: &font, letter_spacing: None, line_height: Some(6.) };
+    assert_eq!(tight.half_leading(), -2.);
+    assert_eq!(tight.cursor_band(), (-2., 10.));
+
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout,
+        max_width: 100. * 10.,
+        max_height: 100.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::NoWrap,
+        overflow: TextOverflow::Clip,
+        single_line: false,
+        max_lines: None,
+    };
+
+    assert_eq!(paragraph.cursor_pos_for_byte_offset(4), (0., 15.));
+    assert_eq!(paragraph.byte_offset_for_position((0., 16.)), 4);
+
+    let paragraph = TextParagraphLayout {
+        string: "One\nTwo\nThree",
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: Some(15.) },
+        max_width: 100. * 10.,
+        max_height: 29.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::NoWrap,
+        overflow: TextOverflow::Elide,
+        single_line: false,
+        max_lines: None,
+    };
+
+    assert_eq!(render_lines(&paragraph), std::vec!["One…"]);
 }
 
 #[test]
@@ -666,7 +883,7 @@ fn test_cursor_position() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 10. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -674,6 +891,7 @@ fn test_cursor_position() {
         wrap: TextWrap::WordWrap,
         overflow: TextOverflow::Clip,
         single_line: false,
+        max_lines: None,
     };
 
     assert_eq!(paragraph.cursor_pos_for_byte_offset(0), (0., 0.));
@@ -706,7 +924,7 @@ fn test_cursor_position_with_newline() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 100. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -714,6 +932,7 @@ fn test_cursor_position_with_newline() {
         wrap: TextWrap::WordWrap,
         overflow: TextOverflow::Clip,
         single_line: false,
+        max_lines: None,
     };
 
     assert_eq!(paragraph.cursor_pos_for_byte_offset(5), (5. * 10., 0.));
@@ -726,7 +945,7 @@ fn byte_offset_for_empty_line() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 100. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -734,9 +953,53 @@ fn byte_offset_for_empty_line() {
         wrap: TextWrap::WordWrap,
         overflow: TextOverflow::Clip,
         single_line: false,
+        max_lines: None,
     };
 
     assert_eq!(paragraph.byte_offset_for_position((0., 10.)), 6);
+}
+
+#[test]
+fn byte_offset_for_trailing_empty_line() {
+    let font = FixedTestFont;
+    let text = "Hello\n";
+
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
+        max_width: 100. * 10.,
+        max_height: 10. * 10.,
+        horizontal_alignment: TextHorizontalAlignment::Left,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::WordWrap,
+        overflow: TextOverflow::Clip,
+        single_line: false,
+        max_lines: None,
+    };
+
+    assert_eq!(paragraph.byte_offset_for_position((0., 15.)), 6);
+    assert_eq!(paragraph.byte_offset_for_position((0., 50.)), 6);
+}
+
+#[test]
+fn cursor_position_on_trailing_empty_line_with_elide() {
+    let font = FixedTestFont;
+    let text = "Hello\n";
+
+    let paragraph = TextParagraphLayout {
+        string: text,
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
+        max_width: 10. * 10.,
+        max_height: 2. * 10.,
+        horizontal_alignment: TextHorizontalAlignment::Right,
+        vertical_alignment: TextVerticalAlignment::Top,
+        wrap: TextWrap::WordWrap,
+        overflow: TextOverflow::Elide,
+        single_line: false,
+        max_lines: None,
+    };
+
+    assert_eq!(paragraph.cursor_pos_for_byte_offset(6), (10. * 10., 10.));
 }
 
 #[test]
@@ -748,7 +1011,7 @@ fn test_byte_offset() {
 
     let paragraph = TextParagraphLayout {
         string: text,
-        layout: TextLayout { font: &font, letter_spacing: None },
+        layout: TextLayout { font: &font, letter_spacing: None, line_height: None },
         max_width: 10. * 10.,
         max_height: 10.,
         horizontal_alignment: TextHorizontalAlignment::Left,
@@ -756,6 +1019,7 @@ fn test_byte_offset() {
         wrap: TextWrap::WordWrap,
         overflow: TextOverflow::Clip,
         single_line: false,
+        max_lines: None,
     };
 
     assert_eq!(paragraph.byte_offset_for_position((0., 0.)), 0);
@@ -804,4 +1068,69 @@ fn test_byte_offset() {
 
     assert_eq!(paragraph.byte_offset_for_position((45., 10.)), end_offset);
     assert_eq!(paragraph.byte_offset_for_position((0., 20.)), end_offset);
+}
+
+#[test]
+fn test_content_widths() {
+    // FixedTestFont: every glyph is 10 pixels wide.
+    let font = FixedTestFont;
+    let layout = TextLayout { font: &font, letter_spacing: None, line_height: None };
+    let min = |text| layout.content_widths(text, None).0;
+
+    // The longest word wins. The space after it is not part of its width,
+    // otherwise this would be 80.
+    assert_eq!(min("a bb longest cc"), 70.);
+    // A single word: the whole string.
+    assert_eq!(min("Hello"), 50.);
+    // Equal words.
+    assert_eq!(min("Hello World"), 50.);
+    // Whitespace at the end of the string doesn't count either.
+    assert_eq!(min("Hello World   "), 50.);
+    // Mandatory breaks are break opportunities too.
+    assert_eq!(min("short\nlongestword"), 110.);
+    assert_eq!(min(""), 0.);
+    assert_eq!(min("   "), 0.);
+    // A no-break space is not a break opportunity, so both words are one chunk.
+    assert_eq!(min("aa\u{00a0}bb cc"), 50.);
+    // Without spaces there is nowhere to break, so the minimum is the whole string.
+    assert_eq!(min("abcdefgh"), 80.);
+
+    // The max-content width is the width of the text on a single line.
+    assert_eq!(layout.content_widths("a bb longest cc", None).1, 150.);
+    assert_eq!(layout.content_widths("short\nlongestword", None).1, 110.);
+}
+
+#[test]
+fn test_content_widths_max_lines() {
+    let font = FixedTestFont;
+    let layout = TextLayout { font: &font, letter_spacing: None, line_height: None };
+
+    // Only the first line is drawn, so neither width may account for the second one.
+    let (min, max) = layout.content_widths("short\nlongestword", Some(1));
+    assert_eq!(max, 50.);
+    assert_eq!(min, 50.);
+
+    // The minimum still comes from the words of the lines that are kept.
+    let (min, max) = layout.content_widths("aa bb\nlongestword", Some(1));
+    assert_eq!(max, 50.);
+    assert_eq!(min, 20.);
+
+    // Without a limit both lines count again.
+    let (min, max) = layout.content_widths("aa bb\nlongestword", None);
+    assert_eq!(max, 110.);
+    assert_eq!(min, 110.);
+}
+
+#[test]
+fn test_content_widths_min_never_exceeds_max() {
+    let font = FixedTestFont;
+    let layout = TextLayout { font: &font, letter_spacing: None, line_height: None };
+    // A minimum above the preferred width makes preferred_bounded() clamp the preferred
+    // width back up, silently widening the item.
+    for text in ["", "   ", "Hello", "a bb longest cc", "short\nlongestword", "aa\u{00a0}bb cc"] {
+        for max_lines in [None, Some(1), Some(2)] {
+            let (min, max) = layout.content_widths(text, max_lines);
+            assert!(min <= max, "min {min} > max {max} for {text:?} with {max_lines:?}");
+        }
+    }
 }

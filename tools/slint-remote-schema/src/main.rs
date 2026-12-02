@@ -6,10 +6,13 @@
 //! `slint-remote-schema slint-experiment/ui/index.slint > remote-ui.json`
 
 use i_slint_compiler::diagnostics::BuildDiagnostics;
-use i_slint_compiler::expression_tree::{Expression, Unit};
+use i_slint_compiler::expression_tree::Expression;
+use i_slint_compiler::expression_types::Unit;
 use i_slint_compiler::generator::OutputFormat;
 use i_slint_compiler::langtype::{Struct, StructName, Type};
-use i_slint_compiler::object_tree::{Component, PropertyVisibility};
+use i_slint_compiler::native_class::PropertyVisibility;
+use i_slint_compiler::object_tree::Component;
+use i_slint_compiler::source_path::SourcePath;
 use i_slint_compiler::CompilerConfiguration;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -19,12 +22,12 @@ use std::rc::Rc;
 fn main() {
     let path = PathBuf::from(std::env::args().nth(1).expect("path to index.slint"));
     let source = std::fs::read_to_string(&path).expect("read index.slint");
+    let path = SourcePath::new(path);
     let mut config = CompilerConfiguration::new(OutputFormat::Interpreter);
     // Same style slint-build picks on Linux when SLINT_STYLE is unset.
     config.style = Some("fluent".into());
-    let (path, diag, loader, raw_loader) =
+    let (diag, loader, raw_loader) =
         spin_on::spin_on(i_slint_compiler::load_root_file_with_raw_type_loader(
-            &path,
             &path,
             source,
             BuildDiagnostics::default(),
@@ -101,9 +104,8 @@ fn api(component: &Rc<Component>, types: &mut BTreeMap<String, Value>) -> Value 
                 };
                 let mut property = json!({ "dir": direction, "type": ty_json(ty, types) });
                 if let Some(value) = root
-                    .bindings
-                    .get(name)
-                    .and_then(|binding| literal_default(&binding.borrow().expression, ty))
+                    .binding(name)
+                    .and_then(|binding| literal_default(&binding.expression, ty))
                 {
                     property["default"] = value;
                 }

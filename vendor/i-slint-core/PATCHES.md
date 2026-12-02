@@ -1,11 +1,10 @@
 # Local Slint calendar dependency patch
 
-This directory preserves the published `i-slint-core` 1.17.1 crate, downloaded
-from <https://static.crates.io/crates/i-slint-core/i-slint-core-1.17.1.crate>.
-Archive SHA-256: `4e407dc2bd5385dcbdd9c1cf927213d2e4bacda667545abf8839c60f8290f754`.
+This directory preserves the published `i-slint-core` 1.19.1 crate, downloaded
+from <https://static.crates.io/crates/i-slint-core/i-slint-core-1.19.1.crate>.
+Archive SHA-256: `8764dedbc051cd5813c320dfe91e0c5be99169f171e1385c6fc183ae7e1b90ba`.
 The registry metadata, generated Cargo.lock and original (workspace) manifest
-are omitted. License texts are copied from Slint's matching `v1.17.1` tag;
-source copyright and SPDX headers are retained. The license choice is unchanged.
+are omitted. License texts, source copyright and SPDX headers are retained.
 
 ## Intentional changes
 
@@ -22,9 +21,7 @@ source copyright and SPDX headers are retained. The license choice is unchanged.
 
 This removes the actual `chrono` dependency, covered by unmaintained advisory
 [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html).
-It does not rename Chrono, suppress an advisory or relax source/license policy.
-Slint stays at its existing 1.17.1 ABI/version; this is a maintained downstream
-source patch, not a claim that upstream released it.
+The patch uses the 1.19.1 API and its remaining calendar FFI exports.
 
 ## Compatibility boundary and maintenance
 

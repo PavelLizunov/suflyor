@@ -11,9 +11,9 @@
 
 [package]
 edition = "2024"
-rust-version = "1.92"
+rust-version = "1.95"
 name = "i-slint-core"
-version = "1.17.1"
+version = "1.19.1"
 authors = ["Slint Developers <info@slint.dev>"]
 build = false
 autolib = false
@@ -27,10 +27,8 @@ documentation = "https://slint.dev/docs"
 readme = "README.md"
 keywords = [
     "gui",
-    "toolkit",
-    "graphics",
-    "design",
     "ui",
+    "runtime",
 ]
 categories = [
     "gui",
@@ -45,25 +43,35 @@ rustdoc-args = ["--generate-link-to-definition"]
 
 [features]
 32-bit-color = []
+accessibility-text = [
+    "std",
+    "shared-parley",
+    "dep:accesskit",
+]
 box-shadow-cache = []
 default = [
     "std",
     "unicode",
     "shared-parley",
 ]
-ffi = ["dep:static_assertions"]
+ffi = [
+    "dep:static_assertions",
+    "i-slint-core-macros/ffi",
+]
 image-decoders = [
     "dep:image",
     "dep:clru",
 ]
 image-default-formats = ["image?/default-formats"]
+image-pixel-format-gray8 = ["i-slint-common/image-pixel-format-gray8"]
+image-pixel-format-rgb565 = ["i-slint-common/image-pixel-format-rgb565"]
 libm = [
     "num-traits/libm",
     "euclid/libm",
 ]
 log = ["dep:log"]
+owned-pre-rendered-resources = []
 path = [
-    "dep:auto_enums",
     "dep:lyon_path",
     "dep:lyon_geom",
     "dep:lyon_algorithms",
@@ -83,8 +91,6 @@ std = [
     "euclid/std",
     "once_cell/std",
     "dep:web-time",
-    "image-decoders",
-    "svg",
     "path",
     "raw-window-handle-06?/std",
     "jiff/std",
@@ -117,29 +123,37 @@ unicode = [
     "unicode-linebreak",
 ]
 unsafe-single-threaded = []
-unstable-wgpu-28 = ["wgpu-28"]
 unstable-wgpu-29 = ["wgpu-29"]
-wgpu-28 = ["dep:wgpu-28"]
+unstable-wgpu-30 = ["wgpu-30"]
 wgpu-29 = ["dep:wgpu-29"]
+wgpu-30 = ["dep:wgpu-30"]
 
 [lib]
 name = "i_slint_core"
 path = "lib.rs"
 
-[[bench]]
-name = "string"
-path = "benches/string.rs"
-harness = false
+[[test]]
+name = "font_collection"
+path = "tests/font_collection.rs"
 
-[dependencies.auto_enums]
-version = "0.8.0"
+[[test]]
+name = "font_query_bench"
+path = "tests/font_query_bench.rs"
+
+[[test]]
+name = "image_pixel_formats"
+path = "tests/image_pixel_formats.rs"
+
+[dependencies.accesskit]
+version = "0.25"
 optional = true
 
 [dependencies.bitflags]
 version = "2.4.2"
 
-[dependencies.cfg-if]
-version = "1"
+[dependencies.bytemuck]
+version = "1.13.1"
+features = ["derive"]
 
 [dependencies.jiff]
 version = "1.0.3"
@@ -151,7 +165,7 @@ version = "0.6.0"
 optional = true
 
 [dependencies.const-field-offset]
-version = "0.2.0"
+version = "0.2.1"
 
 [dependencies.derive_more]
 version = "2.0.0"
@@ -176,12 +190,12 @@ version = "0.22.1"
 default-features = false
 
 [dependencies.i-slint-common]
-version = "=1.17.1"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
 [dependencies.i-slint-core-macros]
-version = "=1.17.1"
+version = "=1.19.1"
 features = ["default"]
 default-features = false
 
@@ -192,7 +206,7 @@ optional = true
 default-features = false
 
 [dependencies.image]
-version = "0.25"
+version = "0.25.10"
 features = [
     "png",
     "jpeg",
@@ -233,11 +247,6 @@ version = "1.5"
 features = ["critical-section"]
 default-features = false
 
-[dependencies.parley]
-version = "0.10.0"
-features = ["complex-scripts"]
-optional = true
-
 [dependencies.pin-project]
 version = "1"
 
@@ -256,10 +265,11 @@ optional = true
 package = "raw-window-handle"
 
 [dependencies.resvg]
-version = "0.47.0"
+version = "0.49.0"
 features = [
     "text",
     "raster-images",
+    "svgz",
 ]
 optional = true
 default-features = false
@@ -278,7 +288,7 @@ optional = true
 default-features = false
 
 [dependencies.skrifa]
-version = "0.42"
+version = "0.44"
 optional = true
 
 [dependencies.slab]
@@ -306,7 +316,7 @@ features = ["js"]
 optional = true
 
 [dependencies.taffy]
-version = "0.10"
+version = "0.15"
 features = [
     "flexbox",
     "taffy_tree",
@@ -331,13 +341,7 @@ optional = true
 version = "1.12.0"
 
 [dependencies.vtable]
-version = "0.4"
-
-[dependencies.wgpu-28]
-version = "28"
-optional = true
-default-features = false
-package = "wgpu"
+version = "0.5.1"
 
 [dependencies.wgpu-29]
 version = "29.0.4"
@@ -345,14 +349,17 @@ optional = true
 default-features = false
 package = "wgpu"
 
+[dependencies.wgpu-30]
+version = "30"
+optional = true
+default-features = false
+package = "wgpu"
+
 [dev-dependencies.async-compat]
 version = "0.2.4"
 
-[dev-dependencies.criterion]
-version = "0.8"
-
 [dev-dependencies.fontique]
-version = "0.10.0"
+version = "0.12.0"
 
 [dev-dependencies.rustybuzz]
 version = "0.20.0"
@@ -379,37 +386,66 @@ features = [
 [dev-dependencies.ttf-parser]
 version = "0.25"
 
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.clru]
+version = "0.6.0"
+
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.js-sys]
+version = "0.3"
+features = ["std"]
+default-features = false
+
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.wasm-bindgen]
+version = "0.2"
+
+[target.'cfg(all(target_arch = "wasm32", not(target_os = "emscripten")))'.dependencies.web-sys]
+version = "0.3.72"
+features = [
+    "HtmlImageElement",
+    "Navigator",
+    "Blob",
+    "BlobPropertyBag",
+    "Url",
+    "DomParser",
+    "SupportedType",
+    "Document",
+    "Element",
+    "WebGlTexture",
+]
+default-features = false
+
 [target.'cfg(all(target_family = "unix", not(target_vendor = "apple"), not(target_os = "android")))'.dependencies.async-channel]
 version = "2"
 optional = true
 
 [target.'cfg(all(target_family = "unix", not(target_vendor = "apple"), not(target_os = "android")))'.dependencies.ksni]
-version = "0.3.3"
+version = "0.3.4"
 optional = true
 default-features = false
 
-[target.'cfg(target_arch = "wasm32")'.dependencies.wasm-bindgen]
-version = "0.2"
-
-[target.'cfg(target_arch = "wasm32")'.dependencies.web-sys]
-version = "0.3.72"
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies.parley]
+version = "0.12.0"
 features = [
-    "HtmlImageElement",
-    "Navigator",
+    "bytemuck",
+    "complex-scripts",
 ]
-default-features = false
+optional = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies.parley]
+version = "0.12.0"
+features = ["bytemuck"]
+optional = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies.web-time]
 version = "1.0"
 optional = true
 
 [target.'cfg(target_family = "unix")'.dependencies.gettext-rs]
-version = "0.7.1"
+version = "0.8.0"
 features = ["gettext-system"]
 optional = true
 
 [target.'cfg(target_os = "macos")'.dependencies.image]
-version = "0.25"
+version = "0.25.10"
 features = [
     "png",
     "jpeg",
