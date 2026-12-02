@@ -4494,7 +4494,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             server_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_clear_key: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            server_index: <i32>::from_json(&serde_json::json!(-1)).unwrap_or_default(),
+            server_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             server_key_saved: Default::default(),
             server_model: Default::default(),
             server_model_manual: Default::default(),
@@ -15882,14 +15882,33 @@ struct WizardWindowProps {
     mic_level: i32,
     mode: i32,
     online_model_input: slint::SharedString,
+    p100_answer: slint::SharedString,
+    p100_ask_busy: bool,
+    p100_available: bool,
+    p100_busy: bool,
+    p100_can_open_telegram: bool,
+    p100_can_record: bool,
+    p100_can_request: bool,
+    p100_detail: slint::SharedString,
+    p100_link: slint::SharedString,
+    p100_mode: bool,
+    p100_model: slint::SharedString,
+    p100_phase: i32,
+    p100_probe_answer: slint::SharedString,
+    p100_question: slint::SharedString,
+    p100_request_again: bool,
+    p100_speech_busy: bool,
+    p100_speech_detail: slint::SharedString,
+    p100_text_only_option: bool,
+    p100_waiting: bool,
     setup_action: i32,
     setup_busy: bool,
     setup_detail: slint::SharedString,
     stealth_on: bool,
     step: i32,
+    strata_tune_minutes: i32,
     stt_detail: slint::SharedString,
     stt_level: i32,
-    strata_tune_minutes: i32,
     summary_ai: slint::SharedString,
     summary_mic: slint::SharedString,
     summary_stt: slint::SharedString,
@@ -15912,14 +15931,33 @@ impl Default for WizardWindowProps {
             mic_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
             mode: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             online_model_input: Default::default(),
+            p100_answer: Default::default(),
+            p100_ask_busy: Default::default(),
+            p100_available: Default::default(),
+            p100_busy: Default::default(),
+            p100_can_open_telegram: Default::default(),
+            p100_can_record: Default::default(),
+            p100_can_request: Default::default(),
+            p100_detail: Default::default(),
+            p100_link: Default::default(),
+            p100_mode: Default::default(),
+            p100_model: Default::default(),
+            p100_phase: Default::default(),
+            p100_probe_answer: Default::default(),
+            p100_question: Default::default(),
+            p100_request_again: Default::default(),
+            p100_speech_busy: Default::default(),
+            p100_speech_detail: Default::default(),
+            p100_text_only_option: Default::default(),
+            p100_waiting: Default::default(),
             setup_action: Default::default(),
             setup_busy: Default::default(),
             setup_detail: Default::default(),
             stealth_on: Default::default(),
             step: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            strata_tune_minutes: Default::default(),
             stt_detail: Default::default(),
             stt_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
-            strata_tune_minutes: Default::default(),
             summary_ai: Default::default(),
             summary_mic: Default::default(),
             summary_stt: Default::default(),
@@ -15942,6 +15980,8 @@ struct WizardWindowCallbacks {
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     finished: Handler<dyn FnMut() -> ()>,
     install_gigaam_clicked: Handler<dyn FnMut() -> ()>,
+    manual_mode_cancelled: Handler<dyn FnMut() -> ()>,
+    manual_mode_chosen: Handler<dyn FnMut() -> ()>,
     mic_test_clicked: Handler<dyn FnMut() -> ()>,
     mode_selected: Handler<dyn FnMut(i32) -> ()>,
     nav_back: Handler<dyn FnMut() -> ()>,
@@ -15950,6 +15990,17 @@ struct WizardWindowCallbacks {
     open_diagnostics: Handler<dyn FnMut() -> ()>,
     open_model_server: Handler<dyn FnMut() -> ()>,
     open_setup_settings: Handler<dyn FnMut(i32) -> ()>,
+    p100_ask: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    p100_back: Handler<dyn FnMut() -> ()>,
+    p100_cancel: Handler<dyn FnMut() -> ()>,
+    p100_check: Handler<dyn FnMut() -> ()>,
+    p100_link_edited: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    p100_open: Handler<dyn FnMut() -> ()>,
+    p100_open_boosty: Handler<dyn FnMut() -> ()>,
+    p100_open_telegram: Handler<dyn FnMut() -> ()>,
+    p100_record: Handler<dyn FnMut() -> ()>,
+    p100_request: Handler<dyn FnMut() -> ()>,
+    p100_text_only: Handler<dyn FnMut() -> ()>,
     stealth_toggled: Handler<dyn FnMut(bool) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
     suggest_setup: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -16063,6 +16114,143 @@ impl WizardWindow {
     pub fn get_online_model_input(&self) -> slint::SharedString {
         self.0.props.borrow().online_model_input.clone()
     }
+    pub fn set_p100_answer(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-answer", value.to_json());
+        self.0.props.borrow_mut().p100_answer = value;
+    }
+    pub fn get_p100_answer(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_answer.clone()
+    }
+    pub fn set_p100_ask_busy(&self, value: bool) {
+        self.0.base.send_prop("p100-ask-busy", value.to_json());
+        self.0.props.borrow_mut().p100_ask_busy = value;
+    }
+    pub fn get_p100_ask_busy(&self) -> bool {
+        self.0.props.borrow().p100_ask_busy.clone()
+    }
+    pub fn set_p100_available(&self, value: bool) {
+        self.0.base.send_prop("p100-available", value.to_json());
+        self.0.props.borrow_mut().p100_available = value;
+    }
+    pub fn get_p100_available(&self) -> bool {
+        self.0.props.borrow().p100_available.clone()
+    }
+    pub fn set_p100_busy(&self, value: bool) {
+        self.0.base.send_prop("p100-busy", value.to_json());
+        self.0.props.borrow_mut().p100_busy = value;
+    }
+    pub fn get_p100_busy(&self) -> bool {
+        self.0.props.borrow().p100_busy.clone()
+    }
+    pub fn set_p100_can_open_telegram(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("p100-can-open-telegram", value.to_json());
+        self.0.props.borrow_mut().p100_can_open_telegram = value;
+    }
+    pub fn get_p100_can_open_telegram(&self) -> bool {
+        self.0.props.borrow().p100_can_open_telegram.clone()
+    }
+    pub fn set_p100_can_record(&self, value: bool) {
+        self.0.base.send_prop("p100-can-record", value.to_json());
+        self.0.props.borrow_mut().p100_can_record = value;
+    }
+    pub fn get_p100_can_record(&self) -> bool {
+        self.0.props.borrow().p100_can_record.clone()
+    }
+    pub fn set_p100_can_request(&self, value: bool) {
+        self.0.base.send_prop("p100-can-request", value.to_json());
+        self.0.props.borrow_mut().p100_can_request = value;
+    }
+    pub fn get_p100_can_request(&self) -> bool {
+        self.0.props.borrow().p100_can_request.clone()
+    }
+    pub fn set_p100_detail(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-detail", value.to_json());
+        self.0.props.borrow_mut().p100_detail = value;
+    }
+    pub fn get_p100_detail(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_detail.clone()
+    }
+    pub fn set_p100_link(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-link", value.to_json());
+        self.0.props.borrow_mut().p100_link = value;
+    }
+    pub fn get_p100_link(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_link.clone()
+    }
+    pub fn set_p100_mode(&self, value: bool) {
+        self.0.base.send_prop("p100-mode", value.to_json());
+        self.0.props.borrow_mut().p100_mode = value;
+    }
+    pub fn get_p100_mode(&self) -> bool {
+        self.0.props.borrow().p100_mode.clone()
+    }
+    pub fn set_p100_model(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-model", value.to_json());
+        self.0.props.borrow_mut().p100_model = value;
+    }
+    pub fn get_p100_model(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_model.clone()
+    }
+    pub fn set_p100_phase(&self, value: i32) {
+        self.0.base.send_prop("p100-phase", value.to_json());
+        self.0.props.borrow_mut().p100_phase = value;
+    }
+    pub fn get_p100_phase(&self) -> i32 {
+        self.0.props.borrow().p100_phase.clone()
+    }
+    pub fn set_p100_probe_answer(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-probe-answer", value.to_json());
+        self.0.props.borrow_mut().p100_probe_answer = value;
+    }
+    pub fn get_p100_probe_answer(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_probe_answer.clone()
+    }
+    pub fn set_p100_question(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-question", value.to_json());
+        self.0.props.borrow_mut().p100_question = value;
+    }
+    pub fn get_p100_question(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_question.clone()
+    }
+    pub fn set_p100_request_again(&self, value: bool) {
+        self.0.base.send_prop("p100-request-again", value.to_json());
+        self.0.props.borrow_mut().p100_request_again = value;
+    }
+    pub fn get_p100_request_again(&self) -> bool {
+        self.0.props.borrow().p100_request_again.clone()
+    }
+    pub fn set_p100_speech_busy(&self, value: bool) {
+        self.0.base.send_prop("p100-speech-busy", value.to_json());
+        self.0.props.borrow_mut().p100_speech_busy = value;
+    }
+    pub fn get_p100_speech_busy(&self) -> bool {
+        self.0.props.borrow().p100_speech_busy.clone()
+    }
+    pub fn set_p100_speech_detail(&self, value: slint::SharedString) {
+        self.0.base.send_prop("p100-speech-detail", value.to_json());
+        self.0.props.borrow_mut().p100_speech_detail = value;
+    }
+    pub fn get_p100_speech_detail(&self) -> slint::SharedString {
+        self.0.props.borrow().p100_speech_detail.clone()
+    }
+    pub fn set_p100_text_only_option(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("p100-text-only-option", value.to_json());
+        self.0.props.borrow_mut().p100_text_only_option = value;
+    }
+    pub fn get_p100_text_only_option(&self) -> bool {
+        self.0.props.borrow().p100_text_only_option.clone()
+    }
+    pub fn set_p100_waiting(&self, value: bool) {
+        self.0.base.send_prop("p100-waiting", value.to_json());
+        self.0.props.borrow_mut().p100_waiting = value;
+    }
+    pub fn get_p100_waiting(&self) -> bool {
+        self.0.props.borrow().p100_waiting.clone()
+    }
     pub fn set_setup_action(&self, value: i32) {
         self.0.base.send_prop("setup-action", value.to_json());
         self.0.props.borrow_mut().setup_action = value;
@@ -16098,6 +16286,15 @@ impl WizardWindow {
     pub fn get_step(&self) -> i32 {
         self.0.props.borrow().step.clone()
     }
+    pub fn set_strata_tune_minutes(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("strata-tune-minutes", value.to_json());
+        self.0.props.borrow_mut().strata_tune_minutes = value;
+    }
+    pub fn get_strata_tune_minutes(&self) -> i32 {
+        self.0.props.borrow().strata_tune_minutes.clone()
+    }
     pub fn set_stt_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("stt-detail", value.to_json());
         self.0.props.borrow_mut().stt_detail = value;
@@ -16111,15 +16308,6 @@ impl WizardWindow {
     }
     pub fn get_stt_level(&self) -> i32 {
         self.0.props.borrow().stt_level.clone()
-    }
-    pub fn set_strata_tune_minutes(&self, value: i32) {
-        self.0
-            .base
-            .send_prop("strata-tune-minutes", value.to_json());
-        self.0.props.borrow_mut().strata_tune_minutes = value;
-    }
-    pub fn get_strata_tune_minutes(&self) -> i32 {
-        self.0.props.borrow().strata_tune_minutes.clone()
     }
     pub fn set_summary_ai(&self, value: slint::SharedString) {
         self.0.base.send_prop("summary-ai", value.to_json());
@@ -16296,6 +16484,30 @@ impl WizardWindow {
         self.0.base.send_invoke("install-gigaam-clicked", vec![]);
         Default::default()
     }
+    pub fn on_manual_mode_cancelled(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().manual_mode_cancelled = Handler(Some(f));
+    }
+    pub fn invoke_manual_mode_cancelled(&self) -> () {
+        let handler = self.0.callbacks.borrow().manual_mode_cancelled.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("manual-mode-cancelled", vec![]);
+        Default::default()
+    }
+    pub fn on_manual_mode_chosen(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().manual_mode_chosen = Handler(Some(f));
+    }
+    pub fn invoke_manual_mode_chosen(&self) -> () {
+        let handler = self.0.callbacks.borrow().manual_mode_chosen.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("manual-mode-chosen", vec![]);
+        Default::default()
+    }
     pub fn on_mic_test_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().mic_test_clicked = Handler(Some(f));
@@ -16396,6 +16608,140 @@ impl WizardWindow {
             .send_invoke("open-setup-settings", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_p100_ask(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_ask = Handler(Some(f));
+    }
+    pub fn invoke_p100_ask(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().p100_ask.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-ask", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_p100_back(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_back = Handler(Some(f));
+    }
+    pub fn invoke_p100_back(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_back.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-back", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_cancel(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_cancel = Handler(Some(f));
+    }
+    pub fn invoke_p100_cancel(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_cancel.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-cancel", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_check(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_check = Handler(Some(f));
+    }
+    pub fn invoke_p100_check(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_check.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-check", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_link_edited(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_link_edited = Handler(Some(f));
+    }
+    pub fn invoke_p100_link_edited(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().p100_link_edited.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("p100-link-edited", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_p100_open(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_open = Handler(Some(f));
+    }
+    pub fn invoke_p100_open(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_open.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-open", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_open_boosty(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_open_boosty = Handler(Some(f));
+    }
+    pub fn invoke_p100_open_boosty(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_open_boosty.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-open-boosty", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_open_telegram(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_open_telegram = Handler(Some(f));
+    }
+    pub fn invoke_p100_open_telegram(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_open_telegram.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-open-telegram", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_record(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_record = Handler(Some(f));
+    }
+    pub fn invoke_p100_record(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_record.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-record", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_request(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_request = Handler(Some(f));
+    }
+    pub fn invoke_p100_request(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_request.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-request", vec![]);
+        Default::default()
+    }
+    pub fn on_p100_text_only(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().p100_text_only = Handler(Some(f));
+    }
+    pub fn invoke_p100_text_only(&self) -> () {
+        let handler = self.0.callbacks.borrow().p100_text_only.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("p100-text-only", vec![]);
+        Default::default()
+    }
     pub fn on_stealth_toggled(&self, f: impl FnMut(bool) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().stealth_toggled = Handler(Some(f));
@@ -16477,17 +16823,42 @@ impl RemoteObject for WizardWindowInner {
         m.insert("mic-level".into(), p.mic_level.to_json());
         m.insert("mode".into(), p.mode.to_json());
         m.insert("online-model-input".into(), p.online_model_input.to_json());
+        m.insert("p100-answer".into(), p.p100_answer.to_json());
+        m.insert("p100-ask-busy".into(), p.p100_ask_busy.to_json());
+        m.insert("p100-available".into(), p.p100_available.to_json());
+        m.insert("p100-busy".into(), p.p100_busy.to_json());
+        m.insert(
+            "p100-can-open-telegram".into(),
+            p.p100_can_open_telegram.to_json(),
+        );
+        m.insert("p100-can-record".into(), p.p100_can_record.to_json());
+        m.insert("p100-can-request".into(), p.p100_can_request.to_json());
+        m.insert("p100-detail".into(), p.p100_detail.to_json());
+        m.insert("p100-link".into(), p.p100_link.to_json());
+        m.insert("p100-mode".into(), p.p100_mode.to_json());
+        m.insert("p100-model".into(), p.p100_model.to_json());
+        m.insert("p100-phase".into(), p.p100_phase.to_json());
+        m.insert("p100-probe-answer".into(), p.p100_probe_answer.to_json());
+        m.insert("p100-question".into(), p.p100_question.to_json());
+        m.insert("p100-request-again".into(), p.p100_request_again.to_json());
+        m.insert("p100-speech-busy".into(), p.p100_speech_busy.to_json());
+        m.insert("p100-speech-detail".into(), p.p100_speech_detail.to_json());
+        m.insert(
+            "p100-text-only-option".into(),
+            p.p100_text_only_option.to_json(),
+        );
+        m.insert("p100-waiting".into(), p.p100_waiting.to_json());
         m.insert("setup-action".into(), p.setup_action.to_json());
         m.insert("setup-busy".into(), p.setup_busy.to_json());
         m.insert("setup-detail".into(), p.setup_detail.to_json());
         m.insert("stealth-on".into(), p.stealth_on.to_json());
         m.insert("step".into(), p.step.to_json());
-        m.insert("stt-detail".into(), p.stt_detail.to_json());
-        m.insert("stt-level".into(), p.stt_level.to_json());
         m.insert(
             "strata-tune-minutes".into(),
             p.strata_tune_minutes.to_json(),
         );
+        m.insert("stt-detail".into(), p.stt_detail.to_json());
+        m.insert("stt-level".into(), p.stt_level.to_json());
         m.insert("summary-ai".into(), p.summary_ai.to_json());
         m.insert("summary-mic".into(), p.summary_mic.to_json());
         m.insert("summary-stt".into(), p.summary_stt.to_json());
@@ -16521,6 +16892,49 @@ impl RemoteObject for WizardWindowInner {
             "online-model-input" => {
                 p.online_model_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "p100-answer" => {
+                p.p100_answer = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-ask-busy" => p.p100_ask_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "p100-available" => p.p100_available = <bool>::from_json(value).ok_or("bad value")?,
+            "p100-busy" => p.p100_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "p100-can-open-telegram" => {
+                p.p100_can_open_telegram = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "p100-can-record" => p.p100_can_record = <bool>::from_json(value).ok_or("bad value")?,
+            "p100-can-request" => {
+                p.p100_can_request = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "p100-detail" => {
+                p.p100_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-link" => {
+                p.p100_link = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-mode" => p.p100_mode = <bool>::from_json(value).ok_or("bad value")?,
+            "p100-model" => {
+                p.p100_model = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-phase" => p.p100_phase = <i32>::from_json(value).ok_or("bad value")?,
+            "p100-probe-answer" => {
+                p.p100_probe_answer = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-question" => {
+                p.p100_question = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-request-again" => {
+                p.p100_request_again = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "p100-speech-busy" => {
+                p.p100_speech_busy = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "p100-speech-detail" => {
+                p.p100_speech_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "p100-text-only-option" => {
+                p.p100_text_only_option = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "p100-waiting" => p.p100_waiting = <bool>::from_json(value).ok_or("bad value")?,
             "setup-action" => p.setup_action = <i32>::from_json(value).ok_or("bad value")?,
             "setup-busy" => p.setup_busy = <bool>::from_json(value).ok_or("bad value")?,
             "setup-detail" => {
@@ -16528,13 +16942,13 @@ impl RemoteObject for WizardWindowInner {
             }
             "stealth-on" => p.stealth_on = <bool>::from_json(value).ok_or("bad value")?,
             "step" => p.step = <i32>::from_json(value).ok_or("bad value")?,
+            "strata-tune-minutes" => {
+                p.strata_tune_minutes = <i32>::from_json(value).ok_or("bad value")?
+            }
             "stt-detail" => {
                 p.stt_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "stt-level" => p.stt_level = <i32>::from_json(value).ok_or("bad value")?,
-            "strata-tune-minutes" => {
-                p.strata_tune_minutes = <i32>::from_json(value).ok_or("bad value")?
-            }
             "summary-ai" => {
                 p.summary_ai = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -16635,6 +17049,20 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "manual-mode-cancelled" => {
+                let handler = self.callbacks.borrow().manual_mode_cancelled.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "manual-mode-chosen" => {
+                let handler = self.callbacks.borrow().manual_mode_chosen.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "mic-test-clicked" => {
                 let handler = self.callbacks.borrow().mic_test_clicked.clone();
                 Ok(handler
@@ -16692,6 +17120,91 @@ impl RemoteObject for WizardWindowInner {
                 let handler = self.callbacks.borrow().open_setup_settings.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-ask" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().p100_ask.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-back" => {
+                let handler = self.callbacks.borrow().p100_back.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-cancel" => {
+                let handler = self.callbacks.borrow().p100_cancel.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-check" => {
+                let handler = self.callbacks.borrow().p100_check.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-link-edited" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().p100_link_edited.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-open" => {
+                let handler = self.callbacks.borrow().p100_open.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-open-boosty" => {
+                let handler = self.callbacks.borrow().p100_open_boosty.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-open-telegram" => {
+                let handler = self.callbacks.borrow().p100_open_telegram.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-record" => {
+                let handler = self.callbacks.borrow().p100_record.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-request" => {
+                let handler = self.callbacks.borrow().p100_request.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "p100-text-only" => {
+                let handler = self.callbacks.borrow().p100_text_only.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

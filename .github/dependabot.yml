@@ -29,15 +29,17 @@ updates:
       slint-deps:
         patterns: ["*"]
         update-types: ["minor", "patch"]
-    # Slint stays on 1.17: with 1.18.1 the mouse wheel cannot reach the end of
-    # Settings > AI providers (docs/DEFECT-LEDGER.md, D-018).
+    # Keep Slint at the qualified 1.19.1 version and update the vendored core
+    # with it. Qualify new releases with the native Windows wheel check (D-018).
     ignore:
       - dependency-name: "slint"
-        versions: [">=1.18"]
+        versions: [">1.19.1"]
       - dependency-name: "slint-build"
-        versions: [">=1.18"]
+        versions: [">1.19.1"]
       - dependency-name: "i-slint-backend-testing"
-        versions: [">=1.18"]
+        versions: [">1.19.1"]
+      - dependency-name: "i-slint-core"
+        versions: [">1.19.1"]
 
   - package-ecosystem: cargo
     directory: "/suflyor-tts"

@@ -5539,7 +5539,7 @@
           }
         },
         "server-index": {
-          "default": -1,
+          "default": -1.0,
           "dir": "in-out",
           "type": {
             "prim": "int"
@@ -7543,6 +7543,18 @@
             "prim": "void"
           }
         },
+        "manual-mode-cancelled": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "manual-mode-chosen": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "mic-test-clicked": {
           "args": [],
           "ret": {
@@ -7601,6 +7613,86 @@
               }
             }
           ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-ask": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-back": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-cancel": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-check": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-link-edited": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-open": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-open-boosty": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-open-telegram": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-record": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-request": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "p100-text-only": {
+          "args": [],
           "ret": {
             "prim": "void"
           }
@@ -7734,6 +7826,120 @@
             "prim": "string"
           }
         },
+        "p100-answer": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-ask-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-available": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-can-open-telegram": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-can-record": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-can-request": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-detail": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-link": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-mode": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-model": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-phase": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "p100-probe-answer": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-question": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-request-again": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-speech-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-speech-detail": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "p100-text-only-option": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "p100-waiting": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "setup-action": {
           "dir": "in-out",
           "type": {
@@ -7765,6 +7971,12 @@
             "prim": "int"
           }
         },
+        "strata-tune-minutes": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
         "stt-detail": {
           "dir": "in-out",
           "type": {
@@ -7773,12 +7985,6 @@
         },
         "stt-level": {
           "default": 3.0,
-          "dir": "in-out",
-          "type": {
-            "prim": "int"
-          }
-        },
-        "strata-tune-minutes": {
           "dir": "in-out",
           "type": {
             "prim": "int"

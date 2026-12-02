@@ -11,7 +11,7 @@ Lookup the [`crate::items`] module documentation.
 use super::{
     FillRule, Item, ItemConsts, ItemRc, ItemRendererRef, LineCap, LineJoin, RenderingResult,
 };
-use crate::graphics::{Brush, PathData, PathDataIterator};
+use crate::graphics::{Brush, FittedPath, PathData, PathDataIterator};
 use crate::input::{
     FocusEvent, FocusEventResult, InputEventFilterResult, InputEventResult, InternalKeyEvent,
     KeyEventResult, MouseEvent,
@@ -21,15 +21,19 @@ use crate::item_rendering::CachedRenderingData;
 use crate::items::ImageFit;
 use crate::layout::{LayoutInfo, Orientation};
 use crate::lengths::{
-    LogicalBorderRadius, LogicalLength, LogicalRect, LogicalSize, LogicalVector, RectLengths,
+    LogicalBorderRadius, LogicalLength, LogicalPx, LogicalRect, LogicalSize, LogicalVector,
+    RectLengths,
 };
+use crate::once_box::OnceBox;
 #[cfg(feature = "rtti")]
 use crate::rtti::*;
 use crate::window::WindowAdapter;
 use crate::{Coord, Property};
 use alloc::rc::Rc;
 use const_field_offset::FieldOffsets;
+use core::cell::RefCell;
 use core::pin::Pin;
+use euclid::Point2D;
 use euclid::num::Zero;
 use i_slint_core_macros::*;
 
@@ -46,6 +50,8 @@ pub struct Path {
     pub stroke_line_cap: Property<LineCap>,
     pub stroke_line_join: Property<LineJoin>,
     pub stroke_miter_limit: Property<f32>,
+    pub stroke_dash_array: Property<crate::SharedVector<crate::Coord>>,
+    pub stroke_dash_offset: Property<LogicalLength>,
     pub viewbox_x: Property<f32>,
     pub viewbox_y: Property<f32>,
     pub viewbox_width: Property<f32>,
@@ -54,6 +60,8 @@ pub struct Path {
     pub clip: Property<bool>,
     pub anti_alias: Property<bool>,
     pub cached_rendering_data: CachedRenderingData,
+    fitted_path: OnceBox<FittedPathInner>,
+    tracker: crate::properties::PropertyTracker,
 }
 
 impl Item for Path {
@@ -76,7 +84,7 @@ impl Item for Path {
         _: &MouseEvent,
         _window_adapter: &Rc<dyn WindowAdapter>,
         _self_rc: &ItemRc,
-        _: &mut super::MouseCursor,
+        _: &mut super::MouseCursorInner,
     ) -> InputEventFilterResult {
         InputEventFilterResult::ForwardAndIgnore
     }
@@ -86,7 +94,7 @@ impl Item for Path {
         _: &MouseEvent,
         _window_adapter: &Rc<dyn WindowAdapter>,
         _self_rc: &ItemRc,
-        _: &mut super::MouseCursor,
+        _: &mut super::MouseCursorInner,
     ) -> InputEventResult {
         InputEventResult::EventIgnored
     }
@@ -127,11 +135,7 @@ impl Item for Path {
         let clip = self.clip();
         if clip {
             (*backend).save_state();
-            (*backend).combine_clip(
-                size.into(),
-                LogicalBorderRadius::zero(),
-                LogicalLength::zero(),
-            );
+            (*backend).combine_clip(size.into(), LogicalBorderRadius::zero());
         }
         (*backend).draw_path(self, self_rc, size);
         if clip {
@@ -164,6 +168,11 @@ impl Path {
     ) -> Option<(LogicalVector, PathDataIterator)> {
         let mut elements_iter = self.elements().iter()?;
 
+        let fit = self.fit();
+        if fit == ImageFit::Preserve {
+            return (LogicalVector::zero(), elements_iter).into();
+        }
+
         let stroke_width = self.stroke_width();
         let geometry = self_rc.geometry();
         let bounds_width = (geometry.width_length() - stroke_width).max(LogicalLength::zero());
@@ -183,13 +192,32 @@ impl Path {
             None
         };
 
-        elements_iter.fit(
-            bounds_width.get() as _,
-            bounds_height.get() as _,
-            maybe_viewbox,
-            self.fit(),
-        );
+        elements_iter.fit(bounds_width.get() as _, bounds_height.get() as _, maybe_viewbox, fit);
         (offset, elements_iter).into()
+    }
+
+    fn sample_at(
+        self: Pin<&Self>,
+        self_rc: &ItemRc,
+        t: f32,
+    ) -> Option<(Point2D<f32, LogicalPx>, f32)> {
+        let fitted_path = &self.fitted_path.0;
+        if let Some(new_path) =
+            Path::FIELD_OFFSETS.tracker().apply_pin(self).evaluate_if_dirty(|| {
+                let (offset, elements_iter) = self.fitted_path_events(self_rc)?;
+                Some(elements_iter.to_fitted_path(offset))
+            })
+        {
+            *fitted_path.borrow_mut() = new_path;
+        }
+        fitted_path.borrow().as_ref()?.sample_at(t)
+    }
+
+    pub fn point_at(self: Pin<&Self>, self_rc: &ItemRc, t: f32) -> Point2D<f32, LogicalPx> {
+        self.sample_at(self_rc, t).map(|(pos, _)| pos).unwrap_or_default()
+    }
+    pub fn angle_at(self: Pin<&Self>, self_rc: &ItemRc, t: f32) -> f32 {
+        self.sample_at(self_rc, t).map(|(_, tangent)| tangent).unwrap_or_default()
     }
 }
 
@@ -197,3 +225,6 @@ impl ItemConsts for Path {
     const cached_rendering_data_offset: const_field_offset::FieldOffset<Path, CachedRenderingData> =
         Path::FIELD_OFFSETS.cached_rendering_data().as_unpinned_projection();
 }
+
+#[derive(Default)]
+struct FittedPathInner(RefCell<Option<FittedPath>>);

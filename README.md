@@ -73,7 +73,8 @@ asks for confirmation.
 
 ### Omarchy (Linux x86_64)
 
-Use `suflyor-0.39.0-omarchy-linux-x86_64.tar.zst` from the 0.39.0 release.
+Download the `suflyor-<version>-omarchy-linux-x86_64.tar.zst` asset from
+[the latest release](https://github.com/PavelLizunov/suflyor/releases/latest).
 Extract it and run `./install.sh`; on a first installation, run
 `omarchy bar put io.github.pavellizunov.suflyor`. No Rust toolchain is required.
 The current Omarchy shell, an AVX2 CPU and native audio/capture tools are needed.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate slint-experiment/src/remote_ui/generated.rs from schema.json.
 
-schema.json comes from tools/slint-remote-schema (the Slint 1.17 compiler's view
+schema.json comes from tools/slint-remote-schema (the compiler's view
 of ui/index.slint). The generated types have the same Rust API as the
 Slint-generated windows, so the host compiles unchanged against them in the
 Omarchy plugin build. Usage: tools/remote-ui/generate.py [--check]
