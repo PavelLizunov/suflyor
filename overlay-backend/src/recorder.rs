@@ -36,7 +36,7 @@
 
 use crate::audio::{AudioChunk, AudioSource};
 use anyhow::{Context, Result};
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -408,11 +408,7 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
                             AudioSource::System => "system",
                         };
                         if mask.is_none() {
-                            match OpenOptions::new()
-                                .create(true)
-                                .append(true)
-                                .open(dir.join(TTS_MASK_FILE))
-                            {
+                            match crate::paths::open_owner_only_append(&dir.join(TTS_MASK_FILE)) {
                                 Ok(file) => mask = Some(BufWriter::new(file)),
                                 Err(error) => {
                                     log::warn!("recorder: cannot create TTS mask: {error}");
@@ -1348,6 +1344,55 @@ mod tests {
                 start_sample: 640,
                 end_sample: 960,
             }]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tts_mask_is_created_with_owner_only_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("session");
+        let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
+        let raw = vec![7i16; 320];
+        recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &raw, 20), true);
+        drop(recorder);
+
+        let path = dir.join(TTS_MASK_FILE);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tts_mask_repairs_existing_mode_before_appending_without_truncation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(TTS_MASK_FILE);
+        let previous = b"{\"source\":\"mic\",\"start_sample\":0,\"end_sample\":320}\n";
+        std::fs::write(&path, previous).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let recorder = SessionRecorder::start_in(tmp.path().to_owned()).unwrap();
+        recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &[7; 320], 20), true);
+        drop(recorder);
+
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(std::fs::read(&path).unwrap().starts_with(previous));
+        let spans = load_tts_mask_in(tmp.path()).unwrap();
+        assert_eq!(spans.len(), 2);
+        assert_eq!(
+            spans[1],
+            TtsMaskSpan {
+                source: AudioSource::System,
+                start_sample: 0,
+                end_sample: 320,
+            }
         );
     }
 }

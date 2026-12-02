@@ -12,7 +12,15 @@ Status legend: [ ] open · [~] claimed (write your agent/branch) · [x] done.
 
 ---
 
-## [~] Upgrade Slint to 1.19.1
+## [~] Qualify the native gate classifier from PR #314
+
+**Claimed:** `codex/native-gate-pr314`. Preserve the PR history without reverting
+newer CI guards. The three Markdown files embedded by `kb.rs` require backend
+checks, including when renamed; ordinary crate documentation must not run Cargo.
+Check staged docs, each embedded input, a rename and a mixed diff using a
+disposable Git repository and the actual Windows gate before merge.
+
+## [x] Upgrade Slint to 1.19.1
 
 **Claimed** by Codex on `codex/update-slint-stable`, based on
 `f73a365ffeba0fc2c2d32e4998fef26387e8c733`.
@@ -44,8 +52,11 @@ Keep newer Slint versions out of automated updates until they are qualified
 together with the vendored core. Record missing evidence before deciding PR
 readiness.
 
-**Open points** include compiler and unstable winit API compatibility,
-new transitive dependency admissions, and worker availability for live QA.
+**Delivered:** PR #359, master `970080952b47de44b74e02e59e68d0ea93a0af2e`.
+Candidate `92a645a7d74587beec2c3c367cd9526782da64dc` passed the Windows
+targeted gate (386 passed, 2 ignored) and macOS host tests (93 passed, 1
+ignored). Windows native input exercised D-018 in English and Russian and all
+13 hotkey handlers. Audible TTS pause/resume was not verified without a voice.
 
 ## [x] T13 — preserve private Strata logs without changing per-run truncation
 

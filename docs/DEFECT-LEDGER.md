@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-143 Existing app-TTS masks retain broad Unix permissions   Severity: P2   Status: Candidate
+
+On `80c0ff9a`, a synthetic `SessionRecorder` run appended a span to an existing
+`0644` mask without changing its mode. The mask records source and sample
+intervals, not speech. Restrict the opened regular file to `0600` before
+appending; do not truncate it or change directory permissions. This is not a
+retroactive migration for recordings that are never opened for append again.
+
 ### D-112 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
 
 At `bec57305`, Settings displayed row zero for an empty model selection. A
