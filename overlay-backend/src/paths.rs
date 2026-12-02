@@ -136,8 +136,7 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Open `path` for appending; a file created here is owner-only on Unix (mode 0600).
-pub fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
+fn private_append_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
@@ -145,7 +144,34 @@ pub fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)
+    options
+}
+
+/// Open `path` for appending; a file created here is owner-only on Unix (mode 0600).
+pub fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
+    private_append_options().open(path)
+}
+
+pub(crate) fn open_owner_only_append(path: &Path) -> std::io::Result<std::fs::File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+
+        let file = private_append_options()
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.nlink() != 1 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected a private regular file",
+            ));
+        }
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        Ok(file)
+    }
+    #[cfg(not(unix))]
+    open_private_append(path)
 }
 
 /// Create `dir` and, on Unix, restrict it to its owner (mode 0700). A filesystem that cannot
@@ -234,6 +260,28 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn owner_only_append_rejects_shared_or_redirected_files() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("original");
+        std::fs::write(&target, b"previous").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let alias = tmp.path().join("alias");
+        symlink(&target, &alias).unwrap();
+        assert!(open_owner_only_append(&alias).is_err());
+        std::fs::remove_file(&alias).unwrap();
+        std::fs::hard_link(&target, &alias).unwrap();
+        assert!(open_owner_only_append(&alias).is_err());
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous");
     }
 
     #[cfg(unix)]
