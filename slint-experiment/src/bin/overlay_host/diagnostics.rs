@@ -108,6 +108,8 @@ pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) ->
     let speech = match c.stt_provider.as_str() {
         "gigaam" => "GigaAM",
         "whisper" => "Whisper",
+        "subscription" if ru => "по подписке",
+        "subscription" => "subscription",
         _ => "Groq",
     };
     if ru {

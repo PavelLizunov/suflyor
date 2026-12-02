@@ -14,6 +14,29 @@ pub type SetupError = super::Error;
 /// OpenAI-compatible base for the production P100 gateway.
 pub const BASE_URL: &str = "https://ninitux.com/api/v1/suflyor/p100/v1";
 
+pub fn remembered_or_installed_link() -> Option<String> {
+    remembered_or_installed_in(&super::AppStore)
+}
+
+pub fn matches_current_identity(link: &str) -> bool {
+    super::parse_supplied_link(link).is_some_and(|identity| {
+        remembered_or_installed_link().as_deref() == Some(identity.link.as_str())
+    })
+}
+
+fn remembered_or_installed_in(store: &dyn super::LinkStore) -> Option<String> {
+    store
+        .saved()
+        .and_then(|link| super::parse_supplied_link(&link))
+        .or_else(|| {
+            store
+                .discovered()
+                .and_then(|link| super::parse_link(&link))
+                .filter(|identity| !identity.is_loopback_fixture())
+        })
+        .map(|identity| identity.link)
+}
+
 /// Save the canonical identity after the gateway accepts it. A debug fixture
 /// can restore from this slot when the wizard passes its link explicitly.
 pub fn remember(link: &str) -> Result<(), SetupError> {
@@ -58,6 +81,33 @@ pub struct Status {
     pub state: Capacity,
     pub model: String,
     pub request_state: RequestState,
+}
+
+pub fn subscriber_catalogue(
+    link: &str,
+) -> Result<Option<super::subscription::Capabilities>, SetupError> {
+    let (identity, _) = super::resolve_link(&super::AppStore, link)?;
+    if identity.is_loopback_fixture() {
+        return Ok(None);
+    }
+    compatible_catalogue(super::subscription::capabilities(&identity.link))
+}
+
+fn compatible_catalogue(
+    catalogue: Result<super::subscription::Capabilities, super::subscription::SetupError>,
+) -> Result<Option<super::subscription::Capabilities>, SetupError> {
+    use super::subscription::SetupError as CatalogueError;
+    match catalogue {
+        Ok(grants) => Ok(Some(grants)),
+        Err(CatalogueError::Unsupported) => Ok(None),
+        Err(CatalogueError::NotAllowed) => Err(SetupError::NotGranted),
+        Err(CatalogueError::Unauthorized) => Err(SetupError::AuthenticationFailed),
+        Err(CatalogueError::Gateway(error)) => Err(error),
+    }
+}
+
+pub fn catalogue_allows_p100(catalogue: Option<&super::subscription::Capabilities>) -> bool {
+    catalogue.is_none_or(|grants| grants.answers.iter().any(|item| item.id == "p100"))
 }
 
 /// A verified P100 endpoint and its model bearer. The bearer stays out of

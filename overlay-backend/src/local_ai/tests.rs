@@ -1619,6 +1619,22 @@ fn apply_download_result_preserves_existing_gigaam_when_not_downloaded() {
 }
 
 #[test]
+fn installing_answers_leaves_subscription_and_fallback_speech_unchanged() {
+    let mut cfg = crate::config::Config {
+        stt_provider: "subscription".into(),
+        stt_whisper_url: "https://whisper.invalid/v1".into(),
+        stt_whisper_model: "custom".into(),
+        stt_gigaam_dir: "custom-folder".into(),
+        ..Default::default()
+    };
+    apply_result(&mut cfg, &local_result(false, true));
+    assert_eq!(cfg.stt_provider, "subscription");
+    assert_eq!(cfg.stt_whisper_url, "https://whisper.invalid/v1");
+    assert_eq!(cfg.stt_whisper_model, "custom");
+    assert_eq!(cfg.stt_gigaam_dir, "custom-folder");
+}
+
+#[test]
 fn apply_result_sets_local_and_keeps_secrets() {
     let mut cfg = crate::config::Config {
         groq_api_key: "gsk_secret".to_string(),

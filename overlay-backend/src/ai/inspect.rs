@@ -184,7 +184,7 @@ async fn inspect_completion(
     let url = format!(
         "{}/{}",
         endpoint.base_url.trim_end_matches('/'),
-        provider::endpoint_path(endpoint.protocol)
+        provider::endpoint_path(endpoint.protocol)?
     );
     let max_tokens = if !require_answer {
         1

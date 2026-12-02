@@ -11,12 +11,14 @@ pub(super) struct ParsedStreamEvent {
     pub failed: bool,
 }
 
-pub(super) fn endpoint_path(protocol: AiProtocol) -> &'static str {
+pub(super) fn endpoint_path(protocol: AiProtocol) -> Result<&'static str> {
     match protocol {
-        AiProtocol::OpenAiCompatible => "chat/completions",
-        AiProtocol::OpenAiResponses => "responses",
-        AiProtocol::AnthropicMessages => "messages",
-        AiProtocol::CodexSubscription => "",
+        AiProtocol::OpenAiCompatible => Ok("chat/completions"),
+        AiProtocol::OpenAiResponses => Ok("responses"),
+        AiProtocol::AnthropicMessages => Ok("messages"),
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => {
+            Err(anyhow!("This provider requires its account adapter"))
+        }
     }
 }
 
@@ -33,7 +35,7 @@ pub(super) fn authorize(
         AiProtocol::AnthropicMessages => request
             .header("x-api-key", credential)
             .header("anthropic-version", "2023-06-01"),
-        AiProtocol::CodexSubscription => request,
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => request,
     }
 }
 
@@ -125,6 +127,7 @@ pub(super) fn request_body(
         AiProtocol::CodexSubscription => {
             Err(anyhow!("Codex subscription live answers are unavailable"))
         }
+        AiProtocol::SubscriptionAnswers => Err(anyhow!("Use the subscription answer adapter")),
     }
 }
 
@@ -290,7 +293,7 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
                 failed: kind == "error",
             }
         }
-        AiProtocol::CodexSubscription => ParsedStreamEvent {
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => ParsedStreamEvent {
             id: None,
             delta: None,
             done: None,
@@ -384,7 +387,9 @@ pub(super) fn parse_completion(
                 .to_string(),
             None,
         ),
-        AiProtocol::CodexSubscription => (String::new(), 0, 0, "unavailable".to_string(), None),
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => {
+            (String::new(), 0, 0, "unavailable".to_string(), None)
+        }
     };
     let tok_per_sec = server_tps
         .filter(|value| value.is_finite() && *value > 0.0)

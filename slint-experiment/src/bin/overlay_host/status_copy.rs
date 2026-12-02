@@ -28,6 +28,15 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
             true,
         ),
         "whisper" => ("Whisper".to_string(), true),
+        "subscription" => (
+            if c.ui_is_ru() {
+                "Подписка"
+            } else {
+                "Subscription"
+            }
+            .into(),
+            false,
+        ),
         _ => ("Groq".to_string(), false),
     };
     let ai_local = matches!(c.ai_provider.as_str(), "local" | "mlx");

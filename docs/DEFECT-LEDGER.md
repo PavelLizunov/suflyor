@@ -8,6 +8,23 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### Boosty Windows baseline loses the built widget artifacts   Severity: P2   Status: Candidate
+
+The VM100 `f73a365ff` build completed on December 2, 2026, but the capture
+runner stopped with `Cannot identify the exact host Cargo fingerprint` and
+produced zero PNGs. The runner now selects the executable and widget inputs
+from Cargo JSON build messages instead of inferring private fingerprint names.
+
+### D-113 Subscription and manual setup can leave users stuck   Severity: P1   Status: Candidate
+
+Static review of the unintegrated December 2 Boosty presentation patch found
+four issues: a verified alternate answer model cannot finish text-only after a
+speech failure; the manual shortcut page has no way to finish; testing a voice
+stops P100 approval polling; and Basic Settings implies call readiness and links
+its audio check only to STT. Preserve model and voice checks independently,
+offer an honest manual exit and text-only finish, and point the Basic call
+audio action at Diagnostics. Native reproduction and verification are pending.
+
 ### D-112 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
 
 At `bec57305`, Settings displayed row zero for an empty model selection. A

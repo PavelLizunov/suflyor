@@ -20,6 +20,7 @@ use super::{
     ComponentHandle, LiveRoute, ModelRc, Ordering, OverlayBarBridge, Rc, RefCell, RuntimeEvents,
     SharedSlintRuntime, SharedString, StreamingTile, TileWindow, VecModel,
 };
+use overlay_backend::config::SttBackendCfg;
 
 /// Render one user turn as a fenced role block. The markdown adapter already
 /// preserves fenced block languages, so `tile.slint` can give `user` blocks a
@@ -245,27 +246,17 @@ pub(crate) fn wire_voice_followup(
             // a dead-click that the user had to repeat).
         }
         // Toggle ON — snapshot STT config, then record on a thread.
-        let (
-            mic_dev,
-            stt_backend,
-            stt_is_local,
-            groq_key,
-            stt_language,
-            trigger_keywords,
-            meeting_context,
-        ) = {
+        let (mic_dev, stt_backend, stt_language, trigger_keywords, meeting_context) = {
             let c = cfg_c.read();
             (
                 c.mic_device.clone(),
                 c.stt_backend(),
-                c.stt_is_local(),
-                c.groq_api_key.clone(),
                 c.stt_language.clone(),
                 c.trigger_keywords.clone(),
                 c.meeting_context.clone(),
             )
         };
-        if !stt_is_local && groq_key.is_empty() {
+        if matches!(&stt_backend, SttBackendCfg::Cloud { api_key, .. } if api_key.is_empty()) {
             // No STT key — generic message (never leak endpoint/secret).
             t.set_source_label(SharedString::from("STT · нет ключа"));
             return;

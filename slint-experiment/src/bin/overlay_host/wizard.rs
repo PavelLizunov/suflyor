@@ -35,6 +35,24 @@ use super::{
 #[path = "wizard/guided.rs"]
 mod guided;
 
+#[cfg(all(windows, not(feature = "remote-ui")))]
+thread_local! {
+    static RETURN_FROM_SETTINGS: RefCell<Option<slint::Weak<WizardWindow>>> = const { RefCell::new(None) };
+}
+
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(super) fn return_from_setup_settings() {
+    if let Some(w) = RETURN_FROM_SETTINGS
+        .with_borrow_mut(Option::take)
+        .and_then(|handle| handle.upgrade())
+    {
+        present_window_stealth_aware(&w, |hwnd| {
+            let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
+            focus_window(hwnd);
+        });
+    }
+}
+
 /// Refill the step-7 summary rows. Renders ONLY secret-free values: the live
 /// check detail a step already painted (plain words, secret-free, same as the
 /// Diagnostics tab) or a status WORD from `readiness().configured`. NEVER the
@@ -162,8 +180,22 @@ pub(crate) fn wire_wizard_steps(
             match n {
                 1 => w.invoke_ai_test_clicked(),
                 2 => w.invoke_stt_test_clicked(),
-                3 => w.invoke_mic_test_clicked(),
-                4 => w.invoke_sys_test_clicked(),
+                3 if w.get_mic_level() == 3 => w.set_mic_detail(
+                    if cfg_c.read().ui_is_ru() {
+                        "Микрофон выключен. Для проверки нажмите кнопку записи."
+                    } else {
+                        "The microphone is off. Press Record test to check it."
+                    }
+                    .into(),
+                ),
+                4 if w.get_sys_level() == 3 => w.set_sys_detail(
+                    if cfg_c.read().ui_is_ru() {
+                        "Тест не запускался. Нажмите кнопку проверки системного звука."
+                    } else {
+                        "Not tested. Press Check system audio to run the test."
+                    }
+                    .into(),
+                ),
                 6 => refill_wizard_summary(&w, &cfg_c),
                 _ => {}
             }
@@ -238,6 +270,8 @@ pub(crate) fn wire_wizard_steps(
             if let Some(w) = weak.upgrade() {
                 w.set_manual_mode(true);
                 save_wizard_progress(&w);
+                #[cfg(windows)]
+                w.invoke_open_setup_settings(11);
             }
         });
     }
@@ -627,13 +661,23 @@ pub(crate) fn open_wizard(
         let settings = settings_ref.clone();
         win.on_open_setup_settings(move |tab| {
             let Some(w) = weak.upgrade() else { return };
+            #[cfg(not(all(windows, not(feature = "remote-ui"))))]
             w.invoke_cancelled();
             if let Some(o) = ow.upgrade() {
                 o.invoke_open_settings_clicked();
             }
-            if let Some(w) = settings.borrow().as_ref() {
-                w.set_active_tab(tab);
-                w.invoke_tab_selected(tab);
+            if let Some(panel) = settings.borrow().as_ref() {
+                panel.set_active_tab(tab);
+                panel.invoke_tab_selected(tab);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                {
+                    if w.get_p100_mode() {
+                        w.invoke_p100_cancel();
+                    }
+                    save_wizard_progress(&w);
+                    RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = Some(w.as_weak()));
+                    let _ = w.hide();
+                }
             }
         });
     }
@@ -676,8 +720,14 @@ pub(crate) fn open_wizard(
     {
         let weak = win.as_weak();
         let slot = slot_ref.clone();
+        let cancellation = cancellation.clone();
         win.on_finished(move || {
+            cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
+                #[cfg(not(feature = "remote-ui"))]
+                if w.get_p100_mode() {
+                    w.invoke_p100_cancel();
+                }
                 super::app_bootstrap::mark_setup_completed();
                 let _ = w.hide();
             }
@@ -698,6 +748,16 @@ pub(crate) fn open_wizard(
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
+        });
+    }
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    {
+        let weak = win.as_weak();
+        win.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_cancelled();
+            }
+            slint::CloseRequestResponse::KeepWindowShown
         });
     }
     present_window_stealth_aware(&win, |hwnd| {

@@ -1,12 +1,12 @@
-//! Groq Whisper STT client.
+//! Live and one-shot speech-to-text pipelines.
 //!
 //! Consumes AudioChunk from `audio.rs`, runs a tiny per-source VAD/buffer,
-//! and POSTs WAV blobs to Groq's transcription endpoint when an utterance
-//! finishes (silence > VAD_HANG_MS) or when the buffer would otherwise
-//! grow too large.
+//! and submits each utterance to the configured speech recognizer when it
+//! finishes or reaches the buffer limit.
 
 use crate::audio::{AudioChunk, AudioSource, TARGET_SAMPLE_RATE};
 use crate::config::SttBackendCfg;
+use crate::guided_setup::subscription::{Capabilities, Operation, ServiceAccess, ServiceCatalogue};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,6 +18,7 @@ const GROQ_STT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions"
 /// Models-list endpoint — used by `test_connection` to validate the
 /// Groq API key without uploading audio.
 const GROQ_MODELS_URL: &str = "https://api.groq.com/openai/v1/models";
+pub(crate) const SUBSCRIPTION_STT_MAX_SECONDS: u64 = 60;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this platform";
 
@@ -220,10 +221,15 @@ async fn test_connection_at(models_url: &str, api_key: String) -> Result<String>
 
 /// Backend-aware connection test for the Settings "STT" tab. Cloud → ping Groq
 /// models; local Whisper → ping the whisper-server; GigaAM → verify the model
-/// files actually load. Never logs secrets.
+/// files actually load; subscription → confirm the pinned grant without audio.
+/// Never logs secrets.
 pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> {
     match backend {
         SttBackendCfg::Cloud { api_key, .. } => test_connection(api_key.clone()).await,
+        SttBackendCfg::Subscription { id, processor } => {
+            connect_subscription_stt("", id, processor).await?;
+            Ok("Subscription speech access confirmed".into())
+        }
         SttBackendCfg::Whisper {
             base_url, bearer, ..
         } => {
@@ -354,7 +360,7 @@ struct GroqResponse {
 /// Spawn the STT pipeline. Returns receiver of TranscriptEvent.
 ///
 /// `backend` selects the transcription engine: cloud Groq, a local
-/// whisper.cpp server, or in-process GigaAM (loaded once here). All the
+/// whisper.cpp server, subscription speech, or in-process GigaAM. All the
 /// VAD buffering + anti-hallucination logic below is backend-independent.
 ///
 /// `whisper_prompt` (optional) biases recognition toward specific terms —
@@ -425,7 +431,7 @@ pub fn spawn(
             .expect("reqwest client");
 
         // Resolve the HTTP target (url, optional bearer, model) once for the
-        // Whisper-style backends. None for GigaAM (handled in-process).
+        // Whisper-style backends only.
         let http_target: Option<(String, Option<String>, String)> = match &backend {
             SttBackendCfg::Cloud { api_key, model } => Some((
                 GROQ_STT_URL.to_string(),
@@ -441,7 +447,7 @@ pub fn spawn(
                 let bearer = (!bearer.trim().is_empty()).then(|| bearer.clone());
                 Some((url, bearer, model.clone()))
             }
-            SttBackendCfg::Gigaam { .. } => None,
+            SttBackendCfg::Gigaam { .. } | SttBackendCfg::Subscription { .. } => None,
         };
 
         // Per-source rolling buffer + silence tracking
@@ -600,6 +606,27 @@ pub fn spawn(
                             .await;
                             let result = joined
                                 .unwrap_or_else(|e| Err(anyhow::anyhow!("gigaam task join: {e}")));
+                            finish_transcript(
+                                result,
+                                src,
+                                start_ts,
+                                sample_count,
+                                &tx,
+                                &health_for_task,
+                            )
+                            .await;
+                        });
+                    } else if let SttBackendCfg::Subscription { id, processor } = &backend {
+                        let id = id.clone();
+                        let processor = processor.clone();
+                        let sem = stt_semaphore.clone();
+                        tokio::spawn(async move {
+                            let Ok(_permit) = sem.acquire_owned().await else {
+                                return;
+                            };
+                            let result =
+                                transcribe_subscription_once("", &id, &processor, &to_send.samples)
+                                    .await;
                             finish_transcript(
                                 result,
                                 src,
@@ -844,7 +871,7 @@ pub fn reset_gigaam_cache() {
 }
 
 /// Public one-shot transcription helper for ad-hoc flows (e.g. prep recording).
-/// Provider-aware: cloud Groq, local whisper-server, or in-process GigaAM
+/// Provider-aware: cloud Groq, subscription speech, local whisper-server, or in-process GigaAM
 /// (shared through `GIGAAM_CACHE` with the live pipeline so repeated or
 /// simultaneous calls reuse one memory-bounded model instance).
 pub async fn transcribe_once(
@@ -854,6 +881,9 @@ pub async fn transcribe_once(
     whisper_prompt: Option<&str>,
 ) -> Result<String> {
     match backend {
+        SttBackendCfg::Subscription { id, processor } => {
+            transcribe_subscription_once("", id, processor, pcm).await
+        }
         SttBackendCfg::Cloud { api_key, model } => {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
@@ -898,6 +928,47 @@ pub async fn transcribe_once(
             .map_err(|e| anyhow::anyhow!("GigaAM join: {e}"))?
         }
     }
+}
+
+/// An empty link uses the normal saved/discoverable identity.
+async fn transcribe_subscription_once(
+    link: &str,
+    id: &str,
+    processor: &str,
+    pcm: &[i16],
+) -> Result<String> {
+    anyhow::ensure!(
+        !pcm.is_empty()
+            && pcm.len() as u64 <= SUBSCRIPTION_STT_MAX_SECONDS * u64::from(TARGET_SAMPLE_RATE),
+        "Subscription speech requires a recording of up to 60 seconds"
+    );
+    let access = connect_subscription_stt(link, id, processor).await?;
+    Ok(access.transcribe(pcm).await?)
+}
+
+async fn connect_subscription_stt(link: &str, id: &str, processor: &str) -> Result<ServiceAccess> {
+    anyhow::ensure!(
+        !id.trim().is_empty() && !processor.trim().is_empty(),
+        "Subscription speech has no confirmed processor; choose it again in setup"
+    );
+    let catalogue = ServiceCatalogue::load(link).await?;
+    validate_subscription_stt_grant(catalogue.capabilities(), id, processor)?;
+    Ok(catalogue.connect(Operation::Stt, id).await?)
+}
+
+fn validate_subscription_stt_grant(
+    capabilities: &Capabilities,
+    id: &str,
+    processor: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        capabilities
+            .stt
+            .iter()
+            .any(|entry| entry.id == id && entry.processor == processor),
+        "The selected subscription speech grant or processor changed; confirm it again in setup"
+    );
+    Ok(())
 }
 
 async fn transcribe(
@@ -1262,6 +1333,50 @@ fn encode_wav_pcm_i16_mono_16k(pcm: &[i16]) -> Result<Vec<u8>> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn subscription_stt_requires_exact_id_and_processor_in_speech_catalogue() {
+        use crate::guided_setup::subscription::Speech;
+
+        let mut capabilities = Capabilities {
+            answers: vec![],
+            stt: vec![Speech {
+                id: "speech-v1".into(),
+                name: "Speech".into(),
+                processor: "Example Speech".into(),
+            }],
+            tts: vec![],
+        };
+        let check = |capabilities: &Capabilities, id: &str, processor: &str| {
+            validate_subscription_stt_grant(capabilities, id, processor).is_ok()
+        };
+        assert!(check(&capabilities, "speech-v1", "Example Speech"));
+        assert!(!check(&capabilities, "speech-v2", "Example Speech"));
+        assert!(!check(&capabilities, "speech-v1", "example speech"));
+        assert!(!check(&capabilities, "speech-v1", "Example Speech "));
+        capabilities.stt[0].processor = "Replacement Speech".into();
+        assert!(!check(&capabilities, "speech-v1", "Example Speech"));
+        capabilities.tts = std::mem::take(&mut capabilities.stt);
+        assert!(!check(&capabilities, "speech-v1", "Replacement Speech"));
+    }
+
+    #[tokio::test]
+    async fn subscription_stt_rejects_missing_consent_and_oversized_pcm_before_catalogue() {
+        let oversized =
+            vec![0; (SUBSCRIPTION_STT_MAX_SECONDS * u64::from(TARGET_SAMPLE_RATE)) as usize + 1];
+        for pcm in [&[][..], oversized.as_slice()] {
+            let error = transcribe_subscription_once("invalid", "speech-v1", "Example Speech", pcm)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("up to 60 seconds"));
+        }
+        for (id, processor) in [("", "Example Speech"), ("speech-v1", " ")] {
+            let error = transcribe_subscription_once("invalid", id, processor, &[1])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no confirmed processor"));
+        }
+    }
 
     #[test]
     fn live_utterance_flushes_at_per_source_caps_or_four_silent_chunks() {

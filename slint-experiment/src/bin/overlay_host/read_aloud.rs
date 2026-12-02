@@ -223,7 +223,7 @@ pub(super) fn fill_ocr_tile(
         tile.set_source_label(SharedString::from(source));
         // Nothing to read or copy — don't present no-op 🔊/📋 controls (the
         // conversation is never seeded on this path, so they'd be dead anyway).
-        tile.set_can_speak(false);
+        super::tile_copy::disable_speak(&tile);
         tile.set_can_copy(false);
         return;
     }
@@ -265,7 +265,7 @@ pub(super) fn fill_ocr_error_tile(
     });
     tile.set_followup_busy(false);
     tile.set_can_regenerate(false);
-    tile.set_can_speak(false);
+    super::tile_copy::disable_speak(&tile);
     tile.set_can_copy(false);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));

@@ -11,12 +11,13 @@
 use super::{
     config, progress_caption, speech, text, ComponentHandle, Progress, SharedString, WizardWindow,
 };
+use crate::tile_copy::subscription_tts::{SavedSelection, Voice};
 use overlay_backend::{
     ai::{self, AiProtocol, ChatMessage, MessageContent},
-    credentials::{self, SecretSlot},
     deep_lock,
     guided_setup::{
-        p100::{self, Capacity, RequestState},
+        p100::{self, remembered_or_installed_link as saved_link, Capacity, RequestState},
+        subscription::{Capabilities, Speech},
         Error as SetupError,
     },
     local_ai,
@@ -40,6 +41,7 @@ const PHASE_MODEL_READY: i32 = 6;
 const PHASE_SPEECH: i32 = 7;
 const PHASE_DONE: i32 = 8;
 const PHASE_TEXT_ONLY: i32 = 9;
+const PHASE_CONFIRM_MODEL: i32 = 10;
 
 const BOOSTY_URL: &str = "https://boosty.to/ninitux";
 const CHECK_DEBOUNCE: Duration = Duration::from_millis(700);
@@ -56,6 +58,12 @@ struct Runtime {
     link: Mutex<Option<String>>,
     telegram: Mutex<Option<String>>,
     model: Mutex<Option<String>>,
+    alternative: Mutex<Option<String>>,
+    grants: Mutex<Option<Capabilities>>,
+    route_before: Mutex<Option<config::Config>>,
+    replace_confirmed: AtomicBool,
+    speech_plan: Mutex<Option<SpeechPlan>>,
+    speech_cancel: Mutex<Option<Arc<AtomicBool>>>,
     polling: AtomicBool,
     connecting: AtomicBool,
     approved: AtomicBool,
@@ -72,6 +80,12 @@ impl Default for Runtime {
             link: Mutex::new(None),
             telegram: Mutex::new(None),
             model: Mutex::new(None),
+            alternative: Mutex::new(None),
+            grants: Mutex::new(None),
+            route_before: Mutex::new(None),
+            replace_confirmed: AtomicBool::new(false),
+            speech_plan: Mutex::new(None),
+            speech_cancel: Mutex::new(None),
             polling: AtomicBool::new(false),
             connecting: AtomicBool::new(false),
             approved: AtomicBool::new(false),
@@ -103,14 +117,6 @@ where
             action(&w);
         }
     });
-}
-
-fn saved_link() -> Option<String> {
-    credentials::read(SecretSlot::Subscription)
-        .ok()
-        .flatten()
-        .map(|link| link.trim().to_string())
-        .filter(|link| p100::valid_link(link))
 }
 
 /// Open only the fixed Boosty page or a validated Telegram link returned by
@@ -187,6 +193,7 @@ fn remember_note(remembered: bool, ru: bool) -> &'static str {
 
 fn setup_error_text(error: &SetupError, ru: bool) -> String {
     match error {
+        SetupError::NotGranted | SetupError::AuthenticationFailed => error.message(ru),
         SetupError::MissingLink => text(
             ru,
             "Paste the personal Ninitux subscription link.",
@@ -385,9 +392,351 @@ fn set_unavailable(w: &WizardWindow, detail: String, can_request: bool) {
     w.set_p100_detail(detail.into());
 }
 
-fn set_model_ready(w: &WizardWindow, rt: &Runtime, ru: bool, model: &str, answer: &str) {
+#[derive(Clone)]
+struct SpeechPlan {
+    before: config::SttBackendCfg,
+    offer: Option<Speech>,
+    replacing: bool,
+    voice: Option<(Speech, Arc<SavedSelection>)>,
+}
+
+impl SpeechPlan {
+    fn new(cfg: &config::Config, grants: Option<&Capabilities>) -> Self {
+        let offer_first_voice = grants.is_some_and(|list| !list.tts.is_empty())
+            && crate::app_bootstrap::new_profile()
+            && !crate::app_bootstrap::setup_completed()
+            && !overlay_backend::tts::tera_usable()
+            && !overlay_backend::tts::is_available();
+        Self::for_profile(cfg, grants, offer_first_voice)
+    }
+
+    fn for_profile(cfg: &config::Config, grants: Option<&Capabilities>, fresh: bool) -> Self {
+        let offer = if cfg.has_selected_stt() {
+            None
+        } else {
+            grants.and_then(|list| list.stt.first()).cloned()
+        };
+        Self {
+            before: cfg.stt_backend(),
+            offer,
+            replacing: false,
+            voice: grants
+                .and_then(|list| list.tts.first())
+                .filter(|_| fresh && cfg.tts_engine == "tera" && cfg.tts_voice == "tera:ru_f1")
+                .and_then(|item| Some((item.clone(), Arc::new(SavedSelection::capture(cfg)?)))),
+        }
+    }
+
+    fn can_replace(&self, cfg: &config::Config) -> bool {
+        self.offer.is_none() && cfg.has_selected_stt() && cfg.stt_backend() == self.before
+    }
+
+    fn replacement(&self, cfg: &config::Config, grants: &Capabilities) -> Option<Self> {
+        if !self.can_replace(cfg) {
+            return None;
+        }
+        let offer = grants.stt.iter().find(|offer| {
+            !matches!(&self.before, config::SttBackendCfg::Subscription { id, processor }
+                if id == &offer.id && processor == &offer.processor)
+        })?;
+        Some(Self {
+            before: self.before.clone(),
+            offer: Some(offer.clone()),
+            replacing: true,
+            voice: None,
+        })
+    }
+
+    fn show(self, w: &WizardWindow, rt: &Runtime, ru: bool) {
+        w.set_p100_speech_detail(self.prompt(ru).into());
+        *lock(&rt.speech_plan) = Some(self);
+        w.set_p100_can_record(!rt.gigaam_running.load(Ordering::Acquire));
+    }
+
+    fn current_processor(&self, ru: bool) -> Option<&str> {
+        match &self.before {
+            config::SttBackendCfg::Cloud { api_key, .. } if !api_key.trim().is_empty() => {
+                Some("Groq")
+            }
+            config::SttBackendCfg::Subscription { id, processor }
+                if !id.trim().is_empty() && !processor.trim().is_empty() =>
+            {
+                Some(processor.as_str())
+            }
+            config::SttBackendCfg::Whisper { .. } => Some(text(
+                ru,
+                "your selected Whisper server",
+                "выбранный вами сервер Whisper",
+            )),
+            _ => None,
+        }
+    }
+
+    fn prompt(&self, ru: bool) -> String {
+        let processor = self
+            .offer
+            .as_ref()
+            .map(|offer| offer.processor.as_str())
+            .or_else(|| self.current_processor(ru));
+        let phrase = speech::prompt(ru);
+        let mut prompt = match processor {
+            Some(name) if ru => format!("Обработчик записи: {name}. Нажимая кнопку записи, вы отправляете проверочную фразу на распознавание. {phrase}"),
+            Some(name) => format!("Recording processor: {name}. Pressing Record sends your verification phrase for transcription. {phrase}"),
+            None => phrase.to_owned(),
+        };
+        if self.replacing {
+            let before = self.current_processor(ru).unwrap_or("GigaAM");
+            prompt.push_str(&if ru {
+                format!(" Распознавание по подписке заменит текущий вариант ({before}) только после успешной проверки звука и фразы.")
+            } else {
+                format!(" Subscription speech will replace your current recognizer ({before}) only if the audio and phrase checks pass.")
+            });
+        }
+        if let Some((voice, _)) = &self.voice {
+            let processor = &voice.processor;
+            prompt.push_str(&if ru {format!(" Эта же кнопка подключит голос: {processor} получит только тестовый текст. Вслух ничего не прозвучит.")} else {format!(" This also connects read-aloud: {processor} receives only a test sentence. Nothing will be played.")});
+        }
+        prompt
+    }
+}
+
+fn cancel_speech(rt: &Runtime) {
+    if let Some(cancel) = lock(&rt.speech_cancel).take() {
+        cancel.store(true, Ordering::Release);
+    }
+}
+
+fn offer_speech(w: &WizardWindow, rt: &Runtime, cfg: &config::Config, ru: bool) {
+    let plan = SpeechPlan::new(cfg, lock(&rt.grants).as_ref());
+    plan.show(w, rt, ru);
+}
+
+fn remember_identity(cfg: &config::Config, link: &str) -> bool {
+    if (cfg.ai_provider == "subscription" && !cfg.subscription_answer_id.trim().is_empty())
+        || cfg.has_subscription_stt_consent()
+        || Voice::confirmed(cfg).is_some()
+    {
+        return p100::matches_current_identity(link);
+    }
+    p100::remember(link).is_ok() || p100::matches_current_identity(link)
+}
+
+fn offer_independent_services(w: &WizardWindow, rt: &Runtime, cfg: &config::Config, ru: bool) {
+    let has_speech = lock(&rt.grants)
+        .as_ref()
+        .is_some_and(|list| !list.stt.is_empty());
+    if has_speech {
+        offer_speech(w, rt, cfg, ru);
+    }
+}
+
+fn default_answer_slot(cfg: &config::Config) -> bool {
+    (cfg.ai_provider == "cloud" && cfg.has_factory_bridge_example())
+        || (cfg.ai_provider == "subscription" && cfg.subscription_answer_id.trim().is_empty())
+}
+
+fn show_grant_choices(w: &WizardWindow, rt: &Runtime) {
+    let grants = lock(&rt.grants);
+    let names: Vec<SharedString> = grants
+        .iter()
+        .flat_map(|list| &list.answers)
+        .filter(|item| item.id != "p100")
+        .map(|item| item.name.as_str().into())
+        .collect();
+    let voices: Vec<SharedString> = grants
+        .iter()
+        .flat_map(|list| &list.tts)
+        .map(|item| format!("{} ({})", item.name, item.processor).into())
+        .collect();
+    w.set_subscription_answer_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    w.set_subscription_voice_names(slint::ModelRc::new(slint::VecModel::from(voices)));
+    w.set_subscription_voice_status(SharedString::default());
+}
+
+fn verified_answer_available(cfg: &config::Config, rt: &Runtime) -> bool {
+    match cfg.ai_provider.as_str() {
+        config::P100_PROVIDER => lock(&rt.model).as_deref() == Some(cfg.ai_p100_model.as_str()),
+        "subscription" => {
+            lock(&rt.alternative).as_deref() == Some(cfg.subscription_answer_id.as_str())
+        }
+        _ => false,
+    }
+}
+
+fn wire_grant_choices(
+    w: &WizardWindow,
+    cfg: config::SharedConfig,
+    state: slint_replay::app_state::SharedState,
+    rt: Arc<Runtime>,
+    global: Arc<AtomicBool>,
+) {
+    enum Selection {
+        Answer(String, String),
+        Voice(Voice, SavedSelection),
+    }
+    let weak = w.as_weak();
+    w.on_subscription_choice(move |voice, index| {
+        let Some(w) = weak.upgrade() else { return };
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        if w.get_p100_busy()
+            || w.get_p100_speech_busy()
+            || (voice && w.get_subscription_voice_busy())
+            || address_in_use(&state)
+            || !w.get_p100_mode()
+        {
+            return;
+        }
+        let choice = {
+            let catalogue = lock(&rt.grants);
+            let Some(list) = catalogue.as_ref() else {
+                return;
+            };
+            if voice {
+                let Some(offer) = list.tts.get(index) else {
+                    return;
+                };
+                let Some(previous) = SavedSelection::capture(&cfg.read()) else {
+                    return;
+                };
+                Selection::Voice(Voice::from(offer), previous)
+            } else {
+                let Some(offer) = list
+                    .answers
+                    .iter()
+                    .filter(|entry| entry.id != "p100")
+                    .nth(index)
+                else {
+                    return;
+                };
+                Selection::Answer(offer.id.clone(), offer.name.clone())
+            }
+        };
+        let ru = cfg.read().ui_is_ru();
+        let generation = if voice {
+            w.set_subscription_voice_busy(true);
+            w.set_subscription_voice_status(text(ru, "Checking voice…", "Проверяем голос…").into());
+            rt.generation.load(Ordering::Acquire)
+        } else {
+            let generation = rt.generation.fetch_add(1, Ordering::AcqRel) + 1;
+            rt.polling.store(false, Ordering::Release);
+            rt.cancel.store(false, Ordering::Release);
+            w.set_p100_busy(true);
+            w.set_p100_waiting(false);
+            w.set_p100_detail(
+                text(
+                    ru,
+                    "Checking answer model…",
+                    "Проверяем модель для ответов…",
+                )
+                .into(),
+            );
+            generation
+        };
+        let (weak, cfg, state, rt, global) = (
+            weak.clone(),
+            cfg.clone(),
+            state.clone(),
+            rt.clone(),
+            global.clone(),
+        );
+        std::thread::spawn(move || {
+            let active = || {
+                current(&rt, generation, &global)
+                    && state.try_lock().is_ok_and(|app| !app.timer_active)
+            };
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .ok();
+            let mut answered = None;
+            let success = runtime.is_some_and(|runtime| match choice {
+                Selection::Voice(voice, previous) => runtime
+                    .block_on(voice.verify_sample(|| active() && previous.is_current(&cfg.read())))
+                    .is_some_and(|verified| active() && verified.persist(&cfg, &previous)),
+                Selection::Answer(id, name) => {
+                    if runtime
+                        .block_on(ai::probe_and_select_subscription_answer(&cfg, &id, active))
+                        .is_err()
+                    {
+                        return false;
+                    }
+                    answered = Some((id, name));
+                    true
+                }
+            });
+            post(&weak, move |w| {
+                if voice {
+                    w.set_subscription_voice_busy(false);
+                    if success {
+                        crate::tile_copy::stop_read_aloud();
+                        crate::tile_copy::refresh_speak_availability();
+                    }
+                    let status = if !current(&rt, generation, &global) {
+                        ""
+                    } else if success {
+                        text(
+                            ru,
+                            "Voice verified. Read aloud starts only when you ask.",
+                            "Голос проверен. Чтение вслух начнётся только по вашей команде.",
+                        )
+                    } else {
+                        text(
+                            ru,
+                            "Voice check failed. Your previous voice was kept.",
+                            "Не удалось проверить голос. Предыдущий голос сохранён.",
+                        )
+                    };
+                    w.set_subscription_voice_status(status.into());
+                    return;
+                }
+                if !current(&rt, generation, &global) {
+                    return;
+                }
+                w.set_p100_busy(false);
+                if !success {
+                    w.set_p100_detail(
+                        text(
+                            ru,
+                            "Verification failed. Your previous settings were kept.",
+                            "Проверка не прошла. Предыдущие настройки сохранены.",
+                        )
+                        .into(),
+                    );
+                } else if let Some((id, name)) = answered {
+                    *lock(&rt.model) = None;
+                    *lock(&rt.alternative) = Some(id);
+                    set_form(w);
+                    w.set_p100_model(SharedString::default());
+                    w.set_p100_probe_answer(SharedString::default());
+                    w.set_p100_phase(PHASE_MODEL_READY);
+                    w.set_p100_text_only_option(true);
+                    w.set_p100_detail(
+                        if ru {
+                            format!("Проверено. Теперь отвечает: {name}.")
+                        } else {
+                            format!("Verified. Your answer model is now {name}.")
+                        }
+                        .into(),
+                    );
+                    offer_speech(w, &rt, &cfg.read(), ru);
+                }
+            });
+        });
+    });
+}
+
+fn set_model_ready(
+    w: &WizardWindow,
+    rt: &Runtime,
+    cfg: &config::Config,
+    ru: bool,
+    model: &str,
+    answer: &str,
+) {
     rt.approved.store(false, Ordering::Release);
-    w.set_p100_text_only_option(false);
+    w.set_p100_text_only_option(verified_answer_available(cfg, rt));
     w.set_p100_phase(PHASE_MODEL_READY);
     w.set_p100_busy(false);
     w.set_p100_waiting(false);
@@ -406,7 +755,7 @@ fn set_model_ready(w: &WizardWindow, rt: &Runtime, ru: bool, model: &str, answer
         let label = text(ru, "P100 answered:", "P100 ответила:");
         w.set_p100_probe_answer(format!("{label} {answer}").into());
     }
-    w.set_p100_speech_detail(speech::prompt(ru).into());
+    offer_speech(w, rt, cfg, ru);
 }
 
 fn record_available(w: &WizardWindow, rt: &Runtime) {
@@ -442,10 +791,17 @@ fn start_status(
     }
     let generation = rt.generation.fetch_add(1, Ordering::AcqRel) + 1;
     rt.cancel.store(false, Ordering::Release);
+    cancel_speech(&rt);
     rt.polling.store(false, Ordering::Release);
     rt.connecting.store(false, Ordering::Release);
     rt.approved.store(false, Ordering::Release);
     *lock(&rt.link) = Some(link.clone());
+    *lock(&rt.grants) = None;
+    *lock(&rt.alternative) = None;
+    show_grant_choices(&w, &rt);
+    *lock(&rt.speech_plan) = None;
+    *lock(&rt.route_before) = Some(cfg.read().clone());
+    rt.replace_confirmed.store(false, Ordering::Release);
     *lock(&rt.telegram) = None;
     *lock(&rt.model) = None;
     w.set_p100_link(SharedString::default());
@@ -471,26 +827,30 @@ fn start_status(
         global.clone(),
     );
     std::thread::spawn(move || {
-        let outcome = p100::status(&link);
+        let catalogue = p100::subscriber_catalogue(&link);
+        let (catalogue, outcome) = match catalogue {
+            Ok(grants) if p100::catalogue_allows_p100(grants.as_ref()) => {
+                (grants, p100::status(&link))
+            }
+            Ok(grants) => (grants, Err(SetupError::NotGranted)),
+            Err(error) => (None, Err(error)),
+        };
+        if !current(&worker_rt, generation, &worker_global) {
+            return;
+        }
+        let accepted = catalogue.is_some() || outcome.is_ok();
+        let remembered = accepted && remember_identity(&worker_cfg.read(), &link);
         if !current(&worker_rt, generation, &worker_global) {
             return;
         }
         match outcome {
             Ok(status) => {
-                let remembered = p100::remember(&link).is_ok();
-                if !current(&worker_rt, generation, &worker_global) {
-                    return;
-                }
-                start_gigaam(
-                    worker_weak.clone(),
-                    worker_cfg.clone(),
-                    worker_state.clone(),
-                    worker_rt.clone(),
-                    worker_global.clone(),
-                    generation,
-                    ru,
-                );
                 post(&worker_weak, move |w| {
+                    if !current(&worker_rt, generation, &worker_global) {
+                        return;
+                    }
+                    *lock(&worker_rt.grants) = catalogue.filter(|_| remembered);
+                    show_grant_choices(w, &worker_rt);
                     apply_status(
                         w,
                         &worker_cfg,
@@ -503,17 +863,26 @@ fn start_status(
                         status,
                         remembered,
                     );
+                    if !w.get_p100_busy() {
+                        offer_independent_services(w, &worker_rt, &worker_cfg.read(), ru);
+                    }
                 });
             }
             Err(error) => {
                 let busy = matches!(error, SetupError::Busy);
                 let message = setup_error_text(&error, ru);
                 post(&worker_weak, move |w| {
+                    if !current(&worker_rt, generation, &worker_global) {
+                        return;
+                    }
                     if busy {
                         set_busy_state(w, ru);
                     } else {
                         set_unavailable(w, message, false);
                     }
+                    *lock(&worker_rt.grants) = catalogue.filter(|_| remembered);
+                    show_grant_choices(w, &worker_rt);
+                    offer_independent_services(w, &worker_rt, &worker_cfg.read(), ru);
                 });
             }
         }
@@ -748,7 +1117,13 @@ fn start_poll(
                     }
                     let model = status.model.trim().to_string();
                     if !model.is_empty() {
-                        post(&worker_weak, move |w| w.set_p100_model(model.into()));
+                        let rt = worker_rt.clone();
+                        let global = worker_global.clone();
+                        post(&worker_weak, move |w| {
+                            if current(&rt, generation, &global) {
+                                w.set_p100_model(model.into());
+                            }
+                        });
                     }
                     match slot_action(&status.state, &status.request_state) {
                         SlotAction::Connect => {
@@ -835,7 +1210,13 @@ fn start_poll(
                         }
                         SlotAction::Denied => {
                             worker_rt.approved.store(false, Ordering::Release);
-                            post(&worker_weak, move |w| set_denied(w, ru));
+                            let rt = worker_rt.clone();
+                            let global = worker_global.clone();
+                            post(&worker_weak, move |w| {
+                                if current(&rt, generation, &global) {
+                                    set_denied(w, ru);
+                                }
+                            });
                             break;
                         }
                         SlotAction::Offline | SlotAction::Unknown => {
@@ -912,6 +1293,7 @@ enum ConnectFailure {
     Busy,
     Offline,
     NoAnswer,
+    KeepVision,
     Race,
     CallActive,
     Save,
@@ -930,6 +1312,25 @@ fn connect_now(
     ru: bool,
 ) {
     if !current(rt, generation, global) {
+        return;
+    }
+    let Some(w) = weak.upgrade() else {
+        return;
+    };
+    let before = cfg.read().clone();
+    let same_p100 = before.ai_provider == config::P100_PROVIDER
+        && before.ai_p100_model == w.get_p100_model().as_str();
+    if !default_answer_slot(&before) && !same_p100 && !rt.replace_confirmed.load(Ordering::Acquire)
+    {
+        set_form(&w);
+        w.set_p100_phase(PHASE_CONFIRM_MODEL);
+        let model = before.ai_endpoint(false).model;
+        w.set_p100_detail(if ru {
+            format!("Сейчас отвечает: {model}. Модель изменится только по вашему выбору и после успешной проверки P100.")
+        } else {
+            format!("Current answer model: {model}. The model changes only if you select P100 and it answers successfully.")
+        }.into());
+        *lock(&rt.route_before) = Some(before);
         return;
     }
     if rt.connecting.swap(true, Ordering::AcqRel) {
@@ -958,11 +1359,26 @@ fn connect_now(
         match outcome {
             Ok(done) => {
                 *lock(&worker_rt.model) = Some(done.model.clone());
+                if !worker_cfg.read().has_selected_stt()
+                    && lock(&worker_rt.grants)
+                        .as_ref()
+                        .is_none_or(|list| list.stt.is_empty() && list.tts.is_empty())
+                {
+                    start_gigaam(
+                        worker_weak.clone(),
+                        worker_cfg.clone(),
+                        worker_state.clone(),
+                        worker_rt.clone(),
+                        worker_global.clone(),
+                        generation,
+                        ru,
+                    );
+                }
                 let (model, answer) = (done.model, done.answer);
                 let rt = worker_rt.clone();
                 post(&worker_weak, move |w| {
                     if current(&rt, generation, &worker_global) {
-                        set_model_ready(w, &rt, ru, &model, &answer);
+                        set_model_ready(w, &rt, &worker_cfg.read(), ru, &model, &answer);
                     }
                 });
             }
@@ -1021,6 +1437,13 @@ fn connect_now(
                             )
                             .to_string(),
                             false);
+                    }
+                });
+            }
+            Err(ConnectFailure::KeepVision) => {
+                post(&worker_weak, move |w| {
+                    if current(&worker_rt, generation, &worker_global) {
+                        set_unavailable(w, text(ru, "Choose a separate screenshot model in AI settings before switching to P100. Your settings were kept.", "Сначала выберите отдельную модель для скриншотов в настройках ИИ. Настройки не изменены.").into(), false);
                     }
                 });
             }
@@ -1104,7 +1527,10 @@ fn connect_and_verify(
     if address_in_use(state) {
         return Err(ConnectFailure::CallActive);
     }
-    let before = cfg.read().clone();
+    let before = lock(&rt.route_before).clone().ok_or(ConnectFailure::Race)?;
+    if !cfg.read().same_p100_route(&before) {
+        return Err(ConnectFailure::Race);
+    }
     if before.deep_lock || deep_lock::deep_lock_active() {
         return Err(ConnectFailure::Race);
     }
@@ -1126,6 +1552,12 @@ fn connect_and_verify(
     {
         return Err(ConnectFailure::NoAnswer);
     }
+    if before.ai_provider == config::P100_PROVIDER
+        && before.ai_p100_model != connection.model
+        && !rt.replace_confirmed.load(Ordering::Acquire)
+    {
+        return Err(ConnectFailure::Race);
+    }
     if !current(rt, generation, global) {
         return Err(ConnectFailure::Race);
     }
@@ -1134,11 +1566,13 @@ fn connect_and_verify(
     // without touching the saved local/cloud credentials. The live probe then
     // runs against that resolved remote endpoint, not the local-only helper.
     let mut candidate = cfg.read().clone();
-    candidate.set_p100_route(
-        &connection.base_url,
-        &connection.model,
-        &connection.access_token,
-    );
+    candidate
+        .set_guided_p100_route(
+            &connection.base_url,
+            &connection.model,
+            &connection.access_token,
+        )
+        .map_err(|_| ConnectFailure::KeepVision)?;
     let resolved = candidate.ai_endpoint(false);
     let expected_base = expected_base_url(&connection.base_url);
     if resolved.is_local
@@ -1164,7 +1598,9 @@ fn connect_and_verify(
     if !current(rt, generation, global) {
         return Err(ConnectFailure::Race);
     }
-    save_route(cfg, state, &before, &connection)?;
+    save_route(cfg, state, &before, &connection, || {
+        current(rt, generation, global)
+    })?;
     if !current(rt, generation, global) {
         return Err(ConnectFailure::Race);
     }
@@ -1181,7 +1617,6 @@ fn connect_and_verify(
         return Err(ConnectFailure::Readback);
     }
     drop(live);
-    let _ = p100::remember(link);
     Ok(Activated {
         model: connection.model,
         answer: short_answer(&answer),
@@ -1193,6 +1628,7 @@ fn save_route(
     state: &slint_replay::app_state::SharedState,
     before: &config::Config,
     connection: &p100::Connection,
+    can_commit: impl Fn() -> bool,
 ) -> Result<(), ConnectFailure> {
     if address_in_use(state) {
         return Err(ConnectFailure::CallActive);
@@ -1202,11 +1638,15 @@ fn save_route(
         return Err(ConnectFailure::Race);
     }
     let mut next = current.clone();
-    next.set_p100_route(
+    next.set_guided_p100_route(
         &connection.base_url,
         &connection.model,
         &connection.access_token,
-    );
+    )
+    .map_err(|_| ConnectFailure::KeepVision)?;
+    if !can_commit() {
+        return Err(ConnectFailure::Race);
+    }
     if let Err(error) = config::save(&next) {
         eprintln!("[overlay-host] guided P100: config save failed: {error:#}");
         return Err(ConnectFailure::Save);
@@ -1362,7 +1802,21 @@ fn start_speech(
     let Some(w) = weak.upgrade() else {
         return;
     };
-    let generation = rt.generation.load(Ordering::Acquire);
+    let Some(plan) = lock(&rt.speech_plan).clone() else {
+        return;
+    };
+    if !w.get_p100_can_record() || w.get_p100_busy() {
+        return;
+    }
+    if cfg.read().stt_backend() != plan.before {
+        offer_speech(&w, &rt, &cfg.read(), ru);
+        return;
+    }
+    let generation = rt.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    rt.polling.store(false, Ordering::Release);
+    cancel_speech(&rt);
+    let speech_cancel = Arc::new(AtomicBool::new(false));
+    *lock(&rt.speech_cancel) = Some(speech_cancel.clone());
     rt.cancel.store(false, Ordering::Release);
     w.set_p100_phase(PHASE_SPEECH);
     w.set_p100_busy(true);
@@ -1393,8 +1847,68 @@ fn start_speech(
                 }
             });
         };
-        match speech::verify_p100(&worker_cfg, &worker_state, &worker_rt.cancel, ru, &progress) {
+        let outcome = match &plan.offer {
+            Some(offer) => speech::verify_subscription(
+                &worker_cfg,
+                &worker_state,
+                &speech_cancel,
+                ru,
+                &progress,
+                speech::SubscriptionConsent {
+                    offer,
+                    before: &plan.before,
+                    replacing: plan.replacing,
+                },
+            ),
+            None => speech::verify_p100(
+                &worker_cfg,
+                &worker_state,
+                &speech_cancel,
+                ru,
+                &progress,
+                &plan.before,
+            ),
+        };
+        match outcome {
             Ok(verified) => {
+                let voice_status = plan.voice.as_ref().map(|(offer, previous)| {
+                    let active = || {
+                        current(&worker_rt, generation, &worker_global)
+                            && !speech_cancel.load(Ordering::Acquire)
+                            && previous.is_current(&worker_cfg.read())
+                            && !address_in_use(&worker_state)
+                    };
+                    if !active() {
+                        return false;
+                    }
+                    let checked = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()
+                        .and_then(|runtime| {
+                            runtime.block_on(Voice::from(offer).verify_sample(active))
+                        });
+                    checked.is_some_and(|voice| active() && voice.persist(&worker_cfg, previous))
+                });
+                let voice_note = match voice_status {
+                    Some(true) => text(
+                        ru,
+                        " The voice is ready for on-demand playback.",
+                        " Голос подключён для чтения по команде.",
+                    ),
+                    Some(false) => text(
+                        ru,
+                        " The voice was not connected. You can still receive text answers.",
+                        " Голос не подключён. Текстовые ответы по-прежнему доступны.",
+                    ),
+                    None => "",
+                };
+                if voice_status == Some(true) {
+                    post(&worker_weak, |_| {
+                        crate::tile_copy::stop_read_aloud();
+                        crate::tile_copy::refresh_speak_availability();
+                    });
+                }
                 let live = worker_cfg.read().clone();
                 let expected = lock(&worker_rt.model).clone();
                 let endpoint = live.ai_endpoint(false);
@@ -1405,6 +1919,31 @@ fn start_speech(
                         .as_deref()
                         .is_some_and(|model| endpoint.model.as_str() == model);
                 if !current(&worker_rt, generation, &worker_global) {
+                    return;
+                }
+                if expected.is_none() {
+                    if let Some(id) = lock(&worker_rt.alternative).clone() {
+                        if live.ai_provider == "subscription" && live.subscription_answer_id == id {
+                            let rt = worker_rt.clone();
+                            let global = worker_global.clone();
+                            post(&worker_weak, move |w| {
+                                if !current(&rt, generation, &global) {
+                                    return;
+                                }
+                                set_form(w);
+                                w.set_p100_phase(11);
+                                w.set_p100_detail(text(ru,"Model, speech and system audio verified. Press F9 for an answer during a call.","Модель, распознавание и системный звук проверены. Во время созвона нажмите F9 для ответа.").into());
+                                w.set_p100_speech_detail(voice_note.trim().into());
+                            });
+                            return;
+                        }
+                    }
+                    post(&worker_weak, move |w| {
+                        if current(&worker_rt, generation, &worker_global) {
+                            set_unavailable(w, text(ru, "Speech and audio verified. The answer model was not changed. Choose a model or check P100 again.", "Распознавание и звук проверены. Модель для ответов не менялась. Выберите модель или снова проверьте P100.").into(), false);
+                            w.set_p100_speech_detail(voice_note.trim().into());
+                        }
+                    });
                     return;
                 }
                 if !route_ok {
@@ -1454,10 +1993,26 @@ fn start_speech(
                         )
                     };
                     w.set_p100_detail(detail.into());
-                    w.set_p100_speech_detail(heard.into());
+                    w.set_p100_speech_detail(format!("{heard}{voice_note}").into());
                 });
             }
-            Err(message) => {
+            Err(failure) => {
+                let replacement_grants = if matches!(
+                    &failure,
+                    speech::VerificationFailure::PreservedRecognizer(_)
+                ) && current(&worker_rt, generation, &worker_global)
+                    && !speech_cancel.load(Ordering::Acquire)
+                    && plan.can_replace(&worker_cfg.read())
+                {
+                    let link = lock(&worker_rt.link).clone();
+                    link.filter(|link| p100::matches_current_identity(link))
+                        .and_then(|link| {
+                            overlay_backend::guided_setup::subscription::capabilities(&link).ok()
+                        })
+                } else {
+                    None
+                };
+                let message = failure.into_message();
                 let rt = worker_rt.clone();
                 let global = worker_global.clone();
                 post(&worker_weak, move |w| {
@@ -1466,9 +2021,17 @@ fn start_speech(
                         w.set_p100_busy(false);
                         w.set_p100_waiting(false);
                         w.set_p100_can_record(true);
-                        w.set_p100_text_only_option(true);
                         w.set_p100_detail(message.into());
-                        w.set_p100_speech_detail(speech::prompt(ru).into());
+                        let cfg = worker_cfg.read();
+                        w.set_p100_text_only_option(verified_answer_available(&cfg, &rt));
+                        if let Some(replacement) = replacement_grants
+                            .as_ref()
+                            .and_then(|grants| plan.replacement(&cfg, grants))
+                        {
+                            replacement.show(w, &rt, ru);
+                        } else {
+                            offer_speech(w, &rt, &cfg, ru);
+                        }
                     }
                 });
             }
@@ -1726,6 +2289,32 @@ fn start_ask(
     });
 }
 
+fn discover_on_entry(
+    weak: Window,
+    cfg: config::SharedConfig,
+    state: slint_replay::app_state::SharedState,
+    rt: Arc<Runtime>,
+    global: Arc<AtomicBool>,
+) {
+    let edit = rt.edit.load(Ordering::Acquire);
+    let generation = rt.generation.load(Ordering::Acquire);
+    std::thread::spawn(move || {
+        let Some(link) = saved_link() else { return };
+        post(&weak, move |w| {
+            if !global.load(Ordering::Acquire)
+                && w.get_p100_mode()
+                && w.get_p100_phase() == PHASE_FORM
+                && w.get_p100_link().is_empty()
+                && rt.edit.load(Ordering::Acquire) == edit
+                && rt.generation.load(Ordering::Acquire) == generation
+            {
+                let ru = cfg.read().ui_is_ru();
+                start_status(w.as_weak(), cfg, state, rt, global, link, ru);
+            }
+        });
+    });
+}
+
 pub(super) fn wire(
     win: &WizardWindow,
     cfg: &config::SharedConfig,
@@ -1734,36 +2323,18 @@ pub(super) fn wire(
 ) {
     win.set_p100_available(true);
     let rt = Arc::new(Runtime::default());
+    wire_grant_choices(win, cfg.clone(), state.clone(), rt.clone(), cancel.clone());
 
     // A wizard restored in P100 mode checks the remembered sign-in again. This
     // also rebuilds a pending/approved/denied request after a restart.
     if win.get_p100_mode() {
-        let (weak, cfg_auto, state_auto, rt_auto, global_auto) = (
+        discover_on_entry(
             win.as_weak(),
             cfg.clone(),
             state.clone(),
             rt.clone(),
             cancel.clone(),
         );
-        std::thread::spawn(move || {
-            let Some(link) = saved_link() else {
-                return;
-            };
-            post(&weak, move |w| {
-                if w.get_p100_mode() {
-                    let ru = cfg_auto.read().ui_is_ru();
-                    start_status(
-                        w.as_weak(),
-                        cfg_auto,
-                        state_auto,
-                        rt_auto,
-                        global_auto,
-                        link,
-                        ru,
-                    );
-                }
-            });
-        });
     }
 
     {
@@ -1798,32 +2369,13 @@ pub(super) fn wire(
             w.set_p100_text_only_option(false);
             w.set_p100_detail(SharedString::default());
             super::super::save_wizard_progress(&w);
-            let (weak, cfg_auto, state_auto, rt_auto, global_auto) = (
+            discover_on_entry(
                 weak.clone(),
                 cfg.clone(),
                 state.clone(),
                 rt.clone(),
                 global.clone(),
             );
-            std::thread::spawn(move || {
-                let Some(link) = saved_link() else {
-                    return;
-                };
-                post(&weak, move |w| {
-                    if w.get_p100_mode() {
-                        let ru = cfg_auto.read().ui_is_ru();
-                        start_status(
-                            w.as_weak(),
-                            cfg_auto,
-                            state_auto,
-                            rt_auto,
-                            global_auto,
-                            link,
-                            ru,
-                        );
-                    }
-                });
-            });
         });
     }
     {
@@ -1842,7 +2394,7 @@ pub(super) fn wire(
             let ru = cfg.read().ui_is_ru();
             let typed = w.get_p100_link().trim().to_string();
             let link = if typed.is_empty() {
-                lock(&rt.link).clone().or_else(saved_link)
+                lock(&rt.link).clone()
             } else {
                 Some(typed)
             };
@@ -1857,6 +2409,21 @@ pub(super) fn wire(
                 );
                 return;
             };
+            if w.get_p100_phase() == PHASE_CONFIRM_MODEL && w.get_p100_link().trim().is_empty() {
+                rt.replace_confirmed.store(true, Ordering::Release);
+                set_busy(&w);
+                connect_now(
+                    w.as_weak(),
+                    &cfg,
+                    &state,
+                    &rt,
+                    &global,
+                    link,
+                    rt.generation.load(Ordering::Acquire),
+                    ru,
+                );
+                return;
+            }
             start_status(
                 w.as_weak(),
                 cfg.clone(),
@@ -1882,6 +2449,17 @@ pub(super) fn wire(
                 return;
             }
             let sequence = rt.edit.fetch_add(1, Ordering::AcqRel) + 1;
+            cancel_speech(&rt);
+            rt.generation.fetch_add(1, Ordering::AcqRel);
+            rt.cancel.store(true, Ordering::Release);
+            rt.replace_confirmed.store(false, Ordering::Release);
+            *lock(&rt.speech_plan) = None;
+            *lock(&rt.grants) = None;
+            *lock(&rt.link) = None;
+            show_grant_choices(&w, &rt);
+            set_form(&w);
+            w.set_p100_speech_detail(SharedString::default());
+            w.set_p100_detail(SharedString::default());
             let typed = typed.to_string();
             if typed.trim().is_empty() {
                 return;
@@ -1903,7 +2481,7 @@ pub(super) fn wire(
                     return;
                 }
                 post(&weak, move |w| {
-                    if !w.get_p100_mode() {
+                    if !w.get_p100_mode() || rt.edit.load(Ordering::Acquire) != sequence {
                         return;
                     }
                     // The field must still hold the complete pasted value. The
@@ -1935,7 +2513,7 @@ pub(super) fn wire(
             let ru = cfg.read().ui_is_ru();
             let typed = w.get_p100_link().trim().to_string();
             let link = if typed.is_empty() {
-                lock(&rt.link).clone().or_else(saved_link)
+                lock(&rt.link).clone()
             } else {
                 Some(typed)
             };
@@ -2022,12 +2600,18 @@ pub(super) fn wire(
         let (weak, cfg, rt) = (win.as_weak(), cfg.clone(), rt.clone());
         win.on_p100_cancel(move || {
             let Some(w) = weak.upgrade() else { return };
+            cancel_speech(&rt);
             rt.cancel.store(true, Ordering::Release);
+            rt.edit.fetch_add(1, Ordering::AcqRel);
             rt.generation.fetch_add(1, Ordering::AcqRel);
             rt.polling.store(false, Ordering::Release);
             rt.connecting.store(false, Ordering::Release);
             rt.approved.store(false, Ordering::Release);
             rt.gigaam_started.store(false, Ordering::Release);
+            *lock(&rt.speech_plan) = None;
+            *lock(&rt.grants) = None;
+            rt.replace_confirmed.store(false, Ordering::Release);
+            show_grant_choices(&w, &rt);
             w.set_p100_busy(false);
             w.set_p100_waiting(false);
             w.set_p100_can_request(false);
@@ -2041,8 +2625,8 @@ pub(super) fn wire(
             w.set_p100_detail(
                 text(
                     cfg.read().ui_is_ru(),
-                    "Check cancelled. The previous working setup is unchanged.",
-                    "Проверка отменена. Предыдущая рабочая настройка не изменилась.",
+                    "Check cancelled. Settings already verified and saved were kept.",
+                    "Проверка отменена. Уже проверенные и сохранённые настройки остались на месте.",
                 )
                 .into(),
             );
@@ -2052,7 +2636,11 @@ pub(super) fn wire(
         let (weak, cfg, rt) = (win.as_weak(), cfg.clone(), rt.clone());
         win.on_p100_text_only(move || {
             let Some(w) = weak.upgrade() else { return };
-            let ru = cfg.read().ui_is_ru();
+            let cfg = cfg.read();
+            if !w.get_p100_text_only_option() || !verified_answer_available(&cfg, &rt) {
+                return;
+            }
+            let ru = cfg.ui_is_ru();
             rt.approved.store(false, Ordering::Release);
             w.set_p100_phase(PHASE_TEXT_ONLY);
             w.set_p100_busy(false);
@@ -2065,17 +2653,12 @@ pub(super) fn wire(
             w.set_p100_detail(
                 text(
                     ru,
-                    "The P100 model is verified. Microphone and speech recognition were not verified; only text answers are available now. You can record the phrase again at any time.",
-                    "Модель P100 проверена. Микрофон и распознавание речи не проверены; сейчас доступны только текстовые ответы. Запись фразы можно повторить в любой момент.",
+                    "Your answer model is verified. Start with typed questions, or record the phrase to check speech and call audio.",
+                    "Модель для ответов проверена. Начните с текстовых вопросов или запишите фразу для проверки речи и звука созвона.",
                 )
                 .into(),
             );
-            let retry = text(
-                ru,
-                "The speech check did not pass. Record the phrase again to enable speech recognition. ",
-                "Проверка речи не пройдена. Запишите фразу ещё раз, чтобы включить распознавание речи. ",
-            );
-            w.set_p100_speech_detail(format!("{retry}{}", speech::prompt(ru)).into());
+            offer_speech(&w, &rt, &cfg, ru);
         });
     }
     {
@@ -2095,6 +2678,23 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn text_only_matches_the_verified_answer_route() {
+        let rt = Runtime::default();
+        let mut cfg = config::Config::defaults();
+        cfg.ai_provider = "subscription".into();
+        cfg.subscription_answer_id = "fixture".into();
+        assert!(!verified_answer_available(&cfg, &rt));
+        *lock(&rt.alternative) = Some("fixture".into());
+        assert!(verified_answer_available(&cfg, &rt));
+        cfg.subscription_answer_id = "different".into();
+        assert!(!verified_answer_available(&cfg, &rt));
+        cfg.ai_provider = config::P100_PROVIDER.into();
+        cfg.ai_p100_model = "fixture-model".into();
+        *lock(&rt.model) = Some("fixture-model".into());
+        assert!(verified_answer_available(&cfg, &rt));
+    }
 
     fn prior() -> config::Config {
         let mut cfg = config::Config::defaults();
@@ -2138,6 +2738,104 @@ mod tests {
         assert_eq!(vision.base_url, "http://127.0.0.1:9090/v1");
         assert_eq!(vision.model, "old-vision-model");
         assert_eq!(vision.bearer, "old-vision-key");
+    }
+
+    #[test]
+    fn only_a_factory_answer_route_can_be_replaced_without_confirmation() {
+        assert!(default_answer_slot(&config::Config::defaults()));
+        assert!(!default_answer_slot(&prior()));
+        let mut local = config::Config::defaults();
+        local.ai_provider = "local".into();
+        assert!(!default_answer_slot(&local));
+    }
+
+    #[test]
+    fn recording_consent_names_the_granted_processor_but_keeps_selected_speech() {
+        let mut cfg = prior();
+        cfg.stt_provider = "cloud".into();
+        cfg.groq_api_key.clear();
+        let grants = Capabilities {
+            answers: vec![],
+            stt: vec![Speech {
+                id: "speech-a".into(),
+                name: "Voice input".into(),
+                processor: "Fixture Speech".into(),
+            }],
+            tts: vec![],
+        };
+        let plan = SpeechPlan::for_profile(&cfg, Some(&grants), false);
+        for ru in [true, false] {
+            assert!(plan.prompt(ru).contains("Fixture Speech"));
+        }
+        cfg.groq_api_key = "test-only".into();
+        let plan = SpeechPlan::for_profile(&cfg, Some(&grants), false);
+        assert!(plan.offer.is_none());
+        assert!(plan.prompt(false).contains("Groq"));
+        assert!(!plan.prompt(false).contains("test-only"));
+    }
+
+    #[test]
+    fn a_failed_recognizer_can_offer_a_different_grant_only_for_the_same_selection() {
+        let mut cfg = prior();
+        cfg.stt_provider = "subscription".into();
+        cfg.subscription_stt_id = "speech-a".into();
+        cfg.subscription_stt_processor = "Previous Speech".into();
+        let mut grants = Capabilities {
+            answers: vec![],
+            stt: vec![Speech {
+                id: "speech-a".into(),
+                name: "Voice input".into(),
+                processor: "Previous Speech".into(),
+            }],
+            tts: vec![],
+        };
+        let previous = SpeechPlan::for_profile(&cfg, Some(&grants), false);
+        assert!(previous.offer.is_none());
+        assert!(previous.replacement(&cfg, &grants).is_none());
+
+        grants.stt[0].processor = "New Speech".into();
+        let replacement = previous.replacement(&cfg, &grants).unwrap();
+        assert!(replacement.replacing);
+        assert!(replacement.voice.is_none());
+        assert!(replacement.replacement(&cfg, &grants).is_none());
+        for ru in [true, false] {
+            let prompt = replacement.prompt(ru);
+            assert!(prompt.contains("New Speech"));
+            assert!(prompt.contains("Previous Speech"));
+            assert!(prompt.contains(if ru { "заменит" } else { "will replace" }));
+        }
+
+        cfg.subscription_stt_processor.clear();
+        assert!(previous.replacement(&cfg, &grants).is_none());
+        let fresh = SpeechPlan::for_profile(&cfg, Some(&grants), false);
+        assert!(!fresh.replacing);
+        assert_eq!(
+            fresh.offer.as_ref().map(|offer| offer.processor.as_str()),
+            Some("New Speech")
+        );
+    }
+
+    #[test]
+    fn voice_trial_requires_a_new_profile_and_keeps_a_selected_voice() {
+        let mut cfg = config::Config::defaults();
+        let grants = Capabilities {
+            answers: vec![],
+            stt: vec![],
+            tts: vec![Speech {
+                id: "voice-a".into(),
+                name: "Voice".into(),
+                processor: "Fixture Voice".into(),
+            }],
+        };
+        assert!(SpeechPlan::for_profile(&cfg, Some(&grants), false)
+            .voice
+            .is_none());
+        let plan = SpeechPlan::for_profile(&cfg, Some(&grants), true);
+        assert!(plan.prompt(false).contains("Fixture Voice"));
+        cfg.tts_voice = "tera:a-different-voice".into();
+        assert!(SpeechPlan::for_profile(&cfg, Some(&grants), true)
+            .voice
+            .is_none());
     }
 
     #[test]

@@ -40,6 +40,52 @@ struct Captured {
     body: String,
 }
 
+#[test]
+fn subscriber_entry_reuses_a_personal_identity_but_never_the_storefront() {
+    let storefront = "https://boosty.to/ninitux";
+    let mut store = Store {
+        saved: Some(format!("{LINK}?format=fixture")),
+        discovered: Some(format!("{DEVICE_LINK}?format=fixture")),
+    };
+    assert_eq!(remembered_or_installed_in(&store).as_deref(), Some(LINK));
+    store.saved = Some(storefront.into());
+    assert_eq!(
+        remembered_or_installed_in(&store).as_deref(),
+        Some(DEVICE_LINK)
+    );
+    store.saved = None;
+    store.discovered = Some(FIXTURE_LINK.into());
+    assert!(remembered_or_installed_in(&store).is_none());
+    store.discovered = Some(storefront.into());
+    assert!(remembered_or_installed_in(&store).is_none());
+    assert!(!valid_link(storefront));
+}
+
+#[test]
+fn legacy_p100_is_not_a_fallback_for_an_ungranted_model_or_a_gateway_error() {
+    use setup::subscription::{Answer, Capabilities, SetupError as CatalogueError};
+    let grants = |id: &str| Capabilities {
+        answers: vec![Answer {
+            id: id.into(),
+            name: "Model".into(),
+        }],
+        stt: vec![],
+        tts: vec![],
+    };
+    assert!(catalogue_allows_p100(Some(&grants("p100"))));
+    assert!(!catalogue_allows_p100(Some(&grants("other"))));
+    let legacy = compatible_catalogue(Err(CatalogueError::Unsupported)).unwrap();
+    assert!(legacy.is_none() && catalogue_allows_p100(legacy.as_ref()));
+    for error in [
+        CatalogueError::Unauthorized,
+        CatalogueError::NotAllowed,
+        CatalogueError::Gateway(SetupError::Offline),
+        CatalogueError::Gateway(SetupError::MalformedResponse),
+    ] {
+        assert!(compatible_catalogue(Err(error)).is_err());
+    }
+}
+
 impl Captured {
     fn header(&self, name: &str) -> Option<&str> {
         self.headers

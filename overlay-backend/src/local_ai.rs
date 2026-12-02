@@ -429,10 +429,12 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_local_quality = res.ai_local_quality;
     // Default STT to Whisper (mixed RU+EN); the GigaAM dir is also filled so the
     // user can switch to GigaAM (best Russian) in Settings without re-installing.
-    cfg.stt_provider = "whisper".to_string();
-    cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
-    cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
-    cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
+    if cfg.stt_provider != "subscription" {
+        cfg.stt_provider = "whisper".to_string();
+        cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
+        cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
+        cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
+    }
     // Preserve an explicitly configured cloud/separate vision endpoint; only a
     // route that resolves back to managed :8080 is disabled.
     cfg.ai_local_vision = res.ai_local_vision;

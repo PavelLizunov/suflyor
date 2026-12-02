@@ -224,6 +224,17 @@ pub(crate) async fn stream_inner(
     request_id: u64,
     request_started_at: std::time::Instant,
 ) -> Result<()> {
+    if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+        let text = super::subscription_answers::answer(&endpoint.model, &messages).await?;
+        if tx.send(AiEvent::Delta { text }).await.is_ok() {
+            let _ = tx
+                .send(AiEvent::Done {
+                    reason: "stop".into(),
+                })
+                .await;
+        }
+        return Ok(());
+    }
     if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
     {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
@@ -267,7 +278,7 @@ pub(crate) async fn stream_plain(
     let url = format!(
         "{}/{}",
         endpoint.base_url.trim_end_matches('/'),
-        provider::endpoint_path(endpoint.protocol)
+        provider::endpoint_path(endpoint.protocol)?
     );
     let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
         && endpoint.protocol.supports_prompt_cache_control();
