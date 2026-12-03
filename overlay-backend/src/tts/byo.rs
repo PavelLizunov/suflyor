@@ -191,7 +191,7 @@ mod tests {
     #[test]
     fn stops_at_start_of_january_6_2027_utc() {
         let cutoff = UNIX_EPOCH + Duration::from_secs(1_799_193_600);
-        assert!(available_at(cutoff - Duration::from_nanos(1)));
+        assert!(available_at(cutoff - Duration::from_millis(1)));
         assert!(!available_at(cutoff));
         assert!(!available_at(cutoff + Duration::from_secs(1)));
         assert!(!available_at(UNIX_EPOCH - Duration::from_secs(1)));

@@ -15,6 +15,14 @@ runner stopped with `Cannot identify the exact host Cargo fingerprint` and
 produced zero PNGs. The runner now selects the executable and widget inputs
 from Cargo JSON build messages instead of inferring private fingerprint names.
 
+### D-115 Windows cutoff test uses unrepresentable clock precision   Severity: P2   Status: Candidate
+
+The direct Windows test run on `b5647d5c` reached 935 passing backend tests and
+failed `tts::byo::tests::stops_at_start_of_january_6_2027_utc`. The test subtracts
+one nanosecond, below Windows `SystemTime` precision, so the test input can
+equal the cutoff. Use a representable preceding time while retaining the exact
+cutoff assertion and leaving provider behavior unchanged. Native retest pending.
+
 ### D-113 Subscription and manual setup can leave users stuck   Severity: P1   Status: Candidate
 
 Static review of the unintegrated December 2 Boosty presentation patch found
