@@ -511,12 +511,15 @@ pub(crate) fn wire_wizard_steps(
             }
             win.set_sys_level(-1);
             win.set_sys_detail(SharedString::default());
-            let ru = cfg.read().ui_is_ru();
+            let (ru, route) = {
+                let current = cfg.read();
+                (current.ui_is_ru(), current.system_capture_device())
+            };
             let cancelled = cancellation.clone();
             let weak = win.as_weak();
             let cfg = cfg.clone();
             std::thread::spawn(move || {
-                let outcome = super::diagnostics::run_mac_system_cue(cancelled.clone());
+                let outcome = super::diagnostics::run_mac_system_cue(cancelled.clone(), route);
                 let _ = slint::invoke_from_event_loop(move || {
                     if cancelled.load(std::sync::atomic::Ordering::Acquire) {
                         return;

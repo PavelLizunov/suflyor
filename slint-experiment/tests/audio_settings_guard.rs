@@ -33,6 +33,14 @@ fn audio_settings_refresh_on_reopen_and_keep_macos_separate() {
     assert!(ui.contains("root.mic-device-index-selected(root.mic-device-index)"));
     assert!(ui.contains("root.audio-devices-refresh()"));
     assert!(ui.contains("if !Platform.is-macos : SettingsCard {\n                            title: @tr(\"System audio - headphones / speakers\")"));
+    let macos_audio =
+        fs::read_to_string(root.join("src/bin/overlay_host/settings_audio_macos.rs")).unwrap();
+    assert!(macos_audio.contains("audio::list_system_capture_outputs()"));
+    assert!(macos_audio.contains("win.on_system_device_selected("));
+    assert!(
+        ui.contains("root.macos-system-mix-label")
+            || ui.contains("property <string> macos-system-mix-label:")
+    );
 }
 
 #[test]

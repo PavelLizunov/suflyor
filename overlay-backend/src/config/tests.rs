@@ -2426,15 +2426,19 @@ fn macos_audio_route_and_fallback_are_not_transferred_in_profiles() {
     let mut config = Config::defaults();
     assert!(!config.macos_mic_fallback);
     config.mic_device = Some("macos-uid:synthetic-input".into());
+    config.macos_system_output_uid = Some("synthetic-output".into());
     config.macos_mic_fallback = true;
     assert!(!config.readiness().mic.detail.contains("synthetic-input"));
+    assert!(!config.readiness().sys.detail.contains("synthetic-output"));
     let portable: serde_json::Value =
         serde_json::from_slice(&portable_config_bytes(&config).unwrap()).unwrap();
     assert!(portable.get("mic_device").is_none());
     assert!(portable.get("macos_mic_fallback").is_none());
+    assert!(portable.get("macos_system_output_uid").is_none());
     let imported = preserve_local_import_state(config, false);
     assert!(imported.mic_device.is_none());
     assert!(!imported.macos_mic_fallback);
+    assert!(imported.macos_system_output_uid.is_none());
 }
 
 #[cfg(target_os = "macos")]

@@ -577,6 +577,8 @@ export component SettingsWindow inherits Window {
     // Names stay raw; default is mapped by index, not its translated label.
     out property <string> audio-default-label: Platform.is-linux || Platform.is-macos ? @tr("System default") : @tr("Windows default");
     out property <string> macos-mic-missing-label: @tr("Preferred microphone unavailable");
+    out property <string> macos-system-mix-label: @tr("System mix");
+    out property <string> macos-output-missing-label: @tr("Selected output unavailable");
     in-out property <bool> macos-mic-legacy: false;
     in-out property <bool> macos-mic-selected: false;
     in-out property <bool> macos-mic-fallback: false;
@@ -1949,9 +1951,22 @@ export component SettingsWindow inherits Window {
                         if Platform.is-macos : SettingsCard {
                             title: @tr("System audio - headphones / speakers");
                             Text {
-                                text: @tr("Suflyor captures the system audio mix. The test sound plays through the output selected in macOS.");
+                                text: @tr("Choose what to capture next time. This does not change macOS playback or read-aloud.");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("System audio device");
+                                model: root.system-devices;
+                                current-index <=> root.system-device-index;
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.system-device-selected(root.system-device-index); }
+                            }
+                            if !root.audio-devices-loading && !root.audio-devices-failed && root.system-device-missing : Text {
+                                text: @tr("Reconnect the selected output or choose System mix. Capture will not switch automatically.");
+                                font-size: Metrics.font-label;
+                                color: Theme.warning;
                                 wrap: word-wrap;
                             }
                         }

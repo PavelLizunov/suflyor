@@ -53,6 +53,8 @@ pub struct Config {
     /// Audio device names (exact match against WASAPI enumeration).
     pub mic_device: Option<String>, // e.g. "Headset Microphone (A50 Mic)"
     pub system_audio_device: Option<String>, // e.g. "Line (A50 Stream Out)"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macos_system_output_uid: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub macos_mic_fallback: bool,
 
@@ -763,6 +765,7 @@ impl Config {
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
+            macos_system_output_uid: None,
             macos_mic_fallback: false,
             ai_base_url: FACTORY_BRIDGE_URL.into(),
             ai_bearer: String::new(),
@@ -891,6 +894,17 @@ pub struct ReadinessReport {
 }
 
 impl Config {
+    pub fn system_capture_device(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_system_output_uid.clone()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.system_audio_device.clone()
+        }
+    }
+
     pub fn mic_capture_device(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         {
@@ -1391,7 +1405,16 @@ impl Config {
             },
             sys: ReadinessItem {
                 configured: true,
-                detail: device_detail(&self.system_audio_device),
+                detail: if cfg!(target_os = "macos") && self.macos_system_output_uid.is_some() {
+                    if self.ui_is_ru() {
+                        "Выбранный выход"
+                    } else {
+                        "Selected output"
+                    }
+                    .into()
+                } else {
+                    device_detail(&self.system_audio_device)
+                },
             },
             vision: ReadinessItem {
                 configured: vision_configured,
@@ -2038,6 +2061,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
         fields.remove("macos_mic_fallback");
+        fields.remove("macos_system_output_uid");
         if cfg
             .mic_device
             .as_deref()
@@ -2056,12 +2080,13 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
 /// deserializing into `Config` (unknown fields ignored, missing fields
 /// filled by serde defaults), then persist to the canonical location.
 /// Returns the imported Config so the caller can re-apply live state.
-/// `local_deep_lock` is the current machine's state and is preserved rather
-/// than read from the portable profile.
-pub fn import_from(path: &std::path::Path, local_deep_lock: bool) -> Result<Config> {
+/// The current machine's deep lock and system output survive portable import.
+pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let bytes = std::fs::read(path).context("read import file")?;
     let cfg: Config = parse_config_bytes(&bytes).context("parse import JSON")?;
-    let cfg = preserve_local_import_state(cfg, local_deep_lock);
+    let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
+    cfg.macos_system_output_uid
+        .clone_from(&local.macos_system_output_uid);
     save(&cfg).context("persist imported config")?;
     Ok(cfg)
 }
@@ -2072,6 +2097,7 @@ fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config
     // this machine. Local persistence (load/save) still carries it.
     cfg.deep_lock = local_deep_lock;
     cfg.macos_mic_fallback = false;
+    cfg.macos_system_output_uid = None;
     if cfg
         .mic_device
         .as_deref()

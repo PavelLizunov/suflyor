@@ -117,7 +117,9 @@ pub(super) fn cancel_mac_system_cue() {
 /// ownership until native teardown, even after Settings reports the timeout.
 pub(super) fn run_mac_system_cue(
     cancelled: Arc<AtomicBool>,
+    output_uid: Option<String>,
 ) -> Option<Result<OutputProbe, SystemOutputProbeError>> {
+    use rodio::cpal::traits::HostTrait;
     use std::num::{NonZeroU16, NonZeroU32};
     use std::sync::mpsc::{self, RecvTimeoutError};
     use std::time::Instant;
@@ -134,6 +136,7 @@ pub(super) fn run_mac_system_cue(
         .name("diagnostics-system-cue".into())
         .spawn(move || {
             let outcome = overlay_backend::audio::verify_system_output(
+                output_uid.as_deref(),
                 &worker_cancelled,
                 deadline,
                 |pcm, rate, playback_failed| {
@@ -144,7 +147,18 @@ pub(super) fn run_mac_system_cue(
                         .map(|sample| f32::from(sample) / 32768.0)
                         .collect::<Vec<_>>();
                     let cue = rodio::buffer::SamplesBuffer::new(channels, rate, samples);
-                    let mut sink = rodio::DeviceSinkBuilder::from_default_device()
+                    let builder = match output_uid.as_deref() {
+                        Some(uid) => {
+                            let host = rodio::cpal::default_host();
+                            let id = rodio::cpal::DeviceId(host.id(), uid.to_owned());
+                            let device = host
+                                .device_by_id(&id)
+                                .ok_or(Error::SelectedOutputUnavailable)?;
+                            rodio::DeviceSinkBuilder::from_device(device)
+                        }
+                        None => rodio::DeviceSinkBuilder::from_default_device(),
+                    };
+                    let mut sink = builder
                         .map_err(|_| Error::PlaybackUnavailable)?
                         .with_error_callback(move |_| {
                             playback_failed.store(true, Ordering::Release)
@@ -219,7 +233,8 @@ pub(super) fn mac_system_cue_message(
         Some(Ok(OutputProbe::NotDetected)) => (4, "System audio captured, but the test pattern was not detected", "Системный звук записан, но проверочный сигнал не обнаружен"),
         Some(Err(Error::CaptureUnavailable)) => (4, "System audio capture is unavailable or the output changed. Retry the check.", "Захват системного звука недоступен или выход изменился. Повторите проверку."),
         Some(Err(Error::PermissionOrUnavailable)) => (4, "Could not start capture. Check Screen & System Audio Recording permission and restart Suflyor.", "Не удалось начать захват. Проверьте разрешение «Запись экрана и системного звука» и перезапустите Suflyor."),
-        Some(Err(Error::PlaybackUnavailable)) => (4, "Could not play the test pattern on the default output", "Не удалось воспроизвести проверочный сигнал через выход по умолчанию"),
+        Some(Err(Error::SelectedOutputUnavailable)) => (4, "The selected output is unavailable. Reconnect it or choose System mix in Audio settings.", "Выбранный выход недоступен. Подключите его или выберите «Системный микс» в настройках звука."),
+        Some(Err(Error::PlaybackUnavailable)) => (4, "Could not play the test pattern on the capture output", "Не удалось воспроизвести проверочный сигнал через выход захвата"),
         Some(Err(Error::TimedOut)) => (4, "System audio check timed out. Check the system audio permission and retry.", "Время проверки истекло. Проверьте разрешение на запись системного звука и повторите попытку."),
         Some(Err(Error::Cancelled)) => (3, "System audio check cancelled", "Проверка системного звука отменена"),
         None => (4, "System audio capture is busy. Stop the session or wait for the other capture to finish.", "Захват системного звука занят. Завершите сессию или дождитесь окончания другого захвата."),
@@ -1012,13 +1027,11 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                     ep,
                     c.stt_backend(),
                     c.mic_capture_device(),
-                    c.system_audio_device.clone(),
+                    c.system_capture_device(),
                     vision_ep,
                     c.ui_is_ru(),
                 )
             };
-            #[cfg(target_os = "macos")]
-            let _ = sys_device;
             let ai_detail = settings_ai_detail(&cfg_c.read());
             let weak_res = w.as_weak();
             std::thread::spawn(move || {
@@ -1155,7 +1168,7 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                     }
                 });
                 #[cfg(target_os = "macos")]
-                let sys_outcome = run_mac_system_cue(sys_check_cancelled);
+                let sys_outcome = run_mac_system_cue(sys_check_cancelled, sys_device);
                 #[cfg(not(target_os = "macos"))]
                 let (sys_level, sys_msg): (i32, String) =
                     match overlay_backend::audio::play_tone_and_capture(sys_device) {

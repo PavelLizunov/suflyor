@@ -916,6 +916,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             Some(SystemCaptureState::Pending) => 1,
                             Some(SystemCaptureState::Running) => 2,
                             Some(SystemCaptureState::Failed) => 3,
+                            #[cfg(target_os = "macos")]
+                            Some(SystemCaptureState::WaitingForOutput) => 4,
                         };
                         if last_system_state.replace(code) != code {
                             let active = code == 2;
@@ -940,6 +942,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                         "system audio unavailable"
                                     }));
                                     o.set_status_tone(crate::ui::StatusTone::Danger);
+                                }
+                                4 => {
+                                    o.set_status_text(SharedString::from(if is_ru {
+                                        "системный звук: ждём выбранный выход"
+                                    } else {
+                                        "system audio: waiting for selected output"
+                                    }));
+                                    o.set_status_tone(crate::ui::StatusTone::Warning);
                                 }
                                 0 | 2 => refresh_status(&o, get_mic_active(&app_state_tps), active),
                                 _ => {}
@@ -3262,7 +3272,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
             let (mic_dev, sys_dev) = {
                 let c = cfg_p.read();
-                (c.mic_device.clone(), c.system_audio_device.clone())
+                (c.mic_device.clone(), c.system_capture_device())
             };
             let tx = tx.clone();
             let id = stop.clone();

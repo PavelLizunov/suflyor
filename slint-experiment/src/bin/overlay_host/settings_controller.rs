@@ -878,8 +878,8 @@ pub(crate) fn open_settings(
                     }
                     .to_string(),
                     Some(path) => {
-                        let local_deep_lock = cfg_c.read().deep_lock;
-                        match overlay_backend::config::import_from(&path, local_deep_lock) {
+                        let local = cfg_c.read().clone();
+                        match overlay_backend::config::import_from(&path, &local) {
                             Ok(imported) => {
                                 // Push the freshly-loaded values into the shared
                                 // config so the running session sees them, then

@@ -570,7 +570,7 @@ fn start_session_inner(
         let c = cfg.read();
         (
             c.mic_capture_device(),
-            c.system_audio_device.clone(),
+            c.system_capture_device(),
             c.stt_backend(),
             c.stt_is_local(),
             c.groq_api_key.clone(),
@@ -1866,9 +1866,9 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
     let mut s = lock(&rt);
     let capture = s.capture.take();
     #[cfg(target_os = "macos")]
-    let system_start_pending = capture.as_ref().is_some_and(|capture| {
-        capture.system_capture_state() == overlay_backend::audio::SystemCaptureState::Pending
-    });
+    let system_start_pending = capture
+        .as_ref()
+        .is_some_and(|capture| capture.request_stop_and_check_native_start());
     #[cfg(not(target_os = "macos"))]
     let system_start_pending = false;
     if system_start_pending {

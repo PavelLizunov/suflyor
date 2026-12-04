@@ -52,6 +52,7 @@ const NATIVE_BUFFER_FRAMES: u32 = 1024;
 /// Worker drain period — the ring is polled on this cadence.
 const DRAIN_INTERVAL: Duration = Duration::from_millis(20);
 const MIC_VERIFY_INTERVAL: Duration = Duration::from_millis(200);
+const OUTPUT_VERIFY_INTERVAL: Duration = Duration::from_millis(200);
 
 /// AirPods/Core Audio route transitions can take a few seconds to settle.
 const ROUTE_RESTART_DELAY: Duration = Duration::from_millis(500);
@@ -69,12 +70,14 @@ const SYS_START_FORMAT: i32 = 3;
 const SYS_START_IO_PROC: i32 = 4;
 const SYS_START_DEVICE: i32 = 5; // AudioDeviceStart refused (incl. TCC)
 const SYS_START_NO_MEMORY: i32 = 6;
+const SYS_START_OUTPUT_UNAVAILABLE: i32 = 7;
 
 /// System worker lifecycle states — see `CaptureHandle::drop` for why the
 /// pending state is the only one that is not joinable.
 const SYSTEM_WORKER_PENDING: u8 = 0; // inside system_capture_start (may block in TCC)
 const SYSTEM_WORKER_RUNNING: u8 = 1; // start returned; draining or tearing down
 const SYSTEM_WORKER_FINISHED: u8 = 2; // worker returned; native tap already gone
+const SYSTEM_WORKER_WAITING_FOR_OUTPUT: u8 = 3;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "lowercase")]
@@ -171,6 +174,7 @@ struct SystemCaptureController {
 extern "C" {
     fn system_capture_start(
         buffer_frames: u32,
+        uid: *const c_char,
         out_sample_rate: *mut f64,
         out_error: *mut i32,
     ) -> *mut SystemCaptureController;
@@ -181,8 +185,53 @@ extern "C" {
         max_frames: u32,
     ) -> u32;
     fn system_capture_take_dropped(controller: *mut SystemCaptureController) -> u64;
-    fn system_capture_take_route_change(controller: *mut SystemCaptureController) -> u32;
+    fn system_capture_take_route_change(
+        controller: *mut SystemCaptureController,
+        verify_output: bool,
+    ) -> u32;
     fn system_capture_stop(controller: *mut SystemCaptureController);
+    fn system_capture_list_outputs(
+        callback: extern "C" fn(*const c_char, *const c_char, *mut c_void),
+        context: *mut c_void,
+    ) -> bool;
+}
+
+struct SystemRoute(Option<CString>);
+
+impl SystemRoute {
+    fn new(uid: Option<&str>) -> Result<Self, i32> {
+        let uid = uid
+            .map(|uid| {
+                if uid.is_empty() {
+                    return Err(SYS_START_OUTPUT_UNAVAILABLE);
+                }
+                CString::new(uid).map_err(|_| SYS_START_OUTPUT_UNAVAILABLE)
+            })
+            .transpose()?;
+        Ok(Self(uid))
+    }
+
+    fn start(&self) -> Result<(*mut SystemCaptureController, f64), i32> {
+        let uid = self.0.as_ref().map_or(std::ptr::null(), |uid| uid.as_ptr());
+        let mut sample_rate = 0.0;
+        let mut error = 0;
+        let controller = unsafe {
+            system_capture_start(NATIVE_BUFFER_FRAMES, uid, &mut sample_rate, &mut error)
+        };
+        if controller.is_null() {
+            Err(error)
+        } else {
+            Ok((controller, sample_rate))
+        }
+    }
+}
+
+fn system_route_changed(controller: *mut SystemCaptureController, checked: &mut Instant) -> bool {
+    let verify = checked.elapsed() >= OUTPUT_VERIFY_INTERVAL;
+    if verify {
+        *checked = Instant::now();
+    }
+    unsafe { system_capture_take_route_change(controller, verify) != 0 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -360,6 +409,7 @@ fn system_start_error_message(code: i32) -> &'static str {
         SYS_START_NO_MEMORY => {
             "system audio capture unavailable: not enough memory for the system audio tap"
         }
+        SYS_START_OUTPUT_UNAVAILABLE => "selected system audio output unavailable",
         _ => "system audio capture unavailable: Core Audio failed to start",
     }
 }
@@ -386,6 +436,27 @@ pub fn list_microphone_devices() -> Result<Vec<(String, String)>> {
     let mut devices: Vec<(String, String)> = Vec::new();
     if !unsafe { mic_capture_list_inputs(collect, (&mut devices as *mut Vec<_>).cast()) } {
         return Err(anyhow!("could not list microphone devices"));
+    }
+    devices.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    devices.dedup_by(|left, right| left.0 == right.0);
+    Ok(devices)
+}
+
+pub fn list_system_capture_outputs() -> Result<Vec<(String, String)>> {
+    extern "C" fn collect(uid: *const c_char, name: *const c_char, context: *mut c_void) {
+        if uid.is_null() || name.is_null() {
+            return;
+        }
+        let (uid, name) = unsafe { (CStr::from_ptr(uid), CStr::from_ptr(name)) };
+        if let (Ok(uid), Ok(name)) = (uid.to_str(), name.to_str()) {
+            let devices = unsafe { &mut *context.cast::<Vec<(String, String)>>() };
+            devices.push((uid.to_owned(), name.to_owned()));
+        }
+    }
+
+    let mut devices: Vec<(String, String)> = Vec::new();
+    if !unsafe { system_capture_list_outputs(collect, (&mut devices as *mut Vec<_>).cast()) } {
+        return Err(anyhow!("could not list system audio outputs"));
     }
     devices.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
     devices.dedup_by(|left, right| left.0 == right.0);
@@ -431,6 +502,7 @@ pub enum SystemCaptureState {
     Pending,
     Running,
     Failed,
+    WaitingForOutput,
 }
 
 pub struct CaptureHandle {
@@ -462,19 +534,27 @@ impl CaptureHandle {
         {
             Some(SYSTEM_WORKER_PENDING) => SystemCaptureState::Pending,
             Some(SYSTEM_WORKER_RUNNING) => SystemCaptureState::Running,
+            Some(SYSTEM_WORKER_WAITING_FOR_OUTPUT) => SystemCaptureState::WaitingForOutput,
             Some(SYSTEM_WORKER_FINISHED) | None | Some(_) => SystemCaptureState::Failed,
         }
+    }
+
+    pub fn request_stop_and_check_native_start(&self) -> bool {
+        self.stop.store(true, Ordering::SeqCst);
+        self.system_worker
+            .as_ref()
+            .is_some_and(|(state, _)| !system_worker_joinable(state.load(Ordering::SeqCst)))
     }
 }
 
 impl Drop for CaptureHandle {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
+        let native_start_pending = self.request_stop_and_check_native_start();
         if let Some(worker) = self.mic_worker.take() {
             let _ = worker.join();
         }
-        if let Some((state, worker)) = self.system_worker.take() {
-            if system_worker_joinable(state.load(Ordering::Acquire)) {
+        if let Some((_, worker)) = self.system_worker.take() {
+            if !native_start_pending {
                 let _ = worker.join();
             } else {
                 log::warn!(
@@ -504,13 +584,6 @@ pub fn start_capture(
     mic_device: Option<String>,
     sys_device: Option<String>,
 ) -> Result<(mpsc::Receiver<AudioChunk>, CaptureHandle)> {
-    if sys_device.is_some_and(|d| !d.trim().is_empty()) {
-        log::warn!(
-            "audio_macos: persisted system device selection is not supported on macOS; \
-             the process tap mirrors all system output"
-        );
-    }
-
     let (tx, rx) = mpsc::channel::<AudioChunk>(128);
     let stop = Arc::new(AtomicBool::new(false));
     let worker_stop = stop.clone();
@@ -583,7 +656,14 @@ pub fn start_capture(
     let system_worker = thread::Builder::new()
         .name("audio-sys".into())
         .spawn(move || {
-            system_capture_worker(tx, sys_stop, sys_state_worker, session_start, sys_metrics);
+            system_capture_worker(
+                tx,
+                sys_stop,
+                sys_state_worker,
+                session_start,
+                sys_metrics,
+                sys_device,
+            );
         });
     let system_worker = match system_worker {
         Ok(handle) => handle,
@@ -631,41 +711,36 @@ pub fn start_capture(
 pub fn record_source_until_stop(
     source: AudioSource,
     mic_device: Option<String>,
-    _sys_device: Option<String>,
+    sys_device: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<i16>> {
-    record_source_with_route(source, mic_device, stop).map(|(samples, _)| samples)
+    record_source_with_route(source, mic_device, sys_device, stop).map(|(samples, _)| samples)
 }
 
 fn record_source_with_route(
     source: AudioSource,
     mic_device: Option<String>,
+    sys_device: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<(Vec<i16>, bool)> {
     if stop.load(Ordering::Acquire) {
         return Ok((Vec::new(), false));
     }
-    let mut native_rate: f64 = 0.0;
-    let mut error_code: i32 = 0;
     let mut using_fallback = false;
     let mut guard_route = false;
-    let (mic_ctrl, sys_ctrl) = match source {
+    let (mic_ctrl, sys_ctrl, native_rate) = match source {
         AudioSource::Mic => {
             let mut route = MicRoute::new(mic_device.as_deref())?;
             guard_route = route.preferred.is_some();
             let (ctrl, rate) = route.open().map_err(start_error_message)?;
-            native_rate = rate;
             using_fallback = route.using_fallback;
-            (Some(ctrl), None)
+            (Some(ctrl), None, rate)
         }
         AudioSource::System => {
-            let ctrl = unsafe {
-                system_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code)
-            };
-            if ctrl.is_null() {
-                return Err(anyhow!("{}", system_start_error_message(error_code)));
-            }
-            (None, Some(ctrl))
+            let (ctrl, rate) = SystemRoute::new(sys_device.as_deref())
+                .and_then(|route| route.start())
+                .map_err(|error| anyhow!(system_start_error_message(error)))?;
+            (None, Some(ctrl), rate)
         }
     };
 
@@ -703,8 +778,15 @@ fn record_source_with_route(
             }
             count as usize
         } else if let Some(ctrl) = sys_ctrl {
-            (unsafe { system_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) })
-                as usize
+            let count =
+                unsafe { system_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) };
+            if sys_device.is_some() && system_route_changed(ctrl, &mut last_verified) {
+                unsafe { system_capture_stop(ctrl) };
+                return Err(anyhow!(
+                    "selected system audio output changed during recording"
+                ));
+            }
+            count as usize
         } else {
             0
         };
@@ -721,7 +803,14 @@ fn record_source_with_route(
         }
     }
     if let Some(ctrl) = sys_ctrl {
+        let interrupted =
+            sys_device.is_some() && unsafe { system_capture_take_route_change(ctrl, true) != 0 };
         unsafe { system_capture_stop(ctrl) };
+        if interrupted {
+            return Err(anyhow!(
+                "selected system audio output changed during recording"
+            ));
+        }
     }
 
     if accum.is_empty() {
@@ -733,14 +822,14 @@ fn record_source_with_route(
 }
 
 /// Record the system (loopback) audio for a fixed duration.
-pub fn record_sys_blocking(duration_ms: u64, _sys_device: Option<String>) -> Result<Vec<i16>> {
+pub fn record_sys_blocking(duration_ms: u64, sys_device: Option<String>) -> Result<Vec<i16>> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = stop.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(duration_ms));
         stop_clone.store(true, Ordering::Release);
     });
-    record_source_until_stop(AudioSource::System, None, None, stop)
+    record_source_until_stop(AudioSource::System, None, sys_device, stop)
 }
 
 /// RMS energy of 16-bit PCM samples in dBFS (0 = full-scale, −∞ = silence).
@@ -767,6 +856,7 @@ pub fn rms_dbfs(samples: &[i16]) -> f64 {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemOutputProbeError {
+    SelectedOutputUnavailable,
     PermissionOrUnavailable,
     CaptureUnavailable,
     PlaybackUnavailable,
@@ -789,6 +879,7 @@ impl Drop for SystemProbeTap {
 /// cue and returns an owned completion check that stops playback on drop. The
 /// output error flag lets the player report asynchronous errors during capture.
 pub fn verify_system_output<Play, Playback>(
+    sys_device: Option<&str>,
     cancelled: &AtomicBool,
     deadline: Instant,
     prepare: impl FnOnce(Vec<i16>, u32, Arc<AtomicBool>) -> Result<Play, SystemOutputProbeError>,
@@ -809,18 +900,18 @@ where
         }
     };
     check_active()?;
-    let mut native_rate = 0.0;
-    let mut error_code = 0;
-    let raw =
-        unsafe { system_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code) };
-    let Some(controller) = std::ptr::NonNull::new(raw) else {
-        check_active()?;
-        return Err(if error_code == SYS_START_DEVICE {
-            Error::PermissionOrUnavailable
-        } else {
-            Error::CaptureUnavailable
-        });
+    let (raw, native_rate) = match SystemRoute::new(sys_device).and_then(|route| route.start()) {
+        Ok(opened) => opened,
+        Err(code) => {
+            check_active()?;
+            return Err(match code {
+                SYS_START_OUTPUT_UNAVAILABLE => Error::SelectedOutputUnavailable,
+                SYS_START_DEVICE => Error::PermissionOrUnavailable,
+                _ => Error::CaptureUnavailable,
+            });
+        }
     };
+    let controller = std::ptr::NonNull::new(raw).ok_or(Error::CaptureUnavailable)?;
     let tap = SystemProbeTap(controller);
     let raw = tap.0.as_ptr();
     check_active()?;
@@ -832,7 +923,7 @@ where
     let play = prepare(probe_clip(1), PROBE_RATE, playback_failed.clone())?;
     let capacity = unsafe { system_capture_ring_capacity(raw) };
     let mut scratch = vec![0.0_f32; capacity as usize];
-    if capacity == 0 || unsafe { system_capture_take_route_change(raw) } != 0 {
+    if capacity == 0 || unsafe { system_capture_take_route_change(raw, true) } != 0 {
         return Err(Error::CaptureUnavailable);
     }
     unsafe {
@@ -847,13 +938,14 @@ where
     let playback = play();
     let capture_end = Instant::now() + Duration::from_millis(1_600);
     let mut captured = Vec::new();
+    let mut checked = Instant::now();
     loop {
         check_active()?;
         if playback_failed.load(Ordering::Acquire) {
             return Err(Error::PlaybackUnavailable);
         }
         let count = unsafe { system_capture_read(raw, scratch.as_mut_ptr(), capacity) } as usize;
-        if unsafe { system_capture_take_route_change(raw) } != 0
+        if system_route_changed(raw, &mut checked)
             || unsafe { system_capture_take_dropped(raw) } != 0
         {
             return Err(Error::CaptureUnavailable);
@@ -866,6 +958,9 @@ where
         thread::sleep(DRAIN_INTERVAL.min(remaining));
     }
     let playback_finished = playback();
+    if unsafe { system_capture_take_route_change(raw, true) } != 0 {
+        return Err(Error::CaptureUnavailable);
+    }
     drop(tap);
     check_active()?;
     if !playback_finished || playback_failed.load(Ordering::Acquire) {
@@ -890,7 +985,7 @@ pub fn record_mic_blocking_with_route(
         thread::sleep(Duration::from_millis(duration_ms));
         stop_clone.store(true, Ordering::Release);
     });
-    record_source_with_route(AudioSource::Mic, mic_device, stop)
+    record_source_with_route(AudioSource::Mic, mic_device, None, stop)
 }
 
 // --- Worker -----------------------------------------------------------------
@@ -935,19 +1030,24 @@ fn reopen_mic(stop: &AtomicBool, route: &mut MicRoute) -> Option<(*mut MicContro
     retry_route_start(stop, ROUTE_RESTART_DELAY, || mic_retry(route.open()))
 }
 
-fn reopen_system(stop: &AtomicBool) -> Option<(*mut SystemCaptureController, f64)> {
+fn reopen_system(
+    stop: &AtomicBool,
+    state: &AtomicU8,
+    route: &SystemRoute,
+) -> Option<(*mut SystemCaptureController, f64)> {
     retry_route_start(stop, ROUTE_RESTART_DELAY, || {
-        let mut native_rate = 0.0;
-        let mut error_code = 0;
-        // SAFETY: the returned controller is owned by this worker and stopped
-        // before replacement or worker exit.
-        let controller = unsafe {
-            system_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code)
-        };
-        if !controller.is_null() {
-            RetryResult::Success((controller, native_rate))
-        } else {
-            RetryResult::Retry
+        state.store(SYSTEM_WORKER_PENDING, Ordering::SeqCst);
+        if stop.load(Ordering::SeqCst) {
+            state.store(SYSTEM_WORKER_FINISHED, Ordering::Release);
+            return RetryResult::Stop;
+        }
+        match route.start() {
+            Ok(opened) => RetryResult::Success(opened),
+            Err(SYS_START_OUTPUT_UNAVAILABLE) => {
+                state.store(SYSTEM_WORKER_WAITING_FOR_OUTPUT, Ordering::SeqCst);
+                RetryResult::Retry
+            }
+            Err(_) => RetryResult::Retry,
         }
     })
 }
@@ -1111,24 +1211,31 @@ fn system_capture_worker(
     state: Arc<AtomicU8>,
     session_start: Instant,
     metrics: Arc<AudioMetrics>,
+    sys_device: Option<String>,
 ) {
-    let mut native_rate: f64 = 0.0;
-    let mut error_code: i32 = 0;
-    let mut controller =
-        unsafe { system_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code) };
-    if controller.is_null() {
-        // A default-route transition can make the first tap attempt fail.
-        // Keep the sole system worker armed until Core Audio settles or the
-        // session stops; never fail the whole capture from this thread.
-        log::warn!("[Sys] {}", system_start_error_message(error_code));
-        let Some((next_controller, next_rate)) = reopen_system(stop.as_ref()) else {
+    let route = match SystemRoute::new(sys_device.as_deref()) {
+        Ok(route) => route,
+        Err(error) => {
+            log::warn!("[Sys] {}", system_start_error_message(error));
             state.store(SYSTEM_WORKER_FINISHED, Ordering::Release);
             return;
-        };
-        controller = next_controller;
-        native_rate = next_rate;
-        log::info!("[Sys] macOS default output became available");
-    }
+        }
+    };
+    let (mut controller, mut native_rate) = match route.start() {
+        Ok(opened) => opened,
+        Err(error) => {
+            log::warn!("[Sys] {}", system_start_error_message(error));
+            if error == SYS_START_OUTPUT_UNAVAILABLE {
+                state.store(SYSTEM_WORKER_WAITING_FOR_OUTPUT, Ordering::SeqCst);
+            }
+            let Some(opened) = reopen_system(&stop, &state, &route) else {
+                state.store(SYSTEM_WORKER_FINISHED, Ordering::Release);
+                return;
+            };
+            log::info!("[Sys] macOS capture output became available");
+            opened
+        }
+    };
 
     if stop.load(Ordering::Acquire) {
         // Stopped while start was pending: tear the tap down immediately,
@@ -1149,15 +1256,15 @@ fn system_capture_worker(
     let mut chunk_target = (rate / 5).max(1); // ~200 ms at the native rate
     let mut ratio = native_rate / f64::from(TARGET_SAMPLE_RATE);
     let mut dropped_chunks: u64 = 0;
+    let mut checked = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         thread::sleep(DRAIN_INTERVAL);
 
-        if unsafe { system_capture_take_route_change(controller) } != 0 {
+        if system_route_changed(controller, &mut checked) {
             log::info!("[Sys] macOS audio route changed — rebuilding system tap");
-            state.store(SYSTEM_WORKER_PENDING, Ordering::Release);
             unsafe { system_capture_stop(controller) };
-            let Some((next_controller, next_rate)) = reopen_system(stop.as_ref()) else {
+            let Some((next_controller, next_rate)) = reopen_system(&stop, &state, &route) else {
                 if !stop.load(Ordering::Acquire) {
                     log::warn!("[Sys] system tap did not recover after route change");
                 }
@@ -1178,6 +1285,7 @@ fn system_capture_worker(
             accum.clear();
             chunk_target = (rate / 5).max(1);
             ratio = native_rate / f64::from(TARGET_SAMPLE_RATE);
+            checked = Instant::now();
             state.store(SYSTEM_WORKER_RUNNING, Ordering::Release);
             log::info!("[Sys] macOS audio route recovery complete rate={rate} Hz");
             continue;
@@ -1308,12 +1416,17 @@ mod tests {
             panic!("a stopped probe must not prepare playback")
         };
         assert_eq!(
-            verify_system_output(&cancelled, Instant::now() + Duration::from_secs(1), prepare),
+            verify_system_output(
+                None,
+                &cancelled,
+                Instant::now() + Duration::from_secs(1),
+                prepare
+            ),
             Err(SystemOutputProbeError::Cancelled),
         );
         cancelled.store(false, Ordering::Release);
         assert_eq!(
-            verify_system_output(&cancelled, Instant::now(), prepare),
+            verify_system_output(None, &cancelled, Instant::now(), prepare),
             Err(SystemOutputProbeError::TimedOut),
         );
     }
@@ -1343,6 +1456,22 @@ mod tests {
             mic_capture_free_string as *const (),
         ];
         let _ = std::hint::black_box(symbols);
+    }
+
+    #[test]
+    fn missing_system_output_never_opens_a_global_tap() {
+        assert!(SystemRoute::new(None).unwrap().0.is_none());
+        for invalid in ["", "invalid\0uid"] {
+            assert!(matches!(
+                SystemRoute::new(Some(invalid)),
+                Err(SYS_START_OUTPUT_UNAVAILABLE)
+            ));
+        }
+        let selected = SystemRoute::new(Some("com.suflyor.qa.absent-system-output")).unwrap();
+        assert!(matches!(
+            selected.start(),
+            Err(SYS_START_OUTPUT_UNAVAILABLE)
+        ));
     }
 
     #[test]
