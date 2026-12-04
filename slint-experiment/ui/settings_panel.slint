@@ -1104,9 +1104,7 @@ export component SettingsWindow inherits Window {
                 padding-bottom: Metrics.space-md;
                 spacing: Metrics.space-md;
                 Text {
-                    text: root.active-tab == 4 && Platform.is-macos
-                        ? @tr("Backup")
-                        : tab-name-for(root.active-tab);
+                    text: tab-name-for(root.active-tab);
                     font-size: Metrics.font-heading;
                     font-weight: 700;
                     color: Theme.text-primary;

@@ -342,6 +342,7 @@ fn macos_updates_use_a_disk_image_and_keep_backup_available() {
     assert!(SETTINGS_CONTROLLER
         .contains("#[cfg(target_os = \"macos\")]\n    super::settings_updates_macos::wire(&win);"));
     assert!(SETTINGS_UI.contains("label: @tr(\"Updates\")"));
+    assert!(!SETTINGS_UI.contains("root.active-tab == 4 && Platform.is-macos"));
     assert!(SETTINGS_UI.contains("if root.active-tab == 4 : VerticalLayout"));
     let updates = SETTINGS_UI
         .split_once("if root.active-tab == 4 : VerticalLayout {")
