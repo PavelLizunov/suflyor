@@ -115,7 +115,7 @@ pub(super) fn cancel_mac_system_cue() {
 #[cfg(target_os = "macos")]
 /// A timed-out check does not join native TCC. The worker keeps session/PTT
 /// ownership until native teardown, even after Settings reports the timeout.
-fn run_mac_system_cue(
+pub(super) fn run_mac_system_cue(
     cancelled: Arc<AtomicBool>,
 ) -> Option<Result<OutputProbe, SystemOutputProbeError>> {
     use std::num::{NonZeroU16, NonZeroU32};
@@ -196,11 +196,23 @@ fn finish_mac_system_cue_job(
     let cancelled = MAC_SYSTEM_CUE_JOB
         .with(|slot| slot.borrow_mut().take())
         .is_some_and(|cancelled| cancelled.load(Ordering::Acquire));
-    let outcome = if cancelled {
-        Some(Err(Error::Cancelled))
-    } else {
-        outcome
-    };
+    mac_system_cue_message(
+        if cancelled {
+            Some(Err(Error::Cancelled))
+        } else {
+            outcome
+        },
+        ru,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn mac_system_cue_message(
+    outcome: Option<Result<OutputProbe, SystemOutputProbeError>>,
+    ru: bool,
+) -> (i32, String) {
+    use SystemOutputProbeError as Error;
+
     let (level, en, ru_text) = match outcome {
         Some(Ok(OutputProbe::Confirmed)) => (0, "Test pattern captured", "Проверочный сигнал записан"),
         Some(Ok(OutputProbe::NoAudio)) => (1, "No system audio captured", "Системный звук не записан"),

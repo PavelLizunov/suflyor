@@ -53,7 +53,6 @@ mod settings_mlx {
 #[path = "settings_audio.rs"]
 mod settings_audio;
 
-#[cfg(any(windows, target_os = "linux"))]
 use super::open_wizard;
 #[cfg(any(windows, target_os = "linux"))]
 use super::wire_local_ai;
@@ -510,9 +509,8 @@ pub(crate) fn open_settings(
         registry_stealth.apply_stealth(on);
     });
 
-    // V0.8.4 — Windows Settings → Interface setup wizard button. Re-opens the
+    // Settings → Interface setup wizard button. Re-opens the
     // guided first-run wizard on demand (it is also auto-shown on first launch).
-    #[cfg(any(windows, target_os = "linux"))]
     {
         // The wizard slot lives in the registry; forward the same registry so the
         // wizard's stealth toggle reaches every open window (Phase 1 §5.1).

@@ -28,7 +28,7 @@ pub(crate) fn setup_completed() -> bool {
 /// finished, and an existing install without the new markers is not sent
 /// through onboarding after an upgrade.
 fn first_run_for(config_exists: bool, completed: bool, pending: bool) -> bool {
-    !config_exists || (!completed && pending)
+    !completed && (!config_exists || pending)
 }
 
 pub(crate) fn mark_setup_pending() {
@@ -45,7 +45,6 @@ pub(crate) fn mark_setup_pending() {
 
 /// Called only by the wizard's explicit Finish action. Cancelling or closing
 /// the wizard never sets this marker.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn mark_setup_completed() {
     if let Some(pending) = marker_path(SETUP_PENDING_MARKER) {
         let _ = std::fs::remove_file(pending);
@@ -191,5 +190,7 @@ mod tests {
         // Explicit completion wins even if an old pending marker survived.
         assert!(!first_run_for(true, true, true));
         assert!(!first_run_for(true, true, false));
+        assert!(!first_run_for(false, true, true));
+        assert!(!first_run_for(false, true, false));
     }
 }

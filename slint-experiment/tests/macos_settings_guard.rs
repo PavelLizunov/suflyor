@@ -40,21 +40,23 @@ fn macos_reports_builtin_apple_vision_without_tesseract_install_actions() {
 }
 
 #[test]
-fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
+fn macos_settings_open_manual_setup_without_managed_local_actions() {
     let host = read("src/bin/overlay_host_windows.rs");
     let settings = read("src/bin/overlay_host/settings_controller.rs");
     let ui = read("ui/settings_panel.slint");
 
-    assert!(host.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    if first_run {"));
-    assert!(host.contains(
-        "#[cfg(any(windows, target_os = \"linux\"))]\n#[path = \"overlay_host/wizard.rs\"]"
-    ));
-    assert!(settings.contains(
-        "#[cfg(any(windows, target_os = \"linux\"))]\n    {\n        // The wizard slot"
-    ));
+    let wizard = read("src/bin/overlay_host/wizard.rs");
+    let wizard_ui = read("ui/wizard.slint");
+    assert!(host.contains("\n    if first_run {\n"));
+    assert!(!host.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    if first_run {"));
+    assert!(host.contains("#[path = \"overlay_host/wizard.rs\"]\nmod wizard;"));
+    assert!(settings.contains("win.on_open_wizard_clicked(move || {"));
+    assert!(wizard.contains("#[cfg(not(target_os = \"macos\"))]\n#[path = \"wizard/guided.rs\"]"));
+    assert!(wizard.contains("run_mac_system_cue(cancelled.clone())"));
+    assert!(wizard_ui.contains("!Platform.is-macos && root.manual-mode"));
     assert!(settings.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    wire_local_ai(&win, cfg, state, overlay_weak);"));
     assert!(ui.contains(
-        "if !Platform.is-macos : SettingsRow {\n                                label: @tr(\"Setup\")"
+        "\n                            SettingsRow {\n                                label: @tr(\"Setup\")"
     ));
     let local = ui
         .split_once("// ============================ LOCAL")

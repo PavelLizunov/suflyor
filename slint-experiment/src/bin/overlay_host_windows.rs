@@ -100,10 +100,8 @@ use recovery::*;
 // and `open_settings`' "Run setup wizard" button resolve unchanged. The shared
 // mic guard (`try_acquire_mic`/`release_mic`) the step-4 check uses stays here
 // (a dozen non-wizard sites need it) and is reached from wizard.rs via its glob.
-#[cfg(any(windows, target_os = "linux"))]
 #[path = "overlay_host/wizard.rs"]
 mod wizard;
-#[cfg(any(windows, target_os = "linux"))]
 use wizard::*;
 
 // Phase 5 of the modularization (docs/overlay-host-modularization-plan.md §5.6):
@@ -5246,7 +5244,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // first. The wizard is created stealth-aware (centred on the picked monitor).
     // Choosing a mode creates config.json, but the pending marker keeps first-run
     // detection alive until the user explicitly finishes (D-107).
-    #[cfg(any(windows, target_os = "linux"))]
     if first_run {
         eprintln!("[overlay-host] first run detected — auto-opening setup wizard");
         let wz = wizard.clone();

@@ -18,6 +18,7 @@
 import { Button, Switch, Palette, LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
+import { Platform } from "platform.slint";
 import { BrandHeaderMark, CloseButton, DragGrip, WindowHeader } from "controls.slint";
 
 // One row in the left progress rail. state: 0 future · 1 current · 2 done.
@@ -465,7 +466,7 @@ export component WizardWindow inherits Window {
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test AI"); clicked => { root.ai-test-clicked(); } }
-                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up this computer"); clicked => { root.manual-mode = false; root.step = 0; root.manual-mode-cancelled(); } }
+                                if !Platform.is-macos : Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up this computer"); clicked => { root.manual-mode = false; root.step = 0; root.manual-mode-cancelled(); } }
                             }
                             Button { text: @tr("Open settings"); clicked => { root.open-setup-settings(11); } }
                             HorizontalLayout {
@@ -508,7 +509,7 @@ export component WizardWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
-                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Record test"); clicked => { root.mic-test-clicked(); } }
+                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Record test"); enabled: !Platform.is-macos || root.mic-level != -1; clicked => { root.mic-test-clicked(); } }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
@@ -528,7 +529,7 @@ export component WizardWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             HorizontalLayout {
-                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Check system audio"); clicked => { root.sys-test-clicked(); } }
+                                Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Check system audio"); enabled: !Platform.is-macos || root.sys-level != -1; clicked => { root.sys-test-clicked(); } }
                             }
                             HorizontalLayout {
                                 spacing: 6px;
@@ -541,13 +542,15 @@ export component WizardWindow inherits Window {
                         if root.step == 5: VerticalLayout {
                             spacing: 10px;
                             Text { text: @tr("Stealth"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                            HorizontalLayout {
+                            if !Platform.is-macos : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Hide Suflyor windows from screen capture"); color: Theme.text-primary; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; }
                                 Switch { horizontal-stretch: 0; checked <=> root.stealth-on; toggled => { root.stealth-toggled(self.checked); } }
                             }
                             Text {
-                                text: @tr("When it is on: press Print Screen or open a screen-share preview. Suflyor windows should disappear from the capture and stay on your screen. This cannot be checked automatically.");
+                                text: Platform.is-macos
+                                    ? @tr("macOS has no public API that can hide the overlay from other screen-sharing apps. Suflyor only excludes its own windows from its own screenshots.")
+                                    : @tr("When it is on: press Print Screen or open a screen-share preview. Suflyor windows should disappear from the capture and stay on your screen. This cannot be checked automatically.");
                                 color: Theme.text-secondary;
                                 font-size: Metrics.font-body;
                                 wrap: word-wrap;
@@ -612,7 +615,7 @@ export component WizardWindow inherits Window {
                 // Manual navigation. The automatic flow presents its current action in the card.
                 if !root.automatic-page: HorizontalLayout {
                     spacing: Metrics.space-sm;
-                    Button { text: @tr("Back"); enabled: (root.step > 0 || root.manual-mode) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; root.manual-mode-cancelled(); } else { root.nav-back(); } } }
+                    Button { text: @tr("Back"); enabled: (root.step > 0 || (!Platform.is-macos && root.manual-mode)) && !root.setup-busy; clicked => { if root.step == 0 { root.manual-mode = false; root.manual-mode-cancelled(); } else { root.nav-back(); } } }
                     Rectangle { horizontal-stretch: 1; }
                     Button { text: @tr("Skip"); visible: root.step < 6; enabled: !root.setup-busy; clicked => { root.nav-skip(); } }
                     if root.step < 6: Button { text: @tr("Next"); primary: true; enabled: !root.setup-busy; clicked => { root.nav-next(); } }

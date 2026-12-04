@@ -1491,7 +1491,7 @@ export component SettingsWindow inherits Window {
                                     selected => { root.color-scheme-selected(self.current-index); }
                                 }
                             }
-                            if !Platform.is-macos : SettingsRow {
+                            SettingsRow {
                                 label: @tr("Setup");
                                 HorizontalLayout {
                                     Button {
