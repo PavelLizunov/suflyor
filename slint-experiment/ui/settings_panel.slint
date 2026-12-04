@@ -1023,7 +1023,7 @@ export component SettingsWindow inherits Window {
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
-                    label: Platform.is-macos ? @tr("Backup") : @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
+                    label: @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
                     active: root.active-tab == 4;
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
@@ -1667,12 +1667,14 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 4 : VerticalLayout {
                         spacing: 10px;
-                        if !Platform.is-macos : SettingsCard {
+                        SettingsCard {
                         title: @tr("Updates");
                         Text {
                             text: Platform.is-linux
                                 ? @tr("Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained.")
-                                : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
+                                : Platform.is-macos
+                                    ? @tr("Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready.")
+                                    : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -1680,7 +1682,7 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             Button {
-                                text: root.update-checking
+                                text: root.update-checking && !Platform.is-macos
                                     ? @tr("Checking…")
                                     : @tr("Check for updates");
                                 enabled: !root.update-checking;
@@ -1690,7 +1692,7 @@ export component SettingsWindow inherits Window {
                             }
                             // Shown only when a newer release was found.
                             if root.update-available : Button {
-                                text: Platform.is-linux ? @tr("Open release page") : @tr("Update now");
+                                text: Platform.is-linux ? @tr("Open release page") : Platform.is-macos ? @tr("Download and open disk image") : @tr("Update now");
                                 enabled: !root.update-checking;
                                 clicked => {
                                     root.install-update-clicked();

@@ -1584,6 +1584,8 @@ pub(crate) fn open_settings(
     // this only CALLs it; the sequence is byte-for-byte unchanged.
     #[cfg(any(windows, target_os = "linux"))]
     wire_updates(&win);
+    #[cfg(target_os = "macos")]
+    super::settings_updates_macos::wire(&win);
 
     let weak_close = win.as_weak();
     let overlay_for_close = overlay_weak.clone();
@@ -2424,14 +2426,12 @@ pub(crate) fn populate_token_status(
     win.set_meeting_context_result(blank());
     win.set_profile_io_result(blank());
     win.set_server_preview_ready(false);
-    win.set_update_status(blank());
-    // Q2 — clear the updater's transient state too, else the "⬇ Update now"
-    // button + its stale download URL survive a reopen while the status text was
-    // already cleared above (reused-window state-truth gap). The user just
-    // re-checks; nothing persists a half-finished check across opens.
-    win.set_update_available(false);
-    win.set_update_download_url(blank());
-    win.set_update_checking(false);
+    if !cfg!(target_os = "macos") || !win.get_update_checking() {
+        win.set_update_status(blank());
+        win.set_update_available(false);
+        win.set_update_download_url(blank());
+        win.set_update_checking(false);
+    }
     win.set_memory_status(blank());
     // «Компоненты» tab — the per-row install progress (busy index + status text)
     // is transient (set by the install worker). Reset BOTH so a reopened Settings

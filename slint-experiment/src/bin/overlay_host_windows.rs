@@ -330,6 +330,9 @@ use settings_import_export::*;
 mod settings_updates;
 #[cfg(any(windows, target_os = "linux"))]
 use settings_updates::*;
+#[cfg(target_os = "macos")]
+#[path = "overlay_host/settings_updates_macos.rs"]
+mod settings_updates_macos;
 
 // The one-click local-AI installer Settings-tab callbacks (install pipeline +
 // Cancel) live in their own file alongside the binary (P1 domain split of

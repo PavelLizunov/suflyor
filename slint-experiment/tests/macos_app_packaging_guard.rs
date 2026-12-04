@@ -329,7 +329,7 @@ fn dmg_script_uses_the_native_drag_install_layout() {
 }
 
 #[test]
-fn windows_updater_is_absent_but_backup_remains_on_the_macos_settings_surface() {
+fn macos_updates_use_a_disk_image_and_keep_backup_available() {
     assert!(HOST.contains(
         "#[cfg(any(windows, target_os = \"linux\"))]\n#[path = \"overlay_host/settings_updates.rs\"]\nmod settings_updates;"
     ));
@@ -338,7 +338,10 @@ fn windows_updater_is_absent_but_backup_remains_on_the_macos_settings_surface() 
         .contains("#[cfg(any(windows, target_os = \"linux\"))]\nuse super::wire_updates;"));
     assert!(SETTINGS_CONTROLLER
         .contains("#[cfg(any(windows, target_os = \"linux\"))]\n    wire_updates(&win);"));
-    assert!(SETTINGS_UI.contains("label: Platform.is-macos ? @tr(\"Backup\") : @tr(\"Updates\")"));
+    assert!(HOST.contains("#[cfg(target_os = \"macos\")]\n#[path = \"overlay_host/settings_updates_macos.rs\"]\nmod settings_updates_macos;"));
+    assert!(SETTINGS_CONTROLLER
+        .contains("#[cfg(target_os = \"macos\")]\n    super::settings_updates_macos::wire(&win);"));
+    assert!(SETTINGS_UI.contains("label: @tr(\"Updates\")"));
     assert!(SETTINGS_UI.contains("if root.active-tab == 4 : VerticalLayout"));
     let updates = SETTINGS_UI
         .split_once("if root.active-tab == 4 : VerticalLayout {")
@@ -347,7 +350,7 @@ fn windows_updater_is_absent_but_backup_remains_on_the_macos_settings_surface() 
         .split_once("title: @tr(\"Backup and transfer\")")
         .expect("platform-neutral Backup card follows the updater")
         .0;
-    assert!(updates.contains("if !Platform.is-macos : SettingsCard {"));
+    assert!(updates.contains("@tr(\"Download and open disk image\")"));
     assert!(updates.contains("root.check-updates-clicked()"));
     assert!(updates.contains("root.install-update-clicked()"));
     assert_eq!(updates.matches("title: @tr(\"Updates\")").count(), 1);

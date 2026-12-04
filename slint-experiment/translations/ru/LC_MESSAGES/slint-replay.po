@@ -356,6 +356,12 @@ msgstr "Проверка…"
 msgid "Update now"
 msgstr "Обновить сейчас"
 
+msgid "Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready."
+msgstr "Проверьте, есть ли стабильная версия для этого Mac. Суфлёр проверит и откроет образ диска. Установите обновление в Finder, когда будете готовы."
+
+msgid "Download and open disk image"
+msgstr "Скачать и открыть образ диска"
+
 msgid "Export settings (incl. keys)…"
 msgstr "Экспорт настроек (с ключами)…"
 
