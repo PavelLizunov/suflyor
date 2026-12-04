@@ -176,7 +176,7 @@ fn apply(win: &SettingsWindow, cfg: &config::SharedConfig, change: Option<Change
         win.set_audio_save_state(if saved { 1 } else { 2 });
         if saved {
             if output {
-                super::super::diagnostics::cancel_mac_system_cue();
+                crate::diagnostics::cancel_mac_system_cue();
                 win.set_diag_sys_level(3);
                 win.set_diag_sys_detail(SharedString::default());
             } else {
