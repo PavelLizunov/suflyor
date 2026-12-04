@@ -52,7 +52,8 @@ fn macos_settings_open_manual_setup_without_managed_local_actions() {
     assert!(host.contains("#[path = \"overlay_host/wizard.rs\"]\nmod wizard;"));
     assert!(settings.contains("win.on_open_wizard_clicked(move || {"));
     assert!(wizard.contains("#[cfg(not(target_os = \"macos\"))]\n#[path = \"wizard/guided.rs\"]"));
-    assert!(wizard.contains("run_mac_system_cue(cancelled.clone())"));
+    assert!(wizard.contains("current.system_capture_device()"));
+    assert!(wizard.contains("run_mac_system_cue(cancelled.clone(), route)"));
     assert!(wizard_ui.contains("!Platform.is-macos && root.manual-mode"));
     assert!(settings.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    wire_local_ai(&win, cfg, state, overlay_weak);"));
     assert!(ui.contains(
