@@ -2426,12 +2426,12 @@ pub(crate) fn populate_token_status(
     win.set_meeting_context_result(blank());
     win.set_profile_io_result(blank());
     win.set_server_preview_ready(false);
-    if !cfg!(target_os = "macos") || !win.get_update_checking() {
-        win.set_update_status(blank());
-        win.set_update_available(false);
-        win.set_update_download_url(blank());
-        win.set_update_checking(false);
-    }
+    win.set_update_status(blank());
+    win.set_update_available(false);
+    win.set_update_download_url(blank());
+    win.set_update_checking(false);
+    #[cfg(target_os = "macos")]
+    super::settings_updates_macos::reset(win);
     win.set_memory_status(blank());
     // «Компоненты» tab — the per-row install progress (busy index + status text)
     // is transient (set by the install worker). Reset BOTH so a reopened Settings

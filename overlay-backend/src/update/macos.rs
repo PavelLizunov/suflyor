@@ -42,9 +42,14 @@ impl MacUpdate {
                 }
             }))
             .build()?;
-        let mut response = client.get(&self.url).send().await?.error_for_status()?;
+        let mut response = client
+            .get(&self.url)
+            .send()
+            .await?
+            .error_for_status()
+            .context("disk image server returned an error status")?;
         ensure!(
-            response.status().is_success(),
+            response.status() == reqwest::StatusCode::OK,
             "incomplete disk image response"
         );
         ensure!(
@@ -97,6 +102,28 @@ impl MacUpdate {
         );
         let _ = directory.keep();
         Ok(())
+    }
+}
+
+pub fn failure_kind(error: &anyhow::Error) -> &'static str {
+    if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+        if http.is_timeout() {
+            "network timeout"
+        } else if http.is_connect() {
+            "connection or TLS handshake"
+        } else if http.is_status() {
+            "HTTP status"
+        } else if http.is_redirect() {
+            "redirect rejected"
+        } else if http.is_decode() {
+            "invalid response"
+        } else {
+            "HTTP transfer"
+        }
+    } else if error.downcast_ref::<std::io::Error>().is_some() {
+        "local I/O"
+    } else {
+        "invalid metadata or unsuccessful disk image verification or handoff"
     }
 }
 

@@ -351,7 +351,7 @@ fn macos_updates_use_a_disk_image_and_keep_backup_available() {
         .split_once("title: @tr(\"Backup and transfer\")")
         .expect("platform-neutral Backup card follows the updater")
         .0;
-    assert!(updates.contains("@tr(\"Download and open disk image\")"));
+    assert!(updates.contains("Platform.is-macos ? @tr(\"Download and open disk image\")"));
     assert!(updates.contains("root.check-updates-clicked()"));
     assert!(updates.contains("root.install-update-clicked()"));
     assert_eq!(updates.matches("title: @tr(\"Updates\")").count(), 1);

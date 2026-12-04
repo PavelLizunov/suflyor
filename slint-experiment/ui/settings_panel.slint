@@ -1680,7 +1680,7 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
                             Button {
-                                text: root.update-checking && !Platform.is-macos
+                                text: root.update-checking
                                     ? @tr("Checking…")
                                     : @tr("Check for updates");
                                 enabled: !root.update-checking;
