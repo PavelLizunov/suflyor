@@ -1,4 +1,4 @@
-//! Windows and Linux audio selectors must stay wired on both Settings open paths.
+//! Audio selectors must stay wired on both Settings open paths.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::fs;
@@ -20,9 +20,14 @@ fn audio_settings_refresh_on_reopen_and_keep_macos_separate() {
     assert!(controller.contains("settings_audio::wire(&win, cfg)"));
     assert!(controller.contains("settings_audio::refresh(&w, &cfg_lang)"));
     assert!(controller.contains("win.set_audio_save_state(0)"));
-    assert!(controller.contains(
-        "#[cfg(any(windows, target_os = \"linux\"))]\n#[path = \"settings_audio.rs\"]\nmod settings_audio;"
+    assert!(controller.contains("#[path = \"settings_audio.rs\"]\nmod settings_audio;"));
+    let settings_audio =
+        fs::read_to_string(root.join("src/bin/overlay_host/settings_audio.rs")).unwrap();
+    assert!(settings_audio.contains(
+        "#[cfg(target_os = \"macos\")]\n#[path = \"settings_audio_macos.rs\"]\nmod macos;"
     ));
+    assert!(settings_audio.contains("macos::wire(win, cfg)"));
+    assert!(settings_audio.contains("macos::refresh(win, cfg)"));
     let ui = fs::read_to_string(root.join("ui/settings_panel.slint")).unwrap();
     assert!(ui.contains("root.system-device-selected(root.system-device-index)"));
     assert!(ui.contains("root.mic-device-index-selected(root.mic-device-index)"));

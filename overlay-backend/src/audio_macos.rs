@@ -1,12 +1,10 @@
 //! macOS audio seam — production runtime for BOTH sources. Microphone: REAL
-//! capture via AVAudioEngine (default input only) with a synchronous start
+//! capture via AVAudioEngine with a synchronous start
 //! report. System audio: REAL capture through the private Core Audio process
 //! tap + aggregate device in `native/macos/system_capture.m` (same bounded
 //! ring C ABI as the mic bridge), started asynchronously on its own worker
 //! because first-run TCC consent can block `system_capture_start` or restart
-//! the audio stack. Device enumeration / fixed-duration recording entry
-//! points still fail fast with explicit unsupported errors (mirrors
-//! `audio_unavailable.rs`).
+//! the audio stack. Microphone selection is independent of the system tap.
 //!
 //! Architecture: tiny Objective-C bridges (`native/macos/mic_capture.m`,
 //! `native/macos/system_capture.m`, compiled by `build.rs`) each own one
@@ -34,9 +32,10 @@
 use crate::audio_metrics::{AudioMetrics, AudioMetricsSnapshot, Stream};
 pub use crate::audio_probe::OutputProbe;
 use crate::audio_probe::{classify_output_probe, probe_clip, PROBE_RATE};
+use crate::config::{MACOS_MIC_FALLBACK_PREFIX, MACOS_MIC_UID_PREFIX};
 use anyhow::{anyhow, Result};
 use serde::Serialize;
-use std::ffi::{c_char, c_void, CStr};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
@@ -52,6 +51,7 @@ const NATIVE_BUFFER_FRAMES: u32 = 1024;
 
 /// Worker drain period — the ring is polled on this cadence.
 const DRAIN_INTERVAL: Duration = Duration::from_millis(20);
+const MIC_VERIFY_INTERVAL: Duration = Duration::from_millis(200);
 
 /// AirPods/Core Audio route transitions can take a few seconds to settle.
 const ROUTE_RESTART_DELAY: Duration = Duration::from_millis(500);
@@ -59,6 +59,8 @@ const ROUTE_RESTART_DELAY: Duration = Duration::from_millis(500);
 /// Native category-only start errors, mirrored from `mic_capture.m`.
 const MIC_START_PERMISSION: i32 = 1;
 const MIC_START_NO_INPUT: i32 = 2;
+const MIC_START_SELECTED_MISSING: i32 = 4;
+const MIC_START_SELECTED_BINDING: i32 = 5;
 
 /// Native category-only start errors, mirrored from `system_capture.m`.
 const SYS_START_TAP: i32 = 1;
@@ -80,7 +82,7 @@ pub enum AudioSource {
     /// What the other party says — private Core Audio process tap mirroring
     /// all system output on macOS; WASAPI loopback on Windows.
     System,
-    /// What you say — default input device on macOS.
+    /// What you say — the selected or default input device.
     Mic,
 }
 
@@ -123,13 +125,18 @@ extern "C" {
     );
     fn mic_capture_start(
         buffer_frames: u32,
+        uid: *const c_char,
         out_sample_rate: *mut f64,
         out_error: *mut i32,
     ) -> *mut MicController;
+    fn mic_capture_list_inputs(
+        callback: extern "C" fn(*const c_char, *const c_char, *mut c_void),
+        context: *mut c_void,
+    ) -> bool;
     fn mic_capture_ring_capacity(controller: *const MicController) -> u32;
     fn mic_capture_read(controller: *mut MicController, dst: *mut f32, max_frames: u32) -> u32;
     fn mic_capture_take_dropped(controller: *mut MicController) -> u64;
-    fn mic_capture_take_route_change(controller: *mut MicController) -> u32;
+    fn mic_capture_take_route_change(controller: *mut MicController, verify_device: bool) -> bool;
     fn mic_capture_stop(controller: *mut MicController);
     fn mic_capture_copy_default_input_name() -> *mut c_char;
     fn mic_capture_copy_default_output_name() -> *mut c_char;
@@ -239,6 +246,85 @@ struct MicStartupError {
     terminal: bool,
 }
 
+struct MicRoute {
+    preferred: Option<CString>,
+    allow_fallback: bool,
+    using_fallback: bool,
+}
+
+impl MicRoute {
+    fn new(device: Option<&str>) -> Result<Self> {
+        let fallback_uid = device.and_then(|device| device.strip_prefix(MACOS_MIC_FALLBACK_PREFIX));
+        let uid = fallback_uid
+            .or_else(|| device.and_then(|device| device.strip_prefix(MACOS_MIC_UID_PREFIX)));
+        let preferred = match uid {
+            Some(uid) if uid.is_empty() => {
+                return Err(start_error_message(MIC_START_SELECTED_BINDING))
+            }
+            Some(uid) => Some(
+                CString::new(uid).map_err(|_| start_error_message(MIC_START_SELECTED_BINDING))?,
+            ),
+            None => None,
+        };
+        Ok(Self {
+            preferred,
+            allow_fallback: fallback_uid.is_some(),
+            using_fallback: false,
+        })
+    }
+
+    fn open_with<T>(
+        &mut self,
+        mut open: impl FnMut(Option<&CStr>) -> Result<T, i32>,
+    ) -> Result<T, i32> {
+        if self.using_fallback {
+            return open(None);
+        }
+        match open(self.preferred.as_deref()) {
+            Err(MIC_START_SELECTED_MISSING) if self.allow_fallback => {
+                let opened = open(None)?;
+                self.using_fallback = true;
+                Ok(opened)
+            }
+            result => result,
+        }
+    }
+
+    fn open(&mut self) -> Result<(*mut MicController, f64), i32> {
+        self.open_with(|uid| {
+            let mut rate = 0.0;
+            let mut error = 0;
+            let uid = uid.map_or(std::ptr::null(), CStr::as_ptr);
+            let controller =
+                unsafe { mic_capture_start(NATIVE_BUFFER_FRAMES, uid, &mut rate, &mut error) };
+            if controller.is_null() {
+                Err(error)
+            } else {
+                Ok((controller, rate))
+            }
+        })
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MicRouteError {
+    Unavailable,
+    Unverified,
+    Interrupted,
+}
+
+impl std::fmt::Display for MicRouteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unavailable => "selected microphone is unavailable",
+            Self::Unverified => "could not verify the selected microphone route",
+            Self::Interrupted => "microphone route changed during recording",
+        })
+    }
+}
+
+impl std::error::Error for MicRouteError {}
+
 fn start_error_message(code: i32) -> anyhow::Error {
     match code {
         MIC_START_PERMISSION => anyhow!(
@@ -247,6 +333,8 @@ fn start_error_message(code: i32) -> anyhow::Error {
              Privacy & Security > Microphone"
         ),
         MIC_START_NO_INPUT => anyhow!("microphone capture unavailable: no input device"),
+        MIC_START_SELECTED_MISSING => MicRouteError::Unavailable.into(),
+        MIC_START_SELECTED_BINDING => MicRouteError::Unverified.into(),
         _ => anyhow!("microphone capture unavailable: AVAudioEngine failed to start"),
     }
 }
@@ -285,6 +373,24 @@ fn system_worker_joinable(state: u8) -> bool {
 }
 
 // --- Public API (mirrors audio_unavailable.rs) ------------------------------
+
+pub fn list_microphone_devices() -> Result<Vec<(String, String)>> {
+    extern "C" fn collect(uid: *const c_char, name: *const c_char, context: *mut c_void) {
+        let (uid, name) = unsafe { (CStr::from_ptr(uid), CStr::from_ptr(name)) };
+        if let (Ok(uid), Ok(name)) = (uid.to_str(), name.to_str()) {
+            let devices = unsafe { &mut *context.cast::<Vec<(String, String)>>() };
+            devices.push((format!("{MACOS_MIC_UID_PREFIX}{uid}"), name.to_owned()));
+        }
+    }
+
+    let mut devices: Vec<(String, String)> = Vec::new();
+    if !unsafe { mic_capture_list_inputs(collect, (&mut devices as *mut Vec<_>).cast()) } {
+        return Err(anyhow!("could not list microphone devices"));
+    }
+    devices.sort_by(|left, right| left.1.cmp(&right.1).then_with(|| left.0.cmp(&right.0)));
+    devices.dedup_by(|left, right| left.0 == right.0);
+    Ok(devices)
+}
 
 /// Enumerate default render + capture endpoint names on macOS.
 pub fn list_devices() -> Result<DeviceList> {
@@ -332,9 +438,14 @@ pub struct CaptureHandle {
     mic_worker: Option<thread::JoinHandle<()>>,
     system_worker: Option<(Arc<AtomicU8>, thread::JoinHandle<()>)>,
     metrics: Arc<AudioMetrics>,
+    mic_fallback: Arc<AtomicBool>,
 }
 
 impl CaptureHandle {
+    pub fn microphone_using_fallback(&self) -> bool {
+        self.mic_fallback.load(Ordering::Acquire)
+    }
+
     /// Read-only copy of the per-stream health counters; safe to call from
     /// any thread while capture runs.
     pub fn metrics_snapshot(&self) -> AudioMetricsSnapshot {
@@ -377,9 +488,8 @@ impl Drop for CaptureHandle {
 
 /// Start capture on both sources, each independent of the other.
 ///
-/// The microphone keeps its synchronous start attempt on the default input
-/// device. Permission failure is terminal for that worker; missing or changing
-/// hardware keeps the worker armed until a default input becomes available.
+/// The microphone keeps its synchronous start attempt. Permission failure is
+/// terminal for that worker; changing hardware keeps the worker armed.
 /// The system worker starts asynchronously and is never awaited:
 /// `system_capture_start` executes only on the `audio-sys` thread, because
 /// first-run macOS TCC consent can block or restart the audio stack. The
@@ -389,20 +499,11 @@ impl Drop for CaptureHandle {
 /// the system worker thread could not be spawned; it never synchronously
 /// knows whether the asynchronous system start succeeds.
 ///
-/// Device selection by name cannot be honoured on macOS yet: a persisted
-/// `mic_device` / `sys_device` (usually a Windows friendly name) is logged
-/// once and ignored instead of faking a selection. The system tap mirrors
-/// all system output.
+/// The system tap mirrors all system output independently of the microphone.
 pub fn start_capture(
     mic_device: Option<String>,
     sys_device: Option<String>,
 ) -> Result<(mpsc::Receiver<AudioChunk>, CaptureHandle)> {
-    if mic_device.is_some_and(|d| !d.trim().is_empty()) {
-        log::warn!(
-            "audio_macos: persisted mic device selection is not supported on macOS; \
-             falling back to the default input"
-        );
-    }
     if sys_device.is_some_and(|d| !d.trim().is_empty()) {
         log::warn!(
             "audio_macos: persisted system device selection is not supported on macOS; \
@@ -422,10 +523,20 @@ pub fn start_capture(
 
     let mic_tx = tx.clone();
     let mic_metrics = metrics.clone();
+    let mic_fallback = Arc::new(AtomicBool::new(false));
+    let worker_fallback = mic_fallback.clone();
     let worker = thread::Builder::new()
         .name("audio-mic".into())
         .spawn(move || {
-            capture_worker(mic_tx, worker_stop, started_tx, session_start, mic_metrics);
+            capture_worker(
+                mic_tx,
+                worker_stop,
+                started_tx,
+                session_start,
+                mic_metrics,
+                mic_device,
+                worker_fallback,
+            );
         })?;
 
     // Synchronous startup report: the native start attempt still runs on the
@@ -434,7 +545,7 @@ pub fn start_capture(
     // worker armed while system capture continues independently.
     let mic_worker = match started_rx.recv() {
         Ok(Ok(rate)) => {
-            log::info!("[Mic] audio_route open mode=default device=default_input rate={rate} Hz");
+            log::info!("[Mic] macOS audio route opened rate={rate} Hz");
             Some(worker)
         }
         Ok(Err(startup_err)) => {
@@ -492,6 +603,7 @@ pub fn start_capture(
                         mic_worker,
                         system_worker: None,
                         metrics,
+                        mic_fallback,
                     },
                 ));
             }
@@ -510,6 +622,7 @@ pub fn start_capture(
             mic_worker,
             system_worker: Some((sys_state, system_worker)),
             metrics,
+            mic_fallback,
         },
     ))
 }
@@ -517,23 +630,32 @@ pub fn start_capture(
 /// Push-to-talk capture until `stop` flips.
 pub fn record_source_until_stop(
     source: AudioSource,
-    _mic_device: Option<String>,
+    mic_device: Option<String>,
     _sys_device: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<i16>> {
+    record_source_with_route(source, mic_device, stop).map(|(samples, _)| samples)
+}
+
+fn record_source_with_route(
+    source: AudioSource,
+    mic_device: Option<String>,
+    stop: Arc<AtomicBool>,
+) -> Result<(Vec<i16>, bool)> {
     if stop.load(Ordering::Acquire) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let mut native_rate: f64 = 0.0;
     let mut error_code: i32 = 0;
+    let mut using_fallback = false;
+    let mut guard_route = false;
     let (mic_ctrl, sys_ctrl) = match source {
         AudioSource::Mic => {
-            let ctrl = unsafe {
-                mic_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code)
-            };
-            if ctrl.is_null() {
-                return Err(start_error_message(error_code));
-            }
+            let mut route = MicRoute::new(mic_device.as_deref())?;
+            guard_route = route.preferred.is_some();
+            let (ctrl, rate) = route.open().map_err(start_error_message)?;
+            native_rate = rate;
+            using_fallback = route.using_fallback;
             (Some(ctrl), None)
         }
         AudioSource::System => {
@@ -562,11 +684,24 @@ pub fn record_source_until_stop(
 
     let mut scratch = vec![0.0_f32; ring_capacity.max(NATIVE_BUFFER_FRAMES as usize)];
     let mut accum: Vec<f32> = Vec::new();
+    let mut last_verified = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         thread::sleep(DRAIN_INTERVAL);
         let n = if let Some(ctrl) = mic_ctrl {
-            (unsafe { mic_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) }) as usize
+            let count =
+                unsafe { mic_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) };
+            if guard_route {
+                let verify = last_verified.elapsed() >= MIC_VERIFY_INTERVAL;
+                if unsafe { mic_capture_take_route_change(ctrl, verify) } {
+                    unsafe { mic_capture_stop(ctrl) };
+                    return Err(MicRouteError::Interrupted.into());
+                }
+                if verify {
+                    last_verified = Instant::now();
+                }
+            }
+            count as usize
         } else if let Some(ctrl) = sys_ctrl {
             (unsafe { system_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) })
                 as usize
@@ -579,18 +714,22 @@ pub fn record_source_until_stop(
     }
 
     if let Some(ctrl) = mic_ctrl {
+        let interrupted = guard_route && unsafe { mic_capture_take_route_change(ctrl, true) };
         unsafe { mic_capture_stop(ctrl) };
+        if interrupted {
+            return Err(MicRouteError::Interrupted.into());
+        }
     }
     if let Some(ctrl) = sys_ctrl {
         unsafe { system_capture_stop(ctrl) };
     }
 
     if accum.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), using_fallback));
     }
 
     let ratio = rate / f64::from(TARGET_SAMPLE_RATE);
-    Ok(resample_and_quantise(&accum, ratio))
+    Ok((resample_and_quantise(&accum, ratio), using_fallback))
 }
 
 /// Record the system (loopback) audio for a fixed duration.
@@ -737,14 +876,21 @@ where
 }
 
 /// Record the microphone for a fixed duration.
-pub fn record_mic_blocking(duration_ms: u64, _mic_device: Option<String>) -> Result<Vec<i16>> {
+pub fn record_mic_blocking(duration_ms: u64, mic_device: Option<String>) -> Result<Vec<i16>> {
+    record_mic_blocking_with_route(duration_ms, mic_device).map(|(samples, _)| samples)
+}
+
+pub fn record_mic_blocking_with_route(
+    duration_ms: u64,
+    mic_device: Option<String>,
+) -> Result<(Vec<i16>, bool)> {
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = stop.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(duration_ms));
         stop_clone.store(true, Ordering::Release);
     });
-    record_source_until_stop(AudioSource::Mic, None, None, stop)
+    record_source_with_route(AudioSource::Mic, mic_device, stop)
 }
 
 // --- Worker -----------------------------------------------------------------
@@ -777,28 +923,16 @@ fn retry_route_start<T>(
     }
 }
 
-fn reopen_mic(stop: &AtomicBool) -> Option<(*mut MicController, f64)> {
-    retry_route_start(stop, ROUTE_RESTART_DELAY, || {
-        if matches!(
-            microphone_permission(),
-            MicrophonePermission::Denied | MicrophonePermission::Restricted
-        ) {
-            return RetryResult::Stop;
-        }
-        let mut native_rate = 0.0;
-        let mut error_code = 0;
-        // SAFETY: the returned controller is owned by this worker and stopped
-        // before replacement or worker exit.
-        let controller =
-            unsafe { mic_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code) };
-        if !controller.is_null() {
-            RetryResult::Success((controller, native_rate))
-        } else if error_code == MIC_START_PERMISSION {
-            RetryResult::Stop
-        } else {
-            RetryResult::Retry
-        }
-    })
+fn mic_retry<T>(opened: Result<T, i32>) -> RetryResult<T> {
+    match opened {
+        Ok(opened) => RetryResult::Success(opened),
+        Err(MIC_START_PERMISSION) => RetryResult::Stop,
+        Err(_) => RetryResult::Retry,
+    }
+}
+
+fn reopen_mic(stop: &AtomicBool, route: &mut MicRoute) -> Option<(*mut MicController, f64)> {
+    retry_route_start(stop, ROUTE_RESTART_DELAY, || mic_retry(route.open()))
 }
 
 fn reopen_system(stop: &AtomicBool) -> Option<(*mut SystemCaptureController, f64)> {
@@ -824,35 +958,47 @@ fn capture_worker(
     started: std::sync::mpsc::Sender<Result<u32, MicStartupError>>,
     session_start: Instant,
     metrics: Arc<AudioMetrics>,
+    mic_device: Option<String>,
+    mic_fallback: Arc<AtomicBool>,
 ) {
-    let mut native_rate: f64 = 0.0;
-    let mut error_code: i32 = 0;
-    let mut controller =
-        unsafe { mic_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code) };
-    if controller.is_null() {
-        let is_terminal = error_code == MIC_START_PERMISSION;
-        let err = start_error_message(error_code);
-        if started
-            .send(Err(MicStartupError {
-                error: err,
-                terminal: is_terminal,
-            }))
-            .is_err()
-            || is_terminal
-        {
+    let mut route = match MicRoute::new(mic_device.as_deref()) {
+        Ok(route) => route,
+        Err(error) => {
+            let _ = started.send(Err(MicStartupError {
+                error,
+                terminal: true,
+            }));
             return;
         }
-        let Some((next_controller, next_rate)) = reopen_mic(stop.as_ref()) else {
-            log::info!("[Mic] macOS capture worker exit");
-            return;
-        };
-        controller = next_controller;
-        native_rate = next_rate;
-        log::info!("[Mic] macOS default input became available");
-    } else if started.send(Ok(native_rate as u32)).is_err() {
-        unsafe { mic_capture_stop(controller) };
-        return;
-    }
+    };
+    let (mut controller, mut native_rate) = match route.open() {
+        Ok((controller, rate)) => {
+            if started.send(Ok(rate as u32)).is_err() {
+                unsafe { mic_capture_stop(controller) };
+                return;
+            }
+            (controller, rate)
+        }
+        Err(error_code) => {
+            let terminal = error_code == MIC_START_PERMISSION;
+            if started
+                .send(Err(MicStartupError {
+                    error: start_error_message(error_code),
+                    terminal,
+                }))
+                .is_err()
+                || terminal
+            {
+                return;
+            }
+            let Some(opened) = reopen_mic(stop.as_ref(), &mut route) else {
+                return;
+            };
+            log::info!("[Mic] macOS input became available");
+            opened
+        }
+    };
+    mic_fallback.store(route.using_fallback, Ordering::Release);
 
     let mut rate = native_rate as usize;
     let ring_capacity = unsafe { mic_capture_ring_capacity(controller) } as usize;
@@ -861,14 +1007,19 @@ fn capture_worker(
     let mut chunk_target = (rate / 5).max(1); // ~200 ms at the native rate
     let mut ratio = native_rate / f64::from(TARGET_SAMPLE_RATE);
     let mut dropped_chunks: u64 = 0;
+    let mut last_verified = Instant::now();
 
     while !stop.load(Ordering::Acquire) {
         thread::sleep(DRAIN_INTERVAL);
 
-        if unsafe { mic_capture_take_route_change(controller) } != 0 {
+        let n = unsafe { mic_capture_read(controller, scratch.as_mut_ptr(), scratch.len() as u32) }
+            as usize;
+        let verify =
+            accum.len() + n >= chunk_target || last_verified.elapsed() >= MIC_VERIFY_INTERVAL;
+        if unsafe { mic_capture_take_route_change(controller, verify) } {
             log::info!("[Mic] macOS audio route changed — reopening current input");
             unsafe { mic_capture_stop(controller) };
-            let Some((next_controller, next_rate)) = reopen_mic(stop.as_ref()) else {
+            let Some((next_controller, next_rate)) = reopen_mic(stop.as_ref(), &mut route) else {
                 if !stop.load(Ordering::Acquire) {
                     log::warn!("[Mic] current input did not recover after route change");
                 }
@@ -877,18 +1028,21 @@ fn capture_worker(
             };
             controller = next_controller;
             native_rate = next_rate;
+            mic_fallback.store(route.using_fallback, Ordering::Release);
             rate = native_rate as usize;
             let ring_capacity = unsafe { mic_capture_ring_capacity(controller) } as usize;
             scratch.resize(ring_capacity.max(NATIVE_BUFFER_FRAMES as usize), 0.0);
             accum.clear();
             chunk_target = (rate / 5).max(1);
             ratio = native_rate / f64::from(TARGET_SAMPLE_RATE);
+            last_verified = Instant::now();
             log::info!("[Mic] macOS audio route recovery complete rate={rate} Hz");
             continue;
         }
+        if verify {
+            last_verified = Instant::now();
+        }
 
-        let n = unsafe { mic_capture_read(controller, scratch.as_mut_ptr(), scratch.len() as u32) }
-            as usize;
         let ring_dropped = unsafe { mic_capture_take_dropped(controller) };
         if ring_dropped > 0 {
             metrics.record_ring_overflow(Stream::Mic, ring_dropped);
@@ -1180,6 +1334,7 @@ mod tests {
     fn native_bridge_symbol_links_without_opening_microphone() {
         let symbols = [
             mic_capture_start as *const (),
+            mic_capture_list_inputs as *const (),
             mic_capture_permission_status as *const (),
             mic_capture_request_permission as *const (),
             mic_capture_take_route_change as *const (),
@@ -1188,6 +1343,100 @@ mod tests {
             mic_capture_free_string as *const (),
         ];
         let _ = std::hint::black_box(symbols);
+    }
+
+    #[test]
+    fn preferred_mic_falls_back_only_with_opt_in_and_stays_on_backup() {
+        let mut strict = MicRoute::new(Some("macos-uid:headset")).unwrap();
+        assert_eq!(
+            strict.open_with(|uid| {
+                assert_eq!(uid.unwrap().to_bytes(), b"headset");
+                Err::<(), _>(MIC_START_SELECTED_MISSING)
+            }),
+            Err(MIC_START_SELECTED_MISSING)
+        );
+
+        let mut optional = MicRoute::new(Some("macos-uid-fallback:headset")).unwrap();
+        assert_eq!(
+            optional.open_with(|uid| {
+                if uid.is_some() {
+                    Err(MIC_START_SELECTED_MISSING)
+                } else {
+                    Ok("backup")
+                }
+            }),
+            Ok("backup")
+        );
+        assert!(optional.using_fallback);
+        assert_eq!(
+            optional.open_with(|uid| {
+                assert!(uid.is_none());
+                Ok("backup")
+            }),
+            Ok("backup")
+        );
+
+        let mut next_recording = MicRoute::new(Some("macos-uid-fallback:headset")).unwrap();
+        assert_eq!(
+            next_recording.open_with(|uid| {
+                assert_eq!(uid.unwrap().to_bytes(), b"headset");
+                Ok("preferred")
+            }),
+            Ok("preferred")
+        );
+        assert!(!next_recording.using_fallback);
+    }
+
+    #[test]
+    fn binding_or_permission_failure_does_not_authorize_another_mic() {
+        for error in [MIC_START_SELECTED_BINDING, MIC_START_PERMISSION] {
+            let mut route = MicRoute::new(Some("macos-uid-fallback:headset")).unwrap();
+            let result = route.open_with(|uid| {
+                assert!(uid.is_some());
+                Err::<(), _>(error)
+            });
+            assert_eq!(result, Err(error));
+            assert!(!route.using_fallback);
+        }
+        assert!(MicRoute::new(Some("macos-uid:broken\0uid")).is_err());
+        assert!(MicRoute::new(Some("macos-uid:")).is_err());
+        assert!(MicRoute::new(Some("Legacy headset name"))
+            .unwrap()
+            .preferred
+            .is_none());
+    }
+
+    #[test]
+    fn route_retry_keeps_preferred_input_after_transient_binding_failure() {
+        let stop = AtomicBool::new(false);
+        let mut route = MicRoute::new(Some("macos-uid-fallback:headset")).unwrap();
+        let mut attempts = 0;
+        let recovered = retry_route_start(&stop, Duration::ZERO, || {
+            mic_retry(route.open_with(|uid| {
+                assert_eq!(uid.map(CStr::to_bytes), Some(b"headset".as_slice()));
+                attempts += 1;
+                if attempts == 1 {
+                    Err(MIC_START_SELECTED_BINDING)
+                } else {
+                    Ok("preferred")
+                }
+            }))
+        });
+        assert_eq!(recovered, Some("preferred"));
+        assert_eq!(attempts, 2);
+        assert!(!route.using_fallback);
+
+        attempts = 0;
+        let blocked = retry_route_start(&stop, Duration::ZERO, || {
+            mic_retry(route.open_with(|uid| {
+                assert!(uid.is_some());
+                attempts += 1;
+                Err::<(), _>(MIC_START_PERMISSION)
+            }))
+        });
+        assert_eq!(blocked, None);
+        assert_eq!(attempts, 1);
+        assert!(!route.using_fallback);
     }
 
     #[test]
@@ -1295,6 +1544,7 @@ mod tests {
             mic_worker: None,
             system_worker: None,
             metrics: Arc::new(AudioMetrics::default()),
+            mic_fallback: Arc::new(AtomicBool::new(false)),
         };
         assert_eq!(handle.metrics_snapshot(), AudioMetricsSnapshot::default());
     }

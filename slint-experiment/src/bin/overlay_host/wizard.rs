@@ -367,7 +367,7 @@ pub(crate) fn wire_wizard_steps(
             } else {
                 "Recording 3 seconds…"
             }));
-            let dev = cfg_c.read().mic_device.clone();
+            let dev = cfg_c.read().mic_capture_device();
             let wr = w.as_weak();
             std::thread::spawn(move || {
                 let mic_guard = try_acquire_mic();

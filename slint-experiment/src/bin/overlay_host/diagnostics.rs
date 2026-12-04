@@ -24,6 +24,57 @@ use super::{
     SettingsWindow, SharedString, Timer,
 };
 
+pub(super) fn record_mic_probe(device: Option<String>) -> anyhow::Result<(Vec<i16>, bool)> {
+    #[cfg(target_os = "macos")]
+    {
+        overlay_backend::audio::record_mic_blocking_with_route(3000, device)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        overlay_backend::audio::record_mic_blocking(3000, device).map(|samples| (samples, false))
+    }
+}
+
+pub(super) fn mic_probe_message(message: String, fallback: bool, ru: bool) -> String {
+    match (fallback, ru) {
+        (true, true) => format!("Системный микрофон (резерв): {message}"),
+        (true, false) => format!("System default microphone (backup): {message}"),
+        (false, _) => message,
+    }
+}
+
+pub(super) fn mic_record_error(error: &anyhow::Error, ru: bool) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        use overlay_backend::audio::MicRouteError;
+        return Some(match (error.downcast_ref::<MicRouteError>()?, ru) {
+            (MicRouteError::Unavailable, true) => {
+                "Выбранный микрофон недоступен. Подключите его или проверьте настройки звука."
+            }
+            (MicRouteError::Unavailable, false) => {
+                "Selected microphone unavailable. Reconnect it or check audio settings."
+            }
+            (MicRouteError::Unverified, true) => {
+                "Не удалось подключить выбранный микрофон. Повторите попытку."
+            }
+            (MicRouteError::Unverified, false) => {
+                "Could not connect the selected microphone. Try again."
+            }
+            (MicRouteError::Interrupted, true) => {
+                "Аудиоустройство изменилось. Запись отменена — повторите её."
+            }
+            (MicRouteError::Interrupted, false) => {
+                "Audio device changed. Recording discarded — please try again."
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (error, ru);
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 use overlay_backend::audio::{OutputProbe, SystemOutputProbeError};
 #[cfg(target_os = "macos")]
@@ -948,7 +999,7 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                 (
                     ep,
                     c.stt_backend(),
-                    c.mic_device.clone(),
+                    c.mic_capture_device(),
                     c.system_audio_device.clone(),
                     vision_ep,
                     c.ui_is_ru(),
@@ -1062,21 +1113,25 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                         if ui_is_ru { "Микрофон занят — завершите голосовой ввод и повторите" } else { "Microphone busy — finish voice input and retry" }.to_string(),
                     )
                 } else {
-                    let r = overlay_backend::audio::record_mic_blocking(3000, mic_device);
+                    let r = record_mic_probe(mic_device);
                     drop(mic_guard); // release before processing (RAII: also on panic)
                     match r {
-                        Ok(s) if s.is_empty() => (4, if ui_is_ru { "Звук не записан" } else { "No audio captured" }.to_string()),
-                        Ok(s) => {
+                        Ok((s, _)) if s.is_empty() => (4, if ui_is_ru { "Звук не записан" } else { "No audio captured" }.to_string()),
+                        Ok((s, fallback)) => {
                             let dbfs = overlay_backend::audio::rms_dbfs(&s);
-                            if dbfs >= -45.0 {
-                                (0, if ui_is_ru { format!("Голос слышен ({dbfs:.0} dBFS)") } else { format!("Heard you ({dbfs:.0} dBFS)") })
+                            let message = if dbfs >= -45.0 {
+                                if ui_is_ru { format!("Голос слышен ({dbfs:.0} dBFS)") } else { format!("Heard you ({dbfs:.0} dBFS)") }
                             } else {
-                                (0, if ui_is_ru { format!("Запись работает · тихо ({dbfs:.0} dBFS)") } else { format!("Capture works · quiet ({dbfs:.0} dBFS)") })
-                            }
+                                if ui_is_ru { format!("Запись работает · тихо ({dbfs:.0} dBFS)") } else { format!("Capture works · quiet ({dbfs:.0} dBFS)") }
+                            };
+                            (0, mic_probe_message(message, fallback, ui_is_ru))
                         }
                         Err(e) => {
                             log::warn!("diagnostics: mic check failed: {e}");
-                            (4, mic_open_failed(ui_is_ru, ("Check all", "Проверить всё")))
+                            (4, mic_record_error(&e, ui_is_ru).map_or_else(
+                                || mic_open_failed(ui_is_ru, ("Check all", "Проверить всё")),
+                                str::to_owned,
+                            ))
                         }
                     }
                 };

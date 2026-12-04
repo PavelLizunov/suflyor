@@ -59,6 +59,28 @@ int32_t suflyor_macos_raise_window_key_front(void *raw_view) {
     return 1;
 }
 
+int32_t suflyor_macos_tile_is_visible(void *raw_view) {
+    NSWindow *window = suflyor_window_for_view(raw_view);
+    if (window == nil || !window.visible || window.miniaturized ||
+        !window.onActiveSpace || !(window.occlusionState & NSWindowOcclusionStateVisible)) {
+        return 0;
+    }
+    for (NSScreen *screen in NSScreen.screens) {
+        if (NSIntersectsRect(window.frame, screen.frame)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int32_t suflyor_macos_is_tracking_input(void) {
+    return [NSRunLoop.currentRunLoop.currentMode isEqualToString:NSEventTrackingRunLoopMode];
+}
+
+int32_t suflyor_macos_mouse_button_down(void) {
+    return NSEvent.pressedMouseButtons != 0;
+}
+
 int32_t suflyor_macos_get_window_rect(
     void *raw_view,
     int32_t *out_x,

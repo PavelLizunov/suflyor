@@ -26,6 +26,10 @@ use snippets::default_snippets;
 /// NOT need a bump — `#[serde(default)]` already loads old files.
 const CURRENT_CONFIG_VERSION: u32 = 2;
 
+pub const MACOS_MIC_UID_PREFIX: &str = "macos-uid:";
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_MIC_FALLBACK_PREFIX: &str = "macos-uid-fallback:";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -49,6 +53,8 @@ pub struct Config {
     /// Audio device names (exact match against WASAPI enumeration).
     pub mic_device: Option<String>, // e.g. "Headset Microphone (A50 Mic)"
     pub system_audio_device: Option<String>, // e.g. "Line (A50 Stream Out)"
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub macos_mic_fallback: bool,
 
     /// AI proxy (OpenAI-compatible) — your Linux bridge.
     pub ai_base_url: String, // e.g. "http://192.168.0.142:18902/v1"
@@ -757,6 +763,7 @@ impl Config {
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
+            macos_mic_fallback: false,
             ai_base_url: FACTORY_BRIDGE_URL.into(),
             ai_bearer: String::new(),
             ai_keyless_bridge_url: String::new(),
@@ -884,6 +891,25 @@ pub struct ReadinessReport {
 }
 
 impl Config {
+    pub fn mic_capture_device(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let uid = self
+                .mic_device
+                .as_deref()?
+                .strip_prefix(MACOS_MIC_UID_PREFIX)?;
+            if self.macos_mic_fallback {
+                Some(format!("{MACOS_MIC_FALLBACK_PREFIX}{uid}"))
+            } else {
+                self.mic_device.clone()
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.mic_device.clone()
+        }
+    }
+
     pub fn same_local_route(&self, before: &Self) -> bool {
         self.ai_provider == before.ai_provider
             && self.ai_local_base_url == before.ai_local_base_url
@@ -1317,6 +1343,13 @@ impl Config {
         // a valid config (configured = true); the live signal check lives on
         // the Audio tab. Empty detail → the UI renders the localized "default".
         let device_detail = |d: &Option<String>| match d.as_deref() {
+            Some(name) if name.starts_with(MACOS_MIC_UID_PREFIX) => if self.ui_is_ru() {
+                "Выбранный микрофон"
+            } else {
+                "Selected microphone"
+            }
+            .into(),
+            Some(_) if cfg!(target_os = "macos") => String::new(),
             Some(name) if !name.trim().is_empty() => name.to_string(),
             _ => String::new(),
         };
@@ -2004,6 +2037,14 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("macos_mic_fallback");
+        if cfg
+            .mic_device
+            .as_deref()
+            .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
+        {
+            fields.remove("mic_device");
+        }
         // Folders on this PC: another PC has its own Strata, or none.
         fields.remove("ai_strata_dir");
         fields.remove("ai_strata_config");
@@ -2030,6 +2071,14 @@ fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config
     // being unloaded) — a transferred profile must neither lock nor unlock
     // this machine. Local persistence (load/save) still carries it.
     cfg.deep_lock = local_deep_lock;
+    cfg.macos_mic_fallback = false;
+    if cfg
+        .mic_device
+        .as_deref()
+        .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
+    {
+        cfg.mic_device = None;
+    }
     if cfg.deep_lock && crate::deep_lock::cfg_is_managed_local(&cfg) {
         cfg.suppress_tiles = true;
     }

@@ -12,8 +12,7 @@
 //! for the test), same bodies, byte-for-byte identical behavior. `open_settings`
 //! now only CALLS `wire_stt_settings(&win, cfg)` where the main STT cluster was.
 //!
-//! NOT moved (different domain, left in `open_settings`): the Audio-device mic
-//! callbacks `on_mic_device_selected` / `on_mic_test_clicked`.
+//! Audio device selection and microphone tests are wired separately from STT.
 //!
 //! SECURITY: the STT test-result tile keeps generic messages so
 //! no `base_url` / LAN IP leaks into a screen-shared Settings window. The endpoint
@@ -156,10 +155,8 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                     ..Default::default()
                 };
                 let weak_progress = weak_done.clone();
-                let result = overlay_backend::local_ai::install(
-                    &options,
-                    &cancel_t,
-                    &move |progress| {
+                let result =
+                    overlay_backend::local_ai::install(&options, &cancel_t, &move |progress| {
                         let overlay_backend::local_ai::Progress::Bytes { done, total, .. } =
                             progress
                         else {
@@ -179,19 +176,18 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                                 ));
                             }
                         });
-                    },
-                )
-                .and_then(|result| {
-                    if result.stt_gigaam_dir.is_empty() {
-                        anyhow::bail!("managed GigaAM install did not produce a ready model");
-                    }
-                    let mut c = cfg_t.write();
-                    c.stt_provider = "gigaam".into();
-                    c.stt_gigaam_dir = result.stt_gigaam_dir.clone();
-                    overlay_backend::stt::reset_gigaam_cache();
-                    overlay_backend::config::save(&c)?;
-                    Ok(result.stt_gigaam_dir)
-                });
+                    })
+                    .and_then(|result| {
+                        if result.stt_gigaam_dir.is_empty() {
+                            anyhow::bail!("managed GigaAM install did not produce a ready model");
+                        }
+                        let mut c = cfg_t.write();
+                        c.stt_provider = "gigaam".into();
+                        c.stt_gigaam_dir = result.stt_gigaam_dir.clone();
+                        overlay_backend::stt::reset_gigaam_cache();
+                        overlay_backend::config::save(&c)?;
+                        Ok(result.stt_gigaam_dir)
+                    });
                 let cancelled = cancel_t.load(Ordering::Acquire);
                 let _ = slint::invoke_from_event_loop(move || {
                     GIGAAM_INSTALL_RUNNING.store(false, Ordering::Release);
@@ -276,9 +272,11 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                                     "Connection works".to_string()
                                 }
                             }
-                            Err(e) if local_model => {
-                                super::status_copy::gigaam_check_failed(ru, &format!("{e:#}"), action)
-                            }
+                            Err(e) if local_model => super::status_copy::gigaam_check_failed(
+                                ru,
+                                &format!("{e:#}"),
+                                action,
+                            ),
                             Err(e) => super::status_copy::connection_failed(ru, &format!("{e:#}")),
                         }
                     }

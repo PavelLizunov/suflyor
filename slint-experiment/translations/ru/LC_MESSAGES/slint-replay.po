@@ -387,6 +387,24 @@ msgstr "По умолчанию Windows"
 msgid "System default"
 msgstr "Системное по умолчанию"
 
+msgid "Preferred microphone unavailable"
+msgstr "Основной микрофон недоступен"
+
+msgid "The preferred microphone is unavailable. The next capture will try the system default."
+msgstr "Основной микрофон недоступен. При следующей записи приложение попробует системный микрофон."
+
+msgid "The old microphone choice used the system default. Select a device to use it directly."
+msgstr "Раньше использовался системный микрофон. Выберите устройство, чтобы использовать его напрямую."
+
+msgid "Use the default mic as backup"
+msgstr "Использовать системный микрофон как резервный"
+
+msgid "If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again."
+msgstr "Если основной микрофон отключится, звонок может перейти на системный. При следующей записи или звонке приложение снова попробует основной микрофон."
+
+msgid "Suflyor captures the system audio mix. The test sound plays through the output selected in macOS."
+msgstr "Suflyor захватывает общий системный звук. Тестовый сигнал воспроизводится через выход, выбранный в macOS."
+
 msgid "Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained."
 msgstr "Проверьте новую версию на GitHub. Для обновления пакета Linux откройте страницу релиза. Настройки и модели сохраняются."
 

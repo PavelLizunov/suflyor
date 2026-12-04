@@ -569,7 +569,7 @@ fn start_session_inner(
     let (mic_dev, sys_dev, stt_backend, stt_is_local, groq_key, language, whisper_prompt) = {
         let c = cfg.read();
         (
-            c.mic_device.clone(),
+            c.mic_capture_device(),
             c.system_audio_device.clone(),
             c.stt_backend(),
             c.stt_is_local(),
@@ -748,10 +748,43 @@ fn start_session_inner(
     let health_task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(target_os = "macos")]
+        let mut fallback_notified = false;
         loop {
             tick.tick().await;
             let now_ms = now_unix_ms() as u64;
             let snap = health_for_tick.snapshot(now_ms);
+            #[cfg(target_os = "macos")]
+            if !fallback_notified
+                && lock(&rt_for_tick)
+                    .capture
+                    .as_ref()
+                    .is_some_and(audio::CaptureHandle::microphone_using_fallback)
+            {
+                fallback_notified = true;
+                let (stealth, ui_is_ru) = {
+                    let config = cfg_for_tick.read();
+                    (config.stealth_enabled, config.ui_is_ru())
+                };
+                let (question, answer) = if ui_is_ru {
+                    ("Включён резервный микрофон", "Выбранный микрофон недоступен. До конца этого звонка используется системный микрофон по умолчанию. При следующем звонке приложение снова попробует выбранный микрофон.")
+                } else {
+                    ("Using the backup microphone", "The selected microphone is unavailable. This call uses the system default microphone. The next call will try the selected microphone again.")
+                };
+                let _ = events_for_tick.spawn_tile_full(
+                    TileSpec {
+                        question: question.into(),
+                        answer: answer.into(),
+                        source: "mic_fallback".into(),
+                        is_translation: false,
+                        highlights: Vec::new(),
+                        summary_session: None,
+                    },
+                    MonitorHint::Auto,
+                    stealth,
+                    TileKind::Error,
+                );
+            }
             // Suflyor E2 — a mic that fails to open/capture used to be
             // log-only; now one GENERIC notice tile per failure episode
             // (latched; re-arms on recovery). Same Error-tile machinery as

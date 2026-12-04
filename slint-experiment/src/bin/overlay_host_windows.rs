@@ -2751,8 +2751,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         }
         Err(e) => eprintln!("[overlay-host] F8 capture overlay pre-create failed: {e}"),
     }
-    #[cfg(all(windows, not(feature = "remote-ui")))]
-    configure_windows_tile_idle(&cfg, &capture_overlay);
+    #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
+    configure_native_tile_idle(&cfg, &capture_overlay);
 
     // ===== Global hotkeys (Phase D2 + B3 extra) =====
     //
@@ -3137,11 +3137,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         stop: Arc<AtomicBool>,
     }
     let ptt_state: Rc<RefCell<Option<PttRec>>> = Rc::new(RefCell::new(None));
-    let (ptt_pcm_tx, mut ptt_pcm_rx) =
-        tokio_mpsc::unbounded_channel::<(audio::AudioSource, Arc<AtomicBool>, Vec<i16>)>();
+    let (ptt_pcm_tx, mut ptt_pcm_rx) = tokio_mpsc::unbounded_channel::<(
+        audio::AudioSource,
+        Arc<AtomicBool>,
+        anyhow::Result<Vec<i16>>,
+    )>();
     // V5 — voice follow-up channel: a tile 🎤 ships (convo_id, route, text)
     // here once recorded + transcribed; the drain below routes it to the tile.
-    let (vfu_tx, mut vfu_rx) = tokio_mpsc::unbounded_channel::<(i32, AskRoute, String)>();
+    let (vfu_tx, mut vfu_rx) = tokio_mpsc::unbounded_channel::<VoiceFollowupResult>();
     let _ = VFU_TX.set(vfu_tx);
 
     {
@@ -3188,7 +3191,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
             let (mic_dev, sys_dev) = {
                 let c = cfg_p.read();
-                (c.mic_device.clone(), c.system_audio_device.clone())
+                (c.mic_capture_device(), c.system_audio_device.clone())
             };
             let tx = tx.clone();
             let id = stop.clone();
@@ -3199,11 +3202,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     mic_dev,
                     sys_dev,
                     stop,
-                )
-                .unwrap_or_else(|e| {
-                    eprintln!("[overlay-host] PTT mic record failed: {e:#}");
-                    Vec::new()
-                });
+                );
                 drop(mic_guard); // M2 — free the mic before transcription (RAII: also released on a record-thread panic)
                 let _ = tx.send((audio::AudioSource::Mic, id, pcm));
             });
@@ -3288,7 +3287,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         Vec::new()
                     })
                 };
-                let _ = tx.send((audio::AudioSource::System, id, pcm));
+                let _ = tx.send((audio::AudioSource::System, id, Ok(pcm)));
             });
             eprintln!(
                 "[overlay-host] PTT sys — recording (hold, session_stream={use_session_stream})…"
@@ -3322,24 +3321,60 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let rth_p = rt_handle.clone();
         let tiles_p = tiles.clone();
         let ptt_state_t = ptt_state.clone();
+        let state_p = state.clone();
         let weak = overlay.as_weak();
         ptt_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((source, rec_id, pcm)) = ptt_pcm_rx.try_recv() {
-                if let Some(o) = weak.upgrade() {
-                    o.set_mic_recording(false);
-                    o.set_sys_recording(false);
-                }
+            while let Ok((source, rec_id, recording)) = ptt_pcm_rx.try_recv() {
                 // Self-heal: if this finished recording is still the active
                 // slot (e.g. a pointer-up was lost mid-hold and the 30 s
                 // watchdog stopped it), clear the guard so PTT isn't
                 // permanently blocked. ptr_eq matches THIS recording only —
                 // a newer hold's slot is left intact.
-                {
+                let newer_recording = {
                     let mut slot = ptt_state_t.borrow_mut();
                     if slot.as_ref().is_some_and(|r| Arc::ptr_eq(&r.stop, &rec_id)) {
                         *slot = None;
                     }
+                    slot.is_some()
+                };
+                if !newer_recording {
+                    if let Some(o) = weak.upgrade() {
+                        o.set_mic_recording(false);
+                        o.set_sys_recording(false);
+                    }
                 }
+                let pcm = match recording {
+                    Ok(pcm) => pcm,
+                    Err(error) => {
+                        eprintln!("[overlay-host] PTT mic record failed: {error:#}");
+                        if !newer_recording {
+                            let ru = cfg_p.read().ui_is_ru();
+                            if let (Some(o), Some(message)) =
+                                (weak.upgrade(), diagnostics::mic_record_error(&error, ru))
+                            {
+                                o.set_status_text(SharedString::from(message));
+                                o.set_status_tone(crate::ui::StatusTone::Warning);
+                                let weak_revert = weak.clone();
+                                let state_revert = state_p.clone();
+                                slint::Timer::single_shot(
+                                    Duration::from_secs(STATUS_REVERT_SECS),
+                                    move || {
+                                        if let Some(o) = weak_revert.upgrade() {
+                                            if o.get_status_text().as_str() == message {
+                                                refresh_status(
+                                                    &o,
+                                                    get_mic_active(&state_revert),
+                                                    get_sys_active(&state_revert),
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                };
                 if pcm.is_empty() {
                     continue; // record error or empty hold — nothing to ask
                 }
@@ -3369,7 +3404,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let rth_v = rt_handle.clone();
         let tiles_v = tiles.clone();
         vfu_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((convo_id, route, text)) = vfu_rx.try_recv() {
+            while let Ok((convo_id, route, stop, result)) = vfu_rx.try_recv() {
+                stop.store(true, Ordering::Release);
                 let weak = tiles_v
                     .borrow()
                     .iter()
@@ -3377,6 +3413,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     .map(|t| t.as_weak());
                 let Some(weak) = weak else {
                     continue; // tile already closed — drop the result
+                };
+                let text = match result {
+                    Ok(text) => text,
+                    Err(message) => {
+                        if let Some(t) = weak.upgrade() {
+                            t.set_voice_recording(false);
+                            t.set_followup_busy(false);
+                            t.set_source_label(SharedString::from(message));
+                        }
+                        continue;
+                    }
                 };
                 if text.trim().is_empty() {
                     if let Some(t) = weak.upgrade() {
@@ -3765,7 +3812,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let question_for_task = question.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
-            #[cfg(all(windows, not(feature = "remote-ui")))]
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
             if let Some(tile) = weak_for_ai.upgrade() {
                 tile.set_followup_busy(true);
             }
@@ -3781,7 +3828,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let Some(tile) = weak_for_ai.upgrade() else {
                         return;
                     };
-                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                     tile.set_followup_busy(false);
                     match result {
                         Ok((response, usage)) => {
@@ -4025,18 +4072,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_idle = cfg.clone();
         let weak_bar = overlay.as_weak();
         let settings_idle = settings.clone();
-        #[cfg(all(windows, not(feature = "remote-ui")))]
+        #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
         let tiles_idle = tiles.clone();
         overlay.on_tile_idle_seconds_changed(move |seconds| {
             let result = save_tile_idle_seconds(&cfg_idle, seconds);
             let (Ok(saved) | Err(saved)) = result;
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
-                #[cfg(all(windows, not(feature = "remote-ui")))]
+                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                 bar.set_tile_idle_save_failed(result.is_err());
             }
             if let Some(win) = settings_idle.borrow().as_ref() {
-                #[cfg(all(windows, not(feature = "remote-ui")))]
+                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                 if result.is_ok() {
                     if win.get_tile_idle_seconds_input().as_str()
                         == win.get_tile_idle_seconds().to_string()
@@ -4047,7 +4094,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 win.set_tile_idle_seconds(saved);
             }
-            #[cfg(all(windows, not(feature = "remote-ui")))]
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
             if result.is_ok() {
                 apply_tile_idle_seconds(&tiles_idle, saved);
             }
@@ -4099,7 +4146,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // intentionally 64px-high overlay bar on winit/Win32.
         enum BarMenu {
             Lock,
-            #[cfg(all(windows, not(feature = "remote-ui")))]
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
             TileIdle,
         }
 
@@ -4233,7 +4280,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
             });
         }
-        #[cfg(all(windows, not(feature = "remote-ui")))]
+        #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
         {
             let menu_weak = Rc::downgrade(&menu);
             let focus_for_callback = menu_focus.clone();
@@ -4280,7 +4327,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let open_menu = Rc::new(move |kind: BarMenu, anchor_x: f32, anchor_y: f32| {
                 let show_tile_idle = match kind {
                     BarMenu::Lock => false,
-                    #[cfg(all(windows, not(feature = "remote-ui")))]
+                    #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                     BarMenu::TileIdle => true,
                 };
                 let was_tile_idle = menu.get_show_tile_idle();
@@ -4494,7 +4541,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     realize_with_retries(menu.as_ref(), reveal, fallback);
                 }
             });
-            #[cfg(all(windows, not(feature = "remote-ui")))]
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
             {
                 let open_menu = open_menu.clone();
                 overlay.on_tile_idle_menu_opened(move |x, y| open_menu(BarMenu::TileIdle, x, y));

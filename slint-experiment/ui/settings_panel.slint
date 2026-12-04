@@ -575,7 +575,12 @@ export component SettingsWindow inherits Window {
     callback mic-device-selected(string);
     callback mic-test-clicked();
     // Names stay raw; default is mapped by index, not its translated label.
-    out property <string> audio-default-label: Platform.is-linux ? @tr("System default") : @tr("Windows default");
+    out property <string> audio-default-label: Platform.is-linux || Platform.is-macos ? @tr("System default") : @tr("Windows default");
+    out property <string> macos-mic-missing-label: @tr("Preferred microphone unavailable");
+    in-out property <bool> macos-mic-legacy: false;
+    in-out property <bool> macos-mic-selected: false;
+    in-out property <bool> macos-mic-fallback: false;
+    callback macos-mic-fallback-changed(bool);
     in-out property <[string]> system-devices;
     in-out property <int> system-device-index: 0;
     in-out property <bool> audio-devices-loading: false;
@@ -793,7 +798,7 @@ export component SettingsWindow inherits Window {
     callback tile-idle-seconds-changed(int);
     in-out property <string> tile-idle-seconds-input;
     in property <bool> tile-idle-save-failed: false;
-    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <bool> native-tile-idle: !Platform.is-linux;
     property <int> tile-idle-input-value: root.tile-idle-seconds-input.to-float();
     property <bool> tile-idle-input-valid: root.tile-idle-seconds-input == "\{root.tile-idle-input-value}"
         && root.tile-idle-input-value >= 0 && root.tile-idle-input-value <= 600;
@@ -1862,22 +1867,16 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 model: root.mic-devices;
                                 current-index <=> root.mic-device-index;
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed);
-                                selected(val) => {
-                                    if Platform.is-macos {
-                                        root.mic-device-selected(val);
-                                    } else {
-                                        root.mic-device-index-selected(root.mic-device-index);
-                                    }
-                                }
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.mic-device-index-selected(root.mic-device-index); }
                             }
-                            if !Platform.is-macos : Button {
+                            Button {
                                 text: root.audio-devices-loading ? @tr("Loading audio devices...") : @tr("Refresh devices");
                                 enabled: !root.audio-devices-loading;
                                 clicked => { root.audio-devices-refresh(); }
                             }
                         }
-                        if !Platform.is-macos : WrapBlock {
+                        WrapBlock {
                             spacing: 6px;
                             if root.audio-devices-failed : Text {
                                 text: @tr("Could not load audio devices. Your saved choices are unchanged. Try Refresh devices.");
@@ -1900,15 +1899,34 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
-                            text: Platform.is-linux ? @tr("Saved device is unavailable. Choose another device or system default.")
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
+                            text: Platform.is-macos && root.macos-mic-fallback
+                                ? @tr("The preferred microphone is unavailable. The next capture will try the system default.")
+                                : Platform.is-linux || Platform.is-macos ? @tr("Saved device is unavailable. Choose another device or system default.")
                                 : @tr("Saved device is unavailable. Choose another device or Windows default.");
                             font-size: Metrics.font-label;
                             color: Theme.warning;
                             wrap: word-wrap;
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
                             text: @tr("No microphone devices found.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-legacy && !root.audio-devices-loading : Text {
+                            text: @tr("The old microphone choice used the system default. Select a device to use it directly.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : DarkCheck {
+                            text: @tr("Use the default mic as backup");
+                            checked <=> root.macos-mic-fallback;
+                            toggled(value) => { root.macos-mic-fallback-changed(value); }
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : Text {
+                            text: @tr("If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -1916,7 +1934,8 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             Button {
                                 text: @tr("Test microphone (3s record)");
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed && !root.mic-device-missing && !root.mic-devices-empty);
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed && !root.mic-devices-empty
+                                    && (!root.mic-device-missing || (Platform.is-macos && root.macos-mic-fallback));
                                 clicked => { root.mic-test-clicked(); }
                             }
                         }
@@ -1926,6 +1945,15 @@ export component SettingsWindow inherits Window {
                             color: Theme.accent;
                             wrap: word-wrap;
                         }
+                        }
+                        if Platform.is-macos : SettingsCard {
+                            title: @tr("System audio - headphones / speakers");
+                            Text {
+                                text: @tr("Suflyor captures the system audio mix. The test sound plays through the output selected in macOS.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
                         }
                         if !Platform.is-macos : SettingsCard {
                             title: @tr("System audio - headphones / speakers");
@@ -2270,7 +2298,7 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
-                        if root.windows-tile-idle : SettingsCard {
+                        if root.native-tile-idle : SettingsCard {
                             title: @tr("Tile auto-close");
                             Text {
                                 text: @tr("Inactivity (seconds)");

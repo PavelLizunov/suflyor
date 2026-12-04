@@ -1,10 +1,19 @@
 //! Native audio settings. Device names remain the backend's existing contract.
 
 use super::SettingsWindow;
-use overlay_backend::{audio, config};
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+#[cfg(not(target_os = "macos"))]
+use overlay_backend::audio;
+use overlay_backend::config;
+#[cfg(any(not(target_os = "macos"), test))]
+use slint::Model;
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+
+#[cfg(target_os = "macos")]
+#[path = "settings_audio_macos.rs"]
+mod macos;
 
 /// Index zero is always the default, never an endpoint or a placeholder.
+#[cfg(any(not(target_os = "macos"), test))]
 struct DeviceChoices {
     names: Vec<String>,
     selected: i32,
@@ -12,6 +21,7 @@ struct DeviceChoices {
     empty: bool,
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 impl DeviceChoices {
     fn new(devices: Vec<String>, saved: Option<&str>, default_label: &str) -> Self {
         let mut names = vec![default_label.to_owned()];
@@ -43,6 +53,7 @@ impl DeviceChoices {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn selection(names: &[String], index: i32, missing: bool) -> Option<Option<String>> {
     let index = usize::try_from(index).ok()?;
     if index >= names.len() || (missing && index == names.len() - 1) {
@@ -55,6 +66,7 @@ fn selection(names: &[String], index: i32, missing: bool) -> Option<Option<Strin
     })
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn saved_index(names: &[String], saved: Option<&str>) -> i32 {
     saved
         .filter(|name| !name.trim().is_empty())
@@ -68,6 +80,7 @@ fn saved_index(names: &[String], saved: Option<&str>) -> i32 {
         .unwrap_or(0) as i32
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn persist_selection(
     cfg: &config::SharedConfig,
     system: bool,
@@ -97,6 +110,7 @@ fn model(names: Vec<String>) -> ModelRc<SharedString> {
     ))
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn show_devices(
     win: &SettingsWindow,
     cfg: &config::SharedConfig,
@@ -127,6 +141,12 @@ fn show_devices(
     win.set_system_devices_empty(system.empty);
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn refresh(win: &SettingsWindow, cfg: &config::SharedConfig) {
+    macos::refresh(win, cfg);
+}
+
+#[cfg(not(target_os = "macos"))]
 pub(super) fn refresh(win: &SettingsWindow, cfg: &config::SharedConfig) {
     // At most one enumeration per reused window. The completion reads the
     // latest config and translated label, not a pre-enumeration snapshot.
@@ -155,6 +175,7 @@ pub(super) fn refresh(win: &SettingsWindow, cfg: &config::SharedConfig) {
     });
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn choose(
     win: &SettingsWindow,
     cfg: &config::SharedConfig,
@@ -228,20 +249,25 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
             refresh(&win, &current);
         }
     });
-    let weak = win.as_weak();
-    let current = cfg.clone();
-    win.on_mic_device_index_selected(move |index| {
-        if let Some(win) = weak.upgrade() {
-            choose(&win, &current, false, index, config::save);
-        }
-    });
-    let weak = win.as_weak();
-    let current = cfg.clone();
-    win.on_system_device_selected(move |index| {
-        if let Some(win) = weak.upgrade() {
-            choose(&win, &current, true, index, config::save);
-        }
-    });
+    #[cfg(target_os = "macos")]
+    macos::wire(win, cfg);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let weak = win.as_weak();
+        let current = cfg.clone();
+        win.on_mic_device_index_selected(move |index| {
+            if let Some(win) = weak.upgrade() {
+                choose(&win, &current, false, index, config::save);
+            }
+        });
+        let weak = win.as_weak();
+        let current = cfg.clone();
+        win.on_system_device_selected(move |index| {
+            if let Some(win) = weak.upgrade() {
+                choose(&win, &current, true, index, config::save);
+            }
+        });
+    }
     refresh(win, cfg);
 }
 
