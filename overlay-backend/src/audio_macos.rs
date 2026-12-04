@@ -32,6 +32,8 @@
 //! and may leave the session with no active audio source.
 
 use crate::audio_metrics::{AudioMetrics, AudioMetricsSnapshot, Stream};
+pub use crate::audio_probe::OutputProbe;
+use crate::audio_probe::{classify_output_probe, probe_clip, PROBE_RATE};
 use anyhow::{anyhow, Result};
 use serde::Serialize;
 use std::ffi::{c_char, c_void, CStr};
@@ -624,9 +626,114 @@ pub fn rms_dbfs(samples: &[i16]) -> f64 {
     }
 }
 
-/// Diagnostics system-audio self-test.
-pub fn play_tone_and_capture(_sys_device: Option<String>) -> Result<Vec<i16>> {
-    record_sys_blocking(3000, None)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemOutputProbeError {
+    PermissionOrUnavailable,
+    CaptureUnavailable,
+    PlaybackUnavailable,
+    Cancelled,
+    TimedOut,
+}
+
+struct SystemProbeTap(std::ptr::NonNull<SystemCaptureController>);
+
+impl Drop for SystemProbeTap {
+    fn drop(&mut self) {
+        unsafe { system_capture_stop(self.0.as_ptr()) };
+    }
+}
+
+/// Run on a worker that owns exclusive system capture until this returns.
+/// Native startup can block in TCC: the caller must not join the worker on
+/// timeout or cancellation, and the worker must retain ownership until teardown.
+/// `prepare` opens the output without playing. Its returned closure starts the
+/// cue and returns an owned completion check that stops playback on drop. The
+/// output error flag lets the player report asynchronous errors during capture.
+pub fn verify_system_output<Play, Playback>(
+    cancelled: &AtomicBool,
+    deadline: Instant,
+    prepare: impl FnOnce(Vec<i16>, u32, Arc<AtomicBool>) -> Result<Play, SystemOutputProbeError>,
+) -> Result<OutputProbe, SystemOutputProbeError>
+where
+    Play: FnOnce() -> Playback,
+    Playback: FnOnce() -> bool,
+{
+    use SystemOutputProbeError as Error;
+
+    let check_active = || {
+        if cancelled.load(Ordering::Acquire) {
+            Err(Error::Cancelled)
+        } else if Instant::now() >= deadline {
+            Err(Error::TimedOut)
+        } else {
+            Ok(())
+        }
+    };
+    check_active()?;
+    let mut native_rate = 0.0;
+    let mut error_code = 0;
+    let raw =
+        unsafe { system_capture_start(NATIVE_BUFFER_FRAMES, &mut native_rate, &mut error_code) };
+    let Some(controller) = std::ptr::NonNull::new(raw) else {
+        check_active()?;
+        return Err(if error_code == SYS_START_DEVICE {
+            Error::PermissionOrUnavailable
+        } else {
+            Error::CaptureUnavailable
+        });
+    };
+    let tap = SystemProbeTap(controller);
+    let raw = tap.0.as_ptr();
+    check_active()?;
+    if !native_rate.is_finite() || native_rate <= 0.0 {
+        return Err(Error::CaptureUnavailable);
+    }
+
+    let playback_failed = Arc::new(AtomicBool::new(false));
+    let play = prepare(probe_clip(1), PROBE_RATE, playback_failed.clone())?;
+    let capacity = unsafe { system_capture_ring_capacity(raw) };
+    let mut scratch = vec![0.0_f32; capacity as usize];
+    if capacity == 0 || unsafe { system_capture_take_route_change(raw) } != 0 {
+        return Err(Error::CaptureUnavailable);
+    }
+    unsafe {
+        system_capture_read(raw, scratch.as_mut_ptr(), capacity);
+        system_capture_take_dropped(raw);
+    }
+    check_active()?;
+    if playback_failed.load(Ordering::Acquire) {
+        return Err(Error::PlaybackUnavailable);
+    }
+
+    let playback = play();
+    let capture_end = Instant::now() + Duration::from_millis(1_600);
+    let mut captured = Vec::new();
+    loop {
+        check_active()?;
+        if playback_failed.load(Ordering::Acquire) {
+            return Err(Error::PlaybackUnavailable);
+        }
+        let count = unsafe { system_capture_read(raw, scratch.as_mut_ptr(), capacity) } as usize;
+        if unsafe { system_capture_take_route_change(raw) } != 0
+            || unsafe { system_capture_take_dropped(raw) } != 0
+        {
+            return Err(Error::CaptureUnavailable);
+        }
+        captured.extend_from_slice(&scratch[..count]);
+        let remaining = capture_end.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(DRAIN_INTERVAL.min(remaining));
+    }
+    let playback_finished = playback();
+    drop(tap);
+    check_active()?;
+    if !playback_finished || playback_failed.load(Ordering::Acquire) {
+        return Err(Error::PlaybackUnavailable);
+    }
+    let pcm = resample_and_quantise(&captured, native_rate / f64::from(TARGET_SAMPLE_RATE));
+    Ok(classify_output_probe(&pcm))
 }
 
 /// Record the microphone for a fixed duration.
@@ -1037,6 +1144,23 @@ mod tests {
                 .expect("already stopped capture returns without native startup");
             assert!(samples.is_empty());
         }
+    }
+
+    #[test]
+    fn cancelled_or_expired_system_output_probe_does_not_start() {
+        let cancelled = AtomicBool::new(true);
+        let prepare = |_, _, _| -> Result<fn() -> bool, SystemOutputProbeError> {
+            panic!("a stopped probe must not prepare playback")
+        };
+        assert_eq!(
+            verify_system_output(&cancelled, Instant::now() + Duration::from_secs(1), prepare),
+            Err(SystemOutputProbeError::Cancelled),
+        );
+        cancelled.store(false, Ordering::Release);
+        assert_eq!(
+            verify_system_output(&cancelled, Instant::now(), prepare),
+            Err(SystemOutputProbeError::TimedOut),
+        );
     }
 
     #[test]

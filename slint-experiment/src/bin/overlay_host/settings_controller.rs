@@ -1617,6 +1617,8 @@ pub(crate) fn open_settings(
     let overlay_for_close = overlay_weak.clone();
     let cfg_for_close = cfg.clone();
     win.on_close_clicked(move || {
+        #[cfg(target_os = "macos")]
+        super::diagnostics::cancel_mac_system_cue();
         if let Some(w) = weak_close.upgrade() {
             #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
             super::settings_ai::reset_server_form(&w);
