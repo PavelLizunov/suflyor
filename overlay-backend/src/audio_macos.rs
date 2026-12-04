@@ -1149,7 +1149,8 @@ mod tests {
     #[test]
     fn cancelled_or_expired_system_output_probe_does_not_start() {
         let cancelled = AtomicBool::new(true);
-        let prepare = |_, _, _| -> Result<fn() -> bool, SystemOutputProbeError> {
+        type Playback = fn() -> bool;
+        let prepare = |_, _, _| -> Result<fn() -> Playback, SystemOutputProbeError> {
             panic!("a stopped probe must not prepare playback")
         };
         assert_eq!(
