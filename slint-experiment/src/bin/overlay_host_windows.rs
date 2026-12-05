@@ -1631,7 +1631,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 o.set_status_tone(crate::ui::StatusTone::Danger);
                 return;
             }
-            let sys_device = cfg_sys.read().system_audio_device.clone();
+            let sys_device = cfg_sys.read().system_capture_device();
             let weak_for_status = weak.clone();
             let s_for_status = s.clone();
             let slint_rt_for_probe = slint_rt_sys.clone();
@@ -1645,8 +1645,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     eprintln!("[overlay-host] sys test unavailable — session stream is busy");
                     None
                 } else {
-                    let device_label = sys_device.clone().unwrap_or_else(|| "default".into());
-                    eprintln!("[overlay-host] sys test 3s — device={device_label}");
+                    #[cfg(target_os = "macos")]
+                    if sys_device.is_some() {
+                        eprintln!("[overlay-host] sys test 3s — selected output");
+                    } else {
+                        eprintln!("[overlay-host] sys test 3s — system mix");
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    eprintln!(
+                        "[overlay-host] sys test 3s — device={}",
+                        sys_device.as_deref().unwrap_or("default")
+                    );
                     match audio::record_sys_blocking(PROBE_DURATION_MS, sys_device) {
                         Ok(samples) => Some(samples),
                         Err(e) => {

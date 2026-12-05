@@ -23,6 +23,22 @@ fn canonical_runtime_reaches_the_shared_settings_controller() {
 }
 
 #[test]
+fn overlay_system_audio_probe_uses_the_platform_capture_route() {
+    let host = read("src/bin/overlay_host_windows.rs");
+    let probe = host
+        .split_once("overlay.on_sys_toggle_clicked(move || {")
+        .expect("overlay system-audio toggle")
+        .1
+        .split_once("let peak_dbfs = match samples")
+        .expect("overlay system-audio probe result")
+        .0;
+
+    assert!(probe.contains("let sys_device = cfg_sys.read().system_capture_device();"));
+    assert!(probe.contains("audio::record_sys_blocking(PROBE_DURATION_MS, sys_device)"));
+    assert!(!probe.contains(".system_audio_device"));
+}
+
+#[test]
 fn macos_reports_builtin_apple_vision_without_tesseract_install_actions() {
     let settings = read("src/bin/overlay_host/settings_controller.rs");
     let vision = read("src/bin/overlay_host/settings_vision.rs");
