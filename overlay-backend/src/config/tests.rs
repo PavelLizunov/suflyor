@@ -2422,6 +2422,41 @@ fn fast_answers_default_on() {
 }
 
 #[test]
+fn macos_audio_route_and_fallback_are_not_transferred_in_profiles() {
+    let mut config = Config::defaults();
+    assert!(!config.macos_mic_fallback);
+    config.mic_device = Some("macos-uid:synthetic-input".into());
+    config.macos_system_output_uid = Some("synthetic-output".into());
+    config.macos_mic_fallback = true;
+    assert!(!config.readiness().mic.detail.contains("synthetic-input"));
+    assert!(!config.readiness().sys.detail.contains("synthetic-output"));
+    let portable: serde_json::Value =
+        serde_json::from_slice(&portable_config_bytes(&config).unwrap()).unwrap();
+    assert!(portable.get("mic_device").is_none());
+    assert!(portable.get("macos_mic_fallback").is_none());
+    assert!(portable.get("macos_system_output_uid").is_none());
+    let imported = preserve_local_import_state(config, false);
+    assert!(imported.mic_device.is_none());
+    assert!(!imported.macos_mic_fallback);
+    assert!(imported.macos_system_output_uid.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_fallback_cannot_be_enabled_by_a_saved_device_id() {
+    let mut config = Config::defaults();
+    config.mic_device = Some("macos-uid-fallback:synthetic-input".into());
+    assert!(config.mic_capture_device().is_none());
+    config.mic_device = Some("macos-uid:synthetic-input".into());
+    assert_eq!(config.mic_capture_device(), config.mic_device);
+    config.macos_mic_fallback = true;
+    assert_eq!(
+        config.mic_capture_device().as_deref(),
+        Some("macos-uid-fallback:synthetic-input")
+    );
+}
+
+#[test]
 fn gigaam_dir_without_a_model_follows_the_complete_managed_install() {
     let tmp = tempfile::tempdir().unwrap();
     let managed = tmp.path().join("managed");

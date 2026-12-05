@@ -23,6 +23,7 @@ fn build_mic_capture() {
     println!("cargo:rustc-link-lib=framework=Foundation");
     println!("cargo:rustc-link-lib=framework=AVFoundation");
     println!("cargo:rustc-link-lib=framework=AVFAudio");
+    println!("cargo:rustc-link-lib=framework=AudioUnit");
 }
 
 #[cfg(target_os = "macos")]

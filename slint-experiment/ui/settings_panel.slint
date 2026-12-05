@@ -575,7 +575,14 @@ export component SettingsWindow inherits Window {
     callback mic-device-selected(string);
     callback mic-test-clicked();
     // Names stay raw; default is mapped by index, not its translated label.
-    out property <string> audio-default-label: Platform.is-linux ? @tr("System default") : @tr("Windows default");
+    out property <string> audio-default-label: Platform.is-linux || Platform.is-macos ? @tr("System default") : @tr("Windows default");
+    out property <string> macos-mic-missing-label: @tr("Preferred microphone unavailable");
+    out property <string> macos-system-mix-label: @tr("System mix");
+    out property <string> macos-output-missing-label: @tr("Selected output unavailable");
+    in-out property <bool> macos-mic-legacy: false;
+    in-out property <bool> macos-mic-selected: false;
+    in-out property <bool> macos-mic-fallback: false;
+    callback macos-mic-fallback-changed(bool);
     in-out property <[string]> system-devices;
     in-out property <int> system-device-index: 0;
     in-out property <bool> audio-devices-loading: false;
@@ -793,7 +800,7 @@ export component SettingsWindow inherits Window {
     callback tile-idle-seconds-changed(int);
     in-out property <string> tile-idle-seconds-input;
     in property <bool> tile-idle-save-failed: false;
-    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <bool> native-tile-idle: !Platform.is-linux;
     property <int> tile-idle-input-value: root.tile-idle-seconds-input.to-float();
     property <bool> tile-idle-input-valid: root.tile-idle-seconds-input == "\{root.tile-idle-input-value}"
         && root.tile-idle-input-value >= 0 && root.tile-idle-input-value <= 600;
@@ -1018,7 +1025,7 @@ export component SettingsWindow inherits Window {
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
-                    label: Platform.is-macos ? @tr("Backup") : @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
+                    label: @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
                     active: root.active-tab == 4;
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
@@ -1099,9 +1106,7 @@ export component SettingsWindow inherits Window {
                 padding-bottom: Metrics.space-md;
                 spacing: Metrics.space-md;
                 Text {
-                    text: root.active-tab == 4 && Platform.is-macos
-                        ? @tr("Backup")
-                        : tab-name-for(root.active-tab);
+                    text: tab-name-for(root.active-tab);
                     font-size: Metrics.font-heading;
                     font-weight: 700;
                     color: Theme.text-primary;
@@ -1486,7 +1491,7 @@ export component SettingsWindow inherits Window {
                                     selected => { root.color-scheme-selected(self.current-index); }
                                 }
                             }
-                            if !Platform.is-macos : SettingsRow {
+                            SettingsRow {
                                 label: @tr("Setup");
                                 HorizontalLayout {
                                     Button {
@@ -1662,12 +1667,14 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 4 : VerticalLayout {
                         spacing: 10px;
-                        if !Platform.is-macos : SettingsCard {
+                        SettingsCard {
                         title: @tr("Updates");
                         Text {
                             text: Platform.is-linux
                                 ? @tr("Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained.")
-                                : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
+                                : Platform.is-macos
+                                    ? @tr("Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready.")
+                                    : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -1685,7 +1692,7 @@ export component SettingsWindow inherits Window {
                             }
                             // Shown only when a newer release was found.
                             if root.update-available : Button {
-                                text: Platform.is-linux ? @tr("Open release page") : @tr("Update now");
+                                text: Platform.is-linux ? @tr("Open release page") : Platform.is-macos ? @tr("Download and open disk image") : @tr("Update now");
                                 enabled: !root.update-checking;
                                 clicked => {
                                     root.install-update-clicked();
@@ -1862,22 +1869,16 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 model: root.mic-devices;
                                 current-index <=> root.mic-device-index;
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed);
-                                selected(val) => {
-                                    if Platform.is-macos {
-                                        root.mic-device-selected(val);
-                                    } else {
-                                        root.mic-device-index-selected(root.mic-device-index);
-                                    }
-                                }
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.mic-device-index-selected(root.mic-device-index); }
                             }
-                            if !Platform.is-macos : Button {
+                            Button {
                                 text: root.audio-devices-loading ? @tr("Loading audio devices...") : @tr("Refresh devices");
                                 enabled: !root.audio-devices-loading;
                                 clicked => { root.audio-devices-refresh(); }
                             }
                         }
-                        if !Platform.is-macos : WrapBlock {
+                        WrapBlock {
                             spacing: 6px;
                             if root.audio-devices-failed : Text {
                                 text: @tr("Could not load audio devices. Your saved choices are unchanged. Try Refresh devices.");
@@ -1900,15 +1901,34 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
-                            text: Platform.is-linux ? @tr("Saved device is unavailable. Choose another device or system default.")
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
+                            text: Platform.is-macos && root.macos-mic-fallback
+                                ? @tr("The preferred microphone is unavailable. The next capture will try the system default.")
+                                : Platform.is-linux || Platform.is-macos ? @tr("Saved device is unavailable. Choose another device or system default.")
                                 : @tr("Saved device is unavailable. Choose another device or Windows default.");
                             font-size: Metrics.font-label;
                             color: Theme.warning;
                             wrap: word-wrap;
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
                             text: @tr("No microphone devices found.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-legacy && !root.audio-devices-loading : Text {
+                            text: @tr("The old microphone choice used the system default. Select a device to use it directly.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : DarkCheck {
+                            text: @tr("Use the default mic as backup");
+                            checked <=> root.macos-mic-fallback;
+                            toggled(value) => { root.macos-mic-fallback-changed(value); }
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : Text {
+                            text: @tr("If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -1916,7 +1936,8 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             Button {
                                 text: @tr("Test microphone (3s record)");
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed && !root.mic-device-missing && !root.mic-devices-empty);
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed && !root.mic-devices-empty
+                                    && (!root.mic-device-missing || (Platform.is-macos && root.macos-mic-fallback));
                                 clicked => { root.mic-test-clicked(); }
                             }
                         }
@@ -1926,6 +1947,28 @@ export component SettingsWindow inherits Window {
                             color: Theme.accent;
                             wrap: word-wrap;
                         }
+                        }
+                        if Platform.is-macos : SettingsCard {
+                            title: @tr("System audio - headphones / speakers");
+                            Text {
+                                text: @tr("Choose what to capture next time. This does not change macOS playback or read-aloud.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("System audio device");
+                                model: root.system-devices;
+                                current-index <=> root.system-device-index;
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.system-device-selected(root.system-device-index); }
+                            }
+                            if !root.audio-devices-loading && !root.audio-devices-failed && root.system-device-missing : Text {
+                                text: @tr("Reconnect the selected output or choose System mix. Capture will not switch automatically.");
+                                font-size: Metrics.font-label;
+                                color: Theme.warning;
+                                wrap: word-wrap;
+                            }
                         }
                         if !Platform.is-macos : SettingsCard {
                             title: @tr("System audio - headphones / speakers");
@@ -2270,7 +2313,7 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
-                        if root.windows-tile-idle : SettingsCard {
+                        if root.native-tile-idle : SettingsCard {
                             title: @tr("Tile auto-close");
                             Text {
                                 text: @tr("Inactivity (seconds)");

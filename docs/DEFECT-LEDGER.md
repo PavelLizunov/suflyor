@@ -8,6 +8,12 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-146 macOS update page kept the old Backup heading   Severity: P3   Status: Candidate
+
+On `f08674935`, Mac mini Slint MCP screenshots in English and Russian showed
+the new Updates card and selected Updates item under the old Backup heading.
+Use the shared selected-tab title; leave the Backup and transfer card intact.
+
 ### D-143 Existing app-TTS masks retain broad Unix permissions   Severity: P2   Status: Candidate
 
 On `80c0ff9a`, a synthetic `SessionRecorder` run appended a span to an existing
