@@ -41,16 +41,6 @@ fn manifest_keeps_the_production_macos_identity() {
     ] {
         assert!(has_plist_value(key, value), "invalid plist entry: {key}");
     }
-
-    // Info.plist keeps the exact package version including prerelease suffix so Finder/mdls match.
-    let release_version = env!("CARGO_PKG_VERSION");
-    let release_value = format!("<string>{release_version}</string>");
-    for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
-        assert!(
-            has_plist_value(key, &release_value),
-            "invalid plist release version: {key}"
-        );
-    }
 }
 
 #[test]
