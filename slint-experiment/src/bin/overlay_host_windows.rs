@@ -480,14 +480,6 @@ const TIMER_TICK_SECS: u64 = 1;
 /// values so the spawned window isn't forcibly shrunk on first paint).
 pub(crate) const TILE_DEFAULT_W: i32 = 460;
 pub(crate) const TILE_DEFAULT_H: i32 = 360;
-/// AI ask cap for the non-streaming auto-tile/reask `complete` path.
-/// Sized to fit typical session-question answers without runaway cost.
-const AI_MAX_TOKENS: u32 = 600;
-/// Upper bound for the STREAMING F9/PTT/follow-up asks. Higher than
-/// `AI_MAX_TOKENS` because these are interactive and may want a longer
-/// answer; in streaming mode the cap does NOT affect time-to-first-token
-/// (it only bounds the worst-case length). One source of truth for the
-/// three `stream_chat` sites (was a bare `4096` literal repeated 3×).
 pub(crate) const AI_STREAM_MAX_TOKENS: u32 = 4096;
 
 fn main() -> Result<(), slint::PlatformError> {
@@ -3841,7 +3833,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     role: "user".to_string(),
                     content: ai::MessageContent::Text(question_for_task.clone()),
                 }];
-                let result = ai::complete_with_usage_endpoint(&ep, messages, AI_MAX_TOKENS).await;
+                let result =
+                    ai::complete_with_usage_endpoint(&ep, messages, AskRoute::Text.max_tokens())
+                        .await;
 
                 // Post result back to UI thread.
                 let _ = slint::invoke_from_event_loop(move || {
@@ -3877,6 +3871,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             } else {
                                 format!("ai · {} · ${:.4}", model, cost_usd)
                             };
+                            let label =
+                                tile_text::completion_label(label, &usage.finish_reason, is_ru);
                             tile.set_source_label(SharedString::from(label));
                             // Bill the session like F6/F9 so the cost cap can see
                             // "+ tile" spend. This was a silent hole: cloud
