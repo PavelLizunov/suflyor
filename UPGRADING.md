@@ -31,8 +31,13 @@ can also download the installer from
 the installed version. The check sees stable releases only; a prerelease is
 installed by hand.
 
-**macOS.** Download the new DMG and replace the app in Applications. See
+**macOS.** Check the [platform download table](README.md#install) for a release
+with a DMG, then replace the app in Applications. See
 [docs/macos-install.md](docs/macos-install.md).
+
+**Omarchy.** Use the archive listed under [Install](README.md#install), extract
+it and rerun `./install.sh`. A Windows or macOS prerelease does not necessarily
+have a matching Omarchy archive.
 
 ## Before you update
 
