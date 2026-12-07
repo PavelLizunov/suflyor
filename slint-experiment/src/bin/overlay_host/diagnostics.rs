@@ -24,6 +24,224 @@ use super::{
     SettingsWindow, SharedString, Timer,
 };
 
+pub(super) fn record_mic_probe(device: Option<String>) -> anyhow::Result<(Vec<i16>, bool)> {
+    #[cfg(target_os = "macos")]
+    {
+        overlay_backend::audio::record_mic_blocking_with_route(3000, device)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        overlay_backend::audio::record_mic_blocking(3000, device).map(|samples| (samples, false))
+    }
+}
+
+pub(super) fn mic_probe_message(message: String, fallback: bool, ru: bool) -> String {
+    match (fallback, ru) {
+        (true, true) => format!("Системный микрофон (резерв): {message}"),
+        (true, false) => format!("System default microphone (backup): {message}"),
+        (false, _) => message,
+    }
+}
+
+pub(super) fn mic_record_error(error: &anyhow::Error, ru: bool) -> Option<&'static str> {
+    #[cfg(target_os = "macos")]
+    {
+        use overlay_backend::audio::MicRouteError;
+        return Some(match (error.downcast_ref::<MicRouteError>()?, ru) {
+            (MicRouteError::Unavailable, true) => {
+                "Выбранный микрофон недоступен. Подключите его или проверьте настройки звука."
+            }
+            (MicRouteError::Unavailable, false) => {
+                "Selected microphone unavailable. Reconnect it or check audio settings."
+            }
+            (MicRouteError::Unverified, true) => {
+                "Не удалось подключить выбранный микрофон. Повторите попытку."
+            }
+            (MicRouteError::Unverified, false) => {
+                "Could not connect the selected microphone. Try again."
+            }
+            (MicRouteError::Interrupted, true) => {
+                "Аудиоустройство изменилось. Запись отменена — повторите её."
+            }
+            (MicRouteError::Interrupted, false) => {
+                "Audio device changed. Recording discarded — please try again."
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (error, ru);
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+use overlay_backend::audio::{OutputProbe, SystemOutputProbeError};
+#[cfg(target_os = "macos")]
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MAC_SYSTEM_CUE_JOB: std::cell::RefCell<Option<Arc<AtomicBool>>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(target_os = "macos")]
+fn claim_mac_system_cue_job() -> Option<Arc<AtomicBool>> {
+    MAC_SYSTEM_CUE_JOB.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.is_some() {
+            return None;
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *slot = Some(cancelled.clone());
+        Some(cancelled)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn cancel_mac_system_cue() {
+    MAC_SYSTEM_CUE_JOB.with(|slot| {
+        if let Some(cancelled) = slot.borrow().as_ref() {
+            cancelled.store(true, Ordering::Release);
+        }
+    });
+}
+
+#[cfg(target_os = "macos")]
+/// A timed-out check does not join native TCC. The worker keeps session/PTT
+/// ownership until native teardown, even after Settings reports the timeout.
+pub(super) fn run_mac_system_cue(
+    cancelled: Arc<AtomicBool>,
+    output_uid: Option<String>,
+) -> Option<Result<OutputProbe, SystemOutputProbeError>> {
+    use rodio::cpal::traits::HostTrait;
+    use std::num::{NonZeroU16, NonZeroU32};
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Instant;
+    use SystemOutputProbeError as Error;
+
+    if cancelled.load(Ordering::Acquire) {
+        return Some(Err(Error::Cancelled));
+    }
+    let owner = slint_replay::slint_session::try_acquire_system_audio_aux()?;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let (finished, result) = mpsc::sync_channel(1);
+    let worker_cancelled = cancelled.clone();
+    let worker = std::thread::Builder::new()
+        .name("diagnostics-system-cue".into())
+        .spawn(move || {
+            let outcome = overlay_backend::audio::verify_system_output(
+                output_uid.as_deref(),
+                &worker_cancelled,
+                deadline,
+                |pcm, rate, playback_failed| {
+                    let channels = NonZeroU16::new(2).ok_or(Error::PlaybackUnavailable)?;
+                    let rate = NonZeroU32::new(rate).ok_or(Error::PlaybackUnavailable)?;
+                    let samples = pcm
+                        .into_iter()
+                        .map(|sample| f32::from(sample) / 32768.0)
+                        .collect::<Vec<_>>();
+                    let cue = rodio::buffer::SamplesBuffer::new(channels, rate, samples);
+                    let builder = match output_uid.as_deref() {
+                        Some(uid) => {
+                            let host = rodio::cpal::default_host();
+                            let id = rodio::cpal::DeviceId(host.id(), uid.to_owned());
+                            let device = host
+                                .device_by_id(&id)
+                                .ok_or(Error::SelectedOutputUnavailable)?;
+                            rodio::DeviceSinkBuilder::from_device(device)
+                        }
+                        None => rodio::DeviceSinkBuilder::from_default_device(),
+                    };
+                    let mut sink = builder
+                        .map_err(|_| Error::PlaybackUnavailable)?
+                        .with_error_callback(move |_| {
+                            playback_failed.store(true, Ordering::Release)
+                        })
+                        .open_stream()
+                        .map_err(|_| Error::PlaybackUnavailable)?;
+                    sink.log_on_drop(false);
+                    let player = rodio::Player::connect_new(sink.mixer());
+                    Ok(move || {
+                        player.append(cue);
+                        move || {
+                            let finished = player.empty();
+                            drop(player);
+                            drop(sink);
+                            finished
+                        }
+                    })
+                },
+            );
+            drop(owner);
+            let _ = finished.send(outcome);
+        });
+    if worker.is_err() {
+        return Some(Err(Error::CaptureUnavailable));
+    }
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Some(Err(Error::Cancelled));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Some(Err(Error::TimedOut));
+        }
+        match result.recv_timeout(remaining.min(Duration::from_millis(50))) {
+            Ok(outcome) => return Some(outcome),
+            Err(RecvTimeoutError::Timeout) => (),
+            Err(RecvTimeoutError::Disconnected) => return Some(Err(Error::CaptureUnavailable)),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn finish_mac_system_cue_job(
+    outcome: Option<Result<OutputProbe, SystemOutputProbeError>>,
+    ru: bool,
+) -> (i32, String) {
+    use SystemOutputProbeError as Error;
+
+    let cancelled = MAC_SYSTEM_CUE_JOB
+        .with(|slot| slot.borrow_mut().take())
+        .is_some_and(|cancelled| cancelled.load(Ordering::Acquire));
+    mac_system_cue_message(
+        if cancelled {
+            Some(Err(Error::Cancelled))
+        } else {
+            outcome
+        },
+        ru,
+    )
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn mac_system_cue_message(
+    outcome: Option<Result<OutputProbe, SystemOutputProbeError>>,
+    ru: bool,
+) -> (i32, String) {
+    use SystemOutputProbeError as Error;
+
+    let (level, en, ru_text) = match outcome {
+        Some(Ok(OutputProbe::Confirmed)) => (0, "Test pattern captured", "Проверочный сигнал записан"),
+        Some(Ok(OutputProbe::NoAudio)) => (1, "No system audio captured", "Системный звук не записан"),
+        Some(Ok(OutputProbe::NotDetected)) => (4, "System audio captured, but the test pattern was not detected", "Системный звук записан, но проверочный сигнал не обнаружен"),
+        Some(Err(Error::CaptureUnavailable)) => (4, "System audio capture is unavailable or the output changed. Retry the check.", "Захват системного звука недоступен или выход изменился. Повторите проверку."),
+        Some(Err(Error::PermissionOrUnavailable)) => (4, "Could not start capture. Check Screen & System Audio Recording permission and restart Suflyor.", "Не удалось начать захват. Проверьте разрешение «Запись экрана и системного звука» и перезапустите Suflyor."),
+        Some(Err(Error::SelectedOutputUnavailable)) => (4, "The selected output is unavailable. Reconnect it or choose System mix in Audio settings.", "Выбранный выход недоступен. Подключите его или выберите «Системный микс» в настройках звука."),
+        Some(Err(Error::PlaybackUnavailable)) => (4, "Could not play the test pattern on the capture output", "Не удалось воспроизвести проверочный сигнал через выход захвата"),
+        Some(Err(Error::TimedOut)) => (4, "System audio check timed out. Check the system audio permission and retry.", "Время проверки истекло. Проверьте разрешение на запись системного звука и повторите попытку."),
+        Some(Err(Error::Cancelled)) => (3, "System audio check cancelled", "Проверка системного звука отменена"),
+        None => (4, "System audio capture is busy. Stop the session or wait for the other capture to finish.", "Захват системного звука занят. Завершите сессию или дождитесь окончания другого захвата."),
+    };
+    (level, if ru { ru_text } else { en }.to_string())
+}
+
 /// #131 — push the config-only readiness snapshot + the active-stack summary
 /// into the diagnostics tab. Live AI/STT pings are layered on by the
 /// `on_diagnostics_check_all_clicked` handler.
@@ -53,8 +271,14 @@ pub(crate) fn populate_diagnostics(
     // a configured device is NOT proof it actually hears.
     win.set_diag_mic_level(3);
     win.set_diag_mic_detail(SharedString::from(r.mic.detail));
-    win.set_diag_sys_level(3);
-    win.set_diag_sys_detail(SharedString::from(r.sys.detail));
+    #[cfg(target_os = "macos")]
+    let keep_sys_progress = MAC_SYSTEM_CUE_JOB.with(|slot| slot.borrow().is_some());
+    #[cfg(not(target_os = "macos"))]
+    let keep_sys_progress = false;
+    if !keep_sys_progress {
+        win.set_diag_sys_level(3);
+        win.set_diag_sys_detail(SharedString::from(r.sys.detail));
+    }
     // P1.1 — Vision (F8): 0=ready (configured), 3=neutral "off" (intentional).
     win.set_diag_vision_level(if r.vision.configured { 0 } else { 3 });
     win.set_diag_vision_detail(SharedString::from(r.vision.detail));
@@ -775,12 +999,18 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
         let weak = win.as_weak();
         win.on_diagnostics_check_all_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            #[cfg(target_os = "macos")]
+            let Some(sys_check_cancelled) = claim_mac_system_cue_job() else {
+                return;
+            };
             w.set_diag_ai_level(-1);
             w.set_diag_ai_detail(SharedString::from(""));
             w.set_diag_stt_level(-1);
             w.set_diag_stt_detail(SharedString::from(""));
             w.set_diag_mic_level(-1);
             w.set_diag_sys_level(-1);
+            #[cfg(target_os = "macos")]
+            w.set_diag_sys_detail(SharedString::from(""));
             w.set_diag_vision_level(-1);
             w.set_diag_vision_detail(SharedString::from(""));
             let (ai_endpoint, stt_backend, mic_device, sys_device, vision_ep, ui_is_ru) = {
@@ -796,8 +1026,8 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                 (
                     ep,
                     c.stt_backend(),
-                    c.mic_device.clone(),
-                    c.system_audio_device.clone(),
+                    c.mic_capture_device(),
+                    c.system_capture_device(),
                     vision_ep,
                     c.ui_is_ru(),
                 )
@@ -908,21 +1138,25 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                         if ui_is_ru { "Микрофон занят — завершите голосовой ввод и повторите" } else { "Microphone busy — finish voice input and retry" }.to_string(),
                     )
                 } else {
-                    let r = overlay_backend::audio::record_mic_blocking(3000, mic_device);
+                    let r = record_mic_probe(mic_device);
                     drop(mic_guard); // release before processing (RAII: also on panic)
                     match r {
-                        Ok(s) if s.is_empty() => (4, if ui_is_ru { "Звук не записан" } else { "No audio captured" }.to_string()),
-                        Ok(s) => {
+                        Ok((s, _)) if s.is_empty() => (4, if ui_is_ru { "Звук не записан" } else { "No audio captured" }.to_string()),
+                        Ok((s, fallback)) => {
                             let dbfs = overlay_backend::audio::rms_dbfs(&s);
-                            if dbfs >= -45.0 {
-                                (0, if ui_is_ru { format!("Голос слышен ({dbfs:.0} dBFS)") } else { format!("Heard you ({dbfs:.0} dBFS)") })
+                            let message = if dbfs >= -45.0 {
+                                if ui_is_ru { format!("Голос слышен ({dbfs:.0} dBFS)") } else { format!("Heard you ({dbfs:.0} dBFS)") }
                             } else {
-                                (0, if ui_is_ru { format!("Запись работает · тихо ({dbfs:.0} dBFS)") } else { format!("Capture works · quiet ({dbfs:.0} dBFS)") })
-                            }
+                                if ui_is_ru { format!("Запись работает · тихо ({dbfs:.0} dBFS)") } else { format!("Capture works · quiet ({dbfs:.0} dBFS)") }
+                            };
+                            (0, mic_probe_message(message, fallback, ui_is_ru))
                         }
                         Err(e) => {
                             log::warn!("diagnostics: mic check failed: {e}");
-                            (4, mic_open_failed(ui_is_ru, ("Check all", "Проверить всё")))
+                            (4, mic_record_error(&e, ui_is_ru).map_or_else(
+                                || mic_open_failed(ui_is_ru, ("Check all", "Проверить всё")),
+                                str::to_owned,
+                            ))
                         }
                     }
                 };
@@ -933,10 +1167,9 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                         w.set_diag_mic_detail(SharedString::from(mic_msg));
                     }
                 });
-                // 3. System audio — SELF-TEST: play a short test tone through the
-                // default output while capturing the loopback. If the loopback
-                // hears our own tone, the output→loopback path works — the user
-                // doesn't have to play anything.
+                #[cfg(target_os = "macos")]
+                let sys_outcome = run_mac_system_cue(sys_check_cancelled, sys_device);
+                #[cfg(not(target_os = "macos"))]
                 let (sys_level, sys_msg): (i32, String) =
                     match overlay_backend::audio::play_tone_and_capture(sys_device) {
                         Ok(s) => {
@@ -960,6 +1193,8 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                         }
                     };
                 let _ = slint::invoke_from_event_loop(move || {
+                    #[cfg(target_os = "macos")]
+                    let (sys_level, sys_msg) = finish_mac_system_cue_job(sys_outcome, ui_is_ru);
                     if let Some(w) = weak_res.upgrade() {
                         w.set_diag_sys_level(sys_level);
                         w.set_diag_sys_detail(SharedString::from(sys_msg));
@@ -1095,6 +1330,27 @@ mod tests {
     //! useful and safe to paste into a support thread. Pure: no bridge, no UI,
     //! no network.
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_system_cue_is_single_flight_and_cannot_publish_late_success_after_close() {
+        let first = claim_mac_system_cue_job();
+        assert!(first.is_some());
+        assert!(claim_mac_system_cue_job().is_none());
+        cancel_mac_system_cue();
+        assert!(first.is_some_and(|cancelled| cancelled.load(Ordering::Acquire)));
+        assert!(claim_mac_system_cue_job().is_none());
+        assert_eq!(
+            finish_mac_system_cue_job(Some(Ok(OutputProbe::Confirmed)), false).0,
+            3
+        );
+
+        assert!(claim_mac_system_cue_job().is_some());
+        assert_eq!(
+            finish_mac_system_cue_job(Some(Ok(OutputProbe::Confirmed)), false).0,
+            0
+        );
+    }
 
     #[test]
     fn mic_open_failure_names_settings_and_the_screen_button() {

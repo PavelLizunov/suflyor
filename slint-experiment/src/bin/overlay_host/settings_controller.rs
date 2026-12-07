@@ -50,11 +50,9 @@ mod call_profile;
 mod settings_mlx {
     include!("settings_mlx.rs");
 }
-#[cfg(any(windows, target_os = "linux"))]
 #[path = "settings_audio.rs"]
 mod settings_audio;
 
-#[cfg(any(windows, target_os = "linux"))]
 use super::open_wizard;
 #[cfg(any(windows, target_os = "linux"))]
 use super::wire_local_ai;
@@ -112,7 +110,7 @@ pub(crate) fn save_tile_idle_seconds(
     Ok(seconds as i32)
 }
 
-#[cfg(all(windows, not(feature = "remote-ui")))]
+#[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
 pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
     for tile in tiles.borrow().iter() {
         tile.set_tile_idle_seconds(seconds);
@@ -173,7 +171,6 @@ pub(crate) fn open_settings(
         if !existing.window().is_visible() {
             open_model_source(existing, cfg);
         }
-        #[cfg(any(windows, target_os = "linux"))]
         settings_audio::refresh(existing, cfg);
         {
             let snap = cfg.read();
@@ -397,66 +394,20 @@ pub(crate) fn open_settings(
         });
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
     settings_audio::wire(&win, cfg);
-
-    // Preserve the existing macOS microphone settings behavior.
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        // V0.8.4 — WASAPI device enumeration (cold COM + a per-endpoint
-        // friendly-name RPC to the audio service) was ~30-300ms of SYNCHRONOUS
-        // pre-show stall on the UI thread, which made the gear feel laggy. Show a
-        // placeholder now and fill the dropdown when enumeration returns from a
-        // worker thread (mirrors the mic-test / fetch_models off-thread pattern).
-        win.set_mic_devices(ModelRc::new(VecModel::from(vec![SharedString::from(
-            "(loading devices…)",
-        )])));
-        win.set_mic_device_index(0);
-        let saved = cfg.read().mic_device.clone();
-        let weak = win.as_weak();
-        std::thread::spawn(move || {
-            let devices = overlay_backend::audio::list_devices()
-                .map(|d| d.inputs)
-                .unwrap_or_default();
-            let _ = slint::invoke_from_event_loop(move || {
-                let Some(w) = weak.upgrade() else { return };
-                let model: Vec<SharedString> = if devices.is_empty() {
-                    vec![SharedString::from("(no capture devices found)")]
-                } else {
-                    devices
-                        .iter()
-                        .map(|d| SharedString::from(d.as_str()))
-                        .collect()
-                };
-                // Find the saved device's index (default 0 = system default).
-                let sel = saved
-                    .as_deref()
-                    .and_then(|name| devices.iter().position(|d| d == name))
-                    .unwrap_or(0);
-                w.set_mic_devices(ModelRc::new(VecModel::from(model)));
-                w.set_mic_device_index(sel as i32);
-            });
-        });
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let cfg_c = cfg.clone();
-        win.on_mic_device_selected(move |name| {
-            let mut c = cfg_c.write();
-            c.mic_device = Some(name.to_string());
-            let _ = overlay_backend::config::save(&c);
-            eprintln!("[overlay-host] mic_device -> {name}");
-        });
-    }
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_mic_test_clicked(move || {
-            let ru = cfg_c.read().ui_is_ru();
+            let (ru, device) = {
+                let config = cfg_c.read();
+                (config.ui_is_ru(), config.mic_capture_device())
+            };
             let Some(w) = weak.upgrade() else { return };
             w.set_mic_test_result(SharedString::from(if ru { "Запись 3 с…" } else { "Recording for 3s…" }));
-            let device = cfg_c.read().mic_device.clone();
             let weak_for_result = w.as_weak();
+            #[cfg(target_os = "macos")]
+            let (cfg_for_result, device_for_result) = (cfg_c.clone(), device.clone());
             // Blocking WASAPI record off the UI thread; post result back.
             std::thread::spawn(move || {
                 // M-1: take the single-mic guard so this test can't collide with
@@ -466,28 +417,34 @@ pub(crate) fn open_settings(
                 let msg = if mic_guard.is_none() {
                     if ru { "Микрофон занят — завершите голосовой ввод и повторите" } else { "Microphone busy — finish voice input and retry" }.to_string()
                 } else {
-                    let result = overlay_backend::audio::record_mic_blocking(3000, device);
+                    let result = super::diagnostics::record_mic_probe(device);
                     drop(mic_guard); // release before processing (RAII: also on panic)
                     match result {
-                        Ok(samples) if samples.is_empty() => if ru { "Звук не записан" } else { "No audio captured" }.to_string(),
-                        Ok(samples) => {
+                        Ok((samples, _)) if samples.is_empty() => if ru { "Звук не записан" } else { "No audio captured" }.to_string(),
+                        Ok((samples, fallback)) => {
                             // RMS energy + a -45 dBFS speech threshold (silent room
                             // is < -55 dBFS). Shared helper with the diagnostics tab
                             // — User: "я могу ничего не говорить, но всё равно OK"
                             // was the old peak==0 check passing on any tiny noise.
                             let dbfs = overlay_backend::audio::rms_dbfs(&samples);
-                            if dbfs < -45.0 {
+                            let message = if dbfs < -45.0 {
                                 if ru { format!("Слишком тихо ({dbfs:.0} dBFS) — скажите что-нибудь или проверьте микрофон"
                                 ) } else { format!("Too quiet ({dbfs:.0} dBFS) — speak or check the microphone"
                                 ) }
                             } else {
                                 if ru { format!("Голос слышен ({dbfs:.0} dBFS RMS)") } else { format!("Heard you ({dbfs:.0} dBFS RMS)") }
-                            }
+                            };
+                            super::diagnostics::mic_probe_message(message, fallback, ru)
                         }
-                        Err(e) => format!("error: {e}"),
+                        Err(e) => super::diagnostics::mic_record_error(&e, ru)
+                            .map_or_else(|| format!("error: {e}"), str::to_owned),
                     }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
+                    #[cfg(target_os = "macos")]
+                    if cfg_for_result.read().mic_capture_device() != device_for_result {
+                        return;
+                    }
                     if let Some(w) = weak_for_result.upgrade() {
                         w.set_mic_test_result(SharedString::from(msg));
                     }
@@ -552,9 +509,8 @@ pub(crate) fn open_settings(
         registry_stealth.apply_stealth(on);
     });
 
-    // V0.8.4 — Windows Settings → Interface setup wizard button. Re-opens the
+    // Settings → Interface setup wizard button. Re-opens the
     // guided first-run wizard on demand (it is also auto-shown on first launch).
-    #[cfg(any(windows, target_os = "linux"))]
     {
         // The wizard slot lives in the registry; forward the same registry so the
         // wizard's stealth toggle reaches every open window (Phase 1 §5.1).
@@ -762,7 +718,6 @@ pub(crate) fn open_settings(
                         snap.ui_language == "ru",
                     ),
                 ));
-                #[cfg(any(windows, target_os = "linux"))]
                 settings_audio::refresh(&w, &cfg_lang);
                 w.set_tts_install_label(SharedString::from(
                     overlay_backend::tts_install::relocalize_voice_labels(
@@ -923,8 +878,8 @@ pub(crate) fn open_settings(
                     }
                     .to_string(),
                     Some(path) => {
-                        let local_deep_lock = cfg_c.read().deep_lock;
-                        match overlay_backend::config::import_from(&path, local_deep_lock) {
+                        let local = cfg_c.read().clone();
+                        match overlay_backend::config::import_from(&path, &local) {
                             Ok(imported) => {
                                 // Push the freshly-loaded values into the shared
                                 // config so the running session sees them, then
@@ -1259,14 +1214,14 @@ pub(crate) fn open_settings(
         let cfg_c = cfg.clone();
         let weak_settings = win.as_weak();
         let weak_bar = overlay_weak.clone();
-        #[cfg(all(windows, not(feature = "remote-ui")))]
+        #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
         let tiles = tiles_ref.clone();
         win.on_tile_idle_seconds_changed(move |seconds| {
             let result = save_tile_idle_seconds(&cfg_c, seconds);
             let (Ok(saved) | Err(saved)) = result;
             if let Some(w) = weak_settings.upgrade() {
                 w.set_tile_idle_seconds(saved);
-                #[cfg(all(windows, not(feature = "remote-ui")))]
+                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                 {
                     w.set_tile_idle_save_failed(result.is_err());
                     if result.is_ok() {
@@ -1276,12 +1231,12 @@ pub(crate) fn open_settings(
             }
             if let Some(bar) = weak_bar.upgrade() {
                 bar.set_tile_idle_seconds(saved);
-                #[cfg(all(windows, not(feature = "remote-ui")))]
+                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                 if result.is_ok() {
                     bar.set_tile_idle_save_failed(false);
                 }
             }
-            #[cfg(all(windows, not(feature = "remote-ui")))]
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
             if result.is_ok() {
                 apply_tile_idle_seconds(&tiles, saved);
             }
@@ -1457,7 +1412,7 @@ pub(crate) fn open_settings(
     // Reuses the PTT 30s watchdog so a forgotten "stop" can't leak a
     // thread. dictate_stop is owned by the handler closure.
     {
-        let dictate_stop: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
+        let dictate_stop = Arc::new(std::sync::Mutex::new(None::<Arc<AtomicBool>>));
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_context_dictate_clicked(move || {
@@ -1466,8 +1421,13 @@ pub(crate) fn open_settings(
                 return;
             };
             // Toggle OFF: stop the in-flight recording.
-            if let Some(stop) = dictate_stop.borrow_mut().take() {
-                stop.store(true, Ordering::Release);
+            let Ok(mut active) = dictate_stop.lock() else {
+                return;
+            };
+            if let Some(stop) = active.as_ref() {
+                if stop.swap(true, Ordering::AcqRel) {
+                    return;
+                }
                 w.set_context_dictating(false);
                 w.set_meeting_context_result(SharedString::from(if ru {
                     "Расшифровка…"
@@ -1488,7 +1448,7 @@ pub(crate) fn open_settings(
             ) = {
                 let c = cfg_c.read();
                 (
-                    c.mic_device.clone(),
+                    c.mic_capture_device(),
                     c.stt_backend(),
                     c.stt_is_local(),
                     c.groq_api_key.clone(),
@@ -1515,7 +1475,8 @@ pub(crate) fn open_settings(
                 return;
             };
             let stop = Arc::new(AtomicBool::new(false));
-            *dictate_stop.borrow_mut() = Some(stop.clone());
+            *active = Some(stop.clone());
+            drop(active);
             spawn_ptt_watchdog(stop.clone());
             w.set_context_dictating(true);
             w.set_meeting_context_result(SharedString::from(if ru {
@@ -1524,14 +1485,18 @@ pub(crate) fn open_settings(
                 "Recording… (press Stop recording)"
             }));
             let weak_res = w.as_weak();
+            let dictate_stop = dictate_stop.clone();
             std::thread::spawn(move || {
-                let pcm =
-                    audio::record_source_until_stop(audio::AudioSource::Mic, mic_dev, None, stop)
-                        .unwrap_or_else(|e| {
-                            eprintln!("[overlay-host] dictation record failed: {e:#}");
-                            Vec::new()
-                        });
+                let recording =
+                    audio::record_source_until_stop(audio::AudioSource::Mic, mic_dev, None, stop);
                 drop(mic_guard); // M2 — free the mic before transcription (RAII: also released on a record-thread panic)
+                let (pcm, record_error) = match recording {
+                    Ok(pcm) => (pcm, None),
+                    Err(error) => {
+                        eprintln!("[overlay-host] dictation record failed: {error:#}");
+                        (Vec::new(), super::diagnostics::mic_record_error(&error, ru))
+                    }
+                };
                 let text = if pcm.len() < 4800 {
                     String::new()
                 } else {
@@ -1553,10 +1518,17 @@ pub(crate) fn open_settings(
                     }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
+                    if let Ok(mut active) = dictate_stop.lock() {
+                        *active = None;
+                    }
                     let Some(w) = weak_res.upgrade() else {
                         return;
                     };
                     w.set_context_dictating(false);
+                    if let Some(message) = record_error {
+                        w.set_meeting_context_result(SharedString::from(message));
+                        return;
+                    }
                     let trimmed = text.trim();
                     if trimmed.is_empty() {
                         w.set_meeting_context_result(SharedString::from(if ru {
@@ -1612,11 +1584,15 @@ pub(crate) fn open_settings(
     // this only CALLs it; the sequence is byte-for-byte unchanged.
     #[cfg(any(windows, target_os = "linux"))]
     wire_updates(&win);
+    #[cfg(target_os = "macos")]
+    super::settings_updates_macos::wire(&win);
 
     let weak_close = win.as_weak();
     let overlay_for_close = overlay_weak.clone();
     let cfg_for_close = cfg.clone();
     win.on_close_clicked(move || {
+        #[cfg(target_os = "macos")]
+        super::diagnostics::cancel_mac_system_cue();
         if let Some(w) = weak_close.upgrade() {
             #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
             super::settings_ai::reset_server_form(&w);
@@ -2332,7 +2308,7 @@ pub(crate) fn populate_token_status(
     win.set_tile_body_opacity(c.tile_body_opacity);
     let tile_idle_seconds = c.omarchy_tile_idle_seconds.min(600) as i32;
     win.set_tile_idle_seconds(tile_idle_seconds);
-    #[cfg(all(windows, not(feature = "remote-ui")))]
+    #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
     {
         win.set_tile_idle_seconds_input(tile_idle_seconds.to_string().into());
         win.set_tile_idle_save_failed(false);
@@ -2451,13 +2427,11 @@ pub(crate) fn populate_token_status(
     win.set_profile_io_result(blank());
     win.set_server_preview_ready(false);
     win.set_update_status(blank());
-    // Q2 — clear the updater's transient state too, else the "⬇ Update now"
-    // button + its stale download URL survive a reopen while the status text was
-    // already cleared above (reused-window state-truth gap). The user just
-    // re-checks; nothing persists a half-finished check across opens.
     win.set_update_available(false);
     win.set_update_download_url(blank());
     win.set_update_checking(false);
+    #[cfg(target_os = "macos")]
+    super::settings_updates_macos::reset(win);
     win.set_memory_status(blank());
     // «Компоненты» tab — the per-row install progress (busy index + status text)
     // is transient (set by the install worker). Reset BOTH so a reopened Settings

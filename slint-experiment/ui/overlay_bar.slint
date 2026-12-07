@@ -604,7 +604,7 @@ export component OverlayBarWindow inherits Window {
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
     in property <bool> tile-idle-save-failed: false;
-    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <bool> native-tile-idle: !Platform.is-linux;
     callback tile-idle-menu-opened(length, length);
     // E10.2 — stealth on/off, so the 🎯 chip lights up + reflects restored state.
     in-out property <bool> stealth-active: false;
@@ -949,7 +949,7 @@ export component OverlayBarWindow inherits Window {
                 accent: #fb923c;
                 clicked => { root.aggressive-toggle-clicked(); }
             }
-            if root.windows-tile-idle && !root.confirming : TileIdleMenuChip {
+            if root.native-tile-idle && !root.confirming : TileIdleMenuChip {
                 seconds: root.tile-idle-seconds;
                 menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
             }
@@ -1405,7 +1405,7 @@ export component OverlayBarWindow inherits Window {
                     accent: #fbbf24;
                     clicked => { root.pause-toggle-clicked(); }
                 }
-                if root.windows-tile-idle : TileIdleMenuChip {
+                if root.native-tile-idle : TileIdleMenuChip {
                     seconds: root.tile-idle-seconds;
                     menu-opened(x) => { root.tile-idle-menu-opened(x, root.height); }
                 }

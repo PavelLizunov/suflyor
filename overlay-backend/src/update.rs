@@ -18,6 +18,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 /// `owner/repo` of the official release channel.
 const REPO: &str = "PavelLizunov/suflyor";
 /// Installer asset filename produced by `scripts/build-slint-release.ps1`.
@@ -51,6 +54,20 @@ struct GhAsset {
     /// GitHub API asset digest, e.g. "sha256:abcd…". Absent on older releases.
     #[serde(default)]
     digest: Option<String>,
+}
+
+async fn fetch_latest_release(client: &reqwest::Client) -> Result<GhRelease> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    client
+        .get(url)
+        .send()
+        .await
+        .context("GET releases/latest")?
+        .error_for_status()
+        .context("releases/latest returned an error status")?
+        .json()
+        .await
+        .context("parse releases/latest JSON")
 }
 
 /// Parse a dotted version into `(major, minor, patch, release_rank)`,
@@ -101,22 +118,12 @@ fn pick_installer_url(assets: &[GhAsset]) -> String {
 /// `/releases/latest` only returns non-prerelease releases, so a `-pre`
 /// tagged release is correctly ignored.
 pub async fn check_latest(current_version: &str) -> Result<UpdateInfo> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let client = reqwest::Client::builder()
         .user_agent(concat!("suflyor-updater/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .context("build reqwest client")?;
-    let rel: GhRelease = client
-        .get(&url)
-        .send()
-        .await
-        .context("GET releases/latest")?
-        .error_for_status()
-        .context("releases/latest returned an error status")?
-        .json()
-        .await
-        .context("parse releases/latest JSON")?;
+    let rel = fetch_latest_release(&client).await?;
 
     let latest = rel.tag_name.trim_start_matches('v').to_string();
     let download_url = pick_installer_url(&rel.assets);

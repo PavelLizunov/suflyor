@@ -199,13 +199,14 @@ fn reframe_for_send(
 }
 
 /// V5 — voice follow-up: a tile's 🎤 button records + transcribes a question
-/// off the UI thread, then ships `(convo_id, use_vision, text)` here. A
+/// off the UI thread, then ships its result here. A
 /// UI-thread drain (sibling to the PTT drain) routes it into the tile's
 /// conversation by convo_id. Process-global so `wire_voice_followup` reaches it
 /// without threading a sender through every tile-creation fn. Set once at start.
-pub(crate) static VFU_TX: std::sync::OnceLock<
-    tokio_mpsc::UnboundedSender<(i32, AskRoute, String)>,
-> = std::sync::OnceLock::new();
+pub(crate) type VoiceFollowupResult =
+    (i32, AskRoute, Arc<AtomicBool>, Result<String, &'static str>);
+pub(crate) static VFU_TX: std::sync::OnceLock<tokio_mpsc::UnboundedSender<VoiceFollowupResult>> =
+    std::sync::OnceLock::new();
 
 /// V5 — wire the 🎤 voice button on a conversation tile. Toggle: first click
 /// records the mic, second click (⏹) stops + transcribes off-thread and ships
@@ -256,7 +257,7 @@ pub(crate) fn wire_voice_followup(
         ) = {
             let c = cfg_c.read();
             (
-                c.mic_device.clone(),
+                c.mic_capture_device(),
                 c.stt_backend(),
                 c.stt_is_local(),
                 c.groq_api_key.clone(),
@@ -291,16 +292,28 @@ pub(crate) fn wire_voice_followup(
         // plain Copy value; the worker thread can't hold the !Send Rc<Cell>. So
         // a 🎤 follow-up after 🧠-escalation correctly routes to Cloud.
         let route_now = route.get();
+        let ru = cfg_c.read().ui_is_ru();
         std::thread::spawn(move || {
-            let pcm = audio::record_source_until_stop(audio::AudioSource::Mic, mic_dev, None, stop)
-                .unwrap_or_else(|e| {
-                    eprintln!("[overlay-host] voice follow-up record failed: {e:#}");
-                    Vec::new()
-                });
+            let recording = audio::record_source_until_stop(
+                audio::AudioSource::Mic,
+                mic_dev,
+                None,
+                stop.clone(),
+            );
             // M2 — free the mic the instant recording ends (before STT, which
             // doesn't touch the device) so the next recorder can start. RAII:
             // dropping the guard also releases on a record-thread panic.
             drop(mic_guard);
+            let pcm = match recording {
+                Ok(pcm) => pcm,
+                Err(error) => {
+                    eprintln!("[overlay-host] voice follow-up record failed: {error:#}");
+                    let result = super::diagnostics::mic_record_error(&error, ru)
+                        .map_or_else(|| Ok(String::new()), Err);
+                    let _ = tx.send((convo_id, route_now, stop, result));
+                    return;
+                }
+            };
             let text = if pcm.len() < 4800 {
                 String::new()
             } else {
@@ -320,7 +333,7 @@ pub(crate) fn wire_voice_followup(
                     Err(_) => String::new(),
                 }
             };
-            let _ = tx.send((convo_id, route_now, text));
+            let _ = tx.send((convo_id, route_now, stop, Ok(text)));
         });
     });
 }

@@ -356,6 +356,12 @@ msgstr "Проверка…"
 msgid "Update now"
 msgstr "Обновить сейчас"
 
+msgid "Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready."
+msgstr "Проверьте, есть ли стабильная версия для этого Mac. Суфлёр проверит и откроет образ диска. Установите обновление в Finder, когда будете готовы."
+
+msgid "Download and open disk image"
+msgstr "Скачать и открыть образ диска"
+
 msgid "Export settings (incl. keys)…"
 msgstr "Экспорт настроек (с ключами)…"
 
@@ -386,6 +392,33 @@ msgstr "По умолчанию Windows"
 
 msgid "System default"
 msgstr "Системное по умолчанию"
+
+msgid "Preferred microphone unavailable"
+msgstr "Основной микрофон недоступен"
+
+msgid "The preferred microphone is unavailable. The next capture will try the system default."
+msgstr "Основной микрофон недоступен. При следующей записи приложение попробует системный микрофон."
+
+msgid "The old microphone choice used the system default. Select a device to use it directly."
+msgstr "Раньше использовался системный микрофон. Выберите устройство, чтобы использовать его напрямую."
+
+msgid "Use the default mic as backup"
+msgstr "Использовать системный микрофон как резервный"
+
+msgid "If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again."
+msgstr "Если основной микрофон отключится, звонок может перейти на системный. При следующей записи или звонке приложение снова попробует основной микрофон."
+
+msgid "System mix"
+msgstr "Системный микс"
+
+msgid "Selected output unavailable"
+msgstr "Выбранный выход недоступен"
+
+msgid "Choose what to capture next time. This does not change macOS playback or read-aloud."
+msgstr "Выберите источник для следующего захвата. Это не меняет воспроизведение в macOS или озвучивание."
+
+msgid "Reconnect the selected output or choose System mix. Capture will not switch automatically."
+msgstr "Подключите выбранный выход или выберите «Системный микс». Автоматического переключения не будет."
 
 msgid "Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained."
 msgstr "Проверьте новую версию на GitHub. Для обновления пакета Linux откройте страницу релиза. Настройки и модели сохраняются."
