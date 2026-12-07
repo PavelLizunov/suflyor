@@ -1,16 +1,16 @@
 # Suflyor
 
-A native meeting and interview assistant for Windows, with an active Apple
-Silicon macOS port. It listens to a meeting, transcribes speech in real time
-and answers technical questions through an LLM, cloud or fully local, in small
-floating windows ("tiles") beside the meeting window.
+A native meeting and interview assistant for Windows, with an Apple Silicon
+macOS preview and an experimental Omarchy plugin. It transcribes meetings in
+real time and answers technical questions through an LLM, cloud or fully local,
+in small floating windows ("tiles") beside the meeting window.
 
 <!-- latest-release:start -->
 Latest published build: [v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0).
 <!-- latest-release:end -->
-Download it from
-[GitHub Releases](https://github.com/PavelLizunov/suflyor/releases).
-The `master` branch may contain unreleased work.
+The link above tracks the latest stable release. For platform-specific
+downloads, see [Install](#install). The `master` branch may contain unreleased
+work.
 
 Windows 10/11 and Apple Silicon macOS 14.2+. Single user, no telemetry.
 Interface in English and Russian, switchable at runtime. Built in pure Rust and
@@ -49,10 +49,21 @@ More screenshots: [docs/showcase/](docs/showcase/).
 
 ## Install
 
+| Channel | Windows x64 | macOS (Apple Silicon) | Omarchy x86_64 (experimental) |
+|---|---|---|---|
+| [Stable v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0) | Installer | No DMG | Archive |
+| [Preview v0.41.0-rc.2](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.2) | Installer | DMG | No archive |
+| [Preview v0.41.0-rc.1](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.1) | Installer | DMG | Archive |
+
+Use `rc.2` to try the fix for [truncated manual `+` answers](https://github.com/PavelLizunov/suflyor/issues/366):
+with Fast answers off, `+` now requests up to 4096 tokens instead of 600 and
+marks replies cut short by the provider's token limit. `rc.1` does not include
+this fix. See the `rc.2` release notes for what was and was not tested.
+
 ### Windows
 
-1. Download `suflyor-slint-setup.exe` from
-   [GitHub Releases](https://github.com/PavelLizunov/suflyor/releases).
+1. Download `suflyor-slint-setup.exe` from the stable or preview release above.
+   Windows update checks offer stable releases only.
 2. Run it. The binary is unsigned, so SmartScreen may warn: **More info**,
    then **Run anyway**.
 3. It installs to `%LOCALAPPDATA%\suflyor-slint\` without admin rights.
@@ -65,16 +76,16 @@ applies to the next session.
 
 ### macOS (Apple Silicon)
 
-Download the `.dmg` from
-[GitHub Releases](https://github.com/PavelLizunov/suflyor/releases) and follow
-the [macOS installation and permissions guide](docs/macos-install.md) before
-the first launch. The package is ad-hoc signed and not notarized, so Gatekeeper
-asks for confirmation.
+Download `Suflyor-0.41.0-rc.2-macos-arm64.dmg` from the `rc.2` preview and
+follow the [macOS installation and permissions guide](docs/macos-install.md)
+before the first launch. The package is ad-hoc signed and not notarized, so
+Gatekeeper asks for confirmation.
 
 ### Omarchy (Linux x86_64)
 
-Download the `suflyor-<version>-omarchy-linux-x86_64.tar.zst` asset from
-[the latest release](https://github.com/PavelLizunov/suflyor/releases/latest).
+Download `suflyor-<version>-omarchy-linux-x86_64.tar.zst` from `v0.40.0` or,
+for the experimental preview, `v0.41.0-rc.1`. Do not use the `rc.1` archive to
+test the `rc.2` fix.
 Extract it and run `./install.sh`; on a first installation, run
 `omarchy bar put io.github.pavellizunov.suflyor`. No Rust toolchain is required.
 The current Omarchy shell, an AVX2 CPU and native audio/capture tools are needed.
@@ -98,8 +109,9 @@ Windows setup script, see [scripts/README.md](scripts/README.md).
 
 ## First five minutes
 
-1. Finish the first-launch wizard. **Settings, Diagnostics, Check all**
-   confirms the whole stack later.
+1. On Windows, finish the first-launch wizard. On macOS, follow the
+   [setup and permissions guide](docs/macos-install.md). Use
+   **Settings → Diagnostics → Check all** to check your setup.
 2. The long top bar is the control panel: the microphone and speaker chips
    choose what Suflyor hears, **Start** begins a session, **+ tile** opens a
    manual answer.
@@ -138,7 +150,8 @@ All of them are listed in **Settings, Hotkeys**.
 
 ## Limits
 
-- No Linux build.
+- The Linux archive is experimental and targets Omarchy x86_64, not Linux in
+  general.
 - Windows builds are unsigned; macOS builds are not notarized.
 - macOS asks for microphone and system-audio permission, and may ask again
   after an update.
