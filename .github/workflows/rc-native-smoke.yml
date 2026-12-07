@@ -1,0 +1,59 @@
+name: RC native smoke
+
+on:
+  push:
+    branches: [codex/macos-audio-cue]
+    paths:
+      - .github/workflows/rc-native-smoke.yml
+      - .github/scripts/test-rc-*.sh
+      - .github/scripts/test-rc-*.ps1
+      - .github/scripts/rc_system_audio_smoke.rs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RC_TAG: v0.41.0-rc.2
+  RC_COMMIT: 86aa4abbd5da04a5fa3f5059ee23f6ed187911d5
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RC_INSTALLER_SHA256: 29b4e0eae88927b816949114c58b5be920122ed44c5310d3947abe859946dc73
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install, launch and uninstall the published Windows package
+        shell: pwsh
+        run: ./.github/scripts/test-rc-windows.ps1
+
+  macos-audio:
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      RC_DMG_SHA256: 2fb8ab15d966490786212710cb31dae7c289a58a570ba5bb0c142921f8d4b665
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Mount, verify and launch the published macOS package
+        run: bash .github/scripts/test-rc-macos.sh package
+      - name: Check out the RC source for the native audio probe
+        if: ${{ !cancelled() }}
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RC_COMMIT }}
+          path: rc-source
+          persist-credentials: false
+      - name: Install Rust 1.97.1
+        if: ${{ !cancelled() }}
+        uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09
+      - name: Run the system audio cue through the real CoreAudio tap
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test-rc-macos.sh audio
