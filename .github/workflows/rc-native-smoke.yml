@@ -33,9 +33,9 @@ jobs:
         shell: pwsh
         run: ./.github/scripts/test-rc-windows.ps1
 
-  macos-audio:
+  macos-package:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 10
     env:
       RC_DMG_SHA256: 2fb8ab15d966490786212710cb31dae7c289a58a570ba5bb0c142921f8d4b665
     steps:
@@ -44,16 +44,21 @@ jobs:
           persist-credentials: false
       - name: Mount, verify and launch the published macOS package
         run: bash .github/scripts/test-rc-macos.sh package
+
+  macos-audio:
+    runs-on: macos-26
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Check out the RC source for the native audio probe
-        if: ${{ !cancelled() }}
         uses: actions/checkout@v4
         with:
           ref: ${{ env.RC_COMMIT }}
           path: rc-source
           persist-credentials: false
       - name: Install Rust 1.97.1
-        if: ${{ !cancelled() }}
         uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09
       - name: Run the system audio cue through the real CoreAudio tap
-        if: ${{ !cancelled() }}
         run: bash .github/scripts/test-rc-macos.sh audio

@@ -87,7 +87,22 @@ case "${1:-}" in
       fi
       sleep 0.25
     done
-    echo 'CoreAudio probe timed out (possibly waiting for OS recording consent).' >&2
+    echo 'CoreAudio probe timed out; capture remains unverified.' >&2
+    if /usr/bin/sample "$app_pid" 1 10 -file "$scratch/sample.txt" >/dev/null 2>&1; then
+      stack='AudioHardwareCreateProcessTap|AudioHardwareCreateAggregateDevice|AudioDeviceStart|AudioObjectGetPropertyData|system_capture_start|classify_output_probe|TCCAccess[A-Za-z_]*'
+      symbols="$(grep -Eo "$stack" "$scratch/sample.txt" | sort -u || true)"
+      if [[ -n "$symbols" ]]; then
+        printf 'Probe stack symbols at timeout:\n%s\n' "$symbols"
+      else
+        echo 'Probe stack had no matching CoreAudio/TCC symbols.'
+      fi
+    else
+      echo 'Could not sample the timed-out probe on this runner.'
+    fi
+    tcc_count="$(/usr/bin/log show --last 2m --style compact \
+      --predicate 'subsystem == "com.apple.TCC" AND eventMessage CONTAINS[c] "kTCCServiceAudioCapture"' \
+      2>/dev/null | awk '/kTCCServiceAudioCapture/ { count++ } END { print count+0 }')" || tcc_count=unavailable
+    printf 'System audio TCC log event count (runner-wide): %s\n' "$tcc_count"
     exit 1
     ;;
   *) echo "usage: $0 package|audio" >&2; exit 2 ;;

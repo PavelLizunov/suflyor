@@ -56,6 +56,7 @@ fn probe(route: Option<&str>) -> Result<OutputProbe, ProbeError> {
 }
 
 fn confirmed(label: &str, route: Option<&str>) -> Result<(), &'static str> {
+    println!("{label}: opening CoreAudio tap");
     let result = probe(route);
     println!("{label}: {result:?}");
     if result == Ok(OutputProbe::Confirmed) {
