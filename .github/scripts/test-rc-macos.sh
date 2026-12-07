@@ -5,11 +5,16 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 scratch="$(mktemp -d "${RUNNER_TEMP:?}/suflyor-rc-smoke.XXXXXX")"
 mount_dir="$scratch/mount"
 app_pid=''
+launcher_pid=''
 mounted=false
 cleanup() {
   if [[ -n "$app_pid" ]]; then
     kill "$app_pid" 2>/dev/null || true
     wait "$app_pid" 2>/dev/null || true
+  fi
+  if [[ -n "$launcher_pid" ]]; then
+    kill "$launcher_pid" 2>/dev/null || true
+    wait "$launcher_pid" 2>/dev/null || true
   fi
   if $mounted; then
     hdiutil detach -quiet "$mount_dir" || return 1
@@ -76,19 +81,36 @@ case "${1:-}" in
       -c 'Set :CFBundleIdentifier com.ninitux.suflyor.audio-smoke' "$plist"
     codesign --force --sign - "$app"
 
-    printf 'CoreAudio probe source commit=%s\n' "$RC_COMMIT"
-    "$app/Contents/MacOS/rc_system_audio_smoke" & app_pid=$!
-    for ((attempt = 0; attempt < 160; attempt++)); do
-      if ! kill -0 "$app_pid" 2>/dev/null; then
+    printf 'CoreAudio probe source commit=%s (LaunchServices)\n' "$RC_COMMIT"
+    probe_log="$scratch/probe.log"
+    pid_file="$scratch/probe.pid"
+    touch "$probe_log"
+    /usr/bin/open -n -W --stdout "$probe_log" --stderr "$scratch/probe.stderr" "$app" --args "$pid_file" &
+    launcher_pid=$!
+    for ((attempt = 0; attempt < 200; attempt++)); do
+      if [[ -z "$app_pid" && -s "$pid_file" ]]; then
+        pid="$(cat "$pid_file")"
+        if [[ "$pid" =~ ^[1-9][0-9]+$ ]]; then app_pid="$pid"; fi
+      fi
+      if ! kill -0 "$launcher_pid" 2>/dev/null; then
         status=0
-        wait "$app_pid" || status=$?
+        wait "$launcher_pid" || status=$?
+        launcher_pid=''
         app_pid=''
-        exit "$status"
+        cat "$probe_log"
+        if [[ -f "$scratch/probe.stderr" ]]; then cat "$scratch/probe.stderr"; fi
+        if [[ "$status" == 0 ]] && grep -Fxq 'CoreAudio cue capture: PASS' "$probe_log"; then
+          exit 0
+        fi
+        echo 'The macOS audio probe exited without a confirmed cue.' >&2
+        exit 1
       fi
       sleep 0.25
     done
+    cat "$probe_log"
+    if [[ -f "$scratch/probe.stderr" ]]; then cat "$scratch/probe.stderr"; fi
     echo 'CoreAudio probe timed out; capture remains unverified.' >&2
-    if /usr/bin/sample "$app_pid" 1 10 -file "$scratch/sample.txt" >/dev/null 2>&1; then
+    if [[ -n "$app_pid" ]] && /usr/bin/sample "$app_pid" 1 10 -file "$scratch/sample.txt" >/dev/null 2>&1; then
       stack='AudioHardwareCreateProcessTap|AudioHardwareCreateAggregateDevice|AudioDeviceStart|AudioObjectGetPropertyData|system_capture_start|classify_output_probe|TCCAccess[A-Za-z_]*'
       symbols="$(grep -Eo "$stack" "$scratch/sample.txt" | sort -u || true)"
       if [[ -n "$symbols" ]]; then

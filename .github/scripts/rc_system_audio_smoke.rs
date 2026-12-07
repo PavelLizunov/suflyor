@@ -1,7 +1,21 @@
 use overlay_backend::audio::{self, OutputProbe, SystemOutputProbeError as ProbeError};
+use std::ffi::c_void;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
+
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {
+    fn NSApplicationLoad() -> bool;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFRunLoopDefaultMode: *const c_void;
+    fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source: u8) -> i32;
+}
 
 fn probe(route: Option<&str>) -> Result<OutputProbe, ProbeError> {
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -66,7 +80,7 @@ fn confirmed(label: &str, route: Option<&str>) -> Result<(), &'static str> {
     }
 }
 
-fn main() -> Result<(), &'static str> {
+fn run_audio_checks() -> Result<(), &'static str> {
     let nonexistent = probe(Some("com.ninitux.suflyor.audio-smoke.nonexistent"));
     println!("Unavailable explicit route: {nonexistent:?}");
     if nonexistent != Err(ProbeError::SelectedOutputUnavailable) {
@@ -88,4 +102,32 @@ fn main() -> Result<(), &'static str> {
         return Err("Default output name is ambiguous; no explicit route was tested.");
     }
     confirmed("System tap, explicit UID of the default output", Some(uid))
+}
+
+fn main() -> Result<(), &'static str> {
+    let pid_file = std::env::args_os()
+        .nth(1)
+        .ok_or("Missing PID file argument.")?;
+    std::fs::write(pid_file, std::process::id().to_string())
+        .map_err(|_| "Could not record the probe PID.")?;
+    if !unsafe { NSApplicationLoad() } {
+        return Err("Could not initialize the app's macOS session.");
+    }
+
+    let (finished, outcome) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = finished.send(run_audio_checks());
+    });
+    loop {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.05, 0) };
+        match outcome.recv_timeout(Duration::from_millis(10)) {
+            Ok(result) => {
+                result?;
+                println!("CoreAudio cue capture: PASS");
+                return Ok(());
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("Audio probe worker exited."),
+        }
+    }
 }
