@@ -133,6 +133,8 @@ async fn staged_bundle_answers_through_p100_and_both_scoped_aliases() {
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(connection.model, "Qwen4-35B-A3B-Q8_0-BF16");
+    assert_eq!(connection.base_url, crate::config::P100_LOOPBACK_BASE_URL);
     let mut config = crate::config::Config::defaults();
     config.set_p100_route(
         &connection.base_url,
@@ -319,6 +321,19 @@ fn scoped_token_must_be_tagged_opaque_bounded_and_not_reflect_identity() {
         let error = parse(&value, Operation::Tts, TTS_ID, NOW).err().unwrap();
         assert_eq!(error, MALFORMED);
         assert!(!format!("{error:?} {error}").contains(&token));
+    }
+}
+
+#[test]
+fn bundle_flash_answers_explicitly_request_thinking_off() {
+    for alias in ["deepseek", "hy"] {
+        let request = access(Operation::Answers, alias)
+            .answer_request("Synthetic question")
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({"version": 1, "prompt": "Synthetic question", "thinking": "disabled"})
+        );
     }
 }
 

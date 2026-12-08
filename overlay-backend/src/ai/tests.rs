@@ -1426,6 +1426,32 @@ async fn hot_prompt_is_primed_with_one_token() {
 }
 
 #[test]
+fn p100_reasoning_off_is_sent_only_to_the_fixed_compatible_route_and_verified_models() {
+    let mut qwen = json!({"model":"Qwen4-35B-A3B-Q8_0-BF16"});
+    let original = qwen.clone();
+    let p100 = p100_endpoint();
+    for (protocol, base_url) in [
+        (AiProtocol::OpenAiCompatible, "https://other.invalid/v1"),
+        (AiProtocol::OpenAiResponses, p100.base_url.as_str()),
+    ] {
+        apply_reasoning_effort(&mut qwen, protocol, base_url);
+        assert_eq!(qwen, original);
+    }
+    apply_reasoning_effort(&mut qwen, p100.protocol, &p100.base_url);
+    assert_eq!(
+        qwen["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert_eq!(qwen["reasoning_budget_tokens"], 0);
+    assert!(qwen.get("reasoning_effort").is_none());
+
+    let mut unknown = json!({"model":"synthetic-unverified-model"});
+    apply_reasoning_effort(&mut unknown, p100.protocol, &p100.base_url);
+    assert!(unknown.get("chat_template_kwargs").is_none());
+    assert!(unknown.get("reasoning_budget_tokens").is_none());
+}
+
+#[test]
 fn reasoning_effort_goes_only_to_the_configured_profile() {
     set_reasoning_efforts(vec![
         (

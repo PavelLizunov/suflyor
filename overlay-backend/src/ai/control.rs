@@ -74,8 +74,23 @@ pub fn set_reasoning_efforts(efforts: Vec<(AiProtocol, String, String)>) {
 
 /// Add the configured reasoning level for this endpoint to a request body:
 /// `reasoning_effort` for Chat Completions, `reasoning.effort` for Responses.
-/// Other protocols and endpoints without a level are left unchanged.
+/// Verified P100 models use request-level no-thinking controls instead.
 pub(crate) fn apply_reasoning_effort(body: &mut Value, protocol: AiProtocol, base_url: &str) {
+    if protocol == AiProtocol::OpenAiCompatible
+        && crate::config::p100_origin_allowed(base_url)
+        && matches!(
+            body["model"].as_str(),
+            Some(
+                "Qwen4-35B-A3B-Q8_0-BF16"
+                    | "Qwen3.8-Flash-Next-UD-IQ2_XS"
+                    | "qwen3.8-flash-next-iq2_xs"
+            )
+        )
+    {
+        body["chat_template_kwargs"] = json!({"enable_thinking": false});
+        body["reasoning_budget_tokens"] = json!(0);
+        return;
+    }
     let url = base_url.trim().trim_end_matches('/');
     let efforts = REASONING_EFFORTS.read().unwrap_or_else(|p| p.into_inner());
     let Some((_, _, effort)) = efforts

@@ -4,7 +4,8 @@
 //! echoes the request's `version`, `operation` and `id`, and adds `access_token`
 //! (`suflyor_v1_` plus a base64url-alphabet suffix) and `expires_at` (Unix seconds).
 //! The bearer alone identifies the model on the data routes. `answers` takes
-//! versioned JSON with `prompt`; `stt` takes raw `audio/wav`. Both return JSON
+//! versioned JSON with `prompt` and requests `thinking: "disabled"` for the
+//! bundle's Flash aliases; `stt` takes raw `audio/wav`. Both return JSON
 //! with `version` and `text`. `tts` takes versioned JSON with `text` and returns
 //! raw `audio/wav` with a canonical RIFF PCM header.
 
@@ -283,6 +284,7 @@ struct ConnectReply {
 
 struct Scope {
     operation: Operation,
+    disable_thinking: bool,
     authorization: HeaderValue,
     expires_at: Duration,
     deadline: Instant,
@@ -349,6 +351,7 @@ fn parse_scope(
     let deadline = instant.checked_add(lifetime).ok_or(invalid)?;
     Ok(Scope {
         operation,
+        disable_thinking: operation == Operation::Answers && matches!(id, "deepseek" | "hy"),
         authorization,
         expires_at,
         deadline,
@@ -401,6 +404,7 @@ impl ServiceAccess {
             encode_json(&AnswerRequest {
                 version: super::VERSION,
                 prompt,
+                thinking: self.scope.disable_thinking.then_some("disabled"),
             })
         })
     }
@@ -459,6 +463,8 @@ impl ServiceAccess {
 struct AnswerRequest<'a> {
     version: u8,
     prompt: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thinking: Option<&'static str>,
 }
 
 #[derive(Serialize)]
