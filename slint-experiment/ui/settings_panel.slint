@@ -136,6 +136,7 @@ export component SettingsWindow inherits Window {
 
     // 10 is "Profile + context", the first entry of the navigation list.
     in-out property <int> active-tab: 10;
+    in property <bool> simple-settings-available: false;
     changed active-tab => {
         content-scroll.viewport-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
@@ -941,11 +942,16 @@ export component SettingsWindow inherits Window {
                 // content panes + tab-selected wiring are untouched; only
                 // the visual order + section grouping changes. Labels
                 // reuse the existing emoji+text @tr msgids verbatim.
+                if root.simple-settings-available: Button {
+                    text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
+                    clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
+                }
+                if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // Scrollable nav so the «X Close» button below ALWAYS stays
                 // visible no matter how many items the sidebar holds. The new
                 // «Компоненты» item tipped the fixed list past the window height,
                 // pushing Close off the bottom (design review #2).
-                ScrollView {
+                if root.active-tab != 18: ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 2px;
@@ -1129,6 +1135,25 @@ export component SettingsWindow inherits Window {
                     alignment: start;
 
                     // Tab content
+                    if root.active-tab == 18: VerticalLayout {
+                        spacing: Metrics.space-md;
+                        Text { text: @tr("Once your answer model and call audio are working, press Ask on the bar (F9 by default). Read aloud is optional."); wrap: word-wrap; color: Theme.text-secondary; }
+                        for row in root.active-rows: VerticalLayout {
+                            if row.jump-tab == 11 || row.jump-tab == 12: SettingsCard {
+                                title: row.name;
+                                Text { text: row.installed ? row.detail : row.hint; wrap: word-wrap; color: Theme.text-secondary; }
+                                Button { text: row.jump-tab == 11 ? @tr("Answer model") : @tr("Speech recognition"); clicked => { root.active-tab = row.jump-tab; root.tab-selected(row.jump-tab); } }
+                            }
+                        }
+                        SettingsCard {
+                            title: @tr("Read aloud");
+                            Text { text: root.tts-engine-index >= 0 && root.tts-engine-index < root.tts-engine-names.length ? root.tts-engine-names[root.tts-engine-index] : @tr("Not verified"); color: Theme.text-secondary; wrap: word-wrap; }
+                            if root.tts-voice-index >= 0 && root.tts-voice-index < root.tts-voice-names.length: Text { text: root.tts-voice-names[root.tts-voice-index]; color: Theme.text-secondary; wrap: word-wrap; }
+                            Button { text: @tr("Voice settings"); clicked => { root.active-tab = 5; root.tab-selected(5); } }
+                        }
+                        Button { text: @tr("Open audio diagnostics"); clicked => { root.active-tab = 13; root.tab-selected(13); } }
+                        Button { text: @tr("Run setup wizard"); clicked => { root.open-wizard-clicked(); } }
+                    }
                     if root.active-tab == 0 : VerticalLayout {
                         spacing: 10px;
                         SettingsCard {
@@ -4706,7 +4731,8 @@ export component SettingsWindow inherits Window {
     }
 
     pure function tab-name-for(idx: int) -> string {
-        return idx == 15 ? @tr("Components") :
+        return idx == 18 ? @tr("Basic call settings") :
+               idx == 15 ? @tr("Components") :
                idx == 0 ? @tr("Stealth") :
                idx == 1 ? @tr("Coaching") :
                idx == 2 ? @tr("Hotkeys") :

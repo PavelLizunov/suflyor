@@ -34,6 +34,19 @@ pub async fn complete_with_usage_endpoint(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<(String, TokenUsage)> {
+    if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+        let _permit = super::queue::acquire()
+            .await
+            .map_err(|_| anyhow!("AI request replaced by a newer one"))?;
+        let text = super::subscription_answers::answer(&endpoint.model, &messages).await?;
+        return Ok((
+            text,
+            TokenUsage {
+                finish_reason: "stop".into(),
+                ..TokenUsage::default()
+            },
+        ));
+    }
     if endpoint.protocol == AiProtocol::CodexSubscription {
         let model = endpoint.model.clone();
         let reasoning_effort = endpoint.reasoning_effort.clone();
@@ -96,7 +109,10 @@ pub async fn complete_endpoint(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<String> {
-    if endpoint.protocol == AiProtocol::CodexSubscription {
+    if matches!(
+        endpoint.protocol,
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers
+    ) {
         return complete_with_usage_endpoint(endpoint, messages, max_tokens)
             .await
             .map(|(text, _)| text);
@@ -266,7 +282,7 @@ pub(crate) async fn complete_once(
     let url = format!(
         "{}/{}",
         base_url.trim_end_matches('/'),
-        provider::endpoint_path(protocol)
+        provider::endpoint_path(protocol)?
     );
     let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
         && protocol.supports_prompt_cache_control();

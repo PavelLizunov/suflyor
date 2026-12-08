@@ -62,6 +62,7 @@ const MAX_REASONABLE_SECS: u64 = 24 * 60 * 60;
 fn chunk_secs(backend: &SttBackendCfg) -> u64 {
     match backend {
         SttBackendCfg::Cloud { .. } => 600,
+        SttBackendCfg::Subscription { .. } => stt::SUBSCRIPTION_STT_MAX_SECONDS,
         SttBackendCfg::Whisper { .. } => 300,
         SttBackendCfg::Gigaam { .. } => 60,
     }
@@ -200,6 +201,11 @@ pub async fn transcribe_session(
     match &backend {
         SttBackendCfg::Cloud { api_key, .. } if api_key.trim().is_empty() => {
             bail!("cloud STT is not configured (empty API key)");
+        }
+        SttBackendCfg::Subscription { id, processor }
+            if id.trim().is_empty() || processor.trim().is_empty() =>
+        {
+            bail!("Subscription speech has no confirmed processor; choose it again in setup");
         }
         SttBackendCfg::Gigaam { model_dir } => stt::validate_gigaam_dir(model_dir)?,
         _ => {}
@@ -440,12 +446,17 @@ mod tests {
         let gigaam = SttBackendCfg::Gigaam {
             model_dir: "d".into(),
         };
+        let subscription = SttBackendCfg::Subscription {
+            id: "speech-v1".into(),
+            processor: "Example Speech".into(),
+        };
         // Cloud window must stay under Groq's 25 MB file cap:
         // secs × 16000 Hz × 2 B + 44 B header.
         let cloud_bytes = chunk_secs(&cloud) * u64::from(recorder::SAMPLE_RATE) * 2 + 44;
         assert!(cloud_bytes < 25 * 1024 * 1024, "{cloud_bytes}");
         // GigaAM windows are much smaller (in-process RAM bound).
         assert!(chunk_secs(&gigaam) <= 60);
+        assert_eq!(chunk_secs(&subscription), stt::SUBSCRIPTION_STT_MAX_SECONDS);
     }
 
     #[test]

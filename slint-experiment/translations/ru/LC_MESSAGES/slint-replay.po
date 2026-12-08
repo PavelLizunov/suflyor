@@ -2631,3 +2631,72 @@ msgstr "Подберите локальную модель для быстрых
 
 msgid "Record the phrase and tune Strata (about {} min)"
 msgstr "Записать фразу и оптимизировать Strata (около {} мин)"
+
+msgid "Set up with my subscription"
+msgstr "Настроить по моей подписке"
+
+msgid "Use your personal VPNRouter link for the services included with Ninitux. No separate provider keys."
+msgstr "Личная ссылка VPNRouter подключит услуги вашей подписки Ninitux. Отдельные ключи не нужны."
+
+msgid "Set up without a subscription"
+msgstr "Настроить без подписки"
+
+msgid "Choose your own answer model, speech recognition and voice. No Ninitux account required."
+msgstr "Выберите свою модель для ответов, распознавание речи и голос. Аккаунт Ninitux не нужен."
+
+msgid "Model for call answers"
+msgstr "Модель для ответов на созвоне"
+
+msgid "Voice for reading aloud"
+msgstr "Голос для чтения вслух"
+
+msgid "Back to basic settings"
+msgstr "Назад к основным настройкам"
+
+msgid "Advanced local model setup"
+msgstr "Расширенная настройка локальной модели"
+
+msgid "Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."
+msgstr "Суфлёр сам ищет VPNRouter на этом компьютере. Если подписка не найдена, один раз вставьте личную ссылку. Публичная страница Boosty не подходит для входа."
+
+msgid "Get a subscription on Boosty"
+msgstr "Оформить на Boosty"
+
+msgid "Use P100 for answers"
+msgstr "Использовать P100 для ответов"
+
+msgid "Use {} for answers"
+msgstr "Использовать {} для ответов"
+
+msgid "Connect voice: {}"
+msgstr "Подключить голос: {}"
+
+msgid "Use my own speech recognition"
+msgstr "Настроить распознавание самостоятельно"
+
+msgid "Advanced settings"
+msgstr "Расширенные настройки"
+
+msgid "Basic call settings"
+msgstr "Основные настройки созвона"
+
+msgid "Once your answer model and call audio are working, press Ask on the bar (F9 by default). Read aloud is optional."
+msgstr "Когда модель и звук созвона работают, нажмите «Спросить» на панели (по умолчанию F9). Озвучка необязательна."
+
+msgid "Answer model"
+msgstr "Модель для ответов"
+
+msgid "Speech recognition"
+msgstr "Распознавание речи"
+
+msgid "Voice settings"
+msgstr "Настройки голоса"
+
+msgid "Open audio diagnostics"
+msgstr "Открыть диагностику звука"
+
+msgid "Finish setup for now"
+msgstr "Завершить без проверки"
+
+msgid "Connecting a voice sends only a test sentence to the named processor. Nothing is played."
+msgstr "При подключении голоса указанный обработчик получит только проверочное предложение. Вслух ничего не прозвучит."

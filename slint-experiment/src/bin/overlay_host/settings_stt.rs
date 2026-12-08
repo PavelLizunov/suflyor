@@ -57,6 +57,7 @@ pub(crate) fn stt_provider_index(provider: &str) -> i32 {
     match provider {
         "gigaam" => 1,
         "whisper" => 2,
+        "subscription" => -1,
         _ => 0,
     }
 }
@@ -296,6 +297,9 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_stt_provider_changed(move |idx| {
+            if idx < 0 {
+                return;
+            }
             let provider = stt_provider_from_index(idx);
             let mut c = cfg_c.write();
             c.stt_provider = provider.to_string();

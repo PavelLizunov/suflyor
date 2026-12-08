@@ -27,7 +27,7 @@
 use crate::runtime_state::{lock, push_transcript_line, SharedSlintRuntime, SlintRuntime};
 use anyhow::{Context, Result};
 use overlay_backend::audio::{self, AudioChunk, AudioSource, TranscriptLine};
-use overlay_backend::config::SharedConfig;
+use overlay_backend::config::{SharedConfig, SttBackendCfg};
 use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use overlay_backend::journal::{now_unix_ms, Journal, JournalEvent};
 use overlay_backend::recorder::SessionRecorder;
@@ -566,32 +566,36 @@ fn start_session_inner(
     events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
 
     // ===== 2. Read cfg fields needed for capture + STT =====
-    let (mic_dev, sys_dev, stt_backend, stt_is_local, groq_key, language, whisper_prompt) = {
+    let (mic_dev, sys_dev, stt_backend, language, whisper_prompt) = {
         let c = cfg.read();
         (
             c.mic_capture_device(),
             c.system_capture_device(),
             c.stt_backend(),
-            c.stt_is_local(),
-            c.groq_api_key.clone(),
             c.stt_language.clone(),
             stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context),
         )
     };
     // QA builds may replay transcript lines instead; then no STT is checked.
     let qa_rx = qa_transcript_source();
-    // Only the cloud (Groq) backend needs a key — local GigaAM/Whisper don't.
-    if qa_rx.is_none() && !stt_is_local && groq_key.trim().is_empty() {
-        anyhow::bail!("Groq API key not set in settings (cfg.groq_api_key empty)");
-    }
-    // Local GigaAM: validate the model dir loads up front so we fail fast with a
-    // clear message instead of silently producing no transcripts once capture
-    // starts (mirrors the cloud-key bail above). One-shot blocking load (~0.5s).
-    if let (None, overlay_backend::config::SttBackendCfg::Gigaam { model_dir }) =
-        (&qa_rx, &stt_backend)
-    {
-        if let Err(e) = stt::validate_gigaam_dir(model_dir) {
-            anyhow::bail!("GigaAM model dir invalid: {e}");
+    if qa_rx.is_none() {
+        match &stt_backend {
+            SttBackendCfg::Cloud { api_key, .. } if api_key.trim().is_empty() => {
+                anyhow::bail!("Groq API key not set in settings (cfg.groq_api_key empty)");
+            }
+            SttBackendCfg::Subscription { id, processor }
+                if id.trim().is_empty() || processor.trim().is_empty() =>
+            {
+                anyhow::bail!(
+                    "Subscription speech has no confirmed processor; choose it again in setup"
+                );
+            }
+            SttBackendCfg::Gigaam { model_dir } => {
+                if let Err(e) = stt::validate_gigaam_dir(model_dir) {
+                    anyhow::bail!("GigaAM model dir invalid: {e}");
+                }
+            }
+            _ => {}
         }
     }
     // Phase E6 diagnostic — surface device names so we can debug
@@ -605,15 +609,14 @@ fn start_session_inner(
     // and is meaningless for the local engines). model= still shown for the
     // Whisper-family backends where it's the actual model id.
     let backend_desc = match &stt_backend {
-        overlay_backend::config::SttBackendCfg::Cloud { model, .. } => {
-            format!("cloud-groq (model={model})")
-        }
-        overlay_backend::config::SttBackendCfg::Whisper {
+        SttBackendCfg::Cloud { model, .. } => format!("cloud-groq (model={model})"),
+        SttBackendCfg::Subscription { .. } => "cloud-subscription".into(),
+        SttBackendCfg::Whisper {
             base_url, model, ..
-        } => format!("local-whisper (url={base_url} model={model})"),
-        overlay_backend::config::SttBackendCfg::Gigaam { model_dir } => {
-            format!("local-gigaam (dir={model_dir})")
+        } => {
+            format!("local-whisper (url={base_url} model={model})")
         }
+        SttBackendCfg::Gigaam { model_dir } => format!("local-gigaam (dir={model_dir})"),
     };
     log_info(&format!(
         "stt config — backend={backend_desc} language={:?} whisper_prompt={}",

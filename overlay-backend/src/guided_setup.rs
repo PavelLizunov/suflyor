@@ -18,6 +18,7 @@
 //! retries and applying a returned choice stay with the caller.
 
 pub mod p100;
+pub mod subscription;
 
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -39,6 +40,7 @@ const ENDPOINT: &str = "https://ninitux.com/api/v1/assistant/suflyor";
 
 /// Reserved fixture credential, including in builds that cannot use it.
 const SYNTHETIC_LOOPBACK_TOKEN: &str = "synthetic_loopback_setup_qa";
+const SYNTHETIC_BUNDLE_TOKEN: &str = "synthetic_loopback_bundle_qa";
 #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
 const ASSISTANT_LOOPBACK_ENDPOINT: &str = "http://127.0.0.1:19404/api/v1/assistant/suflyor";
 
@@ -223,6 +225,8 @@ pub enum Error {
     AccessExpired,
     /// The account behind the identity is disabled.
     AccessDisabled,
+    AuthenticationFailed,
+    NotGranted,
     /// The per-account quota rejected this request.
     RateLimited,
     RetryAfter(u32),
@@ -293,6 +297,20 @@ impl Error {
                     "Учётная запись VPNRouter отключена."
                 } else {
                     "This VPNRouter account is disabled."
+                }
+            }
+            Self::AuthenticationFailed => {
+                if ru {
+                    "Не удалось подтвердить личную ссылку VPNRouter."
+                } else {
+                    "The personal VPNRouter link could not be authenticated."
+                }
+            }
+            Self::NotGranted => {
+                if ru {
+                    "Эта услуга не предоставлена подписке."
+                } else {
+                    "This service is not included in the subscription."
                 }
             }
             Self::RateLimited | Self::RetryAfter(_) => {
@@ -491,7 +509,11 @@ struct Identity {
 
 impl Identity {
     fn is_loopback_fixture(&self) -> bool {
-        self.token == SYNTHETIC_LOOPBACK_TOKEN
+        self.token == SYNTHETIC_LOOPBACK_TOKEN || self.is_bundle_fixture()
+    }
+
+    fn is_bundle_fixture(&self) -> bool {
+        self.token == SYNTHETIC_BUNDLE_TOKEN
     }
 }
 
@@ -537,6 +559,20 @@ fn resolve_link(store: &dyn LinkStore, link: &str) -> Result<(Identity, bool), E
     stored_identity(store)
         .map(|identity| (identity, false))
         .ok_or(Error::MissingLink)
+}
+
+fn resolve_answer_identity(store: &dyn LinkStore, link: &str) -> Result<Identity, Error> {
+    #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+    if link.trim().is_empty() {
+        if let Some(identity) = store
+            .saved()
+            .and_then(|saved| parse_link(&saved))
+            .filter(Identity::is_bundle_fixture)
+        {
+            return Ok(identity);
+        }
+    }
+    resolve_link(store, link).map(|(identity, _)| identity)
 }
 
 fn parse_supplied_link(link: &str) -> Option<Identity> {
@@ -752,9 +788,22 @@ const fn locale(ru: bool) -> &'static str {
 }
 
 async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<u8>, Error> {
+    post_with(endpoint, identity, payload, legacy_post_error).await
+}
+
+async fn post_with<E: From<Error>>(
+    endpoint: &str,
+    identity: &Identity,
+    payload: &str,
+    map_status: fn(u16, Option<&str>) -> E,
+) -> Result<Vec<u8>, E> {
     let fixture = identity.is_loopback_fixture();
     if fixture != fixture_endpoint_allowed(endpoint) {
-        return Err(Error::InvalidLink);
+        return Err(Error::InvalidLink.into());
+    }
+    #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
+    if endpoint == subscription::LOOPBACK_CATALOGUE && !identity.is_bundle_fixture() {
+        return Err(Error::InvalidLink.into());
     }
     let mut builder = reqwest::Client::builder()
         // A redirect would move the credential to a different origin.
@@ -785,11 +834,11 @@ async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<
             .and_then(|v| v.parse::<u32>().ok())
             .filter(|v| *v > 0)
         {
-            return Err(Error::RetryAfter(seconds));
+            return Err(Error::RetryAfter(seconds).into());
         }
     }
     match status {
-        200 => read_bounded(response).await,
+        200 => read_bounded(response).await.map_err(E::from),
         403 | 503 | 504 => {
             // Use only recognized wire codes, with the same response size
             // limit as success. Never forward gateway error text.
@@ -797,18 +846,21 @@ async fn post(endpoint: &str, identity: &Identity, payload: &str) -> Result<Vec<
                 .await
                 .ok()
                 .and_then(|body| serde_json::from_slice::<WireError>(&body).ok());
-            Err(
-                match (status, code.as_ref().map(|code| code.error.as_str())) {
-                    (403, Some("subscription_expired" | "subscription_lapsed")) => {
-                        Error::AccessExpired
-                    }
-                    (503, Some("p100_offline")) => Error::Offline,
-                    (504, Some("upstream_timeout")) => Error::Timeout,
-                    _ => status_error(status),
-                },
-            )
+            Err(map_status(
+                status,
+                code.as_ref().map(|code| code.error.as_str()),
+            ))
         }
-        _ => Err(status_error(status)),
+        _ => Err(map_status(status, None)),
+    }
+}
+
+fn legacy_post_error(status: u16, code: Option<&str>) -> Error {
+    match (status, code) {
+        (403, Some("subscription_expired" | "subscription_lapsed")) => Error::AccessExpired,
+        (503, Some("p100_offline")) => Error::Offline,
+        (504, Some("upstream_timeout")) => Error::Timeout,
+        _ => status_error(status),
     }
 }
 
@@ -819,7 +871,9 @@ struct WireError {
 
 #[cfg(all(debug_assertions, feature = "setup-ui-test"))]
 fn fixture_endpoint_allowed(endpoint: &str) -> bool {
-    endpoint == ASSISTANT_LOOPBACK_ENDPOINT || p100::is_loopback_endpoint(endpoint)
+    endpoint == ASSISTANT_LOOPBACK_ENDPOINT
+        || p100::is_loopback_endpoint(endpoint)
+        || endpoint == subscription::LOOPBACK_CATALOGUE
 }
 
 #[cfg(not(all(debug_assertions, feature = "setup-ui-test")))]

@@ -74,6 +74,7 @@ use super::{
     Ordering, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString, TileWindows, VecModel,
     WindowRegistry,
 };
+use overlay_backend::config::SttBackendCfg;
 
 pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
     match (provider, is_macos) {
@@ -89,6 +90,7 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         // combo has no P100 entry yet, so keep its legacy selection.
         ("p100", false) => 5,
         ("p100", true) => 0,
+        ("subscription", _) => -1,
         // "cloud" and unknown providers both use the legacy bridge page.
         _ => 0,
     }
@@ -216,6 +218,11 @@ pub(crate) fn open_settings(
             return;
         }
     };
+    #[cfg(all(windows, not(feature = "remote-ui")))]
+    {
+        win.set_simple_settings_available(true);
+        win.set_active_tab(18);
+    }
     win.on_model_options_with_prompt(|ids, prompt| {
         use slint::Model;
         ModelRc::new(VecModel::from(
@@ -290,7 +297,15 @@ pub(crate) fn open_settings(
         let cfg_tab = cfg.clone();
         win.on_tab_selected(move |idx| {
             let Some(w) = weak.upgrade() else { return };
-            if idx == 15 && w.get_component_busy_index() == -1 {
+            if cfg!(windows)
+                && idx != super::settings_voice::subscription::TAB
+                && (super::settings_voice::subscription::is_open()
+                    || super::settings_voice::byo::is_pending())
+            {
+                w.set_tts_test_status("".into());
+                populate_tts_voices(&w, &cfg_tab.read());
+            }
+            if matches!(idx, 15 | 18) && w.get_component_busy_index() == -1 {
                 populate_component_rows(&w, &cfg_tab.read());
             }
         });
@@ -1437,27 +1452,17 @@ pub(crate) fn open_settings(
                 return;
             }
             // Toggle ON: start a new recording.
-            let (
-                mic_dev,
-                stt_backend,
-                stt_is_local,
-                groq_key,
-                stt_language,
-                trigger_keywords,
-                meeting_context,
-            ) = {
+            let (mic_dev, stt_backend, stt_language, trigger_keywords, meeting_context) = {
                 let c = cfg_c.read();
                 (
                     c.mic_capture_device(),
                     c.stt_backend(),
-                    c.stt_is_local(),
-                    c.groq_api_key.clone(),
                     c.stt_language.clone(),
                     c.trigger_keywords.clone(),
                     c.meeting_context.clone(),
                 )
             };
-            if !stt_is_local && groq_key.is_empty() {
+            if matches!(&stt_backend, SttBackendCfg::Cloud { api_key, .. } if api_key.is_empty()) {
                 w.set_meeting_context_result(SharedString::from(if ru {
                     "Ключ Groq не задан — откройте STT"
                 } else {
@@ -1593,6 +1598,8 @@ pub(crate) fn open_settings(
     win.on_close_clicked(move || {
         #[cfg(target_os = "macos")]
         super::diagnostics::cancel_mac_system_cue();
+        super::settings_voice::subscription::reset();
+        super::settings_voice::byo::reset();
         if let Some(w) = weak_close.upgrade() {
             #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
             super::settings_ai::reset_server_form(&w);
@@ -1609,6 +1616,8 @@ pub(crate) fn open_settings(
                 &cfg_for_close.read(),
             )));
         }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        super::wizard::return_from_setup_settings();
     });
 
     #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
@@ -1753,6 +1762,7 @@ pub(crate) fn populate_component_rows(
                     ComponentKind::Stt => {
                         c.installed = match snap.stt_provider.as_str() {
                             "cloud" => !snap.groq_api_key.trim().is_empty(),
+                            "subscription" => snap.has_subscription_stt_consent(),
                             "gigaam" => {
                                 super::settings_stt::installed_gigaam_dir(&snap.stt_gigaam_dir)
                                     .is_some()
@@ -1763,6 +1773,8 @@ pub(crate) fn populate_component_rows(
                         c.detail = if c.installed {
                             match snap.stt_provider.as_str() {
                                 "cloud" => "Groq Whisper".into(),
+                                "subscription" if ru => "Распознавание по подписке".into(),
+                                "subscription" => "Subscription speech".into(),
                                 "gigaam" => "GigaAM".into(),
                                 "whisper" => "External Whisper".into(),
                                 _ => String::new(),
@@ -1845,6 +1857,8 @@ pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
         ("local", true) => "Модель на этом ПК",
         ("local", false) => "Model on this PC",
         ("p100", _) => "Ninitux P100",
+        ("subscription", true) => "По подписке Ninitux",
+        ("subscription", false) => "Ninitux subscription",
         ("openai", _) => "OpenAI API",
         ("anthropic", _) => "Anthropic API",
         ("codex", true) => "ChatGPT через Codex",
@@ -1864,6 +1878,8 @@ fn not_needed_hint(
     if kind == ComponentKind::Stt {
         let engine = match snap.stt_provider.as_str() {
             "whisper" => "Whisper",
+            "subscription" if ru => return "Не нужно: речь распознаётся по подписке".into(),
+            "subscription" => return "Not needed: speech uses the subscription".into(),
             _ => "Groq",
         };
         return if ru {
@@ -1883,6 +1899,9 @@ fn not_needed_hint(
 /// Pure: whether a resolved endpoint has what a request needs. A bridge with
 /// no key counts only when its address was entered for screenshots.
 fn endpoint_ready(ep: &overlay_backend::ai::AiEndpoint, address_entered: bool) -> bool {
+    if ep.protocol == overlay_backend::ai::AiProtocol::SubscriptionAnswers {
+        return !ep.model.trim().is_empty() && overlay_backend::guided_setup::has_identity();
+    }
     if ep.protocol == overlay_backend::ai::AiProtocol::CodexSubscription {
         return !ep.model.trim().is_empty();
     }
@@ -1974,6 +1993,10 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
             },
         ),
         "whisper" => (!snap.stt_whisper_url.trim().is_empty(), "Whisper"),
+        "subscription" => (
+            snap.has_subscription_stt_consent(),
+            snap.subscription_stt_processor.as_str(),
+        ),
         _ => (!snap.groq_api_key.trim().is_empty(), "Groq Whisper"),
     };
     let speech_row = row(
@@ -1989,6 +2012,8 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
             ("gigaam", false) => "The GigaAM model is not downloaded: get it in the STT tab",
             ("whisper", true) => "Не указан адрес сервера Whisper",
             ("whisper", false) => "No Whisper server address",
+            ("subscription", true) => "Подтвердите обработчика речи в мастере настройки",
+            ("subscription", false) => "Confirm the speech processor in guided setup",
             (_, true) => "Нет ключа Groq: добавьте его во вкладке STT",
             (_, false) => "No Groq key: add it in the STT tab",
         },
@@ -2076,10 +2101,13 @@ pub(crate) fn populate_tile_monitors(win: &SettingsWindow, c: &overlay_backend::
 /// reflects the engine's own installed state.
 pub(crate) fn populate_tts_voices(win: &SettingsWindow, c: &overlay_backend::config::Config) {
     let ru = c.ui_is_ru();
-    win.set_tts_engine_names(ModelRc::new(VecModel::from(vec![
-        SharedString::from("Piper"),
-        SharedString::from(super::settings_voice::tera_engine_label(ru)),
-    ])));
+    super::settings_voice::byo::reset();
+    win.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
+    let subscription = super::settings_voice::subscription::populate_engines(win, c);
+    super::settings_voice::byo::append_choice(win, ru);
+    if super::settings_voice::byo::populate_selected(win, c) || subscription {
+        return;
+    }
     let engine = overlay_backend::tts::parse_engine(&c.tts_engine);
     win.set_tts_engine_index(match engine {
         overlay_backend::tts::EngineKind::Piper => 0,
@@ -2133,7 +2161,6 @@ pub(crate) fn populate_tts_voices(win: &SettingsWindow, c: &overlay_backend::con
             )));
         }
     }
-    win.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
 }
 
 fn key_presence_statuses(c: &overlay_backend::config::Config) -> [&'static str; 4] {

@@ -94,7 +94,9 @@ pub(crate) fn apply_reasoning_effort(body: &mut Value, protocol: AiProtocol, bas
         AiProtocol::OpenAiResponses => {
             obj.insert("reasoning".to_string(), json!({ "effort": effort }));
         }
-        AiProtocol::AnthropicMessages | AiProtocol::CodexSubscription => {}
+        AiProtocol::AnthropicMessages
+        | AiProtocol::CodexSubscription
+        | AiProtocol::SubscriptionAnswers => {}
     }
 }
 

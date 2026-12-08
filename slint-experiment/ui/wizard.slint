@@ -162,6 +162,13 @@ export component WizardWindow inherits Window {
     // the manual wizard. All state is separate from the automatic flow so an
     // asynchronous callback from one mode can never overwrite the other.
     in-out property <bool> p100-available;
+    private property <bool> manual-shortcuts;
+    private property <bool> advanced-local;
+    in-out property <[string]> subscription-answer-names;
+    in-out property <[string]> subscription-voice-names;
+    in property <bool> subscription-voice-busy;
+    in property <string> subscription-voice-status;
+    callback subscription-choice(bool, int);
     in-out property <bool> p100-mode;
     in-out property <string> p100-link;
     in-out property <bool> p100-busy;
@@ -329,13 +336,28 @@ export component WizardWindow inherits Window {
                                 spacing: Metrics.space-sm;
                                 Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                                 Text { text: @tr("Prepare the model, speech recognition and sound for a call."); wrap: word-wrap; color: Theme.text-secondary; }
-                                if root.automatic-phase == 0 && root.p100-available: ModeOption {
-                                    title: @tr("Connect P100");
-                                    desc: @tr("Answers from the Ninitux P100 server under your Boosty subscription. No key or server address is needed.");
-                                    selected: false;
+                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts: ModeOption {
+                                    title: @tr("Set up with my subscription");
+                                    desc: @tr("Use your personal VPNRouter link for the services included with Ninitux. No separate provider keys.");
+                                    selected: true;
                                     chosen => { root.p100-open(); }
                                 }
-                                if root.automatic-phase == 0: VerticalLayout {
+                                if root.automatic-phase == 0 && root.p100-available && !root.manual-shortcuts: ModeOption {
+                                    title: @tr("Set up without a subscription");
+                                    desc: @tr("Choose your own answer model, speech recognition and voice. No Ninitux account required.");
+                                    chosen => { root.manual-shortcuts = true; }
+                                }
+                                if root.automatic-phase == 0 && root.manual-shortcuts: VerticalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Button { text: @tr("Model for call answers"); clicked => { root.open-setup-settings(11); } }
+                                    Button { text: @tr("Speech recognition (STT)"); clicked => { root.open-setup-settings(12); } }
+                                    Button { text: @tr("Voice for reading aloud"); clicked => { root.open-setup-settings(5); } }
+                                    Button { text: @tr("Open diagnostics"); clicked => { root.open-setup-settings(13); } }
+                                    Button { text: @tr("Finish setup for now"); clicked => { root.finished(); } }
+                                    Button { text: root.advanced-local ? @tr("Back to basic settings") : @tr("Advanced local model setup"); clicked => { root.advanced-local = !root.advanced-local; } }
+                                    Button { text: @tr("Choose another setup"); clicked => { root.manual-shortcuts = false; root.advanced-local = false; } }
+                                }
+                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local): VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     goal := LineEdit { text <=> root.setup-goal; placeholder-text: @tr("What should Suflyor set up? For example, short answers (optional)"); }
                                     if root.find-online-model: LineEdit { text <=> root.online-model-input; placeholder-text: @tr("Model name or Hugging Face link"); }
@@ -351,7 +373,7 @@ export component WizardWindow inherits Window {
                                 if root.automatic-phase == 5: Button { text: @tr("Connect a model server"); clicked => { root.open-model-server(); } }
                                 if root.setup-busy: Button { text: @tr("Cancel"); clicked => { root.automatic-stop(); } }
                                 if root.automatic-phase == 2 || root.automatic-phase == 3 || root.automatic-phase == 5: Button { text: @tr("Choose another model"); clicked => { root.find-online-model = true; root.automatic-stop(); } }
-                                if root.automatic-phase == 0: Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
+                                if root.automatic-phase == 0 && (!root.p100-available || root.advanced-local): Button { text: @tr("Choose providers manually"); clicked => { root.manual-mode = true; root.manual-mode-chosen(); } }
                             }
                             // "Connect P100": a single subscription field. The host
                             // checks a complete paste automatically and keeps the
@@ -362,8 +384,8 @@ export component WizardWindow inherits Window {
                                 VerticalLayout {
                                     spacing: Metrics.space-sm;
                                     padding-right: 14px;
-                                    Text { text: @tr("Connect P100"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
-                                    Text { text: @tr("Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."); wrap: word-wrap; color: Theme.text-secondary; }
+                                    Text { text: @tr("Set up with my subscription"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
+                                    Text { text: @tr("Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."); wrap: word-wrap; color: Theme.text-secondary; }
                                     p100-field := LineEdit {
                                         text <=> root.p100-link;
                                         placeholder-text: @tr("Ninitux subscription link");
@@ -373,7 +395,7 @@ export component WizardWindow inherits Window {
                                         accepted => { root.p100-check(); }
                                     }
                                     Text {
-                                        text: @tr("Ninitux on Boosty");
+                                        text: @tr("Get a subscription on Boosty");
                                         color: Theme.accent;
                                         font-size: Metrics.font-caption;
                                         wrap: word-wrap;
@@ -385,12 +407,23 @@ export component WizardWindow inherits Window {
                                     if root.p100-probe-answer != "": Text { text: root.p100-probe-answer; wrap: word-wrap; color: Theme.text-secondary; }
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
-                                        if !root.p100-busy: Button { text: @tr("Check again"); clicked => { root.p100-check(); } }
+                                        if !root.p100-busy: Button { text: root.p100-phase == 10 ? @tr("Use P100 for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
                                         if root.p100-can-request: Button { text: root.p100-request-again ? @tr("Request again") : @tr("Request access in Telegram"); primary: true; clicked => { root.p100-request(); } }
                                         if root.p100-can-open-telegram: Button { text: @tr("Open Telegram"); clicked => { root.p100-open-telegram(); } }
                                         if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }
                                     }
-                                    if root.p100-busy || root.p100-waiting || root.p100-speech-busy: Button { text: @tr("Cancel"); clicked => { root.p100-cancel(); } }
+                                    if root.p100-busy || root.p100-waiting || root.p100-speech-busy || root.subscription-voice-busy: Button { text: @tr("Cancel"); clicked => { root.p100-cancel(); } }
+                                    for model[idx] in root.subscription-answer-names: Button {
+                                        text: @tr("Use {} for answers", model); enabled: !root.p100-busy && !root.p100-speech-busy;
+                                        clicked => { root.subscription-choice(false, idx); }
+                                    }
+                                    if root.subscription-voice-names.length > 0: Text { text: @tr("Connecting a voice sends only a test sentence to the named processor. Nothing is played."); wrap: word-wrap; color: Theme.text-secondary; }
+                                    for voice[idx] in root.subscription-voice-names: Button {
+                                        text: @tr("Connect voice: {}", voice); enabled: !root.p100-busy && !root.p100-speech-busy && !root.subscription-voice-busy;
+                                        clicked => { root.subscription-choice(true, idx); }
+                                    }
+                                    if root.subscription-voice-status != "": Text { text: root.subscription-voice-status; wrap: word-wrap; color: Theme.text-secondary; }
+                                    Button { text: @tr("Use my own speech recognition"); enabled: !root.p100-busy; clicked => { root.open-setup-settings(12); } }
                                     if root.p100-phase == 6 && root.p100-text-only-option: Button { text: @tr("Work with text only"); clicked => { root.p100-text-only(); } }
                                     if root.p100-phase == 9: Button { text: @tr("Start working"); clicked => { root.finished(); } }
                                     if root.p100-phase == 8: VerticalLayout {

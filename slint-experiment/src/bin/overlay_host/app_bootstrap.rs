@@ -12,6 +12,14 @@ const SETUP_COMPLETE_MARKER: &str = "setup-wizard.complete";
 /// restart during setup opens the wizard again and can restore its step.
 const SETUP_PENDING_MARKER: &str = "setup-wizard.pending";
 
+#[cfg(windows)]
+static NEW_PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn new_profile() -> bool {
+    NEW_PROFILE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn marker_path(name: &str) -> Option<PathBuf> {
     overlay_backend::paths::data_root().map(|root| root.join(name))
 }
@@ -132,6 +140,11 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         config_exists,
         setup_completed(),
         marker_exists(SETUP_PENDING_MARKER),
+    );
+    #[cfg(windows)]
+    NEW_PROFILE.store(
+        !config_exists && !setup_completed(),
+        std::sync::atomic::Ordering::Release,
     );
     if first_run && !setup_completed() && !marker_exists(SETUP_PENDING_MARKER) {
         mark_setup_pending();

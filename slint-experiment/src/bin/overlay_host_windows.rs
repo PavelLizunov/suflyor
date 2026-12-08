@@ -522,6 +522,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // Phase C — load config once at startup. SharedConfig (Arc<RwLock>)
     // because Settings tab will eventually mutate it.
     let cfg = config::shared();
+    tile_copy::subscription_tts::init(cfg.clone(), rt_handle.clone());
 
     // Deep lock (bar lock chip, managed-local only, v0.37): mirror the
     // PERSISTED flag into the process-wide request guard BEFORE anything can
@@ -548,11 +549,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         eprintln!("[overlay-host] hermes bridge: {status}");
     }
 
-    // Read-aloud — initialize the process-global TTS client once (engine +
-    // voice + rate from config; empty voice = auto-pick within the engine).
-    // RC17: `tts_engine` selects Piper (default) or the experimental Tera
-    // sidecar; Piper remains the automatic fallback. The Tera sidecar speaks
-    // `response_language`-tagged text.
+    // Prepare the local sidecars. Subscription playback connects only after
+    // an explicit user command and never forwards its voice ID to a sidecar.
     {
         let c = cfg.read();
         let voice = if c.tts_voice.trim().is_empty() {
@@ -626,6 +624,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
             ),
             "whisper" => format!("Whisper {}", c.stt_whisper_url),
+            "subscription" => "cloud subscription".into(),
             _ => "cloud Groq".to_string(),
         };
         diag!("stack: AI={} STT={}", ai_desc, stt_desc);
@@ -5530,6 +5529,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // Quit action calls `slint::quit_event_loop()`.
     overlay.show()?;
     let result = slint::run_event_loop_until_quit();
+    tile_copy::stop_read_aloud();
     // — remove the tray icon on the clean shutdown path (icon gone before
     // the process exits; a relaunch child adds its own, never a duplicate).
     #[cfg(windows)]

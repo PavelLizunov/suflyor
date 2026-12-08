@@ -17,6 +17,7 @@ use super::{
     RuntimeEvents, SharedSlintRuntime, SharedString, TileWindow, TileWindows, VecModel,
     AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
+use overlay_backend::config::SttBackendCfg;
 /// Phase E6 v42 — hard cap on a push-to-record hold (30 s). Backstop for a
 /// lost pointer-up (alt-tab / focus loss mid-hold): without it the record
 /// thread would loop forever on the stop flag and the PTT guard would stay
@@ -268,12 +269,10 @@ pub(crate) fn fire_ptt_ask(
             AskRoute::Text.fast_answers(&c),
         )
     };
-    let (stt_backend, stt_is_local, groq_key, stt_language, trigger_keywords) = {
+    let (stt_backend, stt_language, trigger_keywords) = {
         let c = cfg.read();
         (
             c.stt_backend(),
-            c.stt_is_local(),
-            c.groq_api_key.clone(),
             c.stt_language.clone(),
             c.trigger_keywords.clone(),
         )
@@ -300,7 +299,8 @@ pub(crate) fn fire_ptt_ask(
     let weak_cancelled = weak_for_title.clone();
     let request = async move {
         let whisper_prompt = stt::build_whisper_prompt(&trigger_keywords, &meeting_context);
-        let result = if !stt_is_local && groq_key.is_empty() {
+        let result = if matches!(&stt_backend, SttBackendCfg::Cloud { api_key, .. } if api_key.is_empty())
+        {
             Err(anyhow::anyhow!("Groq API key not set (Settings → STT)"))
         } else {
             stt::transcribe_once(
