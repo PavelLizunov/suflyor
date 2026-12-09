@@ -20,7 +20,7 @@ pub const MAX_RTTM_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_RUN_TIME: Duration = Duration::from_secs(3 * 60 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MODEL_LABEL: &str = "Nemotron-3-Diarization";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const RUNTIME_LABEL: &str = "Nemotron runtime";
 #[cfg(any(windows, test))]
 pub const WINDOWS_RUNTIME_URL: &str = "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.2.0/nemo-speech-0.2.0-windows-x86_64-cuda.zip";
@@ -29,7 +29,7 @@ pub const WINDOWS_RUNTIME_SIZE: u64 = 102_183_465;
 #[cfg(any(windows, test))]
 pub const WINDOWS_RUNTIME_SHA256: &str =
     "9ffe5e842c39a7d3211f3b2c3b3aa1bca8c0b2455d96d961ed5f22ec5108f98d";
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const WINDOWS_RUNTIME_ARCHIVE_ROOT: &str = "nemo-speech-0.2.0-windows-x86_64-cuda";
 
 static INSTALL_BUSY: AtomicBool = AtomicBool::new(false);
