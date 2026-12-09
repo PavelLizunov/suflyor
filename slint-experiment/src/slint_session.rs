@@ -497,6 +497,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // A fresh session always starts un-paused (the bar's Pause chip resets
         // its own AppState flag in the timer handler).
         s.paused = false;
+        s.semantic_session = None;
         // v0.22.0 — clear the previous session's auto-name + its latches/throttle.
         s.session_name = None;
         s.session_name_requested = false;
@@ -831,6 +832,17 @@ fn start_session_inner(
     lock(&rt).health_task = Some(health_task);
 
     // ===== 7. Spawn transcript forwarder =====
+    let session_gen = {
+        use overlay_backend::semantic_engine::live::{LiveOptions, LiveSemanticSession};
+
+        let c = cfg.read();
+        let mut state = lock(&rt);
+        state.semantic_skip_mic = c.detector_skip_mic;
+        state.semantic_session = c
+            .semantic_uses_question_queue()
+            .then(|| LiveSemanticSession::start(LiveOptions::from_config(&c, 2)));
+        state.session_gen
+    };
     let events_for_fwd = events.clone();
     let rt_for_fwd = rt.clone();
     let journal_for_fwd = journal.clone();
@@ -841,6 +853,7 @@ fn start_session_inner(
         cfg_for_fwd,
         rt_for_fwd,
         journal_for_fwd,
+        session_gen,
     ));
     lock(&rt).transcript_task = Some(forwarder);
 
@@ -995,6 +1008,7 @@ async fn transcript_forwarder(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     journal: Journal,
+    session_gen: u64,
 ) {
     while let Some(ev) = stt_rx.recv().await {
         // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
@@ -1027,10 +1041,26 @@ async fn transcript_forwarder(
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        {
+        let legacy_detect = {
+            let c = cfg.read();
             let mut s = lock(&rt);
+            if s.session_gen != session_gen {
+                break;
+            }
+            if s.paused || (line.source == AudioSource::Mic && s.mic_muted) {
+                continue;
+            }
+            let detect = detector_allows(line.source, c.detector_skip_mic);
+            s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-        }
+            match s.semantic_session.as_ref() {
+                Some(semantic) => {
+                    semantic.submit(ev, detect);
+                    false
+                }
+                None => detect,
+            }
+        };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
         // a cheap no-op on most calls).
@@ -1064,8 +1094,7 @@ async fn transcript_forwarder(
         // src-tauri's "skip mic when configured" rule so the user can
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
-        let skip_mic = cfg.read().detector_skip_mic;
-        if detector_allows(line.source, skip_mic) {
+        if legacy_detect {
             let events_for_tile = events.clone();
             let cfg_for_tile = cfg.clone();
             let rt_for_tile = rt.clone();
@@ -1073,7 +1102,6 @@ async fn transcript_forwarder(
             let line_text = line.text.clone();
             // Stamp the task with the current session generation so it can
             // detect a stop/restart that happens during its AI call.
-            let gen_for_tile = lock(&rt).session_gen;
             tokio::spawn(async move {
                 maybe_spawn_auto_tile(
                     events_for_tile,
@@ -1081,7 +1109,7 @@ async fn transcript_forwarder(
                     rt_for_tile,
                     journal_for_tile,
                     line_text,
-                    gen_for_tile,
+                    session_gen,
                 )
                 .await;
             });
@@ -1884,6 +1912,7 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
         SYSTEM_AUDIO_SESSION_STUCK.store(true, Ordering::Release);
     }
     s.system_audio_collector = None;
+    s.semantic_session = None;
     // Independent manual asks must stop before their journal is closed.
     s.cancel_session_requests();
     // Bump generation so an in-flight auto-tile call from this session

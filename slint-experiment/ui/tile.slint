@@ -265,6 +265,62 @@ export component TileWindow inherits Window {
     in-out property <int> tile-id: -1;
     // True while an answer is streaming — disables the follow-up input.
     in-out property <bool> followup-busy: false;
+    in-out property <bool> has-unread-followup: false;
+    property <bool> applying-followup: false;
+    property <bool> followup-scroll-pending: false;
+    property <int> selected-body-block: -1;
+
+    function reading-selection() -> bool {
+        return root.select-mode || root.capture-pending || root.selected-body-block >= 0;
+    }
+
+    function body-near-bottom() -> bool {
+        return body-scroll.content-height + body-scroll.content-y - body-scroll.height <= 24px;
+    }
+
+    function body-selection-changed(index: int, selected: bool) {
+        if (selected) { root.selected-body-block = index; }
+        else if (root.selected-body-block == index) { root.selected-body-block = -1; }
+    }
+
+    public function begin-followup-append() {
+        root.applying-followup = true;
+        if (root.reading-selection() || (!root.followup-scroll-pending && !root.body-near-bottom())) {
+            root.followup-scroll-pending = false;
+            root.has-unread-followup = true;
+        } else {
+            root.followup-scroll-pending = true;
+        }
+    }
+
+    public function end-followup-append() {
+        root.applying-followup = false;
+    }
+
+    public function jump-to-bottom() {
+        if (root.reading-selection()) {
+            root.has-unread-followup = true;
+            return;
+        }
+        body-scroll.content-y = min(0px, body-scroll.height - body-scroll.content-height);
+        root.has-unread-followup = false;
+    }
+
+    function open-unread-followup() {
+        root.select-mode = false;
+        root.selected-body-block = -1;
+        root.has-unread-followup = false;
+        root.followup-scroll-pending = true;
+    }
+
+    Timer {
+        interval: 1ms;
+        running: root.followup-scroll-pending;
+        triggered => {
+            root.followup-scroll-pending = false;
+            root.jump-to-bottom();
+        }
+    }
     in-out property <int> tile-idle-seconds: 0;
     // Set by the Windows lifetime controller. A negative value means paused.
     in property <int> tile-idle-deciseconds: -1;
@@ -331,7 +387,20 @@ export component TileWindow inherits Window {
     // Stale-marker guard: streaming re-renders REPLACE the blocks model on every delta
     // (fresh blocks come with marked=false), so clear the copied-check AND the
     // marked-count on any model swap. A settled answer fires no further set_blocks.
-    changed blocks => { root.copied-block-index = -1; root.marked-count = 0; root.mark-anchor = -1; root.capture-block-index = -1; root.capture-text = ""; root.capture-pending = false; root.select-mode = false; }
+    changed blocks => {
+        if (!root.applying-followup) {
+            root.copied-block-index = -1;
+            root.marked-count = 0;
+            root.mark-anchor = -1;
+            root.capture-block-index = -1;
+            root.capture-text = "";
+            root.capture-pending = false;
+            root.select-mode = false;
+            root.selected-body-block = -1;
+            root.has-unread-followup = false;
+            root.followup-scroll-pending = false;
+        }
+    }
     // v0.18.6 — «Повторить»: shown on a summary-failure tile that carries a
     // session id. Resumes the summary from the persisted conspect (re-maps only
     // the failed parts, then re-runs the reduce) — see retry_meeting_summary.
@@ -758,16 +827,23 @@ export component TileWindow inherits Window {
             }
 
             // ===== Markdown body (kind-discriminant renderer) =====
-            // Phase E6 fix — viewport-width and explicit Text width
+            // Phase E6 fix — content-width and explicit Text width
             // force `wrap: word-wrap` to actually engage. Without the
-            // viewport-width hint, ScrollView lets content render
+            // content-width hint, ScrollView lets content render
             // unconstrained → long Russian paragraphs overflowed the
             // dark fill area (user complaint "текст выходит за края").
-            if !root.select-mode : ScrollView {
-                vertical-stretch: 1;
+            body-scroll := ScrollView {
+                visible: !root.select-mode;
+                vertical-stretch: root.select-mode ? 0 : 1;
+                max-height: root.select-mode ? 0px : 100000px;
                 horizontal-stretch: 1;
-                viewport-width: self.width;
+                content-width: self.width;
                 min-height: 0px; // RS2: scroll inside the fixed tile, never grow the window (see below)
+                changed content-y => {
+                    if (!root.applying-followup && !root.reading-selection() && root.body-near-bottom()) {
+                        root.has-unread-followup = false;
+                    }
+                }
                 VerticalLayout {
                     spacing: Metrics.space-xs;
                     // Keep the final answer block scrollable above the fixed player.
@@ -793,6 +869,7 @@ export component TileWindow inherits Window {
                             text-color: Theme.text-primary;
                             wrap: word-wrap;
                             capture(a, c) => { root.capture-selection(i, a, c); }
+                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
                         }
                         // H2
                         if block.kind == 2 : SelectableText {
@@ -803,6 +880,7 @@ export component TileWindow inherits Window {
                             text-color: Theme.text-secondary;
                             wrap: word-wrap;
                             capture(a, c) => { root.capture-selection(i, a, c); }
+                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
                         }
                         // H3
                         if block.kind == 3 : SelectableText {
@@ -813,6 +891,7 @@ export component TileWindow inherits Window {
                             text-color: Theme.text-secondary;
                             wrap: word-wrap;
                             capture(a, c) => { root.capture-selection(i, a, c); }
+                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
                         }
                         // Paragraph (+ A2 star gutter on the right)
                         if block.kind == 0 : HorizontalLayout {
@@ -825,6 +904,7 @@ export component TileWindow inherits Window {
                                 wrap: word-wrap;
                                 horizontal-stretch: 1;
                                 capture(a, c) => { root.capture-selection(i, a, c); }
+                                selection-changed(selected) => { root.body-selection-changed(i, selected); }
                             }
                             if !root.plain-notice : StarMark {
                                 marked: block.marked;
@@ -849,6 +929,7 @@ export component TileWindow inherits Window {
                                 wrap: word-wrap;
                                 horizontal-stretch: 1;
                                 capture(a, c) => { root.capture-selection(i, a, c); }
+                                selection-changed(selected) => { root.body-selection-changed(i, selected); }
                             }
                             if !root.plain-notice : StarMark {
                                 marked: block.marked;
@@ -881,6 +962,7 @@ export component TileWindow inherits Window {
                                     text-color: Theme.text-primary;
                                     wrap: word-wrap;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
+                                    selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                 }
                             }
                         }
@@ -949,6 +1031,7 @@ export component TileWindow inherits Window {
                                         mono-family: Theme.font-mono;
                                         wrap: no-wrap;
                                         capture(a, c) => { root.capture-selection(i, a, c); }
+                                        selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                     }
                                 }
                             }
@@ -977,6 +1060,7 @@ export component TileWindow inherits Window {
                                     mono-family: Theme.font-mono;
                                     wrap: no-wrap;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
+                                    selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                 }
                             }
                         }
@@ -1093,6 +1177,45 @@ export component TileWindow inherits Window {
                         if (e.text == "ф" || e.text == "Ф") { self.select-all(); return accept; }
                     }
                     return reject;
+                }
+            }
+
+            if root.has-unread-followup && !root.capture-pending : HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    min-width: followup-content.preferred-width;
+                    height: 26px;
+                    border-radius: self.height / 2;
+                    background: followup-click.has-hover ? Theme.bg-surface : Theme.bg-elevated;
+                    border-width: Metrics.border-thin;
+                    border-color: Theme.accent;
+                    accessible-role: button;
+                    accessible-label: @tr("New follow-up");
+                    accessible-action-default => { root.open-unread-followup(); }
+                    followup-content := HorizontalLayout {
+                        alignment: center;
+                        spacing: Metrics.space-xs;
+                        padding-left: Metrics.space-sm;
+                        padding-right: Metrics.space-sm;
+                        Text {
+                            text: @tr("New follow-up");
+                            font-size: Metrics.font-caption;
+                            color: Theme.text-primary;
+                            vertical-alignment: center;
+                        }
+                        Rectangle {
+                            width: 12px;
+                            Image {
+                                width: 12px;
+                                height: 12px;
+                                y: (parent.height - self.height) / 2;
+                                source: @image-url("../assets/icons/arrow-up.svg");
+                                transform-rotation: 180deg;
+                                colorize: Theme.text-primary;
+                            }
+                        }
+                    }
+                    followup-click := TouchArea { clicked => { root.open-unread-followup(); } }
                 }
             }
 

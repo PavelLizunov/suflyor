@@ -2700,3 +2700,6 @@ msgstr "Завершить без проверки"
 
 msgid "Connecting a voice sends only a test sentence to the named processor. Nothing is played."
 msgstr "При подключении голоса указанный обработчик получит только проверочное предложение. Вслух ничего не прозвучит."
+
+msgid "New follow-up"
+msgstr "Новое уточнение"

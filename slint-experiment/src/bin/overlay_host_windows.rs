@@ -757,6 +757,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // can refresh the bar's active-stack readout. It now confirms readiness and
     // self-heals a dead :8080 mid-session instead of fire-and-forget launching.
     let tiles: TileWindows = Rc::new(RefCell::new(Vec::new()));
+    register_semantic_tile_windows(&tiles);
     let settings: Rc<RefCell<Option<SettingsWindow>>> = Rc::new(RefCell::new(None));
 
     #[cfg(windows)]
@@ -816,6 +817,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         current_streaming: std::sync::Mutex::new(None),
         ai_in_flight: Arc::new(std::sync::atomic::AtomicI32::new(0)),
         conversations: std::sync::Mutex::new(std::collections::HashMap::new()),
+        semantic_tiles: std::sync::Mutex::new(None),
         stream_gen: Arc::new(AtomicU64::new(0)),
         last_tile_render: std::sync::Mutex::new(std::time::Instant::now()),
         last_transcript_push: std::sync::Mutex::new(
@@ -1740,6 +1742,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let paused = {
                 let mut rt = slint_replay::runtime_state::lock(&slint_rt_pause);
                 rt.paused = !rt.paused;
+                if let Some(semantic) = &rt.semantic_session {
+                    semantic.invalidate_pending();
+                }
                 rt.paused
             };
             {
@@ -2092,6 +2097,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let rt_handle_for_poll = rt_handle.clone();
     let spawn_poll_timer = Timer::default();
     spawn_poll_timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
+        {
+            let config = cfg_for_poll.read();
+            slint_replay::runtime_state::lock(&slint_rt_for_poll)
+                .update_semantic_mic_gate(config.detector_skip_mic);
+        }
+        sync_open_tiles_to_semantic(
+            &slint_rt_for_poll,
+            &tiles_for_poll.borrow(),
+            &bridge_for_poll,
+        );
         // Phase E6 v19 — process at most 1 spawn request per 50 ms
         // tick (was 2 in v18). TileWindow::new + Slint layout +
         // apply_transparency + markdown::parse + on_*_clicked
@@ -2416,10 +2431,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // FIX #8 — bounded insert (caps + half-evicts the map).
                     bridge_for_poll.store_conversation(
                         convo_id,
-                        ConvoState {
-                            messages,
-                            rendered: req.spec.answer.clone(),
-                        },
+                        ConvoState::new(messages, req.spec.answer.clone()),
                     );
                 } else {
                     // Seed the completed-tile history with the SAME effective context
@@ -2432,6 +2444,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let bridge_seed = bridge_for_poll.clone();
                     let weak_seed = tile.as_weak();
                     let rendered = req.spec.answer.clone();
+                    let transcript_context = if matches!(
+                        req.kind,
+                        TileKind::Auto | TileKind::Manual | TileKind::System | TileKind::Mic
+                    ) {
+                        let runtime = slint_replay::runtime_state::lock(&slint_rt_for_poll);
+                        select_recent_labeled(&runtime.transcript, 8)
+                    } else {
+                        Vec::new()
+                    };
                     std::thread::spawn(move || {
                         let meeting_context = overlay_backend::memory::context_for_meeting(
                             &meeting_context,
@@ -2440,7 +2461,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         let mut messages = ai::build_live_request(
                             &meeting_context,
                             &response_language,
-                            &[],
+                            &transcript_context,
                             None,
                             Some(&question),
                             fast,
@@ -2456,7 +2477,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             if let Some(t) = weak_seed.upgrade() {
                                 bridge_seed.store_conversation(
                                     convo_id,
-                                    ConvoState { messages, rendered },
+                                    ConvoState::new(messages, rendered),
                                 );
                                 t.set_followup_busy(false);
                             }
@@ -3446,6 +3467,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 if let Some(t) = weak.upgrade() {
                     t.set_voice_recording(false);
+                    t.set_followup_busy(false);
                 }
                 fire_followup_ask(
                     (convo_id, text),

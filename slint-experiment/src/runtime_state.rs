@@ -75,6 +75,9 @@ pub struct SlintRuntime {
     /// into transcript-forwarder + per-port `*Inputs` snapshots.
     pub journal: Option<Journal>,
 
+    pub semantic_session: Option<overlay_backend::semantic_engine::live::LiveSemanticSession>,
+    pub(crate) semantic_skip_mic: bool,
+
     /// v0.18.6 — the current session's id (the journal-file stem), set at
     /// session start and — like `full_transcript` — deliberately kept across
     /// Стоп until the next Старт overwrites it. The Summary button keys the
@@ -193,6 +196,15 @@ pub struct SlintRuntime {
 }
 
 impl SlintRuntime {
+    pub fn update_semantic_mic_gate(&mut self, skip_mic: bool) {
+        if self.semantic_skip_mic != skip_mic {
+            self.semantic_skip_mic = skip_mic;
+            if let Some(semantic) = &self.semantic_session {
+                semantic.invalidate_pending();
+            }
+        }
+    }
+
     pub fn session_request_scope(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_requests
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)

@@ -14,7 +14,7 @@ pub mod generated;
 mod pure;
 
 mod host {
-    slint::include_modules!();
+    include!(concat!(env!("OUT_DIR"), "/remote_host.rs"));
 }
 
 use serde_json::{json, Value};
@@ -735,6 +735,7 @@ pub fn dispatch(message: &Value) {
                 log::warn!("remote-ui: call {win}.{name}: {e}");
             }
         }
+        #[cfg(target_os = "linux")]
         "drag" => {
             let adapter = REGISTRY.with(|r| r.borrow().adapters.get(win).and_then(Weak::upgrade));
             if let Some(adapter) = adapter {

@@ -80,13 +80,13 @@ pub(super) fn spawn_text_tile(
     // wire_speak/wire_copy read the text from here (NOT from tile.blocks).
     bridge.store_conversation(
         convo_id,
-        ConvoState {
-            messages: vec![ai::ChatMessage {
+        ConvoState::new(
+            vec![ai::ChatMessage {
                 role: "user".to_string(),
                 content: ai::MessageContent::Text(text.to_string()),
             }],
             rendered,
-        },
+        ),
     );
 
     {
@@ -233,13 +233,13 @@ pub(super) fn fill_ocr_tile(
     // from the conversation store, NOT tile.blocks).
     bridge.store_conversation(
         convo_id,
-        ConvoState {
-            messages: vec![ai::ChatMessage {
+        ConvoState::new(
+            vec![ai::ChatMessage {
                 role: "assistant".to_string(),
                 content: ai::MessageContent::Text(trimmed.to_string()),
             }],
-            rendered: trimmed.to_string(),
-        },
+            trimmed.to_string(),
+        ),
     );
     // Auto-read (mirror spawn_text_tile's tail). Mark the tile as speaking ONLY
     // when playback is accepted — a missing sidecar/voice must not show as
