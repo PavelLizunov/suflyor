@@ -59,3 +59,45 @@ jobs:
         with:
           name: suflyord-smoke
           path: ${{ runner.temp }}/smoke
+
+  package-omarchy:
+    needs: remote-ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config zstd \
+            libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev \
+            libwayland-dev libudev-dev libdbus-1-dev
+      - name: Install Rust 1.97.1
+        uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            slint-experiment
+            suflyor-tts
+            suflyor-teratts
+          key: omarchy-release
+      - name: Build and verify Omarchy release archive
+        run: bash scripts/build-omarchy-package.sh slint-experiment/target/release/bundle
+      - name: Read version
+        id: version
+        run: |
+          version="$(awk '/^\[package\]$/{p=1;next} p&&/^\[/{exit} p&&/^version = "/{sub(/^version = "/,"");sub(/".*$/,"");print;exit}' slint-experiment/Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Upload Omarchy release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: suflyor-v${{ steps.version.outputs.version }}-omarchy-${{ github.sha }}
+          path: |
+            slint-experiment/target/release/bundle/suflyor-*-omarchy-linux-x86_64.tar.zst
+            slint-experiment/target/release/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
