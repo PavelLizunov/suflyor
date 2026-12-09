@@ -20,6 +20,17 @@ pub const MAX_RTTM_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_RUN_TIME: Duration = Duration::from_secs(3 * 60 * 60);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const MODEL_LABEL: &str = "Nemotron-3-Diarization";
+#[cfg(any(windows, test))]
+const RUNTIME_LABEL: &str = "Nemotron runtime";
+#[cfg(any(windows, test))]
+pub const WINDOWS_RUNTIME_URL: &str = "https://github.com/NVIDIA/NeMo-Speech.cpp/releases/download/v0.2.0/nemo-speech-0.2.0-windows-x86_64-cuda.zip";
+#[cfg(any(windows, test))]
+pub const WINDOWS_RUNTIME_SIZE: u64 = 102_183_465;
+#[cfg(any(windows, test))]
+pub const WINDOWS_RUNTIME_SHA256: &str =
+    "9ffe5e842c39a7d3211f3b2c3b3aa1bca8c0b2455d96d961ed5f22ec5108f98d";
+#[cfg(any(windows, test))]
+const WINDOWS_RUNTIME_ARCHIVE_ROOT: &str = "nemo-speech-0.2.0-windows-x86_64-cuda";
 
 static INSTALL_BUSY: AtomicBool = AtomicBool::new(false);
 
@@ -59,22 +70,70 @@ pub fn model_path() -> Option<PathBuf> {
     })
 }
 
-/// Path to the staged official nemo-speech executable sibling to current_exe.
+/// Directory for the on-demand Nemotron runtime under selected speech model storage.
 #[must_use]
-pub fn runtime_path() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    let parent = exe.parent()?;
-    let runtime = parent.join("nemotron").join("bin").join(if cfg!(windows) {
+pub fn managed_runtime_dir() -> Option<PathBuf> {
+    crate::paths::speech_model_dir("diar").map(|d| d.join("nemotron-v3").join("runtime"))
+}
+
+fn runtime_exe_name() -> &'static str {
+    if cfg!(windows) {
         "nemo-speech.exe"
     } else {
         "nemo-speech"
-    });
-    // Keep the earlier Windows Nemotron RC layout usable as well.
-    if cfg!(windows) && !runtime.is_file() {
-        Some(parent.join("nemo-speech.exe"))
-    } else {
-        Some(runtime)
     }
+}
+
+fn runtime_complete(exe: &Path) -> bool {
+    if !exe.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        let Some(bin_dir) = exe.parent() else {
+            return false;
+        };
+        if !bin_dir.join("ggml-cpu.dll").is_file() || !bin_dir.join("ggml-cuda.dll").is_file() {
+            return false;
+        }
+    }
+    true
+}
+
+fn resolve_runtime_path(managed_dir: Option<&Path>, exe_dir: Option<&Path>) -> Option<PathBuf> {
+    let name = runtime_exe_name();
+    let managed = managed_dir.map(|d| d.join("bin").join(name));
+    if let Some(ref path) = managed {
+        if runtime_complete(path) {
+            return Some(path.clone());
+        }
+    }
+    if let Some(parent) = exe_dir {
+        let bundled = parent.join("nemotron").join("bin").join(name);
+        if runtime_complete(&bundled) {
+            return Some(bundled);
+        }
+        if cfg!(windows) {
+            let legacy = parent.join(name);
+            if runtime_complete(&legacy) {
+                return Some(legacy);
+            }
+        }
+        if !cfg!(windows) {
+            return Some(bundled);
+        }
+    }
+    managed
+}
+
+/// Path to the on-demand managed runtime, falling back to an existing staged
+/// runtime sibling to `current_exe` (for Linux/Omarchy or pre-0.41.0 upgrades).
+#[must_use]
+pub fn runtime_path() -> Option<PathBuf> {
+    let managed = managed_runtime_dir();
+    let exe = std::env::current_exe().ok();
+    let exe_dir = exe.as_deref().and_then(Path::parent);
+    resolve_runtime_path(managed.as_deref(), exe_dir)
 }
 
 /// True only when the exact model file exists with size 107012128 and runtime executable exists.
@@ -92,7 +151,7 @@ pub fn installed() -> bool {
     let Some(runtime) = runtime_path() else {
         return false;
     };
-    runtime.is_file()
+    runtime_complete(&runtime)
 }
 
 /// Verify exact file size and SHA-256 digest without removing the file.
@@ -113,22 +172,139 @@ fn verify_model_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Install the Nemotron diarization model.
-/// Verifies size and SHA-256 before committing, reuses verified existing model,
-/// and requires the staged runtime to be present.
+#[cfg(any(windows, test))]
+fn prune_unneeded_runtime_dirs(root: &Path) {
+    for rel in ["include", "lib", "share/doc"] {
+        let dir = root.join(rel);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn ensure_runtime_installed(
+    dest_dir: &Path,
+    cancel: &AtomicBool,
+    on: &dyn Fn(crate::diar_install::DiarProgress),
+) -> Result<()> {
+    if runtime_path().is_some_and(|p| runtime_complete(&p)) {
+        return Ok(());
+    }
+    if cancel.load(Ordering::Acquire) {
+        bail!("отменено");
+    }
+    let runtime_dir = managed_runtime_dir().context("Nemotron runtime path unavailable")?;
+    std::fs::create_dir_all(dest_dir).with_context(|| format!("create {}", dest_dir.display()))?;
+
+    let zip = dest_dir.join("nemo-speech-windows-cuda.zip.download");
+    let _ = std::fs::remove_file(&zip);
+
+    on(crate::diar_install::DiarProgress::Downloading(
+        RUNTIME_LABEL.to_string(),
+    ));
+    if let Err(err) = crate::download::curl_download(WINDOWS_RUNTIME_URL, &zip) {
+        on(crate::diar_install::DiarProgress::ModelFailed(
+            RUNTIME_LABEL.to_string(),
+        ));
+        return Err(err).context("download Nemotron runtime");
+    }
+
+    if cancel.load(Ordering::Acquire) {
+        let _ = std::fs::remove_file(&zip);
+        bail!("отменено");
+    }
+
+    on(crate::diar_install::DiarProgress::Verifying(
+        RUNTIME_LABEL.to_string(),
+    ));
+    let meta = match std::fs::metadata(&zip) {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = std::fs::remove_file(&zip);
+            on(crate::diar_install::DiarProgress::ModelFailed(
+                RUNTIME_LABEL.to_string(),
+            ));
+            return Err(e).context("read metadata of downloaded Nemotron runtime");
+        }
+    };
+    if meta.len() != WINDOWS_RUNTIME_SIZE {
+        let _ = std::fs::remove_file(&zip);
+        on(crate::diar_install::DiarProgress::ModelFailed(
+            RUNTIME_LABEL.to_string(),
+        ));
+        bail!(
+            "размер рантайма Nemotron не совпал: ожидался {WINDOWS_RUNTIME_SIZE}, получен {}",
+            meta.len()
+        );
+    }
+
+    if let Err(err) = crate::download::verify_sha256(&zip, WINDOWS_RUNTIME_SHA256, RUNTIME_LABEL) {
+        on(crate::diar_install::DiarProgress::ModelFailed(
+            RUNTIME_LABEL.to_string(),
+        ));
+        return Err(err);
+    }
+
+    let stage = tempfile::Builder::new()
+        .prefix("nemotron-runtime-stage-")
+        .tempdir_in(dest_dir)
+        .context("create Nemotron runtime staging directory")?;
+    let extract_res = crate::local_ai::extract_zip(&zip, stage.path());
+    let _ = std::fs::remove_file(&zip);
+    if let Err(err) = extract_res {
+        on(crate::diar_install::DiarProgress::ModelFailed(
+            RUNTIME_LABEL.to_string(),
+        ));
+        return Err(err).context("extract Nemotron runtime");
+    }
+
+    let unpacked = stage.path().join(WINDOWS_RUNTIME_ARCHIVE_ROOT);
+    for required in [
+        "bin/nemo-speech.exe",
+        "bin/ggml-cpu.dll",
+        "bin/ggml-cuda.dll",
+        "share/licenses/nemo-speech/LICENSE",
+    ] {
+        if !unpacked.join(required).is_file() {
+            on(crate::diar_install::DiarProgress::ModelFailed(
+                RUNTIME_LABEL.to_string(),
+            ));
+            bail!("Nemotron runtime archive is missing {required}");
+        }
+    }
+    prune_unneeded_runtime_dirs(&unpacked);
+
+    if runtime_dir.exists() {
+        std::fs::remove_dir_all(&runtime_dir)
+            .with_context(|| format!("replace {}", runtime_dir.display()))?;
+    }
+    std::fs::rename(&unpacked, &runtime_dir).context("commit Nemotron runtime")?;
+    Ok(())
+}
+
+/// Install the Nemotron diarization model (and on Windows, download the pinned
+/// runtime on demand if it is not already present).
+/// Verifies size and SHA-256 before committing and reuses verified existing files.
 pub fn install(cancel: &AtomicBool, on: &dyn Fn(crate::diar_install::DiarProgress)) -> Result<()> {
     let _guard = try_acquire_install()?;
-
-    let Some(runtime) = runtime_path() else {
-        bail!("Nemotron runtime unavailable");
-    };
-    if !runtime.is_file() {
-        bail!("Nemotron runtime unavailable");
-    }
 
     let dest = model_path().context("Nemotron model path unavailable")?;
     let dest_dir = dest.parent().context("model directory unavailable")?;
     std::fs::create_dir_all(dest_dir).with_context(|| format!("create {}", dest_dir.display()))?;
+
+    #[cfg(windows)]
+    ensure_runtime_installed(dest_dir, cancel, on)?;
+
+    #[cfg(not(windows))]
+    {
+        let Some(runtime) = runtime_path() else {
+            bail!("Nemotron runtime unavailable");
+        };
+        if !runtime_complete(&runtime) {
+            bail!("Nemotron runtime unavailable");
+        }
+    }
 
     if dest.is_file() && verify_model_file(&dest).is_ok() {
         on(crate::diar_install::DiarProgress::AlreadyInstalled(
@@ -455,4 +631,64 @@ fn parse_rttm(reader: impl BufRead, duration_ms: i64) -> Result<(Vec<DiarSegment
         })
         .collect();
     Ok((segments, map.len() as i64))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    fn create_fake_runtime(bin_dir: &Path) -> PathBuf {
+        std::fs::create_dir_all(bin_dir).unwrap();
+        let exe = bin_dir.join(runtime_exe_name());
+        std::fs::write(&exe, b"stub").unwrap();
+        #[cfg(windows)]
+        {
+            std::fs::write(bin_dir.join("ggml-cpu.dll"), b"stub").unwrap();
+            std::fs::write(bin_dir.join("ggml-cuda.dll"), b"stub").unwrap();
+        }
+        exe
+    }
+
+    #[test]
+    fn runtime_resolution_prefers_managed_over_bundled_and_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed = dir.path().join("managed");
+        let exe_dir = dir.path().join("install");
+        let bundled = create_fake_runtime(&exe_dir.join("nemotron").join("bin"));
+
+        assert_eq!(
+            resolve_runtime_path(Some(&managed), Some(&exe_dir)),
+            Some(bundled.clone())
+        );
+
+        let managed_exe = create_fake_runtime(&managed.join("bin"));
+        assert_eq!(
+            resolve_runtime_path(Some(&managed), Some(&exe_dir)),
+            Some(managed_exe)
+        );
+    }
+
+    #[test]
+    fn prune_unneeded_runtime_dirs_keeps_bin_and_licenses() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::create_dir_all(root.join("include/nemo_speech")).unwrap();
+        std::fs::create_dir_all(root.join("lib")).unwrap();
+        std::fs::create_dir_all(root.join("share/doc/nemo-speech")).unwrap();
+        std::fs::create_dir_all(root.join("share/licenses/nemo-speech")).unwrap();
+        std::fs::write(root.join("bin/nemo-speech.exe"), b"exe").unwrap();
+        std::fs::write(root.join("lib/nemo_speech_tts.lib"), b"lib").unwrap();
+        std::fs::write(root.join("share/licenses/nemo-speech/LICENSE"), b"mit").unwrap();
+
+        prune_unneeded_runtime_dirs(root);
+
+        assert!(root.join("bin/nemo-speech.exe").is_file());
+        assert!(root.join("share/licenses/nemo-speech/LICENSE").is_file());
+        assert!(!root.join("include").exists());
+        assert!(!root.join("lib").exists());
+        assert!(!root.join("share/doc").exists());
+    }
 }

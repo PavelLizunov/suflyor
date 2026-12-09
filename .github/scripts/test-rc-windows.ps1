@@ -43,7 +43,7 @@ if ((Get-Item -LiteralPath $installer).VersionInfo.ProductVersion -ne $version) 
 Write-Output "RC commit=$env:RC_COMMIT installer SHA-256=$env:RC_INSTALLER_SHA256"
 
 Invoke-Setup $installer '/S'
-$installedFiles = @('overlay-host.exe', 'suflyor-tts.exe', 'suflyor-teratts.exe', 'DirectML.dll', 'nemotron\bin\nemo-speech.exe', 'uninstall.exe')
+$installedFiles = @('overlay-host.exe', 'suflyor-tts.exe', 'suflyor-teratts.exe', 'DirectML.dll', 'uninstall.exe')
 foreach ($name in $installedFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $installDir $name) -PathType Leaf)) {
         throw "Missing installed file: $name"

@@ -3209,7 +3209,7 @@ fn archive_entry_is_safe(entry: &str) -> bool {
     })
 }
 
-fn extract_zip(zip: &Path, dest_dir: &Path) -> Result<()> {
+pub(crate) fn extract_zip(zip: &Path, dest_dir: &Path) -> Result<()> {
     // System32-pinned bsdtar (P1-1) so a `tar.exe` earlier on PATH can't be run.
     let tar = system_tar();
     let tar_s = tar.to_string_lossy().to_string();
