@@ -879,17 +879,21 @@ fn qa_transcript_source() -> Option<tokio::sync::mpsc::Receiver<stt::TranscriptE
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         let started = Instant::now();
-        for (delay, source, text) in lines {
+        for (index, (delay, source, text)) in lines.into_iter().enumerate() {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             log_info(&format!(
                 "QA transcript line sent at unix_ms={} ({} chars)",
                 now_unix_ms(),
                 text.chars().count()
             ));
+            let timestamp_ms = started.elapsed().as_millis() as u64;
             let event = stt::TranscriptEvent {
                 source,
                 text,
-                timestamp_ms: started.elapsed().as_millis() as u64,
+                timestamp_ms,
+                segment_id: index as u64 + 1,
+                flush_reason: stt::FlushReason::Silence,
+                speech_end_ts_ms: timestamp_ms,
             };
             if tx.send(event).await.is_err() {
                 return;

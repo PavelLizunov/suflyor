@@ -345,11 +345,31 @@ const MIN_VOICE_CHUNK_RATIO: f32 = 0.25;
 /// "noise floor + 1 keyboard click" pattern.
 const MIN_MEAN_RMS_FRACTION: f32 = 0.6;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlushReason {
+    #[default]
+    Silence,
+    MaxDuration,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptEvent {
     pub source: AudioSource,
     pub text: String,
     pub timestamp_ms: u64,
+    pub segment_id: u64,
+    pub flush_reason: FlushReason,
+    pub speech_end_ts_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct TranscriptMetadata {
+    source: AudioSource,
+    timestamp_ms: u64,
+    segment_id: u64,
+    flush_reason: FlushReason,
+    speech_end_ts_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,6 +472,7 @@ pub fn spawn(
 
         // Per-source rolling buffer + silence tracking
         let mut buffers: HashMap<AudioSource, Utterance> = HashMap::new();
+        let mut next_segment_id = 1u64;
         let mut tts_suppressed_sources: HashSet<AudioSource> = HashSet::new();
 
         let mut max_rms_log: HashMap<AudioSource, (f32, u64)> = HashMap::new();
@@ -502,11 +523,6 @@ pub fn spawn(
             let chunk_duration_ms = (chunk.pcm_i16.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
 
             utt.samples.extend_from_slice(&chunk.pcm_i16);
-            utt.last_ts_ms = chunk.timestamp_ms;
-            if utt.start_ts_ms == 0 {
-                utt.start_ts_ms = chunk.timestamp_ms;
-            }
-
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
             } else {
@@ -520,6 +536,7 @@ pub fn spawn(
                 }
                 utt.silent_run_ms = 0;
                 utt.had_voice = true;
+                utt.speech_end_ts_ms = chunk.timestamp_ms;
             }
 
             let dur_sec = utt.samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
@@ -576,7 +593,18 @@ pub fn spawn(
                     let tx = tx.clone();
                     let src = chunk.source;
                     let sample_count = to_send.samples.len();
-                    let start_ts = to_send.start_ts_ms;
+                    let metadata = TranscriptMetadata {
+                        source: src,
+                        timestamp_ms: to_send.start_ts_ms,
+                        segment_id: next_segment_id,
+                        flush_reason: if to_send.silent_run_ms >= VAD_HANG_MS {
+                            FlushReason::Silence
+                        } else {
+                            FlushReason::MaxDuration
+                        },
+                        speech_end_ts_ms: to_send.speech_end_ts_ms,
+                    };
+                    next_segment_id = next_segment_id.saturating_add(1);
                     let health_for_task = health.clone();
 
                     if let Some(model) = &gigaam {
@@ -608,8 +636,7 @@ pub fn spawn(
                                 .unwrap_or_else(|e| Err(anyhow::anyhow!("gigaam task join: {e}")));
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -629,8 +656,7 @@ pub fn spawn(
                                     .await;
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -668,8 +694,7 @@ pub fn spawn(
                             .await;
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -690,7 +715,7 @@ pub fn spawn(
 struct Utterance {
     samples: Vec<i16>,
     start_ts_ms: u64,
-    last_ts_ms: u64,
+    speech_end_ts_ms: u64,
     silent_run_ms: u64,
     had_voice: bool,
 }
@@ -1104,12 +1129,12 @@ async fn transcribe_once_attempt(
 /// emit the `TranscriptEvent`.
 async fn finish_transcript(
     result: Result<String>,
-    src: AudioSource,
-    start_ts_ms: u64,
+    metadata: TranscriptMetadata,
     sample_count: usize,
     tx: &mpsc::Sender<TranscriptEvent>,
     health: &crate::health::HealthSignals,
 ) {
+    let src = metadata.source;
     match result {
         Ok(text) if !text.trim().is_empty() => {
             if is_likely_hallucination(&text) {
@@ -1133,7 +1158,10 @@ async fn finish_transcript(
                     .send(TranscriptEvent {
                         source: src,
                         text,
-                        timestamp_ms: start_ts_ms,
+                        timestamp_ms: metadata.timestamp_ms,
+                        segment_id: metadata.segment_id,
+                        flush_reason: metadata.flush_reason,
+                        speech_end_ts_ms: metadata.speech_end_ts_ms,
                     })
                     .await;
             }

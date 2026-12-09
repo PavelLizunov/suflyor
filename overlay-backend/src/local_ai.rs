@@ -3365,7 +3365,7 @@ fn archive_link_target_is_safe(link_path: &str, target: &str) -> bool {
 /// resumes from the current file length) until the file reaches `expected`,
 /// polling the file size meanwhile for live progress. Mirrors the script's
 /// `Save-Model` loop (the HuggingFace Xet CDN resets open-ended GETs).
-fn curl_resumable(
+pub(crate) fn curl_resumable(
     url: &str,
     out: &Path,
     expected: u64,
@@ -3755,7 +3755,7 @@ const WHISPER_BINARIES_ALLOWANCE: u64 = 1_000_000_000;
 /// Stream a file through SHA-256, returning lowercase hex. None on an open/read
 /// error (the caller decides whether that's fatal). Shared by `verify_sha256`
 /// (the post-download gate) and `reuse_if_available` (the candidate check).
-fn sha256_hex_of(path: &Path) -> Option<String> {
+pub(crate) fn sha256_hex_of(path: &Path) -> Option<String> {
     sha256_hex_with_progress(path, |_| Ok(())).ok()
 }
 
@@ -3906,7 +3906,7 @@ impl std::fmt::Display for DiskSpaceError {
 
 impl std::error::Error for DiskSpaceError {}
 
-fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
     let want = name.to_ascii_lowercase();
     let want_bare = want.strip_suffix(".exe").unwrap_or(&want);
     let mut stack = vec![dir.to_path_buf()];
@@ -3949,7 +3949,7 @@ fn spawn_hidden(exe: &str, args: &[&str]) -> Result<Child> {
 /// Spawn a prepared command without a console window and tie it to the app's
 /// lifetime job. Child modules (Strata) build their own command lines, but
 /// spawning stays here.
-fn spawn_owned(cmd: &mut Command) -> Result<Child> {
+pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
     crate::download::no_window(cmd);
     #[cfg(target_os = "linux")]
     {
