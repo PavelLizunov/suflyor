@@ -225,13 +225,11 @@ pub(crate) async fn stream_inner(
     request_started_at: std::time::Instant,
 ) -> Result<()> {
     if endpoint.protocol == AiProtocol::SubscriptionAnswers {
-        let text = super::subscription_answers::answer(&endpoint.model, &messages).await?;
+        let (text, reason) =
+            super::subscription_answers::answer_with_limit(&endpoint.model, &messages, max_tokens)
+                .await?;
         if tx.send(AiEvent::Delta { text }).await.is_ok() {
-            let _ = tx
-                .send(AiEvent::Done {
-                    reason: "stop".into(),
-                })
-                .await;
+            let _ = tx.send(AiEvent::Done { reason }).await;
         }
         return Ok(());
     }

@@ -377,7 +377,20 @@ impl ServiceAccess {
     pub async fn answer(&self, prompt: &str) -> Result<String, ServiceError> {
         let request = self.answer_request(prompt)?;
         let body = self.send_data(Operation::Answers, request).await?;
-        read_text(&body, MAX_ANSWER_BYTES, &self.scope.authorization)
+        read_answer(&body, MAX_ANSWER_BYTES, &self.scope.authorization).map(|(text, _)| text)
+    }
+
+    /// Request a non-streaming answer with an explicit token budget (1..=4096)
+    /// and optional upstream `finish_reason` (e.g. `"length"` or `"stop"`).
+    pub async fn answer_with_limit(
+        &self,
+        prompt: &str,
+        max_tokens: u32,
+    ) -> Result<(String, Option<String>), ServiceError> {
+        let clamped = max_tokens.clamp(1, MAX_ANSWER_TOKENS);
+        let request = self.answer_request_with_limit(prompt, Some(clamped))?;
+        let body = self.send_data(Operation::Answers, request).await?;
+        read_answer(&body, MAX_ANSWER_BYTES, &self.scope.authorization)
     }
 
     /// Transcribe exactly the supplied mono 16 kHz signed PCM samples (up to 60 seconds).
@@ -397,6 +410,14 @@ impl ServiceAccess {
     }
 
     fn answer_request(&self, prompt: &str) -> Result<Request, ServiceError> {
+        self.answer_request_with_limit(prompt, None)
+    }
+
+    fn answer_request_with_limit(
+        &self,
+        prompt: &str,
+        max_tokens: Option<u32>,
+    ) -> Result<Request, ServiceError> {
         self.data_request(Operation::Answers, || {
             if !valid_text(prompt, MAX_ANSWER_PROMPT_BYTES) {
                 return Err(ServiceError::InvalidInput);
@@ -405,6 +426,7 @@ impl ServiceAccess {
                 version: super::VERSION,
                 prompt,
                 thinking: self.scope.disable_thinking.then_some("disabled"),
+                max_tokens,
             })
         })
     }
@@ -459,12 +481,16 @@ impl ServiceAccess {
     }
 }
 
+const MAX_ANSWER_TOKENS: u32 = 4096;
+
 #[derive(Serialize)]
 struct AnswerRequest<'a> {
     version: u8,
     prompt: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     thinking: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_tokens: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -478,6 +504,15 @@ struct SynthesisRequest<'a> {
 struct TextReply {
     version: u8,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AnswerReply {
+    version: u8,
+    text: String,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 fn encode_json(value: &impl Serialize) -> Result<Vec<u8>, ServiceError> {
@@ -499,18 +534,49 @@ fn read_text(
 ) -> Result<String, ServiceError> {
     let invalid = setup::Error::MalformedResponse;
     let reply: TextReply = serde_json::from_slice(body).map_err(|_| invalid)?;
+    validate_reply_text(reply.version, reply.text, limit, authorization)
+}
+
+fn read_answer(
+    body: &[u8],
+    limit: usize,
+    authorization: &HeaderValue,
+) -> Result<(String, Option<String>), ServiceError> {
+    let invalid = setup::Error::MalformedResponse;
+    let reply: AnswerReply = serde_json::from_slice(body).map_err(|_| invalid)?;
+    let text = validate_reply_text(reply.version, reply.text, limit, authorization)?;
+    let finish_reason = reply.finish_reason.and_then(|raw| {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && trimmed.len() <= 32
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        {
+            Some(trimmed.to_ascii_lowercase())
+        } else {
+            None
+        }
+    });
+    Ok((text, finish_reason))
+}
+
+fn validate_reply_text(
+    version: u8,
+    text: String,
+    limit: usize,
+    authorization: &HeaderValue,
+) -> Result<String, ServiceError> {
+    let invalid = setup::Error::MalformedResponse;
     let token = authorization
         .to_str()
         .ok()
         .and_then(|value| value.strip_prefix("Bearer "))
         .ok_or(invalid)?;
-    if reply.version != super::VERSION
-        || !valid_text(&reply.text, limit)
-        || reply.text.contains(token)
-    {
+    if version != super::VERSION || !valid_text(&text, limit) || text.contains(token) {
         return Err(invalid.into());
     }
-    Ok(reply.text)
+    Ok(text)
 }
 
 fn encode_pcm(samples: &[i16]) -> Result<Vec<u8>, ServiceError> {

@@ -35,14 +35,17 @@ pub async fn complete_with_usage_endpoint(
     max_tokens: u32,
 ) -> Result<(String, TokenUsage)> {
     if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+        check_deep_lock(&endpoint.base_url)?;
         let _permit = super::queue::acquire()
             .await
             .map_err(|_| anyhow!("AI request replaced by a newer one"))?;
-        let text = super::subscription_answers::answer(&endpoint.model, &messages).await?;
+        let (text, finish_reason) =
+            super::subscription_answers::answer_with_limit(&endpoint.model, &messages, max_tokens)
+                .await?;
         return Ok((
             text,
             TokenUsage {
-                finish_reason: "stop".into(),
+                finish_reason,
                 ..TokenUsage::default()
             },
         ));

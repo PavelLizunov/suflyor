@@ -15,6 +15,7 @@ use tokio::task::AbortHandle;
 use super::super::transcript_player::TranscriptPlayer;
 
 pub(super) const SAMPLE: &str = "This is a voice test.";
+pub(crate) const SUBSCRIPTION_VOICE_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const CHUNK_CHARS: usize = 240;
 const CHUNK_WORDS: usize = 30;
@@ -164,14 +165,14 @@ impl Route {
 
     fn available(&self) -> bool {
         match self {
-            Self::Subscription(_) => cfg!(windows),
+            Self::Subscription(_) => SUBSCRIPTION_VOICE_SUPPORTED,
             Self::OpenAi => byo::has_key(),
         }
     }
 
     fn is_current(&self, config: &Config) -> bool {
         match self {
-            Self::Subscription(voice) => cfg!(windows) && voice.is_current(config),
+            Self::Subscription(voice) => SUBSCRIPTION_VOICE_SUPPORTED && voice.is_current(config),
             Self::OpenAi => {
                 !changes_locked(config)
                     && config.tts_engine == OPENAI_ENGINE
@@ -622,7 +623,10 @@ mod tests {
         };
         let subscription = Route::confirmed(&config).expect("confirmed subscription");
         assert!(online_selected(&config));
-        assert_eq!(subscription.available(), cfg!(windows));
+        assert_eq!(
+            subscription.available(),
+            cfg!(any(windows, target_os = "macos"))
+        );
         config.subscription_tts_processor.clear();
         assert!(online_selected(&config));
         assert!(Route::confirmed(&config).is_none());

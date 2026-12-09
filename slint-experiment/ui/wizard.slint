@@ -154,7 +154,7 @@ export component WizardWindow inherits Window {
     in-out property <bool> automatic-available;
     in-out property <int> strata-tune-minutes;
     in-out property <bool> automatic-tune;
-    private property <bool> automatic-page: root.automatic-available && root.step == 0 && !root.manual-mode;
+    private property <bool> automatic-page: (root.automatic-available || root.p100-mode) && root.step == 0 && !root.manual-mode;
     private property <string> setup-goal;
 
     // "Connect P100" mode: one subscription field, automatic check after a
@@ -425,7 +425,7 @@ export component WizardWindow inherits Window {
                                     if root.subscription-voice-status != "": Text { text: root.subscription-voice-status; wrap: word-wrap; color: Theme.text-secondary; }
                                     Button { text: @tr("Use my own speech recognition"); enabled: !root.p100-busy; clicked => { root.open-setup-settings(12); } }
                                     if root.p100-phase == 6 && root.p100-text-only-option: Button { text: @tr("Work with text only"); clicked => { root.p100-text-only(); } }
-                                    if root.p100-phase == 9: Button { text: @tr("Start working"); clicked => { root.finished(); } }
+                                    if root.p100-phase == 9 || root.p100-phase == 11: Button { text: @tr("Start working"); clicked => { root.finished(); } }
                                     if root.p100-phase == 8: VerticalLayout {
                                         spacing: Metrics.space-sm;
                                         question := LineEdit {
@@ -447,7 +447,7 @@ export component WizardWindow inherits Window {
                                 }
                             }
                         }
-                        if root.step == 0 && !root.manual-mode && !root.automatic-available: VerticalLayout {
+                        if root.step == 0 && !root.manual-mode && !root.automatic-page: VerticalLayout {
                             spacing: Metrics.space-sm;
                             Text { text: @tr("Set up this computer"); font-size: Metrics.font-heading; font-weight: 700; color: Theme.text-primary; }
                             Text { text: @tr("Find a local model for fast answers during your calls. A Ninitux subscription lets the setup assistant choose a profile for this computer."); wrap: word-wrap; color: Theme.text-secondary; }
@@ -483,6 +483,10 @@ export component WizardWindow inherits Window {
                                 desc: @tr("For example, speech on this PC and AI in the cloud; set up in Settings.");
                                 selected: root.mode == 2;
                                 chosen => { root.mode = 2; root.mode-selected(2); }
+                            }
+                            if Platform.is-macos && root.p100-available: Button {
+                                text: @tr("Set up with my subscription");
+                                clicked => { root.p100-open(); }
                             }
                         }
 

@@ -31,10 +31,9 @@ use super::{
     try_acquire_mic, ComponentHandle, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString,
     WindowRegistry, WizardWindow,
 };
-#[cfg(target_os = "macos")]
 use std::sync::{atomic::AtomicBool, Arc};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), not(feature = "remote-ui")))]
 #[path = "wizard/guided.rs"]
 mod guided;
 
@@ -704,9 +703,14 @@ pub(crate) fn open_wizard(
     restore_wizard_progress(&win);
     #[cfg(target_os = "macos")]
     {
-        win.set_manual_mode(true);
         #[cfg(not(feature = "remote-ui"))]
-        win.set_p100_mode(false);
+        {
+            let subscription = win.get_step() == 0 && win.get_p100_mode();
+            win.set_p100_mode(subscription);
+            win.set_manual_mode(!subscription);
+        }
+        #[cfg(feature = "remote-ui")]
+        win.set_manual_mode(true);
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -725,7 +729,6 @@ pub(crate) fn open_wizard(
     let gigaam_offer = !cfg!(target_os = "macos")
         && super::settings_stt::installed_gigaam_dir(&cfg.read().stt_gigaam_dir).is_none();
     win.set_gigaam_offer(gigaam_offer);
-    #[cfg(target_os = "macos")]
     let cancellation = Arc::new(AtomicBool::new(false));
     wire_wizard_steps(
         &win,
@@ -737,8 +740,8 @@ pub(crate) fn open_wizard(
         #[cfg(target_os = "macos")]
         &cancellation,
     );
-    #[cfg(not(target_os = "macos"))]
-    let cancellation = guided::wire(&win, cfg, state);
+    #[cfg(any(not(target_os = "macos"), not(feature = "remote-ui")))]
+    guided::wire(&win, cfg, state, &cancellation);
     {
         let weak = win.as_weak();
         let ow = overlay_weak.clone();

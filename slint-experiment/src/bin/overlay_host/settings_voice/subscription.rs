@@ -6,6 +6,7 @@ use overlay_backend::guided_setup::subscription::{ServiceCatalogue, Speech};
 
 use super::super::tile_copy::{self, subscription_tts};
 use super::{ComponentHandle, ModelRc, SettingsWindow, SharedString, VecModel};
+use subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED;
 
 pub(crate) const TAB: i32 = 5;
 static GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -41,15 +42,15 @@ fn message(ru: bool, russian: &str, english: &str) -> SharedString {
 
 pub(crate) fn populate_engines(win: &SettingsWindow, cfg: &Config) -> bool {
     reset();
-    if !cfg!(windows) && cfg.uses_subscription_tts() {
+    if !SUBSCRIPTION_VOICE_SUPPORTED && cfg.uses_subscription_tts() {
         let ru = cfg.ui_is_ru();
         let choices = vec![
             SharedString::from("Piper"),
             SharedString::from(super::tera_engine_label(ru)),
             message(
                 ru,
-                "Подписка недоступна (только Windows)",
-                "Subscription unavailable (Windows only)",
+                "Подписка недоступна на этой платформе",
+                "Subscription unavailable on this platform",
             ),
         ];
         win.set_tts_engine_index(-1);
@@ -60,7 +61,7 @@ pub(crate) fn populate_engines(win: &SettingsWindow, cfg: &Config) -> bool {
         win.set_tts_voice_index(-1);
         return true;
     }
-    let active = cfg!(windows) && cfg.uses_subscription_tts();
+    let active = SUBSCRIPTION_VOICE_SUPPORTED && cfg.uses_subscription_tts();
     render_engines(win, cfg.ui_is_ru(), active);
     if active {
         render_voices(win, cfg, None, true);
@@ -72,7 +73,7 @@ fn render_engines(win: &SettingsWindow, ru: bool, subscription_visible: bool) {
     let piper = SharedString::from("Piper");
     let tera = SharedString::from(super::tera_engine_label(ru));
     let subscription = message(ru, "По подписке (онлайн)", "Subscription (online)");
-    let choices = if !cfg!(windows) {
+    let choices = if !SUBSCRIPTION_VOICE_SUPPORTED {
         vec![piper, tera]
     } else if subscription_visible {
         vec![subscription, tera, piper]
@@ -132,13 +133,14 @@ pub(super) fn engine_for_index(
     cfg: &Config,
     index: i32,
 ) -> Option<&'static str> {
-    let subscription_visible = cfg!(windows) && (cfg.uses_subscription_tts() || is_open());
+    let subscription_visible =
+        SUBSCRIPTION_VOICE_SUPPORTED && (cfg.uses_subscription_tts() || is_open());
     match index {
         0 if subscription_visible => {
             browse(win, cfg);
             None
         }
-        2 if cfg!(windows) && !subscription_visible => {
+        2 if SUBSCRIPTION_VOICE_SUPPORTED && !subscription_visible => {
             browse(win, cfg);
             None
         }

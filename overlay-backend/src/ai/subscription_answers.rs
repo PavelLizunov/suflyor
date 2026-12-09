@@ -63,13 +63,23 @@ fn check_switch_allowed(
 }
 
 pub(super) async fn answer(alias: &str, messages: &[ChatMessage]) -> Result<String> {
+    let (text, _) = answer_with_limit(alias, messages, 4096).await?;
+    Ok(text)
+}
+
+pub(super) async fn answer_with_limit(
+    alias: &str,
+    messages: &[ChatMessage],
+    max_tokens: u32,
+) -> Result<(String, String)> {
     if alias.trim().is_empty() {
         return Err(anyhow!("Select a subscription answer model"));
     }
     let prompt = answer_prompt(messages)?;
     let catalogue = ServiceCatalogue::load("").await?;
     let access = catalogue.connect(Operation::Answers, alias).await?;
-    Ok(access.answer(&prompt).await?)
+    let (text, finish_reason) = access.answer_with_limit(&prompt, max_tokens).await?;
+    Ok((text, finish_reason.unwrap_or_else(|| "stop".into())))
 }
 
 fn answer_prompt(messages: &[ChatMessage]) -> Result<String> {

@@ -129,6 +129,10 @@ fn open_external(url: &str) {
     if let Err(error) = std::process::Command::new("explorer").arg(url).spawn() {
         log::warn!("guided P100: could not open the subscription link: {error}");
     }
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("/usr/bin/open").arg(url).spawn().is_err() {
+        log::warn!("guided P100: could not open the subscription link");
+    }
 }
 
 fn valid_telegram(url: &str) -> bool {
@@ -185,8 +189,8 @@ fn remember_note(remembered: bool, ru: bool) -> &'static str {
     } else {
         text(
             ru,
-            " The subscription works, but Windows did not save the sign-in. Paste the link again after a restart.",
-            " Подписка работает, но Windows не сохранил вход. После перезапуска вставьте ссылку снова.",
+            " The subscription works, but Suflyor could not save the sign-in. Paste the link again after a restart.",
+            " Подписка работает, но Суфлёр не смог сохранить вход. После перезапуска вставьте ссылку снова.",
         )
     }
 }
@@ -402,11 +406,14 @@ struct SpeechPlan {
 
 impl SpeechPlan {
     fn new(cfg: &config::Config, grants: Option<&Capabilities>) -> Self {
+        #[cfg(windows)]
         let offer_first_voice = grants.is_some_and(|list| !list.tts.is_empty())
             && crate::app_bootstrap::new_profile()
             && !crate::app_bootstrap::setup_completed()
             && !overlay_backend::tts::tera_usable()
             && !overlay_backend::tts::is_available();
+        #[cfg(target_os = "macos")]
+        let offer_first_voice = false;
         Self::for_profile(cfg, grants, offer_first_voice)
     }
 
@@ -531,8 +538,9 @@ fn offer_independent_services(w: &WizardWindow, rt: &Runtime, cfg: &config::Conf
 }
 
 fn default_answer_slot(cfg: &config::Config) -> bool {
-    (cfg.ai_provider == "cloud" && cfg.has_factory_bridge_example())
-        || (cfg.ai_provider == "subscription" && cfg.subscription_answer_id.trim().is_empty())
+    cfg!(windows)
+        && ((cfg.ai_provider == "cloud" && cfg.has_factory_bridge_example())
+            || (cfg.ai_provider == "subscription" && cfg.subscription_answer_id.trim().is_empty()))
 }
 
 fn show_grant_choices(w: &WizardWindow, rt: &Runtime) {
@@ -1359,7 +1367,8 @@ fn connect_now(
         match outcome {
             Ok(done) => {
                 *lock(&worker_rt.model) = Some(done.model.clone());
-                if !worker_cfg.read().has_selected_stt()
+                if cfg!(windows)
+                    && !worker_cfg.read().has_selected_stt()
                     && lock(&worker_rt.grants)
                         .as_ref()
                         .is_none_or(|list| list.stt.is_empty() && list.tts.is_empty())
@@ -1981,9 +1990,9 @@ fn start_speech(
                     w.set_p100_can_record(false);
                     w.set_p100_text_only_option(false);
                     let detail = if ru {
-                        format!("К созвону всё готово. Отвечает модель P100: {model}.")
+                        format!("К созвону всё готово. Отвечает модель: {model}.")
                     } else {
-                        format!("Ready for the call. P100 answers with: {model}.")
+                        format!("Ready for the call. Answer model: {model}.")
                     };
                     let heard = if ru {
                         format!("Микрофон, системный звук и распознавание проверены. Распознано: {words}")
@@ -2358,6 +2367,8 @@ pub(super) fn wire(
                 );
                 return;
             }
+            #[cfg(target_os = "macos")]
+            w.set_manual_mode(false);
             w.set_p100_mode(true);
             w.set_p100_phase(PHASE_FORM);
             w.set_p100_busy(false);
@@ -2620,6 +2631,7 @@ pub(super) fn wire(
             w.set_p100_can_record(false);
             w.set_p100_ask_busy(false);
             w.set_p100_speech_busy(false);
+            w.set_subscription_voice_busy(false);
             w.set_p100_text_only_option(false);
             w.set_p100_phase(PHASE_FORM);
             w.set_p100_detail(
@@ -2663,10 +2675,20 @@ pub(super) fn wire(
     }
     {
         let weak = win.as_weak();
+        let rt = rt.clone();
         win.on_p100_back(move || {
             let Some(w) = weak.upgrade() else { return };
             w.invoke_p100_cancel();
             w.set_p100_mode(false);
+            *lock(&rt.link) = None;
+            w.set_p100_link(SharedString::default());
+            w.set_p100_model(SharedString::default());
+            w.set_p100_probe_answer(SharedString::default());
+            w.set_p100_question(SharedString::default());
+            w.set_p100_answer(SharedString::default());
+            w.set_p100_speech_detail(SharedString::default());
+            #[cfg(target_os = "macos")]
+            w.set_manual_mode(true);
             set_form(&w);
             super::super::save_wizard_progress(&w);
         });
@@ -2741,8 +2763,8 @@ mod tests {
     }
 
     #[test]
-    fn only_a_factory_answer_route_can_be_replaced_without_confirmation() {
-        assert!(default_answer_slot(&config::Config::defaults()));
+    fn only_windows_can_replace_a_factory_answer_route_without_confirmation() {
+        assert_eq!(default_answer_slot(&config::Config::defaults()), cfg!(windows));
         assert!(!default_answer_slot(&prior()));
         let mut local = config::Config::defaults();
         local.ai_provider = "local".into();

@@ -90,7 +90,8 @@ pub(crate) fn ai_provider_index(provider: &str, is_macos: bool) -> i32 {
         // combo has no P100 entry yet, so keep its legacy selection.
         ("p100", false) => 5,
         ("p100", true) => 0,
-        ("subscription", _) => -1,
+        ("subscription", true) => -2,
+        ("subscription", false) => -1,
         // "cloud" and unknown providers both use the legacy bridge page.
         _ => 0,
     }
@@ -297,7 +298,7 @@ pub(crate) fn open_settings(
         let cfg_tab = cfg.clone();
         win.on_tab_selected(move |idx| {
             let Some(w) = weak.upgrade() else { return };
-            if cfg!(windows)
+            if super::tile_copy::subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED
                 && idx != super::settings_voice::subscription::TAB
                 && (super::settings_voice::subscription::is_open()
                     || super::settings_voice::byo::is_pending())
@@ -2751,6 +2752,8 @@ mod tests {
     #[test]
     fn codex_has_no_fake_cloud_selection_on_macos() {
         assert_eq!(ai_provider_index("codex", true), -1);
+        assert_eq!(ai_provider_index("subscription", true), -2);
+        assert_eq!(ai_provider_index("subscription", false), -1);
         assert_eq!(ai_provider_index("codex", false), 4);
         assert_eq!(ai_provider_index("cloud", true), 0);
         assert_eq!(ai_provider_index("local", true), 1);

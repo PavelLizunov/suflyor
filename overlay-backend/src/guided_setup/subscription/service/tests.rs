@@ -334,7 +334,36 @@ fn bundle_flash_answers_explicitly_request_thinking_off() {
             serde_json::from_slice::<Value>(request.body().unwrap().as_bytes().unwrap()).unwrap(),
             json!({"version": 1, "prompt": "Synthetic question", "thinking": "disabled"})
         );
+        let bounded = access(Operation::Answers, alias)
+            .answer_request_with_limit("Synthetic question", Some(512))
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(bounded.body().unwrap().as_bytes().unwrap()).unwrap(),
+            json!({
+                "version": 1,
+                "prompt": "Synthetic question",
+                "thinking": "disabled",
+                "max_tokens": 512
+            })
+        );
     }
+    let auth = HeaderValue::from_str(&format!("Bearer {TOKEN}")).unwrap();
+    let (text, reason) = read_answer(
+        br#"{"version":1,"text":"Trimmed reply","finish_reason":"length"}"#,
+        MAX_ANSWER_BYTES,
+        &auth,
+    )
+    .unwrap();
+    assert_eq!(text, "Trimmed reply");
+    assert_eq!(reason.as_deref(), Some("length"));
+    let (plain, omitted) = read_answer(
+        br#"{"version":1,"text":"Plain reply"}"#,
+        MAX_ANSWER_BYTES,
+        &auth,
+    )
+    .unwrap();
+    assert_eq!(plain, "Plain reply");
+    assert_eq!(omitted, None);
 }
 
 #[test]

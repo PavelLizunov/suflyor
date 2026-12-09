@@ -15,6 +15,7 @@ use overlay_backend::{
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub use overlay_backend::local_ai::Progress;
 
@@ -52,13 +53,26 @@ pub fn prompt(ru: bool) -> &'static str {
 
 pub(super) struct VerifiedSpeech {
     pub words: String,
+    #[cfg(windows)]
     pcm: Vec<i16>,
+    #[cfg(windows)]
     backend: SttBackendCfg,
 }
 
 impl VerifiedSpeech {
+    fn new(words: String, _pcm: Vec<i16>, _backend: SttBackendCfg) -> Self {
+        Self {
+            words,
+            #[cfg(windows)]
+            pcm: _pcm,
+            #[cfg(windows)]
+            backend: _backend,
+        }
+    }
+
     // The optional tuner reuses the explicitly recorded phrase. It never opens
     // the microphone again or stores the recording on disk.
+    #[cfg(windows)]
     pub(super) fn recheck(&self, cfg: &Config) -> anyhow::Result<()> {
         let ru = cfg.ui_is_ru();
         anyhow::ensure!(
@@ -82,10 +96,11 @@ impl VerifiedSpeech {
 /// between phases, the single-microphone guard, the saved device selection
 /// (falling back to a working default), the selected recognizer first, and the
 /// deep lock for any install or settings write.
+#[cfg(windows)]
 pub(super) fn verify(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
 ) -> Result<VerifiedSpeech, String> {
@@ -96,7 +111,7 @@ pub(super) fn verify(
 pub(super) fn verify_p100(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
     expected: &SttBackendCfg,
@@ -114,7 +129,7 @@ pub(super) fn verify_p100(
 pub(super) fn verify_subscription(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
     consent: SubscriptionConsent<'_>,
@@ -157,6 +172,7 @@ pub(super) struct SubscriptionConsent<'a> {
 
 #[derive(Clone, Copy)]
 enum VerificationMode<'a> {
+    #[cfg(windows)]
     Repair,
     Preserve(&'a SttBackendCfg),
     Subscription(SubscriptionConsent<'a>),
@@ -165,6 +181,7 @@ enum VerificationMode<'a> {
 impl VerificationMode<'_> {
     fn matches_snapshot(self, snapshot: &Snapshot) -> bool {
         match self {
+            #[cfg(windows)]
             Self::Repair => true,
             Self::Preserve(expected) => expected == &snapshot.backend,
             Self::Subscription(consent) => {
@@ -174,11 +191,13 @@ impl VerificationMode<'_> {
     }
 
     fn permits_repair(self, snapshot: &Snapshot) -> bool {
-        match self {
-            Self::Repair => !matches!(&snapshot.backend, SttBackendCfg::Subscription { .. }),
-            Self::Preserve(_) => !snapshot.selected,
-            Self::Subscription(_) => false,
-        }
+        cfg!(windows)
+            && match self {
+                #[cfg(windows)]
+                Self::Repair => !matches!(&snapshot.backend, SttBackendCfg::Subscription { .. }),
+                Self::Preserve(_) => !snapshot.selected,
+                Self::Subscription(_) => false,
+            }
     }
 
     fn recognizer_failed(self, message: String) -> VerificationFailure {
@@ -193,7 +212,7 @@ impl VerificationMode<'_> {
 fn verify_inner(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
     mode: VerificationMode<'_>,
@@ -289,11 +308,7 @@ fn verify_inner(
             }
         })?;
         let backend = save_verified(cfg, &snapshot, &mic, &system, provider, cancel, ru)?;
-        return Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-            backend,
-        });
+        return Ok(VerifiedSpeech::new(verified, pcm, backend));
     }
     if cfg.read().deep_lock || deep_lock::deep_lock_active() {
         return Err(deep_lock::lifecycle_guard_notice(ru).to_string().into());
@@ -320,11 +335,7 @@ fn verify_inner(
             cancel,
             ru,
         )?;
-        return Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-            backend,
-        });
+        return Ok(VerifiedSpeech::new(verified, pcm, backend));
     }
     // Keep Whisper and its process handles only once it recognized the same recording.
     progress(Progress::Step(
@@ -359,11 +370,7 @@ fn verify_inner(
             cancel,
             ru,
         )?;
-        Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-            backend,
-        })
+        Ok(VerifiedSpeech::new(verified, pcm, backend))
     })();
     if outcome.is_err() {
         local_ai::terminate_servers(installed.servers);
@@ -396,8 +403,8 @@ impl Snapshot {
 
     fn from_config(current: &Config) -> Self {
         Self {
-            mic: current.mic_device.clone(),
-            system: current.system_audio_device.clone(),
+            mic: current.mic_capture_device(),
+            system: current.system_capture_device(),
             provider: current.stt_provider.clone(),
             gigaam_dir: current.stt_gigaam_dir.clone(),
             language: current.stt_language.clone(),
@@ -410,6 +417,9 @@ impl Snapshot {
 /// Keep a saved device only while it is still enumerated; otherwise fall back
 /// to the default endpoint, which is the device the app would actually open.
 fn working_devices(snapshot: &Snapshot) -> (Option<String>, Option<String>) {
+    if cfg!(target_os = "macos") {
+        return (snapshot.mic.clone(), snapshot.system.clone());
+    }
     let selected = |wanted: &Option<String>, known: &[String]| -> Option<String> {
         wanted
             .clone()
@@ -438,7 +448,7 @@ fn working_devices(snapshot: &Snapshot) -> (Option<String>, Option<String>) {
 /// been closed, so the probe can never bleed into the recorded phrase.
 fn check_output(
     device: &Option<String>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
@@ -460,17 +470,12 @@ fn check_output(
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        // No loopback output probe in these seams. Keep the old cue-plus-level
-        // check so the module still compiles and reports honestly.
-        match audio::play_tone_and_capture(device.clone()) {
-            Ok(samples) if audio::rms_dbfs(&samples) > -60.0 => {}
-            Ok(_) => return Err(output_silent(ru)),
-            Err(error) => {
-                log::warn!("guided speech: output probe could not run: {error}");
-                return Err(output_unavailable(ru));
-            }
+        let outcome = crate::diagnostics::run_mac_system_cue(cancel.clone(), device.clone());
+        let (level, message) = crate::diagnostics::mac_system_cue_message(outcome, ru);
+        if level != 0 {
+            return Err(message);
         }
     }
     if cancel.load(Ordering::Acquire) {
@@ -734,11 +739,11 @@ fn save_verified(
     }
     let mut next = current.clone();
     let mut changed = false;
-    if next.mic_device.as_deref() != mic.as_deref() {
+    if !cfg!(target_os = "macos") && next.mic_device.as_deref() != mic.as_deref() {
         next.mic_device = mic.clone();
         changed = true;
     }
-    if next.system_audio_device.as_deref() != system.as_deref() {
+    if !cfg!(target_os = "macos") && next.system_audio_device.as_deref() != system.as_deref() {
         next.system_audio_device = system.clone();
         changed = true;
     }
@@ -782,8 +787,8 @@ fn save_verified(
 
 /// Only the fields this check depends on. Unrelated edits survive the save.
 fn changed_settings(current: &Config, snapshot: &Snapshot) -> bool {
-    current.mic_device != snapshot.mic
-        || current.system_audio_device != snapshot.system
+    current.mic_capture_device() != snapshot.mic
+        || current.system_capture_device() != snapshot.system
         || current.stt_provider != snapshot.provider
         || current.stt_gigaam_dir != snapshot.gigaam_dir
         || current.stt_language != snapshot.language
@@ -811,11 +816,19 @@ fn microphone_busy(ru: bool) -> String {
 }
 
 fn no_audio(ru: bool) -> String {
-    text(
-        ru,
-        "No audio was recorded. Check the selected microphone and Windows access in Settings - Privacy - Microphone.",
-        "Звук не записан. Проверьте выбранный микрофон и разрешение Windows: Параметры - Конфиденциальность - Микрофон.",
-    )
+    if cfg!(target_os = "macos") {
+        text(
+            ru,
+            "No audio was recorded. Check the selected microphone and macOS access in System Settings - Privacy & Security - Microphone.",
+            "Звук не записан. Проверьте выбранный микрофон и разрешение macOS: Системные настройки - Конфиденциальность и безопасность - Микрофон.",
+        )
+    } else {
+        text(
+            ru,
+            "No audio was recorded. Check the selected microphone and Windows access in Settings - Privacy - Microphone.",
+            "Звук не записан. Проверьте выбранный микрофон и разрешение Windows: Параметры - Конфиденциальность - Микрофон.",
+        )
+    }
 }
 
 fn too_quiet(ru: bool, level: f64) -> String {
@@ -832,6 +845,7 @@ fn too_quiet(ru: bool, level: f64) -> String {
     }
 }
 
+#[cfg(windows)]
 fn output_silent(ru: bool) -> String {
     text(
         ru,
@@ -840,6 +854,7 @@ fn output_silent(ru: bool) -> String {
     )
 }
 
+#[cfg(windows)]
 fn output_not_detected(ru: bool) -> String {
     text(
         ru,
@@ -848,6 +863,7 @@ fn output_not_detected(ru: bool) -> String {
     )
 }
 
+#[cfg(windows)]
 fn output_unavailable(ru: bool) -> String {
     text(
         ru,
@@ -953,12 +969,16 @@ mod tests {
             assert!(mode.matches_snapshot(&snapshot));
             assert!(!mode.permits_repair(&snapshot));
         }
+        #[cfg(windows)]
         assert!(!VerificationMode::Repair.permits_repair(&Snapshot::from_config(&cfg)));
 
         cfg.stt_provider = "cloud".into();
         cfg.groq_api_key.clear();
         let unset = Snapshot::from_config(&cfg);
-        assert!(VerificationMode::Preserve(&unset.backend).permits_repair(&unset));
+        assert_eq!(
+            VerificationMode::Preserve(&unset.backend).permits_repair(&unset),
+            cfg!(windows)
+        );
     }
 
     #[test]

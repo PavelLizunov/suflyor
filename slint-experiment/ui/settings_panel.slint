@@ -2865,7 +2865,7 @@ export component SettingsWindow inherits Window {
                                 font-size: Metrics.font-label;
                             }
                         }
-                        if Platform.is-macos && root.ai-provider-index < 0 : Text {
+                        if Platform.is-macos && root.ai-provider-index == -1 : Text {
                             text: @tr("The saved Codex provider is unavailable on macOS. Choose a supported provider.");
                             font-size: Metrics.font-caption;
                             color: Theme.warning;

@@ -129,7 +129,7 @@ pub(crate) fn wire_voice_settings(
                 return;
             }
             if subscription::is_open() || cfg_c.read().uses_subscription_tts() {
-                if cfg!(windows) {
+                if super::tile_copy::subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED {
                     subscription::select_voice(&w, idx);
                 }
                 return;

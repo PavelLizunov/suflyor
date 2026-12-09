@@ -67,7 +67,9 @@ fn macos_settings_open_manual_setup_without_managed_local_actions() {
     assert!(!host.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    if first_run {"));
     assert!(host.contains("#[path = \"overlay_host/wizard.rs\"]\nmod wizard;"));
     assert!(settings.contains("win.on_open_wizard_clicked(move || {"));
-    assert!(wizard.contains("#[cfg(not(target_os = \"macos\"))]\n#[path = \"wizard/guided.rs\"]"));
+    assert!(wizard.contains(
+        "#[cfg(any(not(target_os = \"macos\"), not(feature = \"remote-ui\")))]\n#[path = \"wizard/guided.rs\"]"
+    ));
     assert!(wizard.contains("current.system_capture_device()"));
     assert!(wizard.contains("run_mac_system_cue(cancelled.clone(), route)"));
     assert!(wizard_ui.contains("!Platform.is-macos && root.manual-mode"));
@@ -312,7 +314,7 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains("if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 3 : WrapBlock"));
     assert!(ui.contains("if !Platform.is-macos && root.vision-provider-index == 6 : WrapBlock"));
     assert!(ui.contains("if root.stt-provider-index == 0 : WrapBlock"));
-    assert!(ui.contains("if Platform.is-macos && root.ai-provider-index < 0 : Text"));
+    assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == -1 : Text"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index < 0 : Text"));
     assert!(ui.contains("@tr(\"Use Apple Core ML — faster on Apple Silicon\")"));
     assert!(ui.contains("if root.stt-provider-index == 1 : HorizontalLayout"));
