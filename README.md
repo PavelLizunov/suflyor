@@ -27,8 +27,8 @@ More screenshots: [docs/showcase/](docs/showcase/).
 - **Cloud or local AI.** A cloud LLM through an OpenAI-compatible bridge, a
   managed llama.cpp with Gemma profiles (CUDA or CPU), or managed MLX on Apple
   Silicon.
-- **Speech-to-text.** Groq Whisper in the cloud, a local whisper.cpp server, or
-  GigaAM-v3 in-process for Russian.
+- **Speech-to-text.** Groq Whisper in the cloud, an OpenAI-compatible STT
+  server, or GigaAM-v3 in-process for Russian.
 - **Overlay bar.** Always on top: session status, live transcript, microphone
   and system-audio toggles, timer.
 - **AI tiles.** Markdown answers with pin, maximize, copy and follow-up.
@@ -106,6 +106,36 @@ an existing compatible Strata installation is another option. Its optional
 experimental CPU Vision encoder is downloaded and enabled separately under
 **Screenshots (F8)**. On Apple Silicon choose **Managed MLX**. For the standalone
 Windows setup script, see [scripts/README.md](scripts/README.md).
+
+### GigaAM-v4 speech recognition (experimental)
+
+To try Russian/English GigaAM-v4 E2E RNN-T, use the existing external STT
+connection rather than replacing the in-process GigaAM-v3 ONNX files. For
+example, run [CrispASR v0.8.58](https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.58)
+with its [GigaAM-v4 E2E RNN-T Q8_0 GGUF](https://huggingface.co/cstr/gigaam-v4-GGUF/tree/e871032515f71694ac45ee2cc9e1790ec58a718f).
+Example for Linux x86-64 with Vulkan:
+
+```sh
+crispasr --server --host 127.0.0.1 --port 18086 --gpu-backend vulkan -t 4 -nt \
+  -m gigaam-v4-e2e-rnnt-q8_0.gguf
+```
+
+In Settings, choose the speech-to-text engine **Local Whisper (whisper.cpp)**
+or **External Whisper (whisper-server)**, whichever is shown. Save
+`http://127.0.0.1:18086/v1` as the server URL and `gigaam-v4-e2e-rnnt` as the
+model ID. Do not append `/audio/transcriptions`. CrispASR uses the weights
+loaded by `-m`; setting a model ID in Suflyor does not switch server models.
+The URL assumes a same-machine server or a trusted local tunnel. Keep the test
+server bound to loopback and leave the optional bearer field empty for this
+example. The endpoint receives your audio; do not expose it directly to your
+network.
+
+Make a short test recording in each language before trying it in a session.
+The existing connection sends WAV chunks, not a native GigaAM-v4 streaming
+session. Do not assume Whisper prompt-based spelling bias or a Deck gateway's
+dictionary is available on this route. Switch back to your previous STT engine
+and settings if the results are worse. Nothing is downloaded or switched
+automatically by Suflyor.
 
 ## First five minutes
 
