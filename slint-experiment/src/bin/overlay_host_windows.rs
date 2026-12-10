@@ -48,6 +48,9 @@ use ui::{
 #[path = "overlay_host/window_lifecycle.rs"]
 mod window_lifecycle;
 use window_lifecycle::*;
+#[cfg(not(feature = "remote-ui"))]
+#[path = "overlay_host/questions_queue.rs"]
+mod questions_queue;
 
 #[path = "overlay_host/app_bootstrap.rs"]
 mod app_bootstrap;
@@ -2095,6 +2098,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let events_for_poll = events.clone();
     let slint_rt_for_poll = slint_rt.clone();
     let rt_handle_for_poll = rt_handle.clone();
+    #[cfg(not(feature = "remote-ui"))]
+    let questions = questions_queue::QueueController::attach(
+        cfg.clone(),
+        slint_rt.clone(),
+        events.clone(),
+        rt_handle.clone(),
+        tiles.clone(),
+        bridge.clone(),
+        overlay.as_weak(),
+    );
+    #[cfg(not(feature = "remote-ui"))]
+    let questions_for_poll = questions.clone();
     let spawn_poll_timer = Timer::default();
     spawn_poll_timer.start(TimerMode::Repeated, Duration::from_millis(50), move || {
         {
@@ -2107,6 +2122,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             &tiles_for_poll.borrow(),
             &bridge_for_poll,
         );
+        #[cfg(not(feature = "remote-ui"))]
+        questions_for_poll.refresh(false);
         // Phase E6 v19 — process at most 1 spawn request per 50 ms
         // tick (was 2 in v18). TileWindow::new + Slint layout +
         // apply_transparency + markdown::parse + on_*_clicked
@@ -2727,6 +2744,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         recover_offer: recover_offer.clone(),
         transcript: transcript.clone(),
         archive: archive.clone(),
+        #[cfg(not(feature = "remote-ui"))]
+        questions: questions.window.clone(),
         lock_menu: lock_menu.clone(),
     };
     // V3 — the Lightshot capture overlay. PERSISTENT + pre-stealthed so F8 shows

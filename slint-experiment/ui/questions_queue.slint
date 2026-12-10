@@ -1,0 +1,290 @@
+import { Button, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { WindowHeader } from "controls.slint";
+import { Metrics } from "metrics.slint";
+import { Theme } from "theme.slint";
+
+export struct QueueQuestionItem {
+    key: string,
+    question: string,
+    reasons: [int],
+    target-number: int,
+    target-title: string,
+    target-busy: bool,
+    answered-number: int,
+    sending: bool,
+}
+
+export struct LiveTranscriptRow {
+    offset-label: string,
+    mic: bool,
+    text: string,
+}
+
+component QueueNote inherits Text {
+    color: Theme.text-muted;
+    font-size: Metrics.font-label;
+    wrap: word-wrap;
+}
+
+component QueueSurface inherits Rectangle {
+    background: Theme.bg-surface;
+    border-radius: Metrics.radius-window;
+    border-width: Metrics.border-thin;
+    border-color: Theme.border;
+    clip: true;
+    VerticalLayout {
+        padding: Metrics.space-md;
+        spacing: Metrics.space-sm;
+        @children
+    }
+}
+
+component QuestionRow inherits Rectangle {
+    in property <QueueQuestionItem> item;
+    in property <bool> review;
+    in property <bool> selected;
+    callback inspect();
+    callback answer(bool);
+    callback dismiss();
+
+    min-height: 106px;
+    border-radius: Metrics.radius-control;
+    border-width: Metrics.border-thin;
+    border-color: root.selected ? Theme.accent : Theme.border;
+    background: Theme.bg-base;
+
+    VerticalLayout {
+        padding: Metrics.space-sm;
+        spacing: Metrics.space-xs;
+        Text {
+            text: root.item.question;
+            color: Theme.text-primary;
+            font-size: Metrics.font-body;
+            height: 30px;
+            wrap: word-wrap;
+            overflow: elide;
+        }
+        if root.review : HorizontalLayout {
+            alignment: start;
+            spacing: Metrics.space-xs;
+            for reason in root.item.reasons : Rectangle {
+                background: Theme.bg-surface;
+                border-radius: Metrics.radius-control;
+                HorizontalLayout {
+                    padding-left: Metrics.space-xs;
+                    padding-right: Metrics.space-xs;
+                    QueueNote {
+                        text: reason == 0 ? @tr("Unclear meaning")
+                            : reason == 1 ? @tr("Ambiguous transcript")
+                            : reason == 2 ? @tr("Missing referent")
+                            : reason == 3 ? @tr("Incomplete pause")
+                            : reason == 4 ? @tr("Ambiguous tile target")
+                            : @tr("Matched by rules");
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+            }
+        }
+        QueueNote {
+            text: root.item.answered-number > 0 ? @tr("Answered in Tile #{}", root.item.answered-number)
+                : root.item.target-number > 0 ? @tr("Target: Tile #{} - {}", root.item.target-number, root.item.target-title) : "";
+            color: root.item.answered-number > 0 ? Theme.success : Theme.text-muted;
+            wrap: no-wrap;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            spacing: Metrics.space-xs;
+            if !root.review && root.item.answered-number == 0 : Button {
+                text: root.item.sending ? @tr("Sending...")
+                    : root.item.target-number > 0 ? @tr("-> Tile #{}", root.item.target-number) : @tr("Answer");
+                enabled: !root.item.sending && !root.item.target-busy;
+                clicked => { root.answer(root.item.target-number > 0); }
+            }
+            if !root.review && root.item.answered-number == 0 && root.item.target-number > 0 : Button {
+                text: @tr("New tile");
+                enabled: !root.item.sending;
+                clicked => { root.answer(false); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Button {
+                text: root.selected ? @tr("Hide original") : root.review ? @tr("Show original") : @tr("Original");
+                clicked => { root.inspect(); }
+            }
+            Button {
+                text: @tr("x");
+                accessible-label: @tr("Dismiss");
+                clicked => { root.dismiss(); }
+            }
+        }
+    }
+}
+
+export component QuestionsQueueWindow inherits Window {
+    property <bool> widgets-light: Theme.is-light;
+    init => { Palette.color-scheme = root.widgets-light ? ColorScheme.light : ColorScheme.dark; }
+    changed widgets-light => { Palette.color-scheme = root.widgets-light ? ColorScheme.light : ColorScheme.dark; }
+
+    title: @tr("Questions");
+    icon: @image-url("../assets/icon.svg");
+    background: transparent;
+    no-frame: true;
+    always-on-top: true;
+    preferred-width: 650px;
+    preferred-height: 590px;
+    min-width: 480px;
+    min-height: 450px;
+
+    in-out property <int> active-tab;
+    in property <int> detector-state;
+    in property <bool> overflowed;
+    in property <bool> dispatch-failed;
+    in property <int> ready-count;
+    in property <int> review-count;
+    in property <[QueueQuestionItem]> ready-items;
+    in property <[QueueQuestionItem]> review-items;
+    in property <[LiveTranscriptRow]> transcript-rows;
+    in property <string> selected-key;
+    in property <string> original-text;
+    in property <string> context-text;
+    in property <int> selected-target-number;
+    in property <bool> selected-answerable;
+    in property <bool> selected-target-busy;
+
+    callback close-requested();
+    callback drag-start-requested();
+    callback drag-moved();
+    callback inspection-requested(string);
+    callback answer-requested(string, bool);
+    callback dismiss-requested(string);
+    callback tab-changed();
+    forward-focus: keyboard;
+
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close-requested();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    QueueSurface {
+        WindowHeader {
+            title: @tr("Live questions queue");
+            drag-start => { root.drag-start-requested(); }
+            drag-move => { root.drag-moved(); }
+            close => { root.close-requested(); }
+        }
+        HorizontalLayout {
+            spacing: Metrics.space-xs;
+            for label[index] in [@tr("Ready ({})", root.ready-count), @tr("Needs review ({})", root.review-count), @tr("Live transcript")] : Button {
+                text: label;
+                primary: root.active-tab == index;
+                accessible-checkable: true;
+                accessible-checked: root.active-tab == index;
+                clicked => {
+                    root.active-tab = index;
+                    root.tab-changed();
+                }
+            }
+        }
+        QueueNote {
+            text: root.detector-state == 1 ? @tr("Rules active")
+                : root.detector-state == 2 ? @tr("Loading model (rules active)")
+                : root.detector-state == 3 ? @tr("T-Decision active")
+                : root.detector-state == 4 ? @tr("Fallback to rules")
+                : root.detector-state == 5 ? @tr("Waiting for speaker")
+                : root.detector-state == 6 ? @tr("Paused")
+                : root.detector-state == 7 ? @tr("Question queue will start with the next session")
+                : @tr("Start a session to collect questions");
+        }
+        if root.overflowed : QueueNote { text: @tr("Older queue items were evicted"); }
+        if root.dispatch-failed : QueueNote {
+            color: Theme.danger;
+            text: @tr("Could not send this question. Try again or choose New tile.");
+        }
+        if root.active-tab == 0 && root.ready-items.length == 0 : QueueNote {
+            text: @tr("No ready questions yet.");
+        }
+        if root.active-tab == 1 && root.review-items.length == 0 : QueueNote {
+            text: @tr("No questions need review.");
+        }
+        if root.active-tab == 2 && root.transcript-rows.length == 0 : QueueNote {
+            text: @tr("Live speech will appear here while a session is running.");
+        }
+
+        if root.active-tab == 2 : ListView {
+            vertical-stretch: 1;
+            for row in root.transcript-rows : VerticalLayout {
+                padding-bottom: Metrics.space-sm;
+                padding-right: Metrics.space-md;
+                spacing: Metrics.space-xs;
+                QueueNote {
+                    text: row.offset-label + "  " + (row.mic ? @tr("Microphone") : @tr("System audio"));
+                }
+                Text {
+                    text: row.text;
+                    color: Theme.text-primary;
+                    font-size: Metrics.font-body;
+                    wrap: word-wrap;
+                }
+            }
+        }
+        if root.active-tab != 2 : ListView {
+            vertical-stretch: 1;
+            for item in root.active-tab == 0 ? root.ready-items : root.review-items : VerticalLayout {
+                padding-right: Metrics.space-md;
+                padding-bottom: Metrics.space-xs;
+                QuestionRow {
+                    item: item;
+                    review: root.active-tab == 1;
+                    selected: item.key == root.selected-key;
+                    inspect => { root.inspection-requested(item.key); }
+                    answer(targeted) => { root.answer-requested(item.key, targeted); }
+                    dismiss => { root.dismiss-requested(item.key); }
+                }
+            }
+        }
+        if root.active-tab != 2 && root.selected-key != "" : VerticalLayout {
+            spacing: Metrics.space-xs;
+            ScrollView {
+                height: 132px;
+                content-width: self.visible-width;
+                VerticalLayout {
+                    padding-right: Metrics.space-md;
+                    padding-bottom: Metrics.space-xs;
+                    spacing: Metrics.space-xs;
+                    QueueNote { text: @tr("Original speech"); }
+                    Text {
+                        text: root.original-text;
+                        color: Theme.text-primary;
+                        font-size: Metrics.font-body;
+                        wrap: word-wrap;
+                    }
+                    if root.context-text != "" : QueueNote { text: @tr("Cited context"); }
+                    if root.context-text != "" : Text {
+                        text: root.context-text;
+                        color: Theme.text-primary;
+                        font-size: Metrics.font-body;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            if root.active-tab == 1 && root.selected-answerable : HorizontalLayout {
+                alignment: start;
+                spacing: Metrics.space-xs;
+                if root.selected-target-number > 0 : Button {
+                    text: @tr("-> Tile #{}", root.selected-target-number);
+                    enabled: !root.selected-target-busy;
+                    clicked => { root.answer-requested(root.selected-key, true); }
+                }
+                Button {
+                    text: @tr("New tile");
+                    clicked => { root.answer-requested(root.selected-key, false); }
+                }
+            }
+        }
+    }
+}

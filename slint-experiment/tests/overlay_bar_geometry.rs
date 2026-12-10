@@ -3,8 +3,10 @@
 
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use std::cell::Cell;
 use std::fs;
 use std::path::Path;
+use std::rc::Rc;
 
 mod ui {
     slint::include_modules!();
@@ -206,6 +208,47 @@ fn assert_memory_footer_geometry(bar: &ui::OverlayBarWindow, app_ram_label: &str
     }
 }
 
+fn assert_questions_chip_geometry(bar: &ui::OverlayBarWindow, label: &str, chips: &ChipLabels) {
+    let clicks = Rc::new(Cell::new(0));
+    let counter = clicks.clone();
+    bar.on_questions_queue_clicked(move || counter.set(counter.get() + 1));
+    for (width, compact) in [(680.0, true), (1280.0, false)] {
+        bar.set_compact_bar(compact);
+        bar.window().set_size(LogicalSize::new(width, 64.0));
+        for count in [0, 1, 99] {
+            let label = if count == 0 {
+                label.to_owned()
+            } else {
+                format!("{label} ({count})")
+            };
+            bar.set_questions_ready_count(count);
+            bar.set_questions_queue_visible(false);
+            assert!(ElementHandle::find_by_accessible_label(bar, &label)
+                .next()
+                .is_none());
+
+            bar.set_questions_queue_visible(true);
+            let chip = element(bar, &label);
+            let position = chip.absolute_position();
+            let size = chip.size();
+            let left = element(bar, if compact { "Lock mode" } else { chips.archive });
+            let right = element(bar, if compact { chips.expand } else { chips.write });
+            assert!(
+                size.width >= 24.0 && size.height >= 24.0,
+                "small Questions chip: {size:?}"
+            );
+            assert!(position.y >= 0.0 && position.y + size.height <= 34.0);
+            assert!(position.x >= 0.0 && position.x + size.width <= width);
+            assert!(left.absolute_position().x + left.size().width <= position.x);
+            assert!(position.x + size.width <= right.absolute_position().x);
+            let before = clicks.get();
+            chip.invoke_accessible_default_action();
+            assert_eq!(clicks.get(), before + 1);
+        }
+    }
+    bar.set_questions_queue_visible(false);
+}
+
 fn assert_confirming_geometry(bar: &ui::OverlayBarWindow, yes_label: &str, no_label: &str) {
     bar.window().set_size(LogicalSize::new(1280.0, 64.0));
     bar.set_open_tiles(99);
@@ -234,6 +277,27 @@ fn assert_confirming_geometry(bar: &ui::OverlayBarWindow, yes_label: &str, no_la
     bar.set_quit_armed(false);
 }
 
+fn assert_queue_tab_selection() {
+    let queue = ui::QuestionsQueueWindow::new().expect("create questions queue");
+    queue.window().set_size(LogicalSize::new(650.0, 590.0));
+    let labels = ["Ready (0)", "Needs review (0)", "Live transcript"];
+    let tab = |index: usize| {
+        ElementHandle::find_by_accessible_label(&queue, labels[index])
+            .next()
+            .expect("find queue tab")
+    };
+    for (index, active) in [(0, 0), (1, 1), (1, 1), (2, 2), (0, 0)] {
+        tab(index).invoke_accessible_default_action();
+        assert_eq!(queue.get_active_tab(), active);
+        for candidate in 0..labels.len() {
+            assert_eq!(
+                tab(candidate).accessible_checked(),
+                Some(candidate == index)
+            );
+        }
+    }
+}
+
 #[test]
 fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     i_slint_backend_testing::init_no_event_loop();
@@ -243,6 +307,8 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_compact_geometry(&english, &ENGLISH_CHIPS);
     assert_memory_footer_geometry(&english, "App RAM");
     assert_confirming_geometry(&english, "Yes", "No");
+    assert_questions_chip_geometry(&english, "Questions", &ENGLISH_CHIPS);
+    assert_queue_tab_selection();
 
     slint::select_bundled_translation("ru").expect("select Russian translation");
     let russian = ui::OverlayBarWindow::new().expect("create Russian bar");
@@ -250,6 +316,7 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_compact_geometry(&russian, &RUSSIAN_CHIPS);
     assert_memory_footer_geometry(&russian, "RAM приложения");
     assert_confirming_geometry(&russian, "Да", "Нет");
+    assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
 }
 
 #[test]

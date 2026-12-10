@@ -45,6 +45,7 @@ pub struct SlintRuntime {
     /// Rolling transcript window — capped at `TRANSCRIPT_MAX_LINES`
     /// (80) entries. Append-only; oldest evicted on overflow.
     pub transcript: VecDeque<TranscriptLine>,
+    pub transcript_revision: u64,
 
     /// v0.12.0 — FULL session transcript. Unlike the 80-line rolling
     /// window above, this accumulates EVERY line of the active session
@@ -267,6 +268,7 @@ pub const FULL_TRANSCRIPT_MAX_LINES: usize = 20000;
 /// point — every STT line flows through here, so the Summary
 /// accumulator can't drift from the rolling window.
 pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
+    rt.transcript_revision = rt.transcript_revision.wrapping_add(1);
     rt.full_transcript.push_back(line.clone());
     while rt.full_transcript.len() > FULL_TRANSCRIPT_MAX_LINES {
         rt.full_transcript.pop_front();

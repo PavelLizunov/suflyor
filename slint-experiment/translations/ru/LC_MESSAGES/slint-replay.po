@@ -2703,3 +2703,183 @@ msgstr "При подключении голоса указанный обраб
 
 msgid "New follow-up"
 msgstr "Новое уточнение"
+
+msgid "Question detection & queue"
+msgstr "Распознавание и очередь вопросов"
+
+msgid "Delivery mode"
+msgstr "Режим выдачи"
+
+msgid "Question queue (1-click)"
+msgstr "Очередь вопросов (в один клик)"
+
+msgid "Works with any speech recognition backend. Archive and recording settings are unchanged."
+msgstr "Работает с любым движком распознавания речи. Настройки архива и записи не меняются."
+
+msgid "Question detector"
+msgstr "Детектор вопросов"
+
+msgid "Rules (fast, 0 MB)"
+msgstr "Правила (быстро, 0 МБ)"
+
+msgid "Local T-Decision model"
+msgstr "Локальная модель T-Decision"
+
+msgid "The detector is used by the question queue. Changes take effect with the next session."
+msgstr "Детектор используется в очереди вопросов. Изменения вступят в силу со следующей сессии."
+
+msgid "Could not save question detection settings."
+msgstr "Не удалось сохранить настройки распознавания вопросов."
+
+msgid "Model tier"
+msgstr "Размер модели"
+
+msgid "0.8B Q4_K_M (~0.98 GB)"
+msgstr "0.8B Q4_K_M (~0,98 ГБ)"
+
+msgid "2B Q6_K (~2.4 GB)"
+msgstr "2B Q6_K (~2,4 ГБ)"
+
+msgid "Accelerator"
+msgstr "Ускоритель"
+
+msgid "Auto (GPU when cloud AI)"
+msgstr "Авто (GPU при облачном ИИ)"
+
+msgid "CPU only"
+msgstr "Только CPU"
+
+msgid "Downloading... {}%"
+msgstr "Загрузка... {}%"
+
+msgid "Patching metadata..."
+msgstr "Подготовка метаданных..."
+
+msgid "Cancelling..."
+msgstr "Отмена..."
+
+msgid "Deleting model..."
+msgstr "Удаление модели..."
+
+msgid "Model installed; install llama-server in Local AI"
+msgstr "Модель установлена. Установите llama-server в разделе «Локальный ИИ»"
+
+msgid "Model needs verification"
+msgstr "Модель требует проверки"
+
+msgid "Could not install the question detector model."
+msgstr "Не удалось установить модель детектора вопросов."
+
+msgid "Could not delete the question detector model."
+msgstr "Не удалось удалить модель детектора вопросов."
+
+msgid "Questions"
+msgstr "Вопросы"
+
+msgid "Questions ({})"
+msgstr "Вопросы ({})"
+
+msgid "Live questions queue"
+msgstr "Очередь вопросов"
+
+msgid "Ready ({})"
+msgstr "Готовые ({})"
+
+msgid "Needs review ({})"
+msgstr "На проверку ({})"
+
+msgid "Live transcript"
+msgstr "Транскрипт в реальном времени"
+
+msgid "Rules active"
+msgstr "Работают правила"
+
+msgid "Loading model (rules active)"
+msgstr "Загрузка модели (работают правила)"
+
+msgid "T-Decision active"
+msgstr "Работает T-Decision"
+
+msgid "Fallback to rules"
+msgstr "Резервный режим: правила"
+
+msgid "Waiting for speaker"
+msgstr "Ожидание продолжения речи"
+
+msgid "Paused"
+msgstr "Пауза"
+
+msgid "Start a session to collect questions"
+msgstr "Начните сессию, чтобы собирать вопросы"
+
+msgid "Question queue will start with the next session"
+msgstr "Очередь вопросов начнёт работать со следующей сессии"
+
+msgid "Older queue items were evicted"
+msgstr "Старые элементы удалены из очереди"
+
+msgid "No ready questions yet."
+msgstr "Готовых вопросов пока нет."
+
+msgid "No questions need review."
+msgstr "Нет вопросов для проверки."
+
+msgid "Live speech will appear here while a session is running."
+msgstr "Во время сессии здесь появится распознанная речь."
+
+msgid "Unclear meaning"
+msgstr "Неясный смысл"
+
+msgid "Ambiguous transcript"
+msgstr "Неоднозначная запись речи"
+
+msgid "Missing referent"
+msgstr "Неясно, о чём речь"
+
+msgid "Incomplete pause"
+msgstr "Пауза в незаконченной фразе"
+
+msgid "Ambiguous tile target"
+msgstr "Неясно, к какому тайлу относится вопрос"
+
+msgid "Matched by rules"
+msgstr "Найдено по правилам"
+
+msgid "Answered in Tile #{}"
+msgstr "Ответ в тайле №{}"
+
+msgid "Target: Tile #{} - {}"
+msgstr "Цель: тайл №{} - {}"
+
+msgid "-> Tile #{}"
+msgstr "-> Тайл №{}"
+
+msgid "New tile"
+msgstr "Новый тайл"
+
+msgid "Answer"
+msgstr "Ответить"
+
+msgid "Sending..."
+msgstr "Отправка..."
+
+msgid "Show original"
+msgstr "Показать оригинал"
+
+msgid "Hide original"
+msgstr "Скрыть оригинал"
+
+msgid "Original"
+msgstr "Оригинал"
+
+msgid "Original speech"
+msgstr "Исходная речь"
+
+msgid "Cited context"
+msgstr "Связанный контекст"
+
+msgid "Could not send this question. Try again or choose New tile."
+msgstr "Не удалось отправить вопрос. Повторите попытку или выберите «Новый тайл»."
+
+msgid "x"
+msgstr "x"

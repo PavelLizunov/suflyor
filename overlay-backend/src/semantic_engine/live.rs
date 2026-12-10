@@ -40,6 +40,7 @@ static MODEL_SLOT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 #[derive(Debug, Clone)]
 pub enum LiveDetectorKind {
     RulesOnly,
+    RulesFallback,
     LocalModel {
         executable: PathBuf,
         model: PathBuf,
@@ -71,7 +72,7 @@ impl LiveOptions {
             })
         };
         let detector = if config.semantic_uses_local_model() {
-            model_detector().unwrap_or(LiveDetectorKind::RulesOnly)
+            model_detector().unwrap_or(LiveDetectorKind::RulesFallback)
         } else {
             LiveDetectorKind::RulesOnly
         };
@@ -177,6 +178,7 @@ impl SharedState {
             self.next_question_id = self.next_question_id.saturating_add(1);
             if self.questions.len() >= QUESTION_LIMIT {
                 self.questions.pop_front();
+                self.metrics.dropped += 1;
             }
             self.questions.push_back(SelectedQuestion {
                 preview,
@@ -200,14 +202,6 @@ impl SharedState {
                 .any(|tile| tile.tile_id == tile_id && tile.convo_id == convo_id)
             {
                 question.suggested_target = SuggestedTarget::Unresolved { probability };
-                if !question
-                    .review_reasons
-                    .contains(&ReviewReason::AmbiguousTileTarget)
-                {
-                    question
-                        .review_reasons
-                        .push(ReviewReason::AmbiguousTileTarget);
-                }
             }
         }
     }
@@ -224,6 +218,7 @@ impl LiveSemanticSession {
     pub fn start(options: LiveOptions) -> Self {
         let status = match options.detector {
             LiveDetectorKind::RulesOnly => LiveStatus::RulesOnly,
+            LiveDetectorKind::RulesFallback => LiveStatus::Fallback,
             LiveDetectorKind::LocalModel { .. } => LiveStatus::Loading,
         };
         let state = Arc::new(Mutex::new(SharedState::new(status)));
@@ -950,6 +945,66 @@ mod tests {
         let selected = session.select(snapshot.questions[0].id).unwrap();
         assert_eq!(selected.preview.question.source_segment_ids, [1, 2]);
         assert_eq!(selected.target_segments.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn closed_tile_only_clears_the_route_and_eviction_reports_overflow() {
+        let session = LiveSemanticSession::start(options(LiveDetectorKind::RulesOnly));
+        session.set_open_tiles(vec![OpenTileSummary {
+            tile_id: 7,
+            convo_id: 8,
+            tile_number: 3,
+            title: "Transactions".into(),
+            excerpt: String::new(),
+            last_updated_ms: 0,
+            busy: false,
+        }]);
+        let make_analysis = || Analysis {
+            intent: super::super::Intent::Question,
+            answer_probability: 1.0,
+            is_complete: true,
+            suggested_target: SuggestedTarget::NewTile { probability: 1.0 },
+            questions: vec![Question {
+                text: "Can we retry the transaction?".into(),
+                source_segment_ids: vec![],
+                review_reasons: vec![],
+                suggested_target: SuggestedTarget::Tile {
+                    tile_id: 7,
+                    convo_id: 8,
+                    tile_number: 3,
+                    title: "Transactions".into(),
+                    probability: 1.0,
+                },
+            }],
+            review_only_questions: vec![],
+            target_segments: vec![],
+            context_segments: vec![],
+        };
+        session.state.lock().publish(make_analysis());
+        let key = session.snapshot().questions[0].id;
+        assert!(session.mark_answered(key, 3));
+        session.set_open_tiles(vec![]);
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.questions[0].id, key);
+        assert_eq!(snapshot.questions[0].answered_tile_number, Some(3));
+        assert!(snapshot.review_only_questions.is_empty());
+        assert!(matches!(
+            session
+                .select(key)
+                .unwrap()
+                .preview
+                .question
+                .suggested_target,
+            SuggestedTarget::Unresolved { .. }
+        ));
+
+        for _ in 0..QUESTION_LIMIT {
+            session.state.lock().publish(make_analysis());
+        }
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.questions.len(), QUESTION_LIMIT);
+        assert_eq!(snapshot.metrics.dropped, 1);
+        assert!(session.select(key).is_none());
     }
 
     #[test]

@@ -52,6 +52,9 @@ mod settings_mlx {
 }
 #[path = "settings_audio.rs"]
 mod settings_audio;
+#[cfg(not(feature = "remote-ui"))]
+#[path = "settings_semantic.rs"]
+mod settings_semantic;
 
 use super::open_wizard;
 #[cfg(any(windows, target_os = "linux"))]
@@ -245,6 +248,8 @@ pub(crate) fn open_settings(
         }
     }
     populate_token_status(&win, cfg);
+    #[cfg(not(feature = "remote-ui"))]
+    settings_semantic::wire(&win, cfg);
     open_model_source(&win, cfg);
     {
         let snap = cfg.read();
@@ -2254,6 +2259,16 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
+    #[cfg(not(feature = "remote-ui"))]
+    {
+        win.set_semantic_save_failed(false);
+        win.set_semantic_operation_error(0);
+        if win.get_semantic_job_state() == 0 {
+            win.set_semantic_job_state(0);
+            win.set_semantic_download_percent(0);
+        }
+        settings_semantic::populate(win, cfg);
+    }
     #[cfg(any(target_os = "macos", feature = "remote-ui"))]
     {
         super::settings_ai::reset_server_form(win);

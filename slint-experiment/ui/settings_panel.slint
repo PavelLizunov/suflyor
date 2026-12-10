@@ -797,6 +797,20 @@ export component SettingsWindow inherits Window {
     callback open-groq-keys-clicked();
     in-out property <bool> auto-tiles-enabled: true;
     callback auto-tiles-enabled-changed(bool);
+    in property <bool> semantic-settings-available;
+    in-out property <int> semantic-delivery;
+    in-out property <int> semantic-detector;
+    in-out property <int> semantic-tier;
+    in-out property <int> semantic-accelerator;
+    in property <int> semantic-model-state;
+    in property <int> semantic-job-state;
+    in property <int> semantic-download-percent;
+    in property <int> semantic-operation-error;
+    in property <bool> semantic-save-failed;
+    callback semantic-option-selected(int, int);
+    callback semantic-model-install();
+    callback semantic-model-cancel();
+    callback semantic-model-delete();
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
     in-out property <string> tile-idle-seconds-input;
@@ -2338,6 +2352,123 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
+                        if root.semantic-settings-available : SettingsCard {
+                            title: @tr("Question detection & queue");
+                            Text {
+                                text: @tr("Delivery mode");
+                                color: Theme.text-primary;
+                                font-size: Metrics.font-label;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("Delivery mode");
+                                model: [@tr("Auto-tiles"), @tr("Question queue (1-click)")];
+                                current-index <=> root.semantic-delivery;
+                                selected => { root.semantic-option-selected(0, self.current-index); }
+                            }
+                            Text {
+                                text: @tr("Works with any speech recognition backend. Archive and recording settings are unchanged.");
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: @tr("Question detector");
+                                color: Theme.text-primary;
+                                font-size: Metrics.font-label;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("Question detector");
+                                model: [@tr("Rules (fast, 0 MB)"), @tr("Local T-Decision model")];
+                                current-index <=> root.semantic-detector;
+                                enabled: root.semantic-job-state == 0;
+                                selected => { root.semantic-option-selected(1, self.current-index); }
+                            }
+                            Text {
+                                text: @tr("The detector is used by the question queue. Changes take effect with the next session.");
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            if root.semantic-save-failed : Text {
+                                text: @tr("Could not save question detection settings.");
+                                color: Theme.danger;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            if root.semantic-detector == 1 : VerticalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: @tr("Model tier");
+                                    color: Theme.text-primary;
+                                    font-size: Metrics.font-label;
+                                }
+                                SettingsComboBox {
+                                    accessible-label: @tr("Model tier");
+                                    model: [@tr("0.8B Q4_K_M (~0.98 GB)"), @tr("2B Q6_K (~2.4 GB)")];
+                                    current-index <=> root.semantic-tier;
+                                    enabled: root.semantic-job-state == 0;
+                                    selected => { root.semantic-option-selected(2, self.current-index); }
+                                }
+                                Text {
+                                    text: @tr("Accelerator");
+                                    color: Theme.text-primary;
+                                    font-size: Metrics.font-label;
+                                }
+                                SettingsComboBox {
+                                    accessible-label: @tr("Accelerator");
+                                    model: [@tr("Auto (GPU when cloud AI)"), @tr("CPU only")];
+                                    current-index <=> root.semantic-accelerator;
+                                    selected => { root.semantic-option-selected(3, self.current-index); }
+                                }
+                                Text {
+                                    text: root.semantic-job-state == 1 ? @tr("Downloading... {}%", root.semantic-download-percent)
+                                        : root.semantic-job-state == 2 ? @tr("Patching metadata...")
+                                        : root.semantic-job-state == 3 ? @tr("Cancelling...")
+                                        : root.semantic-job-state == 4 ? @tr("Deleting model...")
+                                        : root.semantic-model-state == 2 ? @tr("Model installed; install llama-server in Local AI")
+                                        : root.semantic-model-state == 1 ? @tr("Installed")
+                                        : root.semantic-model-state == 3 ? @tr("Model needs verification")
+                                        : @tr("Not installed");
+                                    color: Theme.text-secondary;
+                                    font-size: Metrics.font-label;
+                                    wrap: word-wrap;
+                                }
+                                if root.semantic-job-state == 1 || root.semantic-job-state == 2 : Rectangle {
+                                    height: 4px;
+                                    background: Theme.border;
+                                    border-radius: 2px;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.semantic-download-percent / 100;
+                                        background: Theme.accent;
+                                        border-radius: 2px;
+                                    }
+                                }
+                                if root.semantic-operation-error != 0 : Text {
+                                    text: root.semantic-operation-error == 1 ? @tr("Could not install the question detector model.")
+                                        : @tr("Could not delete the question detector model.");
+                                    color: Theme.danger;
+                                    font-size: Metrics.font-label;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    if root.semantic-job-state == 0 && (root.semantic-model-state == 0 || root.semantic-model-state == 3) : Button {
+                                        text: @tr("Install model");
+                                        clicked => { root.semantic-model-install(); }
+                                    }
+                                    if root.semantic-job-state == 0 && root.semantic-model-state != 0 : Button {
+                                        text: @tr("Delete");
+                                        clicked => { root.semantic-model-delete(); }
+                                    }
+                                    if root.semantic-job-state > 0 && root.semantic-job-state < 4 : Button {
+                                        text: @tr("Cancel");
+                                        enabled: root.semantic-job-state != 3;
+                                        clicked => { root.semantic-model-cancel(); }
+                                    }
+                                }
+                            }
+                        }
                         if root.native-tile-idle : SettingsCard {
                             title: @tr("Tile auto-close");
                             Text {
