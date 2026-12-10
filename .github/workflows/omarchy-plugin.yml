@@ -83,7 +83,8 @@ jobs:
             slint-experiment
             suflyor-tts
             suflyor-teratts
-          key: omarchy-release
+          key: omarchy-release-registry
+          cache-targets: false
       - name: Build and verify Omarchy release archive
         run: bash scripts/build-omarchy-package.sh slint-experiment/target/release/bundle
       - name: Read version
