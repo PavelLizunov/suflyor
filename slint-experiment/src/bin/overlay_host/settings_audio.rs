@@ -4,13 +4,11 @@ use super::SettingsWindow;
 #[cfg(not(target_os = "macos"))]
 use overlay_backend::audio;
 use overlay_backend::config;
-use slint::ComponentHandle;
 #[cfg(any(not(target_os = "macos"), test))]
 use slint::Model;
-#[cfg(any(not(target_os = "macos"), not(feature = "remote-ui"), test))]
-use slint::{ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
-#[cfg(all(target_os = "macos", not(feature = "remote-ui")))]
+#[cfg(target_os = "macos")]
 #[path = "settings_audio_macos.rs"]
 mod macos;
 
@@ -103,7 +101,6 @@ fn persist_selection(
     Ok(())
 }
 
-#[cfg(any(not(target_os = "macos"), not(feature = "remote-ui"), test))]
 fn model(names: Vec<String>) -> ModelRc<SharedString> {
     ModelRc::new(VecModel::from(
         names
@@ -144,14 +141,9 @@ fn show_devices(
     win.set_system_devices_empty(system.empty);
 }
 
-#[cfg(all(target_os = "macos", not(feature = "remote-ui")))]
+#[cfg(target_os = "macos")]
 pub(super) fn refresh(win: &SettingsWindow, cfg: &config::SharedConfig) {
     macos::refresh(win, cfg);
-}
-
-#[cfg(all(target_os = "macos", feature = "remote-ui"))]
-pub(super) fn refresh(win: &SettingsWindow, _: &config::SharedConfig) {
-    win.set_audio_devices_failed(true);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -257,7 +249,7 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
             refresh(&win, &current);
         }
     });
-    #[cfg(all(target_os = "macos", not(feature = "remote-ui")))]
+    #[cfg(target_os = "macos")]
     macos::wire(win, cfg);
     #[cfg(not(target_os = "macos"))]
     {
