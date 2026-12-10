@@ -248,9 +248,11 @@ export component QuestionsQueueWindow inherits Window {
             }
         }
         if root.active-tab != 2 && root.selected-key != "" : VerticalLayout {
+            vertical-stretch: 0;
             spacing: Metrics.space-xs;
             ScrollView {
                 height: 132px;
+                vertical-stretch: 0;
                 content-width: self.visible-width;
                 VerticalLayout {
                     padding-right: Metrics.space-md;
@@ -273,14 +275,18 @@ export component QuestionsQueueWindow inherits Window {
                 }
             }
             if root.active-tab == 1 && root.selected-answerable : HorizontalLayout {
+                vertical-stretch: 0;
                 alignment: start;
                 spacing: Metrics.space-xs;
                 if root.selected-target-number > 0 : Button {
+                    height: 32px;
+                    primary: true;
                     text: @tr("-> Tile #{}", root.selected-target-number);
                     enabled: !root.selected-target-busy;
                     clicked => { root.answer-requested(root.selected-key, true); }
                 }
                 Button {
+                    height: 32px;
                     text: @tr("New tile");
                     clicked => { root.answer-requested(root.selected-key, false); }
                 }
