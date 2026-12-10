@@ -553,7 +553,10 @@ impl RuntimeEvents for PttStreamSink {
                     },
                 );
             }
-            ai::AiEvent::Error { message } => {
+            ai::AiEvent::Error {
+                message,
+                rate_limit,
+            } => {
                 self.terminal.store(true, Ordering::Relaxed);
                 self.finish_in_flight();
                 // SECURITY (review C1) — the raw error chain embeds the AI
@@ -570,7 +573,9 @@ impl RuntimeEvents for PttStreamSink {
                 } else {
                     slint_replay::app_state::ai_error_text(classify_ai_error(&message), ru)
                 };
-                let body = if blocked {
+                let body = if let Some(rate_limit) = rate_limit {
+                    slint_replay::app_state::ai_rate_limit_text(rate_limit, ru)
+                } else if blocked {
                     safe.to_string()
                 } else {
                     crate::tile_text::error_body(safe, ru)
@@ -590,6 +595,11 @@ impl RuntimeEvents for PttStreamSink {
                     true,
                     move |t, owner| {
                         render_tile_stream(t, to_md_blocks(&body), append);
+                        if let Some(owner) = owner.as_ref().filter(|owner| {
+                            rate_limit.is_some() && owner.append && t.get_followup_text().is_empty()
+                        }) {
+                            t.set_followup_text(SharedString::from(owner.question.as_str()));
+                        }
                         t.set_source_label(SharedString::from(crate::tile_text::error_label(ru)));
                         t.set_plain_notice(!append);
                         t.set_followup_busy(false);
@@ -1298,7 +1308,10 @@ impl OverlayBarBridge {
                     });
                 }
             }
-            ai::AiEvent::Error { message } => {
+            ai::AiEvent::Error {
+                message,
+                rate_limit,
+            } => {
                 let captured = {
                     let mut slot = match self.current_streaming.lock() {
                         Ok(g) => g,
@@ -1322,7 +1335,9 @@ impl OverlayBarBridge {
                     };
                     // Keep any prior thread; append the error below it so a
                     // follow-up failure doesn't wipe the conversation.
-                    let err_line = if blocked {
+                    let err_line = if let Some(rate_limit) = rate_limit {
+                        slint_replay::app_state::ai_rate_limit_text(rate_limit, ru)
+                    } else if blocked {
                         safe.to_string()
                     } else {
                         crate::tile_text::error_body(safe, ru)

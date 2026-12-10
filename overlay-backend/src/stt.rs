@@ -214,6 +214,8 @@ async fn test_connection_at(models_url: &str, api_key: String) -> Result<String>
     let status = resp.status();
     if status.is_success() {
         Ok(format!("HTTP {} — key valid", status.as_u16()))
+    } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+        Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
     } else {
         Err(anyhow::anyhow!("HTTP {} — check key", status.as_u16()))
     }
@@ -259,13 +261,18 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
             // whisper.cpp has no /models route, so a 404/405 here still means the
             // server is UP and reachable (a truly-down server fails at send()).
             // Report that plainly instead of a scary raw 404.
-            if resp.status().is_success() {
-                Ok(format!(
-                    "HTTP {} — whisper-server ready",
-                    resp.status().as_u16()
-                ))
+            let status = resp.status();
+            if status.is_success() {
+                Ok(format!("HTTP {} — whisper-server ready", status.as_u16()))
+            } else if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            ) {
+                Ok("whisper-server reachable (no models route)".to_string())
+            } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+                Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
             } else {
-                Ok("whisper-server up & ready to transcribe".to_string())
+                anyhow::bail!("Whisper connection check: HTTP {status}");
             }
         }
         SttBackendCfg::Gigaam { model_dir } => {
@@ -1022,7 +1029,7 @@ async fn transcribe(
             Ok(text) => return Ok(text),
             Err(e) => {
                 let msg = format!("{e:#}");
-                if is_permanent_error(&msg) {
+                if e.is::<crate::RateLimit>() || is_permanent_error(&msg) {
                     return Err(e);
                 }
                 log::warn!("STT attempt {} failed: {msg}", attempt + 1);
@@ -1037,8 +1044,8 @@ async fn transcribe(
 /// the STT retry loop to short-circuit auth/quota errors instead of
 /// hammering Groq with 3 attempts.
 ///
-/// Retryable (NOT permanent): network drops, 5xx, 408 timeout, 429 rate-
-/// limit (the next attempt is delayed enough to succeed).
+/// Transport failures, 5xx, and 408 may be retried. Typed rate limits exit
+/// through the separate throttling branch.
 fn is_permanent_error(msg: &str) -> bool {
     // 401 invalid key, 403 IP-blocked, 404 model not found, 413 payload too large
     msg.contains("HTTP 401")
@@ -1107,6 +1114,9 @@ async fn transcribe_once_attempt(
     };
 
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"));
+        }
         let status = resp.status();
         // Keep the status (drives is_permanent_error + tells the user 401 vs 5xx)
         // but DROP the response body everywhere: it can carry paths/internals/
@@ -1457,7 +1467,7 @@ mod tests {
         // Transport failures are now generic + retryable (carry no HTTP status).
         assert!(!is_permanent_error("STT network error"));
         assert!(!is_permanent_error("whisper-server unreachable"));
-        // 5xx / 429 remain retryable.
+        // 5xx retry; HTTP 429 is handled by the typed branch.
         assert!(!is_permanent_error("STT HTTP 500 Internal Server Error"));
         assert!(!is_permanent_error("STT HTTP 429 Too Many Requests"));
     }
@@ -1615,6 +1625,84 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
         assert_eq!(format!("{err:#}"), "Groq API unreachable");
+    }
+
+    #[tokio::test]
+    async fn whisper_probe_accepts_missing_models_route_but_not_rate_limit() {
+        for status in [200, 404, 405, 429, 503] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let backend = SttBackendCfg::Whisper {
+                base_url: format!("http://{}", server.server_addr()),
+                bearer: String::new(),
+                model: "test".into(),
+            };
+            let worker =
+                std::thread::spawn(move || {
+                    let request = server
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(request.url(), "/models");
+                    request
+                        .respond(tiny_http::Response::empty(status).with_header(
+                            tiny_http::Header::from_bytes("Retry-After", "90").unwrap(),
+                        ))
+                        .unwrap();
+                });
+            let result = test_connection_backend(&backend).await;
+            worker.join().unwrap();
+            assert_eq!(result.is_ok(), matches!(status, 200 | 404 | 405));
+            if status == 429 {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error
+                        .downcast_ref::<crate::RateLimit>()
+                        .unwrap()
+                        .retry_after_secs,
+                    Some(90)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_post_does_not_retry_on_rate_limit() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio/transcriptions", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut request = server
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), "/audio/transcriptions");
+            std::io::copy(request.as_reader(), &mut std::io::sink()).unwrap();
+            request
+                .respond(
+                    tiny_http::Response::empty(429)
+                        .with_header(tiny_http::Header::from_bytes("Retry-After", "90").unwrap()),
+                )
+                .unwrap();
+        });
+        let error = transcribe(
+            &reqwest::Client::new(),
+            &url,
+            None,
+            &[0; 320],
+            None,
+            None,
+            "test",
+        )
+        .await
+        .unwrap_err();
+        worker.join().unwrap();
+        assert!(format!("{error:#}").contains("Speech provider rate-limited"));
+        assert_eq!(
+            error
+                .downcast_ref::<crate::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
     }
 
     // ── build_whisper_prompt ──

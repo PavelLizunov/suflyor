@@ -3777,6 +3777,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let weak_tile = tile.as_weak();
             let vec_for_close = t.clone();
             let weak_overlay_close = weak.clone();
+            let bridge_for_close = bridge_c.clone();
             tile.on_close_clicked(move || {
                 eprintln!("[overlay-host] tile (spawn-poll) close_clicked fired");
                 if let Some(tw) = weak_tile.upgrade() {
@@ -3785,6 +3786,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     slint_replay::win32::force_hide(tw.window());
                     // Request ownership is independent of native surface lifetime.
                     abort_tile_stream(tile_id);
+                    bridge_for_close.drop_conversation(tw.get_convo_id());
                     vec_for_close.borrow_mut().retain(|item| item.get_sequence() != sequence);
                     refresh_open_tiles(&weak_overlay_close, &vec_for_close);
                 }
@@ -3861,7 +3863,30 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            let question_for_task = question.clone();
+            if let Some(tile) = weak_for_ai.upgrade() {
+                let weak_followup = weak_for_ai.clone();
+                let bridge_followup = bridge_c.clone();
+                let events_followup = events_c.clone();
+                let cfg_followup = cfg_ref.clone();
+                let runtime_followup = slint_rt_c.clone();
+                let handle_followup = rt.clone();
+                tile.on_followup_submitted(move |question| {
+                    if let Some(tile) = weak_followup.upgrade() {
+                        fire_followup_ask(
+                            (tile.get_convo_id(), question.to_string()),
+                            weak_followup.clone(),
+                            &bridge_followup,
+                            &events_followup,
+                            &cfg_followup,
+                            &runtime_followup,
+                            &handle_followup,
+                            AskRoute::Text,
+                        );
+                    }
+                });
+            }
+            let bridge_for_answer = bridge_c.clone();
+            let cfg_for_voice = cfg_ref.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
             #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
@@ -3869,19 +3894,25 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 tile.set_followup_busy(true);
             }
             let tile_spawn_handle = rt.spawn(async move {
-                let messages = vec![ai::ChatMessage {
+                let mut messages = vec![ai::ChatMessage {
                     role: "user".to_string(),
-                    content: ai::MessageContent::Text(question_for_task.clone()),
+                    content: ai::MessageContent::Text(question),
                 }];
-                let result =
-                    ai::complete_with_usage_endpoint(&ep, messages, AskRoute::Text.max_tokens())
-                        .await;
+                let result = ai::complete_with_usage_endpoint(
+                    &ep,
+                    messages.clone(),
+                    AskRoute::Text.max_tokens(),
+                )
+                .await;
 
                 // Post result back to UI thread.
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(tile) = weak_for_ai.upgrade() else {
                         return;
                     };
+                    if !tile_request_open(tile_id) {
+                        return;
+                    }
                     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                     tile.set_followup_busy(false);
                     match result {
@@ -3892,6 +3923,25 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             let cost_micro = ep.billed_microcents(usage.input, usage.output);
                             let cost_usd = ai::microcents_to_usd(cost_micro);
                             let md = format!("# {heading_for_task}\n\n{response}\n");
+                            if !response.trim().is_empty() {
+                                messages.push(ai::ChatMessage {
+                                    role: "assistant".into(),
+                                    content: ai::MessageContent::Text(response),
+                                });
+                                let convo_id = CONVO_SEQ.fetch_add(1, Ordering::Relaxed) as i32;
+                                bridge_for_answer.store_conversation(
+                                    convo_id,
+                                    ConvoState::new(messages, md.clone()),
+                                );
+                                wire_voice_followup(
+                                    &tile,
+                                    convo_id,
+                                    live_route(AskRoute::Text),
+                                    &cfg_for_voice,
+                                );
+                                tile.set_convo_id(convo_id);
+                                sync_live_tile_registry(&slint_rt_cost, &bridge_for_answer);
+                            }
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
                                 .into_iter()
                                 .map(|b| MarkdownBlock {
@@ -3945,7 +3995,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     is_ru,
                                 )
                             };
-                            let md = manual_tile_failure(heading_for_task, category, is_ru);
+                            let md = if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
+                                let reason = slint_replay::app_state::ai_rate_limit_text(*rate_limit, is_ru);
+                                format!("# {heading_for_task}\n\n{reason}")
+                            } else {
+                                manual_tile_failure(heading_for_task, category, is_ru)
+                            };
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
                                 .into_iter()
                                 .map(|b| MarkdownBlock {

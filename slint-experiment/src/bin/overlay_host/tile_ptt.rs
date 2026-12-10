@@ -326,6 +326,14 @@ pub(crate) fn fire_ptt_ask(
                 return;
             }
             Err(e) => {
+                if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
+                    ptt_tile_error(
+                        weak_for_title.clone(),
+                        &slint_replay::app_state::speech_rate_limit_text(*rate_limit, ui_is_ru),
+                        ui_is_ru,
+                    );
+                    return;
+                }
                 // SECURITY (review C1/nit) — a self-hosted STT backend's error
                 // can carry its endpoint URL; show a generic message (the tile
                 // is screen-shared). classify_ai_error covers timeout/refused/

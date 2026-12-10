@@ -1857,7 +1857,7 @@ pub async fn ask_stream_loop(
                     .last_ai_ok_ms
                     .store(crate::journal::now_unix_ms() as u64, Ordering::Relaxed);
             }
-            ai::AiEvent::Error { message } => {
+            ai::AiEvent::Error { message, .. } => {
                 if let Some(j) = journal.as_ref() {
                     j.write(&JournalEvent::Error {
                         unix_ms: crate::journal::now_unix_ms(),

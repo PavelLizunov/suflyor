@@ -246,8 +246,7 @@ fn reframe_for_send(
 /// UI-thread drain (sibling to the PTT drain) routes it into the tile's
 /// conversation by convo_id. Process-global so `wire_voice_followup` reaches it
 /// without threading a sender through every tile-creation fn. Set once at start.
-pub(crate) type VoiceFollowupResult =
-    (i32, AskRoute, Arc<AtomicBool>, Result<String, &'static str>);
+pub(crate) type VoiceFollowupResult = (i32, AskRoute, Arc<AtomicBool>, Result<String, String>);
 pub(crate) static VFU_TX: std::sync::OnceLock<tokio_mpsc::UnboundedSender<VoiceFollowupResult>> =
     std::sync::OnceLock::new();
 
@@ -342,7 +341,7 @@ pub(crate) fn wire_voice_followup(
                 Err(error) => {
                     eprintln!("[overlay-host] voice follow-up record failed: {error:#}");
                     let result = super::diagnostics::mic_record_error(&error, ru)
-                        .map_or_else(|| Ok(String::new()), Err);
+                        .map_or_else(|| Ok(String::new()), |message| Err(message.to_owned()));
                     let _ = tx.send((convo_id, route_now, stop, result));
                     return;
                 }
@@ -355,14 +354,27 @@ pub(crate) fn wire_voice_followup(
                     .enable_all()
                     .build()
                 {
-                    Ok(rt) => rt
-                        .block_on(stt::transcribe_once(
-                            &stt_backend,
-                            &pcm,
-                            stt_language.as_deref(),
-                            whisper_prompt.as_deref(),
-                        ))
-                        .unwrap_or_default(),
+                    Ok(rt) => match rt.block_on(stt::transcribe_once(
+                        &stt_backend,
+                        &pcm,
+                        stt_language.as_deref(),
+                        whisper_prompt.as_deref(),
+                    )) {
+                        Ok(text) => text,
+                        Err(error) => {
+                            if let Some(rate_limit) =
+                                error.downcast_ref::<overlay_backend::RateLimit>()
+                            {
+                                let message = slint_replay::app_state::speech_rate_limit_text(
+                                    *rate_limit,
+                                    ru,
+                                );
+                                let _ = tx.send((convo_id, route_now, stop, Err(message)));
+                                return;
+                            }
+                            String::new()
+                        }
+                    },
                     Err(_) => String::new(),
                 }
             };

@@ -91,6 +91,7 @@ fn stream_chat_endpoint_with(
                 let _ = tx
                     .send(AiEvent::Error {
                         message: error.to_string(),
+                        rate_limit: None,
                     })
                     .await;
                 return;
@@ -127,6 +128,7 @@ fn stream_chat_endpoint_with(
                     let _ = tx
                         .send(AiEvent::Error {
                             message: codex_failure_message(failure).to_string(),
+                            rate_limit: None,
                         })
                         .await;
                 }
@@ -134,6 +136,7 @@ fn stream_chat_endpoint_with(
                     let _ = tx
                         .send(AiEvent::Error {
                             message: "Codex answer unavailable".into(),
+                            rate_limit: None,
                         })
                         .await;
                 }
@@ -147,6 +150,7 @@ fn stream_chat_endpoint_with(
             let _ = tx
                 .send(AiEvent::Error {
                     message: crate::deep_lock::BLOCKED_ERROR.to_string(),
+                    rate_limit: None,
                 })
                 .await;
             return;
@@ -187,6 +191,7 @@ fn stream_chat_endpoint_with(
             let _ = tx
                 .send(AiEvent::Error {
                     message: format!("{e:#}"),
+                    rate_limit: e.downcast_ref::<crate::RateLimit>().copied(),
                 })
                 .await;
         }
@@ -323,6 +328,9 @@ pub(crate) async fn stream_plain(
     };
 
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(rate_limit.into());
+        }
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         log::warn!(

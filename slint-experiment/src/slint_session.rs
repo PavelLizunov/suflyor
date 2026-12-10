@@ -203,7 +203,13 @@ async fn stream_auto_tile_answer(
                     break Err("AI stream closed without an answer".to_string());
                 }
                 Some(ai::AiEvent::Done { reason }) => break Ok(reason),
-                Some(ai::AiEvent::Error { message }) => break Err(message),
+                Some(ai::AiEvent::Error {
+                    rate_limit: Some(rate_limit),
+                    ..
+                }) => {
+                    return Err(rate_limit.into());
+                }
+                Some(ai::AiEvent::Error { message, .. }) => break Err(message),
                 Some(_) => {}
                 None => break Err("AI stream ended without an answer".to_string()),
             }
@@ -1716,6 +1722,27 @@ async fn maybe_spawn_auto_tile(
                 // deep-locked managed server gets the specific localized
                 // notice so the absence of answers reads as deliberate.
                 let ui_is_ru = cfg.read().ui_is_ru();
+                if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
+                    let _ = events.spawn_tile_full(
+                        TileSpec {
+                            question: if ui_is_ru {
+                                "AI: лимит запросов"
+                            } else {
+                                "AI rate limit"
+                            }
+                            .into(),
+                            answer: crate::app_state::ai_rate_limit_text(*rate_limit, ui_is_ru),
+                            source: "ai_error".into(),
+                            is_translation: false,
+                            highlights: vec!["AI error".into()],
+                            summary_session: None,
+                        },
+                        MonitorHint::Auto,
+                        stealth,
+                        TileKind::Error,
+                    );
+                    return;
+                }
                 if overlay_backend::deep_lock::is_blocked_error(&chain) {
                     let _ = events.spawn_tile_full(
                         TileSpec {
@@ -2722,9 +2749,14 @@ mod tests {
                 let mut sent = vec![0u8; len];
                 let _ = reader.read_exact(&mut sent);
                 let mut stream = reader.into_inner();
+                let extra = if status == 429 {
+                    "Retry-After: 90\r\n"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -2910,5 +2942,22 @@ data: [DONE]\n\n";
                 .await
                 .unwrap();
         assert_eq!(answer, "first answer");
+    }
+
+    #[tokio::test]
+    async fn auto_tile_answer_stops_on_rate_limit_with_retry_after() {
+        let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        let rt: SharedSlintRuntime = Arc::default();
+        let error = stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<overlay_backend::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
     }
 }
