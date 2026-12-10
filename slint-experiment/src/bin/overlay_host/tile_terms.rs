@@ -194,7 +194,7 @@ pub(crate) fn wire_terms(
                             }
                         }
                         Some(ai::AiEvent::Done { .. }) => break !text.trim().is_empty(),
-                        Some(ai::AiEvent::Error { message }) => {
+                        Some(ai::AiEvent::Error { message, .. }) => {
                             log::warn!("term definition failed: {message}");
                             break false;
                         }

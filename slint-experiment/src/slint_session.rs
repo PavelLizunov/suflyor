@@ -203,7 +203,13 @@ async fn stream_auto_tile_answer(
                     break Err("AI stream closed without an answer".to_string());
                 }
                 Some(ai::AiEvent::Done { reason }) => break Ok(reason),
-                Some(ai::AiEvent::Error { message }) => break Err(message),
+                Some(ai::AiEvent::Error {
+                    rate_limit: Some(rate_limit),
+                    ..
+                }) => {
+                    return Err(rate_limit.into());
+                }
+                Some(ai::AiEvent::Error { message, .. }) => break Err(message),
                 Some(_) => {}
                 None => break Err("AI stream ended without an answer".to_string()),
             }
@@ -497,6 +503,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // A fresh session always starts un-paused (the bar's Pause chip resets
         // its own AppState flag in the timer handler).
         s.paused = false;
+        s.semantic_session = None;
         // v0.22.0 — clear the previous session's auto-name + its latches/throttle.
         s.session_name = None;
         s.session_name_requested = false;
@@ -831,6 +838,17 @@ fn start_session_inner(
     lock(&rt).health_task = Some(health_task);
 
     // ===== 7. Spawn transcript forwarder =====
+    let session_gen = {
+        use overlay_backend::semantic_engine::live::{LiveOptions, LiveSemanticSession};
+
+        let c = cfg.read();
+        let mut state = lock(&rt);
+        state.semantic_skip_mic = c.detector_skip_mic;
+        state.semantic_session = c
+            .semantic_uses_question_queue()
+            .then(|| LiveSemanticSession::start(LiveOptions::from_config(&c, 2)));
+        state.session_gen
+    };
     let events_for_fwd = events.clone();
     let rt_for_fwd = rt.clone();
     let journal_for_fwd = journal.clone();
@@ -841,6 +859,7 @@ fn start_session_inner(
         cfg_for_fwd,
         rt_for_fwd,
         journal_for_fwd,
+        session_gen,
     ));
     lock(&rt).transcript_task = Some(forwarder);
 
@@ -879,17 +898,21 @@ fn qa_transcript_source() -> Option<tokio::sync::mpsc::Receiver<stt::TranscriptE
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         let started = Instant::now();
-        for (delay, source, text) in lines {
+        for (index, (delay, source, text)) in lines.into_iter().enumerate() {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             log_info(&format!(
                 "QA transcript line sent at unix_ms={} ({} chars)",
                 now_unix_ms(),
                 text.chars().count()
             ));
+            let timestamp_ms = started.elapsed().as_millis() as u64;
             let event = stt::TranscriptEvent {
                 source,
                 text,
-                timestamp_ms: started.elapsed().as_millis() as u64,
+                timestamp_ms,
+                segment_id: index as u64 + 1,
+                flush_reason: stt::FlushReason::Silence,
+                speech_end_ts_ms: timestamp_ms,
             };
             if tx.send(event).await.is_err() {
                 return;
@@ -991,6 +1014,7 @@ async fn transcript_forwarder(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     journal: Journal,
+    session_gen: u64,
 ) {
     while let Some(ev) = stt_rx.recv().await {
         // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
@@ -1023,10 +1047,26 @@ async fn transcript_forwarder(
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        {
+        let legacy_detect = {
+            let c = cfg.read();
             let mut s = lock(&rt);
+            if s.session_gen != session_gen {
+                break;
+            }
+            if s.paused || (line.source == AudioSource::Mic && s.mic_muted) {
+                continue;
+            }
+            let detect = detector_allows(line.source, c.detector_skip_mic);
+            s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-        }
+            match s.semantic_session.as_ref() {
+                Some(semantic) => {
+                    semantic.submit(ev, detect);
+                    false
+                }
+                None => detect,
+            }
+        };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
         // a cheap no-op on most calls).
@@ -1060,8 +1100,7 @@ async fn transcript_forwarder(
         // src-tauri's "skip mic when configured" rule so the user can
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
-        let skip_mic = cfg.read().detector_skip_mic;
-        if detector_allows(line.source, skip_mic) {
+        if legacy_detect {
             let events_for_tile = events.clone();
             let cfg_for_tile = cfg.clone();
             let rt_for_tile = rt.clone();
@@ -1069,7 +1108,6 @@ async fn transcript_forwarder(
             let line_text = line.text.clone();
             // Stamp the task with the current session generation so it can
             // detect a stop/restart that happens during its AI call.
-            let gen_for_tile = lock(&rt).session_gen;
             tokio::spawn(async move {
                 maybe_spawn_auto_tile(
                     events_for_tile,
@@ -1077,7 +1115,7 @@ async fn transcript_forwarder(
                     rt_for_tile,
                     journal_for_tile,
                     line_text,
-                    gen_for_tile,
+                    session_gen,
                 )
                 .await;
             });
@@ -1684,6 +1722,27 @@ async fn maybe_spawn_auto_tile(
                 // deep-locked managed server gets the specific localized
                 // notice so the absence of answers reads as deliberate.
                 let ui_is_ru = cfg.read().ui_is_ru();
+                if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
+                    let _ = events.spawn_tile_full(
+                        TileSpec {
+                            question: if ui_is_ru {
+                                "AI: лимит запросов"
+                            } else {
+                                "AI rate limit"
+                            }
+                            .into(),
+                            answer: crate::app_state::ai_rate_limit_text(*rate_limit, ui_is_ru),
+                            source: "ai_error".into(),
+                            is_translation: false,
+                            highlights: vec!["AI error".into()],
+                            summary_session: None,
+                        },
+                        MonitorHint::Auto,
+                        stealth,
+                        TileKind::Error,
+                    );
+                    return;
+                }
                 if overlay_backend::deep_lock::is_blocked_error(&chain) {
                     let _ = events.spawn_tile_full(
                         TileSpec {
@@ -1880,6 +1939,7 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
         SYSTEM_AUDIO_SESSION_STUCK.store(true, Ordering::Release);
     }
     s.system_audio_collector = None;
+    s.semantic_session = None;
     // Independent manual asks must stop before their journal is closed.
     s.cancel_session_requests();
     // Bump generation so an in-flight auto-tile call from this session
@@ -2689,9 +2749,14 @@ mod tests {
                 let mut sent = vec![0u8; len];
                 let _ = reader.read_exact(&mut sent);
                 let mut stream = reader.into_inner();
+                let extra = if status == 429 {
+                    "Retry-After: 90\r\n"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -2877,5 +2942,22 @@ data: [DONE]\n\n";
                 .await
                 .unwrap();
         assert_eq!(answer, "first answer");
+    }
+
+    #[tokio::test]
+    async fn auto_tile_answer_stops_on_rate_limit_with_retry_after() {
+        let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        let rt: SharedSlintRuntime = Arc::default();
+        let error = stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<overlay_backend::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
     }
 }

@@ -214,6 +214,8 @@ async fn test_connection_at(models_url: &str, api_key: String) -> Result<String>
     let status = resp.status();
     if status.is_success() {
         Ok(format!("HTTP {} — key valid", status.as_u16()))
+    } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+        Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
     } else {
         Err(anyhow::anyhow!("HTTP {} — check key", status.as_u16()))
     }
@@ -259,13 +261,18 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
             // whisper.cpp has no /models route, so a 404/405 here still means the
             // server is UP and reachable (a truly-down server fails at send()).
             // Report that plainly instead of a scary raw 404.
-            if resp.status().is_success() {
-                Ok(format!(
-                    "HTTP {} — whisper-server ready",
-                    resp.status().as_u16()
-                ))
+            let status = resp.status();
+            if status.is_success() {
+                Ok(format!("HTTP {} — whisper-server ready", status.as_u16()))
+            } else if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            ) {
+                Ok("whisper-server reachable (no models route)".to_string())
+            } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+                Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
             } else {
-                Ok("whisper-server up & ready to transcribe".to_string())
+                anyhow::bail!("Whisper connection check: HTTP {status}");
             }
         }
         SttBackendCfg::Gigaam { model_dir } => {
@@ -345,11 +352,31 @@ const MIN_VOICE_CHUNK_RATIO: f32 = 0.25;
 /// "noise floor + 1 keyboard click" pattern.
 const MIN_MEAN_RMS_FRACTION: f32 = 0.6;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlushReason {
+    #[default]
+    Silence,
+    MaxDuration,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptEvent {
     pub source: AudioSource,
     pub text: String,
     pub timestamp_ms: u64,
+    pub segment_id: u64,
+    pub flush_reason: FlushReason,
+    pub speech_end_ts_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct TranscriptMetadata {
+    source: AudioSource,
+    timestamp_ms: u64,
+    segment_id: u64,
+    flush_reason: FlushReason,
+    speech_end_ts_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -452,6 +479,7 @@ pub fn spawn(
 
         // Per-source rolling buffer + silence tracking
         let mut buffers: HashMap<AudioSource, Utterance> = HashMap::new();
+        let mut next_segment_id = 1u64;
         let mut tts_suppressed_sources: HashSet<AudioSource> = HashSet::new();
 
         let mut max_rms_log: HashMap<AudioSource, (f32, u64)> = HashMap::new();
@@ -502,11 +530,6 @@ pub fn spawn(
             let chunk_duration_ms = (chunk.pcm_i16.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
 
             utt.samples.extend_from_slice(&chunk.pcm_i16);
-            utt.last_ts_ms = chunk.timestamp_ms;
-            if utt.start_ts_ms == 0 {
-                utt.start_ts_ms = chunk.timestamp_ms;
-            }
-
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
             } else {
@@ -520,6 +543,7 @@ pub fn spawn(
                 }
                 utt.silent_run_ms = 0;
                 utt.had_voice = true;
+                utt.speech_end_ts_ms = chunk.timestamp_ms;
             }
 
             let dur_sec = utt.samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
@@ -576,7 +600,18 @@ pub fn spawn(
                     let tx = tx.clone();
                     let src = chunk.source;
                     let sample_count = to_send.samples.len();
-                    let start_ts = to_send.start_ts_ms;
+                    let metadata = TranscriptMetadata {
+                        source: src,
+                        timestamp_ms: to_send.start_ts_ms,
+                        segment_id: next_segment_id,
+                        flush_reason: if to_send.silent_run_ms >= VAD_HANG_MS {
+                            FlushReason::Silence
+                        } else {
+                            FlushReason::MaxDuration
+                        },
+                        speech_end_ts_ms: to_send.speech_end_ts_ms,
+                    };
+                    next_segment_id = next_segment_id.saturating_add(1);
                     let health_for_task = health.clone();
 
                     if let Some(model) = &gigaam {
@@ -608,8 +643,7 @@ pub fn spawn(
                                 .unwrap_or_else(|e| Err(anyhow::anyhow!("gigaam task join: {e}")));
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -629,8 +663,7 @@ pub fn spawn(
                                     .await;
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -668,8 +701,7 @@ pub fn spawn(
                             .await;
                             finish_transcript(
                                 result,
-                                src,
-                                start_ts,
+                                metadata,
                                 sample_count,
                                 &tx,
                                 &health_for_task,
@@ -690,7 +722,7 @@ pub fn spawn(
 struct Utterance {
     samples: Vec<i16>,
     start_ts_ms: u64,
-    last_ts_ms: u64,
+    speech_end_ts_ms: u64,
     silent_run_ms: u64,
     had_voice: bool,
 }
@@ -997,7 +1029,7 @@ async fn transcribe(
             Ok(text) => return Ok(text),
             Err(e) => {
                 let msg = format!("{e:#}");
-                if is_permanent_error(&msg) {
+                if e.is::<crate::RateLimit>() || is_permanent_error(&msg) {
                     return Err(e);
                 }
                 log::warn!("STT attempt {} failed: {msg}", attempt + 1);
@@ -1012,8 +1044,8 @@ async fn transcribe(
 /// the STT retry loop to short-circuit auth/quota errors instead of
 /// hammering Groq with 3 attempts.
 ///
-/// Retryable (NOT permanent): network drops, 5xx, 408 timeout, 429 rate-
-/// limit (the next attempt is delayed enough to succeed).
+/// Transport failures, 5xx, and 408 may be retried. Typed rate limits exit
+/// through the separate throttling branch.
 fn is_permanent_error(msg: &str) -> bool {
     // 401 invalid key, 403 IP-blocked, 404 model not found, 413 payload too large
     msg.contains("HTTP 401")
@@ -1082,6 +1114,9 @@ async fn transcribe_once_attempt(
     };
 
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"));
+        }
         let status = resp.status();
         // Keep the status (drives is_permanent_error + tells the user 401 vs 5xx)
         // but DROP the response body everywhere: it can carry paths/internals/
@@ -1104,12 +1139,12 @@ async fn transcribe_once_attempt(
 /// emit the `TranscriptEvent`.
 async fn finish_transcript(
     result: Result<String>,
-    src: AudioSource,
-    start_ts_ms: u64,
+    metadata: TranscriptMetadata,
     sample_count: usize,
     tx: &mpsc::Sender<TranscriptEvent>,
     health: &crate::health::HealthSignals,
 ) {
+    let src = metadata.source;
     match result {
         Ok(text) if !text.trim().is_empty() => {
             if is_likely_hallucination(&text) {
@@ -1133,7 +1168,10 @@ async fn finish_transcript(
                     .send(TranscriptEvent {
                         source: src,
                         text,
-                        timestamp_ms: start_ts_ms,
+                        timestamp_ms: metadata.timestamp_ms,
+                        segment_id: metadata.segment_id,
+                        flush_reason: metadata.flush_reason,
+                        speech_end_ts_ms: metadata.speech_end_ts_ms,
                     })
                     .await;
             }
@@ -1429,7 +1467,7 @@ mod tests {
         // Transport failures are now generic + retryable (carry no HTTP status).
         assert!(!is_permanent_error("STT network error"));
         assert!(!is_permanent_error("whisper-server unreachable"));
-        // 5xx / 429 remain retryable.
+        // 5xx retry; HTTP 429 is handled by the typed branch.
         assert!(!is_permanent_error("STT HTTP 500 Internal Server Error"));
         assert!(!is_permanent_error("STT HTTP 429 Too Many Requests"));
     }
@@ -1587,6 +1625,84 @@ mod tests {
             .unwrap_err();
         server.join().unwrap();
         assert_eq!(format!("{err:#}"), "Groq API unreachable");
+    }
+
+    #[tokio::test]
+    async fn whisper_probe_accepts_missing_models_route_but_not_rate_limit() {
+        for status in [200, 404, 405, 429, 503] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let backend = SttBackendCfg::Whisper {
+                base_url: format!("http://{}", server.server_addr()),
+                bearer: String::new(),
+                model: "test".into(),
+            };
+            let worker =
+                std::thread::spawn(move || {
+                    let request = server
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(request.url(), "/models");
+                    request
+                        .respond(tiny_http::Response::empty(status).with_header(
+                            tiny_http::Header::from_bytes("Retry-After", "90").unwrap(),
+                        ))
+                        .unwrap();
+                });
+            let result = test_connection_backend(&backend).await;
+            worker.join().unwrap();
+            assert_eq!(result.is_ok(), matches!(status, 200 | 404 | 405));
+            if status == 429 {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error
+                        .downcast_ref::<crate::RateLimit>()
+                        .unwrap()
+                        .retry_after_secs,
+                    Some(90)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_post_does_not_retry_on_rate_limit() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio/transcriptions", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut request = server
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), "/audio/transcriptions");
+            std::io::copy(request.as_reader(), &mut std::io::sink()).unwrap();
+            request
+                .respond(
+                    tiny_http::Response::empty(429)
+                        .with_header(tiny_http::Header::from_bytes("Retry-After", "90").unwrap()),
+                )
+                .unwrap();
+        });
+        let error = transcribe(
+            &reqwest::Client::new(),
+            &url,
+            None,
+            &[0; 320],
+            None,
+            None,
+            "test",
+        )
+        .await
+        .unwrap_err();
+        worker.join().unwrap();
+        assert!(format!("{error:#}").contains("Speech provider rate-limited"));
+        assert_eq!(
+            error
+                .downcast_ref::<crate::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
     }
 
     // ── build_whisper_prompt ──

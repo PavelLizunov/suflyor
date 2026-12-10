@@ -297,6 +297,36 @@ pub fn ai_error_text(category: &'static str, is_ru: bool) -> &'static str {
     }
 }
 
+pub fn rate_limit_wait_text(rate_limit: overlay_backend::RateLimit, is_ru: bool) -> String {
+    match (
+        is_ru,
+        rate_limit.retry_after_secs.filter(|seconds| *seconds > 0),
+    ) {
+        (true, Some(seconds)) => format!("Повторите не раньше чем через {seconds} с."),
+        (false, Some(seconds)) => format!("Try again in {seconds} seconds or later."),
+        (true, None) => "Попробуйте снова позже.".into(),
+        (false, None) => "Try again later.".into(),
+    }
+}
+
+pub fn ai_rate_limit_text(rate_limit: overlay_backend::RateLimit, is_ru: bool) -> String {
+    let reason = if is_ru {
+        "AI ограничил частоту запросов (429)."
+    } else {
+        "The AI provider is rate-limiting requests (429)."
+    };
+    format!("{reason} {}", rate_limit_wait_text(rate_limit, is_ru))
+}
+
+pub fn speech_rate_limit_text(rate_limit: overlay_backend::RateLimit, is_ru: bool) -> String {
+    let reason = if is_ru {
+        "Сервис распознавания ограничил частоту запросов (429)."
+    } else {
+        "The speech provider is rate-limiting requests (429)."
+    };
+    format!("{reason} {}", rate_limit_wait_text(rate_limit, is_ru))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

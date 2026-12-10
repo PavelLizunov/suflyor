@@ -415,6 +415,13 @@ pub(super) fn session_start_failed(ru: bool, chain: &str) -> &'static str {
     }
 }
 
+pub(super) fn speech_connection_failed(ru: bool, error: &anyhow::Error) -> String {
+    if let Some(rate_limit) = error.downcast_ref::<overlay_backend::RateLimit>() {
+        return slint_replay::app_state::speech_rate_limit_text(*rate_limit, ru);
+    }
+    connection_failed(ru, &format!("{error:#}"))
+}
+
 /// One plain line for a failed connection test. The full error chain can carry
 /// URLs, paths and library jargon, so it goes to the log, not the screen.
 pub(super) fn connection_failed(ru: bool, chain: &str) -> String {
