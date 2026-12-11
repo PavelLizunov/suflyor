@@ -1,16 +1,16 @@
 # Suflyor
 
-A native meeting and interview assistant for Windows, with an active Apple
-Silicon macOS port. It listens to a meeting, transcribes speech in real time
-and answers technical questions through an LLM, cloud or fully local, in small
-floating windows ("tiles") beside the meeting window.
+A native meeting and interview assistant for Windows, with an Apple Silicon
+macOS preview and an experimental Omarchy plugin. It transcribes meetings in
+real time and answers technical questions through an LLM, cloud or fully local,
+in small floating windows ("tiles") beside the meeting window.
 
 <!-- latest-release:start -->
 Latest published build: [v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0).
 <!-- latest-release:end -->
-Download it from
-[GitHub Releases](https://github.com/PavelLizunov/suflyor/releases).
-The `master` branch may contain unreleased work.
+The link above tracks the latest stable release. For platform-specific
+downloads, see [Install](#install). The `master` branch may contain unreleased
+work.
 
 Windows 10/11 and Apple Silicon macOS 14.2+. Single user, no telemetry.
 Interface in English and Russian, switchable at runtime. Built in pure Rust and
@@ -28,10 +28,8 @@ More screenshots: [docs/showcase/](docs/showcase/).
   managed llama.cpp with Gemma profiles (CUDA or CPU), or managed MLX on Apple
   Silicon.
 - **Speech-to-text.** Groq Whisper in the cloud, a local whisper.cpp server, or
-  in-process GigaAM: v3 INT8 for Russian, or v4 INT8 / INT4 for Russian and English.
-  Choose and download a model in **Settings → STT → Local GigaAM**. V4 runs on
-  the CPU, installs separately, and does not replace an existing v3 download.
-  A running session keeps its current model until it ends.
+  in-process GigaAM. The rc.4 preview adds v4 INT8 and INT4 for Russian and
+  English alongside v3 INT8 for Russian.
 - **Overlay bar.** Always on top: session status, live transcript, microphone
   and system-audio toggles, timer.
 - **AI tiles.** Markdown answers with pin, maximize, copy and follow-up.
@@ -52,10 +50,28 @@ More screenshots: [docs/showcase/](docs/showcase/).
 
 ## Install
 
+| Channel | Windows x64 | macOS (Apple Silicon) | Omarchy x86_64 (experimental) |
+|---|---|---|---|
+| [Stable v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0) | Installer | No DMG | Archive |
+| [Preview v0.41.0-rc.4](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.4) | Installer | DMG | Archive |
+
+### Local speech recognition in rc.4
+
+Open **Settings → STT → Local GigaAM**. Choose **v4 INT8** (231 MiB) or
+**v4 INT4** (145 MiB), then select **Download / Resume**. Both run on the
+CPU. Downloads are separate from **v3 INT8** (214 MiB). An existing v3
+installation stays on disk.
+
+The selected model changes after the package passes verification and loads.
+You can cancel a download and resume it later. To switch back to an installed
+model, choose it and click **Use this model**. Start a new session for the
+change to take effect. Switching speech recognition to local leaves your
+chosen AI answer provider unchanged.
+
 ### Windows
 
-1. Download `suflyor-slint-setup.exe` from
-   [GitHub Releases](https://github.com/PavelLizunov/suflyor/releases).
+1. Download `suflyor-slint-setup.exe` from the stable or preview release above.
+   Windows update checks offer stable releases only.
 2. Run it. The binary is unsigned, so SmartScreen may warn: **More info**,
    then **Run anyway**.
 3. It installs to `%LOCALAPPDATA%\suflyor-slint\` without admin rights.
@@ -68,16 +84,15 @@ applies to the next session.
 
 ### macOS (Apple Silicon)
 
-Download the `.dmg` from
-[GitHub Releases](https://github.com/PavelLizunov/suflyor/releases) and follow
-the [macOS installation and permissions guide](docs/macos-install.md) before
-the first launch. The package is ad-hoc signed and not notarized, so Gatekeeper
-asks for confirmation.
+Download `Suflyor-0.41.0-rc.4-macos-arm64.dmg` from the `rc.4` preview and
+follow the [macOS installation and permissions guide](docs/macos-install.md)
+before the first launch. The package is ad-hoc signed and not notarized, so
+Gatekeeper asks for confirmation.
 
 ### Omarchy (Linux x86_64)
 
-Download the `suflyor-<version>-omarchy-linux-x86_64.tar.zst` asset from
-[the latest release](https://github.com/PavelLizunov/suflyor/releases/latest).
+Download `suflyor-<version>-omarchy-linux-x86_64.tar.zst` from `v0.40.0` or,
+for the experimental preview, `v0.41.0-rc.4`.
 Extract it and run `./install.sh`; on a first installation, run
 `omarchy bar put io.github.pavellizunov.suflyor`. No Rust toolchain is required.
 The current Omarchy shell, an AVX2 CPU and native audio/capture tools are needed.
@@ -101,8 +116,9 @@ Windows setup script, see [scripts/README.md](scripts/README.md).
 
 ## First five minutes
 
-1. Finish the first-launch wizard. **Settings, Diagnostics, Check all**
-   confirms the whole stack later.
+1. On Windows, finish the first-launch wizard. On macOS, follow the
+   [setup and permissions guide](docs/macos-install.md). Use
+   **Settings → Diagnostics → Check all** to check your setup.
 2. The long top bar is the control panel: the microphone and speaker chips
    choose what Suflyor hears, **Start** begins a session, **+ tile** opens a
    manual answer.
@@ -141,7 +157,8 @@ All of them are listed in **Settings, Hotkeys**.
 
 ## Limits
 
-- No Linux build.
+- The Linux archive is experimental and targets Omarchy x86_64, not Linux in
+  general.
 - Windows builds are unsigned; macOS builds are not notarized.
 - macOS asks for microphone and system-audio permission, and may ask again
   after an update.

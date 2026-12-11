@@ -134,7 +134,7 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires downloaded v4 packages and a synthetic 16 kHz mono WAV"]
+    #[ignore = "requires a 16 kHz WAV and local v4 packages or explicit download opt-in"]
     async fn real_gigaam_v4_recognizes_speech() {
         let root = std::env::var_os("SUFLYOR_GIGAAM_V4_TEST_MODELS").unwrap();
         let wav = std::env::var_os("SUFLYOR_GIGAAM_V4_TEST_WAV").unwrap();
@@ -146,15 +146,31 @@ mod tests {
             .map(|sample| sample.unwrap())
             .collect();
         for precision in [GigaamV4Precision::Int8, GigaamV4Precision::Int4] {
-            let dir = precision.directory(Path::new(&root));
+            let download = std::env::var("SUFLYOR_GIGAAM_V4_TEST_DOWNLOAD").as_deref() == Ok("1");
+            let dir = if download {
+                precision
+                    .install(
+                        Path::new(&root),
+                        &std::sync::atomic::AtomicBool::new(false),
+                        &|_| {},
+                    )
+                    .unwrap()
+            } else {
+                precision.directory(Path::new(&root))
+            };
             let cfg = crate::config::SttBackendCfg::Gigaam {
                 model_dir: dir.to_string_lossy().into_owned(),
             };
             let text = crate::stt::transcribe_once(&cfg, &pcm, None, None).await;
-            assert!(
-                text.unwrap().to_lowercase().contains("привет"),
-                "{precision:?}"
-            );
+            let text = text.unwrap().to_lowercase();
+            if download {
+                assert!(
+                    text.contains("country") && text.contains("ask"),
+                    "{precision:?}"
+                );
+            } else {
+                assert!(text.contains("привет"), "{precision:?}");
+            }
             crate::stt::reset_gigaam_cache();
         }
     }

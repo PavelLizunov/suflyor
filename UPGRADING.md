@@ -31,8 +31,13 @@ can also download the installer from
 the installed version. The check sees stable releases only; a prerelease is
 installed by hand.
 
-**macOS.** Download the new DMG and replace the app in Applications. See
+**macOS.** Check the [platform download table](README.md#install) for a release
+with a DMG, then replace the app in Applications. See
 [docs/macos-install.md](docs/macos-install.md).
+
+**Omarchy.** Use the archive listed under [Install](README.md#install), extract
+it and rerun `./install.sh`. A Windows or macOS prerelease does not necessarily
+have a matching Omarchy archive.
 
 ## Before you update
 
@@ -41,6 +46,11 @@ a file you choose. That file contains your API keys: keep it private. "Import
 settings..." restores it.
 
 ## Going back to an older version
+
+If you use GigaAM v4, select **GigaAM v3 INT8** in **Settings → STT**
+before returning to an older build. Choose **Use this model** or
+**Download / Resume** and wait until v3 is selected. Older builds cannot
+load the v4 package.
 
 Download the older installer from
 [Releases](https://github.com/PavelLizunov/suflyor/releases) and run it. The

@@ -2,11 +2,53 @@ name: Package Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_gigaam:
+        description: Download and run both GigaAM v4 models on a pinned speech sample
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  native-gate:
+    if: inputs.verify_gigaam
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            overlay-backend
+            slint-experiment
+          key: windows-gigaam
+      - name: Run native checks against the preceding release
+        shell: powershell
+        run: |
+          $base = git describe --tags --abbrev=0 --match 'v[0-9]*' 'HEAD^'
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'No previous release' }
+          ./scripts/git-gate-native.ps1 -Stage manual -Base $base
+      - name: Build the separate Slint QA host
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: cargo build --locked --manifest-path slint-experiment/Cargo.toml --bin overlay-host --features ui-mcp
+      - name: Verify both GigaAM v4 models and switch them in Settings
+        run: python .github/scripts/test-gigaam.py --windows-ui
+
   package:
     runs-on: windows-latest
     timeout-minutes: 90
@@ -46,6 +88,16 @@ jobs:
           $match = Select-String -LiteralPath "slint-experiment/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
           if (-not $match) { throw "package version not found in slint-experiment/Cargo.toml" }
           "version=$($match.Matches[0].Groups[1].Value)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding ascii
+
+      - name: Verify installer version, install, launch, uninstall and preserve user files
+        shell: pwsh
+        env:
+          RC_TAG: v${{ steps.version.outputs.version }}
+          RC_COMMIT: ${{ github.sha }}
+        run: |
+          $bundle = "slint-experiment/target/release/bundle"
+          $env:RC_INSTALLER_SHA256 = (Get-Content "$bundle/SHA256SUMS.txt" | Where-Object { $_ -like 'sha256=*' }) -replace '^sha256=', ''
+          ./.github/scripts/test-rc-windows.ps1 -LocalInstaller "$bundle/suflyor-slint-setup.exe"
 
       - name: Upload installer
         uses: actions/upload-artifact@v4

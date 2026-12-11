@@ -15,17 +15,23 @@ Check both quantizations with real inference on a synthetic 16 kHz mono WAV.
 Exercise the localized picker, download, activation, reopen, and switching back.
 Do not infer microphone or system-audio support from a WAV-based test.
 
-## Verification on macOS
+## Repeating the checks
 
-Compared the STT Settings panel at 720×600 in the default theme in English
-and Russian against the RC.4 base `db2a9ae16`. Captured the picker, progress,
-cancelled download, selected model and reopened Settings using Slint MCP.
-Downloading INT8 and cancelling/resuming INT4 left the previous model selected
-until the new package was verified. Switching back to v3 and reusing the
-installed INT4 both worked without downloading model weights again.
+The **Package Windows** and **Omarchy plugin** workflows accept an optional
+`verify_gigaam` input. The check pins a public English speech sample by
+SHA-256, downloads both model packages into a temporary directory and runs
+the native one-shot recognition path. The Windows job also activates each
+package in the Slint QA host. The Linux socket test checks that browsing
+the three choices leaves the active model unchanged. A release executable
+is always built separately from the QA host.
 
-Both v4 packages recognized synthetic Russian speech through the native
-`transcribe_once` route. Backend tests, Slint library/host tests, macOS
-Settings guards and translation guards passed. The Omarchy schema and locale
-generators passed their freshness checks. Live audio, native Windows and the
-running Omarchy shell were not exercised.
+Run `python3 .github/scripts/test-gigaam.py` locally for the English
+download test. For an offline check, set `SUFLYOR_GIGAAM_V4_TEST_MODELS`
+to the parent of both installed v4 folders and `SUFLYOR_GIGAAM_V4_TEST_WAV`
+to a signed 16-bit mono 16 kHz WAV containing “привет”. Run
+`cargo test --manifest-path overlay-backend/Cargo.toml --lib real_gigaam_v4_recognizes_speech -- --ignored`.
+
+The v4 CTC E2E export comes from
+[ai-babai/gigaam-v4-onnx](https://huggingface.co/ai-babai/gigaam-v4-onnx/tree/b383b237364db47ff2e0682cde51be5396c97b7b/ctc-e2e).
+Its matching frontend and vocabulary are required. Each file is checked
+against the pinned digest in `local_ai/gigaam_v4.rs` before model load.

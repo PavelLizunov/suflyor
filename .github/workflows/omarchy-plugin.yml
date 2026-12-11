@@ -6,6 +6,11 @@ on:
   push:
     branches: [claude/omarchy-plugin]
   workflow_dispatch:
+    inputs:
+      verify_gigaam:
+        description: Download and run both GigaAM v4 models on a pinned speech sample
+        type: boolean
+        default: false
 concurrency:
   group: omarchy-plugin-${{ github.ref }}
   cancel-in-progress: true
@@ -43,6 +48,13 @@ jobs:
           cargo build --no-default-features --features remote-ui
           --manifest-path slint-experiment/Cargo.toml --bin overlay-host
           --message-format short
+      - name: Download, verify and transcribe with INT8 and INT4
+        if: inputs.verify_gigaam
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/slint-experiment/target
+          CARGO_INCREMENTAL: "0"
+          CARGO_BUILD_JOBS: "2"
+        run: python3 .github/scripts/test-gigaam.py
       - name: Smoke suflyord without a shell
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" HOME="$RUNNER_TEMP/home"
