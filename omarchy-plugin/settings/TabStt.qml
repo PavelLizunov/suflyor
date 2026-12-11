@@ -10,10 +10,14 @@ Column {
   property var win: null
   property var service: null
   readonly property int provider: win ? win.prop("stt-provider-index", 0) : 0
+  readonly property int selectedModel: win ? win.prop("stt-gigaam-model-index", 0) : 0
+  readonly property int activeModel: win ? win.prop("stt-gigaam-active-index", -1) : -1
   readonly property bool installing: win ? win.prop("stt-gigaam-installing", false) : false
   readonly property bool failed: win ? win.prop("stt-gigaam-install-failed", false) : false
   readonly property bool cancelled: win ? win.prop("stt-gigaam-install-cancelled", false) : false
   readonly property bool installed: win ? win.prop("stt-gigaam-installed", false) : false
+  readonly property string modelAction: !installed ? "Download / Resume"
+    : selectedModel === activeModel ? "Check files" : "Use this model"
   height: implicitHeight
   padding: Style.space(20)
   topPadding: 0
@@ -26,8 +30,9 @@ Column {
       font.pixelSize: Style.font.body
     }
     C.SettingsComboBox {
-      model: root.service ? [root.service.tr("Cloud (Groq Whisper)", []), root.service.tr("Local GigaAM-v3 (Russian)", []), root.service.tr("Local Whisper (whisper.cpp)", [])] : []
+      model: root.service ? [root.service.tr("Cloud (Groq Whisper)", []), root.service.tr("Local GigaAM", []), root.service.tr("Local Whisper (whisper.cpp)", [])] : []
       currentIndex: root.provider
+      enabled: !root.installing
       onSelected: function(index) {
         if (!root.win || !root.service) return
         root.service.client.set(root.win.winId, "stt-provider-index", index)
@@ -38,12 +43,12 @@ Column {
       visible: root.provider >= 0 && root.provider <= 2
       text: root.service ? root.service.tr(root.provider === 0
         ? "Cloud: audio is sent to Groq's API for recognition. Requires a Groq API key. Supports many languages."
-        : root.provider === 1 ? "Local: runs entirely on this PC, no cloud. Russian only. Requires the GigaAM model folder set below."
+        : root.provider === 1 ? "Local: runs entirely on this PC. GigaAM v3 supports Russian; v4 supports Russian and English."
         : "Local: runs on your whisper-server. Multilingual. Configure the server URL and model below.", []) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Recognition language — Auto detects per phrase (Whisper/Groq). GigaAM is Russian-only.", []) : ""
+      text: root.service ? root.service.tr("Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model.", []) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsComboBox {
@@ -73,11 +78,30 @@ Column {
       }
     }
     C.WrapBlock {
-      // The wizard can start the install while another provider is selected;
-      // keep progress, Cancel and the failure/cancel reason visible.
       visible: root.provider === 1 || root.installing || root.failed || root.cancelled
       spacing: Style.space(6)
+      C.SettingsComboBox {
+        visible: root.provider === 1
+        enabled: !root.installing
+        Accessible.name: root.service ? root.service.tr("GigaAM model", []) : ""
+        model: root.service ? [
+          root.service.tr("GigaAM v3 INT8 (214 MiB)", []),
+          root.service.tr("GigaAM v4 INT8 (231 MiB)", []),
+          root.service.tr("GigaAM v4 INT4 (145 MiB)", [])
+        ] : []
+        currentIndex: root.selectedModel
+        onSelected: function(index) {
+          if (root.win && root.service)
+            root.service.client.call(root.win.winId, "stt-gigaam-model-changed", [index])
+        }
+      }
+      C.SettingsCaption {
+        visible: root.provider === 1 && root.activeModel >= 0
+        text: root.service ? root.service.tr(root.activeModel === 2 ? "Selected: GigaAM v4 INT4"
+          : root.activeModel === 1 ? "Selected: GigaAM v4 INT8" : "Selected: GigaAM v3 INT8", []) : ""
+      }
       C.SettingsFieldRow {
+        visible: root.provider === 1 && root.selectedModel === 0
         C.SettingsLineEdit {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
@@ -89,6 +113,7 @@ Column {
           compact: true
           iconName: "check"
           text: root.service ? root.service.tr("Save", []) : ""
+          enabled: !root.installing
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-gigaam-dir-save", [root.win.prop("stt-gigaam-dir-input", "")])
         }
       }
@@ -97,7 +122,7 @@ Column {
           if (!root.service) return ""
           if (root.installing) return root.service.tr("Downloading and verifying…", [])
           if (root.failed) return root.service.tr("Download or activation failed. Retry when ready.", [])
-            + " (" + root.service.tr(root.installed ? "Check files" : "Download / Resume", []) + ")"
+            + " (" + root.service.tr(root.modelAction, []) + ")"
           if (root.installed) return root.service.tr("Installed", [])
           if (root.cancelled)
             return root.service.tr("Download cancelled. Resume keeps verified files.", [])
@@ -116,7 +141,7 @@ Column {
       }
       C.SettingsButtonsRow {
         C.SettingsButton {
-          text: root.service ? root.service.tr(root.installed ? "Check files" : "Download / Resume", []) : ""
+          text: root.service ? root.service.tr(root.modelAction, []) : ""
           enabled: !root.installing && !(root.installed && root.win && root.win.prop("stt-gigaam-custom", false))
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-gigaam-install", [])
         }
@@ -127,7 +152,9 @@ Column {
         }
       }
       C.SettingsCaption {
-        text: root.service ? root.service.tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.", []) : ""
+        text: root.service ? root.service.tr(root.selectedModel !== 0
+          ? "GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8."
+          : "GigaAM uses the native ONNX Runtime CPU backend on Linux.", []) : ""
       }
     }
     C.WrapBlock {
@@ -221,6 +248,7 @@ Column {
     C.SettingsButton {
       iconName: "diag"
       text: root.service ? root.service.tr("Test STT connection", []) : ""
+      enabled: !root.installing && (root.provider !== 1 || root.activeModel === root.selectedModel)
       onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-test-clicked", [])
     }
     C.StatusLine {

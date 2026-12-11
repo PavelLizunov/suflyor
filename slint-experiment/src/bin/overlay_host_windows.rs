@@ -615,8 +615,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let ai_desc = format!("{} model={}", c.ai_provider, active_ai.model);
         let stt_desc = match c.stt_provider.as_str() {
             "gigaam" => format!(
-                "GigaAM in-process/{} dir={}",
-                gigaam_accelerator_name(c.stt_gigaam_gpu),
+                "{} in-process dir={}",
+                gigaam_stack_name(&c),
                 if c.stt_gigaam_dir.is_empty() {
                     "(unset)"
                 } else {

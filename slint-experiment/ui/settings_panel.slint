@@ -663,6 +663,9 @@ export component SettingsWindow inherits Window {
     // Cloud recognition model (stt_model): 0=turbo (fast), 1=large-v3 (accurate).
     in-out property <int> stt-cloud-model-index: 0;
     in-out property <string> stt-gigaam-dir-input: "";
+    in-out property <int> stt-gigaam-model-index: 0;
+    in property <int> stt-gigaam-active-index: -1;
+    callback stt-gigaam-model-changed(int);
     in-out property <bool> stt-gigaam-installed: false;
     // The model in use lives outside the managed install; «Check files» covers
     // only the managed copy, so it is off then.
@@ -4246,9 +4249,10 @@ export component SettingsWindow inherits Window {
                         }
                         SettingsComboBox {
                             model: Platform.is-macos
-                                ? [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM-v3 (Russian)"), @tr("External Whisper (whisper-server)")]
-                                : [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM-v3 (Russian)"), @tr("Local Whisper (whisper.cpp)")];
+                                ? [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("External Whisper (whisper-server)")]
+                                : [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("Local Whisper (whisper.cpp)")];
                             current-index: root.stt-provider-index;
+                            enabled: !root.stt-gigaam-installing;
                             selected => {
                                 // Write the index back so the conditional engine
                                 // fields (GigaAM dir / whisper-server URL) render
@@ -4267,7 +4271,7 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if root.stt-provider-index == 1 : Text {
-                            text: @tr("Local: runs entirely on this PC, no cloud. Russian only. Requires the GigaAM model folder set below.");
+                            text: @tr("Local: runs entirely on this PC. GigaAM v3 supports Russian; v4 supports Russian and English.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -4283,7 +4287,7 @@ export component SettingsWindow inherits Window {
                         // Recognition language (stt_language) — what the mic is
                         // transcribed as, by default.
                         Text {
-                            text: @tr("Recognition language — Auto detects per phrase (Whisper/Groq). GigaAM is Russian-only.");
+                            text: @tr("Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -4311,7 +4315,26 @@ export component SettingsWindow inherits Window {
                                 root.stt-cloud-model-changed(self.current-index);
                             }
                         }
-                        if root.stt-provider-index == 1 : HorizontalLayout {
+                        if root.stt-provider-index == 1 : SettingsComboBox {
+                            accessible-label: @tr("GigaAM model");
+                            model: [
+                                @tr("GigaAM v3 INT8 (214 MiB)"),
+                                @tr("GigaAM v4 INT8 (231 MiB)"),
+                                @tr("GigaAM v4 INT4 (145 MiB)")
+                            ];
+                            current-index: root.stt-gigaam-model-index;
+                            enabled: !root.stt-gigaam-installing;
+                            selected => { root.stt-gigaam-model-changed(self.current-index); }
+                        }
+                        if root.stt-provider-index == 1 && root.stt-gigaam-active-index >= 0 : Text {
+                            text: root.stt-gigaam-active-index == 2 ? @tr("Selected: GigaAM v4 INT4")
+                                : root.stt-gigaam-active-index == 1 ? @tr("Selected: GigaAM v4 INT8")
+                                : @tr("Selected: GigaAM v3 INT8");
+                            font-size: Metrics.font-caption;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : HorizontalLayout {
                             spacing: 6px;
                             SettingsLineEdit {
                                 placeholder-text: @tr("GigaAM model dir — folder with model.int8.onnx + vocab.txt");
@@ -4320,6 +4343,7 @@ export component SettingsWindow inherits Window {
                             }
                             Button {
                                 text: @tr("Save");
+                                enabled: !root.stt-gigaam-installing;
                                 clicked => {
                                     root.stt-gigaam-dir-save(root.stt-gigaam-dir-input);
                                 }
@@ -4364,7 +4388,9 @@ export component SettingsWindow inherits Window {
                                 // Installed: the same call verifies the files against the
                                 // pinned checksum and restores what is missing or damaged.
                                 Button {
-                                    text: root.stt-gigaam-installed ? @tr("Check files") : @tr("Download / Resume");
+                                    text: !root.stt-gigaam-installed ? @tr("Download / Resume")
+                                        : root.stt-gigaam-model-index == root.stt-gigaam-active-index ? @tr("Check files")
+                                        : @tr("Use this model");
                                     enabled: !root.stt-gigaam-installing
                                         && !(root.stt-gigaam-installed && root.stt-gigaam-custom);
                                     clicked => { root.stt-gigaam-install(); }
@@ -4375,13 +4401,14 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.stt-provider-index == 1 && Platform.is-linux : Text {
-                            text: @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
+                        if root.stt-provider-index == 1 && (root.stt-gigaam-model-index != 0 || Platform.is-linux) : Text {
+                            text: root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
+                                : @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        if root.stt-provider-index == 1 && !Platform.is-linux : DarkCheck {
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 && !Platform.is-linux : DarkCheck {
                             text: Platform.is-macos
                                 ? @tr("Use Apple Core ML — faster on Apple Silicon")
                                 : @tr("Use GPU (DirectML) — faster on long audio, ~1s warm-up on first use");
@@ -4481,6 +4508,8 @@ export component SettingsWindow inherits Window {
                             height: 32px;
                             Button {
                                 text: @tr("Test STT connection");
+                                enabled: !root.stt-gigaam-installing && (root.stt-provider-index != 1
+                                    || root.stt-gigaam-active-index == root.stt-gigaam-model-index);
                                 clicked => { root.stt-test-clicked(); }
                             }
                         }

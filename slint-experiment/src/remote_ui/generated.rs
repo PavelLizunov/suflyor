@@ -4084,6 +4084,7 @@ struct SettingsWindowProps {
     strata_vision_progress: f32,
     strata_vision_status: slint::SharedString,
     stt_cloud_model_index: i32,
+    stt_gigaam_active_index: i32,
     stt_gigaam_custom: bool,
     stt_gigaam_dir_input: slint::SharedString,
     stt_gigaam_gpu: bool,
@@ -4094,6 +4095,7 @@ struct SettingsWindowProps {
     stt_gigaam_install_total: slint::SharedString,
     stt_gigaam_installed: bool,
     stt_gigaam_installing: bool,
+    stt_gigaam_model_index: i32,
     stt_language_index: i32,
     stt_provider_index: i32,
     stt_test_result: slint::SharedString,
@@ -4550,6 +4552,7 @@ impl Default for SettingsWindowProps {
             strata_vision_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             stt_cloud_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            stt_gigaam_active_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             stt_gigaam_custom: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_dir_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -4566,6 +4569,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             stt_gigaam_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            stt_gigaam_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_provider_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4783,6 +4787,7 @@ struct SettingsWindowCallbacks {
     stt_gigaam_gpu_changed: Handler<dyn FnMut(bool) -> ()>,
     stt_gigaam_install: Handler<dyn FnMut() -> ()>,
     stt_gigaam_install_cancel: Handler<dyn FnMut() -> ()>,
+    stt_gigaam_model_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_language_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_provider_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
@@ -6839,6 +6844,15 @@ impl SettingsWindow {
     pub fn get_stt_cloud_model_index(&self) -> i32 {
         self.0.props.borrow().stt_cloud_model_index.clone()
     }
+    pub fn set_stt_gigaam_active_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("stt-gigaam-active-index", value.to_json());
+        self.0.props.borrow_mut().stt_gigaam_active_index = value;
+    }
+    pub fn get_stt_gigaam_active_index(&self) -> i32 {
+        self.0.props.borrow().stt_gigaam_active_index.clone()
+    }
     pub fn set_stt_gigaam_custom(&self, value: bool) {
         self.0.base.send_prop("stt-gigaam-custom", value.to_json());
         self.0.props.borrow_mut().stt_gigaam_custom = value;
@@ -6924,6 +6938,15 @@ impl SettingsWindow {
     }
     pub fn get_stt_gigaam_installing(&self) -> bool {
         self.0.props.borrow().stt_gigaam_installing.clone()
+    }
+    pub fn set_stt_gigaam_model_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("stt-gigaam-model-index", value.to_json());
+        self.0.props.borrow_mut().stt_gigaam_model_index = value;
+    }
+    pub fn get_stt_gigaam_model_index(&self) -> i32 {
+        self.0.props.borrow().stt_gigaam_model_index.clone()
     }
     pub fn set_stt_language_index(&self, value: i32) {
         self.0.base.send_prop("stt-language-index", value.to_json());
@@ -9357,6 +9380,20 @@ impl SettingsWindow {
         self.0.base.send_invoke("stt-gigaam-install-cancel", vec![]);
         Default::default()
     }
+    pub fn on_stt_gigaam_model_changed(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().stt_gigaam_model_changed = Handler(Some(f));
+    }
+    pub fn invoke_stt_gigaam_model_changed(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().stt_gigaam_model_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("stt-gigaam-model-changed", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_stt_language_changed(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().stt_language_changed = Handler(Some(f));
@@ -10374,6 +10411,10 @@ impl RemoteObject for SettingsWindowInner {
             "stt-cloud-model-index".into(),
             p.stt_cloud_model_index.to_json(),
         );
+        m.insert(
+            "stt-gigaam-active-index".into(),
+            p.stt_gigaam_active_index.to_json(),
+        );
         m.insert("stt-gigaam-custom".into(), p.stt_gigaam_custom.to_json());
         m.insert(
             "stt-gigaam-dir-input".into(),
@@ -10407,6 +10448,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "stt-gigaam-installing".into(),
             p.stt_gigaam_installing.to_json(),
+        );
+        m.insert(
+            "stt-gigaam-model-index".into(),
+            p.stt_gigaam_model_index.to_json(),
         );
         m.insert("stt-language-index".into(), p.stt_language_index.to_json());
         m.insert("stt-provider-index".into(), p.stt_provider_index.to_json());
@@ -11300,6 +11345,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "stt-gigaam-installing" => {
                 p.stt_gigaam_installing = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "stt-gigaam-model-index" => {
+                p.stt_gigaam_model_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "stt-language-index" => {
                 p.stt_language_index = <i32>::from_json(value).ok_or("bad value")?
@@ -12754,6 +12802,15 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().stt_gigaam_install_cancel.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "stt-gigaam-model-changed" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().stt_gigaam_model_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

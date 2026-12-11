@@ -317,7 +317,10 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == -1 : Text"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index < 0 : Text"));
     assert!(ui.contains("@tr(\"Use Apple Core ML — faster on Apple Silicon\")"));
-    assert!(ui.contains("if root.stt-provider-index == 1 : HorizontalLayout"));
+    assert!(ui.contains(concat!(
+        "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0",
+        " : HorizontalLayout"
+    )));
     assert!(ui.contains("entry[0] == \"Ctrl+F8\" ? @tr(\"Control+F8\")"));
     assert!(ui.contains("entry[0] == \"Shift+Alt+2\" ? @tr(\"Shift+Option+2\")"));
     assert!(ui.contains(
@@ -417,15 +420,19 @@ fn macos_gigaam_is_coreml_backed_and_primary_on_fresh_config() {
     assert!(settings.contains("skip_whisper: true,"));
     assert!(settings.contains("win.on_stt_gigaam_install("));
     assert!(settings.contains("win.on_stt_gigaam_install_cancel("));
-    assert!(settings.contains("installed_gigaam_dir(&c.stt_gigaam_dir)"));
-    assert!(controller.contains("set_stt_gigaam_installed(installed.is_some())"));
+    assert!(settings.contains("installed_gigaam_dir(&cfg.stt_gigaam_dir)"));
+    assert!(settings.contains("overlay_backend::stt::validate_gigaam_dir(&dir)?"));
+    assert!(ui.contains("root.stt-gigaam-active-index == root.stt-gigaam-model-index"));
+    assert!(controller.contains("populate_gigaam_model(win, &c)"));
+    assert!(settings.contains("GigaamV4Precision::Int8"));
+    assert!(settings.contains("GigaamV4Precision::Int4"));
     // A wizard-started download stays visible until the provider can be selected.
     assert!(ui.contains(concat!(
         "if root.stt-provider-index == 1 || root.stt-gigaam-installing ",
         "|| root.stt-gigaam-install-failed || root.stt-gigaam-install-cancelled : VerticalLayout"
     )));
-    assert!(ui
-        .contains("root.stt-gigaam-installed ? @tr(\"Check files\") : @tr(\"Download / Resume\")"));
+    assert!(ui.contains("!root.stt-gigaam-installed ? @tr(\"Download / Resume\")"));
+    assert!(ui.contains("@tr(\"Use this model\")"));
     assert!(ui.contains("root.stt-gigaam-install-progress"));
 }
 

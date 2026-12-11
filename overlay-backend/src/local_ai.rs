@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
+mod gigaam_v4;
 mod hardware_profile;
 pub mod hub;
 mod inventory;
@@ -34,6 +35,7 @@ mod model_state;
 mod running;
 mod strata;
 
+pub use gigaam_v4::GigaamV4Precision;
 pub use hardware_profile::*;
 pub use inventory::*;
 pub use model_choice::*;
@@ -409,8 +411,7 @@ fn vram_is_at_baseline(baseline_mib: u64, after_mib: Option<u64>) -> bool {
 /// is untouched, and GigaAM moves only when the saved folder has no model.
 pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     let saved_gigaam = Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = !cfg.stt_gigaam_dir.trim().is_empty()
-        && file_len(&saved_gigaam.join("model.int8.onnx")) > 0;
+    let saved_has_model = gigaam_model_file_exists(saved_gigaam);
     if !res.stt_gigaam_dir.is_empty() && !saved_has_model {
         cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
     }

@@ -28,7 +28,10 @@ More screenshots: [docs/showcase/](docs/showcase/).
   managed llama.cpp with Gemma profiles (CUDA or CPU), or managed MLX on Apple
   Silicon.
 - **Speech-to-text.** Groq Whisper in the cloud, a local whisper.cpp server, or
-  GigaAM-v3 in-process for Russian.
+  in-process GigaAM: v3 INT8 for Russian, or v4 INT8 / INT4 for Russian and English.
+  Choose and download a model in **Settings → STT → Local GigaAM**. V4 runs on
+  the CPU, installs separately, and does not replace an existing v3 download.
+  A running session keeps its current model until it ends.
 - **Overlay bar.** Always on top: session status, live transcript, microphone
   and system-audio toggles, timer.
 - **AI tiles.** Markdown answers with pin, maximize, copy and follow-up.

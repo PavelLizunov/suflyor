@@ -709,8 +709,35 @@ msgstr "Движок распознавания речи. Локальные в�
 msgid "Cloud (Groq Whisper)"
 msgstr "Облако (Groq Whisper)"
 
-msgid "Local GigaAM-v3 (Russian)"
-msgstr "Локально GigaAM-v3 (русский)"
+msgid "Local GigaAM"
+msgstr "Локальный GigaAM"
+
+msgid "GigaAM model"
+msgstr "Модель GigaAM"
+
+msgid "GigaAM v3 INT8 (214 MiB)"
+msgstr "GigaAM v3 INT8 (214 МиБ)"
+
+msgid "GigaAM v4 INT8 (231 MiB)"
+msgstr "GigaAM v4 INT8 (231 МиБ)"
+
+msgid "GigaAM v4 INT4 (145 MiB)"
+msgstr "GigaAM v4 INT4 (145 МиБ)"
+
+msgid "Selected: GigaAM v3 INT8"
+msgstr "Выбрана: GigaAM v3 INT8"
+
+msgid "Selected: GigaAM v4 INT8"
+msgstr "Выбрана: GigaAM v4 INT8"
+
+msgid "Selected: GigaAM v4 INT4"
+msgstr "Выбрана: GigaAM v4 INT4"
+
+msgid "Use this model"
+msgstr "Использовать модель"
+
+msgid "GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8."
+msgstr "GigaAM v4 работает на CPU. INT4 занимает меньше места, чем INT8."
 
 msgid "Local Whisper (whisper.cpp)"
 msgstr "Локально Whisper (whisper.cpp)"
@@ -718,8 +745,8 @@ msgstr "Локально Whisper (whisper.cpp)"
 msgid "External Whisper (whisper-server)"
 msgstr "Внешний Whisper (whisper-server)"
 
-msgid "Recognition language — Auto detects per phrase (Whisper/Groq). GigaAM is Russian-only."
-msgstr "Язык распознавания — «Авто» определяет по фразе (Whisper/Groq). GigaAM только русский."
+msgid "Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model."
+msgstr "Выбор языка применяется к Whisper и Groq. GigaAM распознаёт языки, поддерживаемые моделью."
 
 msgid "Auto-detect"
 msgstr "Авто"
@@ -745,8 +772,8 @@ msgstr "Id модели на сервере (дополнительно) — н�
 msgid "Cloud: audio is sent to Groq's API for recognition. Requires a Groq API key. Supports many languages."
 msgstr "Облако: аудио отправляется в API Groq для распознавания. Нужен ключ API Groq. Поддерживает много языков."
 
-msgid "Local: runs entirely on this PC, no cloud. Russian only. Requires the GigaAM model folder set below."
-msgstr "Локально: работает полностью на этом ПК, без облака. Только русский. Нужна папка модели GigaAM (ниже)."
+msgid "Local: runs entirely on this PC. GigaAM v3 supports Russian; v4 supports Russian and English."
+msgstr "Распознавание работает на этом ПК. GigaAM v3 поддерживает русский, v4 — русский и английский."
 
 msgid "Local: runs on your whisper-server. Multilingual. Configure the server URL and model below."
 msgstr "Локально: работает на вашем whisper-server. Много языков. Настройте URL и модель сервера ниже."
@@ -2461,8 +2488,8 @@ msgstr "Проверьте распознавание речи или выбер
 msgid "Set up speech"
 msgstr "Настроить распознавание"
 
-msgid "Install local Russian speech (GigaAM, 214 MiB)"
-msgstr "Установить локальную русскую речь (GigaAM, 214 МиБ)"
+msgid "Choose a local GigaAM model"
+msgstr "Выбрать модель GigaAM"
 
 msgid "Open settings"
 msgstr "Открыть настройки"

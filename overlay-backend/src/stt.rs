@@ -22,6 +22,9 @@ pub(crate) const SUBSCRIPTION_STT_MAX_SECONDS: u64 = 60;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this platform";
 
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod gigaam_v4;
+
 /// Private cfg-selected shim isolating the Windows/macOS `transcribe-rs` GigaAM
 /// dependency. Other targets keep the same shape but fail explicitly.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -31,8 +34,10 @@ mod gigaam_shim {
     use transcribe_rs::onnx::Quantization;
     use transcribe_rs::{SpeechModel, TranscribeOptions};
 
-    /// In-process GigaAM int8 model handle.
-    pub(super) struct Model(GigaAMModel);
+    pub(super) enum Model {
+        V3(GigaAMModel),
+        V4(super::gigaam_v4::Model),
+    }
 
     pub(super) fn configure_accelerator(use_gpu: bool) {
         #[cfg(windows)]
@@ -79,6 +84,11 @@ mod gigaam_shim {
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("speech runtime: {error}"))?;
         }
+        if let Some(precision) =
+            crate::local_ai::GigaamV4Precision::installed_precision(Path::new(dir))
+        {
+            return super::gigaam_v4::Model::load(Path::new(dir), precision).map(Model::V4);
+        }
         // CUDA kernels cover the FP32 graph; dynamic-int8 convolutions can
         // otherwise leave the expensive layers on CPU despite a CUDA session.
         let quantization = if cfg!(all(target_os = "linux", feature = "cuda"))
@@ -90,7 +100,7 @@ mod gigaam_shim {
             Quantization::Int8
         };
         match GigaAMModel::load(Path::new(dir), &quantization) {
-            Ok(m) => Ok(Model(m)),
+            Ok(m) => Ok(Model::V3(m)),
             Err(e)
                 if transcribe_rs::get_ort_accelerator()
                     != transcribe_rs::OrtAccelerator::CpuOnly =>
@@ -98,7 +108,7 @@ mod gigaam_shim {
                 log::warn!("GigaAM accelerator load failed ({e}); falling back to CPU");
                 transcribe_rs::set_ort_accelerator(transcribe_rs::OrtAccelerator::CpuOnly);
                 GigaAMModel::load(Path::new(dir), &Quantization::Int8)
-                    .map(Model)
+                    .map(Model::V3)
                     .map_err(|e| anyhow::anyhow!("{e}"))
             }
             Err(e) => Err(anyhow::anyhow!("{e}")),
@@ -108,10 +118,13 @@ mod gigaam_shim {
     impl Model {
         /// One transcription. `samples` is f32 mono 16 kHz in [-1, 1].
         pub(super) fn transcribe_f32(&mut self, samples: &[f32]) -> anyhow::Result<String> {
-            self.0
-                .transcribe(samples, &TranscribeOptions::default())
-                .map(|r| r.text)
-                .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}"))
+            match self {
+                Self::V3(model) => model
+                    .transcribe(samples, &TranscribeOptions::default())
+                    .map(|r| r.text)
+                    .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}")),
+                Self::V4(model) => model.transcribe(samples),
+            }
         }
     }
 }
@@ -149,14 +162,11 @@ pub const GIGAAM_NOT_DOWNLOADED: &str = "GigaAM: model not downloaded";
 /// Public error when the model file is there but the runtime could not load it.
 pub const GIGAAM_LOAD_FAILED: &str = "GigaAM: model failed to load (see log)";
 
-/// Load GigaAM from `dir`. A folder without `model.int8.onnx` fails with
-/// [`GIGAAM_NOT_DOWNLOADED`] before the runtime starts, and a complete managed
-/// model gets its bundled `vocab.txt` back when that file was lost.
+/// Load the local GigaAM package. V3 can restore its bundled vocabulary.
 fn load_gigaam(dir: &str) -> Result<gigaam_shim::Model> {
     if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
         let path = std::path::Path::new(dir);
-        let model_file = std::fs::metadata(path.join("model.int8.onnx"));
-        if dir.trim().is_empty() || !model_file.is_ok_and(|m| m.len() > 0) {
+        if !crate::local_ai::gigaam_model_file_exists(path) {
             anyhow::bail!(GIGAAM_NOT_DOWNLOADED);
         }
         match crate::local_ai::repair_gigaam_vocab(path) {

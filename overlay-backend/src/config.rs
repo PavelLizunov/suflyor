@@ -297,7 +297,7 @@ pub struct Config {
     pub subscription_stt_id: String,
     #[serde(default)]
     pub subscription_stt_processor: String,
-    /// Directory holding the local GigaAM model (`model.int8.onnx` + `vocab.txt`).
+    /// Directory holding the selected local GigaAM ONNX package.
     /// Defaults to the same `~/suflyor-local-ai/gigaam-v3` path the installer uses.
     #[serde(default = "default_stt_gigaam_dir")]
     pub stt_gigaam_dir: String,
@@ -1569,7 +1569,7 @@ pub enum SttBackendCfg {
         bearer: String,
         model: String,
     },
-    /// Local in-process GigaAM-v3 (ONNX). `model_dir` holds `model.int8.onnx` + `vocab.txt`.
+    /// Local in-process GigaAM (ONNX). The package directory selects the model.
     Gigaam { model_dir: String },
 }
 
@@ -2095,8 +2095,7 @@ fn migrate_macos_gigaam_cpu_default(cfg: &mut Config) -> bool {
 /// the check and the session load the folder the person sees.
 fn repair_gigaam_dir(cfg: &mut Config, managed_complete: Option<&std::path::Path>) -> bool {
     let saved = std::path::Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = !cfg.stt_gigaam_dir.trim().is_empty()
-        && std::fs::metadata(saved.join("model.int8.onnx")).is_ok_and(|m| m.len() > 0);
+    let saved_has_model = crate::local_ai::gigaam_model_file_exists(saved);
     match managed_complete {
         Some(managed) if cfg.stt_provider == "gigaam" && !saved_has_model => {
             cfg.stt_gigaam_dir = managed.to_string_lossy().into_owned();
