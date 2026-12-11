@@ -104,11 +104,25 @@ fn gigaam_model_index(path: &Path) -> i32 {
     }
 }
 
+fn v3_picker_dir(cfg: &overlay_backend::config::Config) -> PathBuf {
+    let current = Path::new(cfg.stt_gigaam_dir.trim());
+    if gigaam_model_index(current) == 0 {
+        return installed_gigaam_dir(&cfg.stt_gigaam_dir).unwrap_or_else(|| current.to_owned());
+    }
+    installed_gigaam_dir(&cfg.stt_gigaam_v3_custom_dir)
+        .filter(|dir| gigaam_model_index(dir) == 0)
+        .unwrap_or_else(managed_gigaam_dir)
+}
+
 fn show_gigaam_state(w: &SettingsWindow, cfg: &overlay_backend::config::Config) {
-    let installed = installed_gigaam_dir(&cfg.stt_gigaam_dir);
-    let active_index = match installed.as_deref() {
-        Some(dir) if cfg.stt_provider == "gigaam" => gigaam_model_index(dir),
-        _ => -1,
+    let saved = Path::new(cfg.stt_gigaam_dir.trim());
+    let active_index = if cfg.stt_provider == "gigaam"
+        && !saved.as_os_str().is_empty()
+        && overlay_backend::local_ai::gigaam_model_present(saved)
+    {
+        gigaam_model_index(saved)
+    } else {
+        -1
     };
     w.set_stt_gigaam_active_index(active_index);
     let selected = w.get_stt_gigaam_model_index();
@@ -117,26 +131,20 @@ fn show_gigaam_state(w: &SettingsWindow, cfg: &overlay_backend::config::Config) 
         w.set_stt_gigaam_installed(precision.installed_in(&dir));
         w.set_stt_gigaam_custom(false);
     } else {
-        let managed = managed_gigaam_dir();
-        let installed = installed
-            .filter(|dir| gigaam_model_index(dir) == 0)
-            .or_else(|| {
-                overlay_backend::local_ai::gigaam_model_present(&managed).then_some(managed)
-            });
-        w.set_stt_gigaam_installed(installed.is_some());
-        w.set_stt_gigaam_custom(installed.as_deref().is_some_and(is_custom_gigaam_dir));
+        let dir = v3_picker_dir(cfg);
+        let installed =
+            !dir.as_os_str().is_empty() && overlay_backend::local_ai::gigaam_model_present(&dir);
+        w.set_stt_gigaam_installed(installed);
+        w.set_stt_gigaam_custom(installed && is_custom_gigaam_dir(&dir));
     }
 }
 
 pub(crate) fn populate_gigaam_model(w: &SettingsWindow, cfg: &overlay_backend::config::Config) {
     let saved = Path::new(cfg.stt_gigaam_dir.trim());
-    let index = gigaam_model_index(saved);
-    w.set_stt_gigaam_model_index(index);
-    if index != 0 {
-        w.set_stt_gigaam_dir_input(SharedString::from(
-            managed_gigaam_dir().to_string_lossy().into_owned(),
-        ));
-    }
+    w.set_stt_gigaam_model_index(gigaam_model_index(saved));
+    w.set_stt_gigaam_dir_input(SharedString::from(
+        v3_picker_dir(cfg).to_string_lossy().into_owned(),
+    ));
     show_gigaam_state(w, cfg);
 }
 
@@ -145,13 +153,22 @@ fn activate_gigaam(
     dir: String,
     save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
-    let previous_provider = std::mem::replace(&mut config.stt_provider, "gigaam".into());
-    let previous_dir = std::mem::replace(&mut config.stt_gigaam_dir, dir);
-    if let Err(error) = save(config) {
-        config.stt_provider = previous_provider;
-        config.stt_gigaam_dir = previous_dir;
-        return Err(error);
+    let mut next = config.clone();
+    let old = Path::new(config.stt_gigaam_dir.trim());
+    if gigaam_model_index(Path::new(&dir)) == 0 {
+        next.stt_gigaam_v3_custom_dir.clear();
+    } else if gigaam_model_index(old) == 0
+        && is_custom_gigaam_dir(old)
+        && !old.as_os_str().is_empty()
+        && overlay_backend::local_ai::gigaam_model_present(old)
+    {
+        next.stt_gigaam_v3_custom_dir
+            .clone_from(&config.stt_gigaam_dir);
     }
+    next.stt_provider = "gigaam".into();
+    next.stt_gigaam_dir = dir;
+    save(&next)?;
+    *config = next;
     Ok(())
 }
 
@@ -218,6 +235,12 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             w.set_stt_gigaam_install_progress(0.0);
             w.set_stt_gigaam_install_done(SharedString::from("0"));
             let precision = selected_v4(w.get_stt_gigaam_model_index());
+            // Reuse an installed custom v3 folder through the same validation
+            // as Save. The managed installer must never write to that folder.
+            let folder = folder.or_else(|| {
+                (precision.is_none() && w.get_stt_gigaam_custom())
+                    .then(|| w.get_stt_gigaam_dir_input().trim().to_owned())
+            });
             let total = precision.map_or_else(
                 || "214".into(),
                 |value| format_mebibytes(value.download_bytes()),
@@ -293,8 +316,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                             == (previous.0.as_str(), previous.1.as_str()),
                         "STT selection changed during GigaAM install"
                     );
-                    activate_gigaam(&mut c, dir.clone(), overlay_backend::config::save)?;
-                    Ok(dir)
+                    activate_gigaam(&mut c, dir, overlay_backend::config::save)
                 });
                 let cancelled = result.is_err() && cancel_t.load(Ordering::Acquire);
                 if result.is_err() && !cancelled {
@@ -306,18 +328,12 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                     w.set_stt_gigaam_installing(false);
                     w.set_stt_gigaam_install_cancelled(cancelled);
                     w.set_stt_gigaam_install_failed(result.is_err() && !cancelled);
-                    if let Ok(dir) = result {
-                        let index = gigaam_model_index(Path::new(&dir));
-                        w.set_stt_gigaam_model_index(index);
-                        let v3 = if index != 0 {
-                            managed_gigaam_dir().to_string_lossy().into_owned()
-                        } else {
-                            dir
-                        };
-                        w.set_stt_gigaam_dir_input(SharedString::from(v3));
+                    if result.is_ok() {
                         w.set_stt_provider_index(1);
+                        populate_gigaam_model(&w, &cfg_state.read());
+                    } else {
+                        show_gigaam_state(&w, &cfg_state.read());
                     }
-                    show_gigaam_state(&w, &cfg_state.read());
                 });
             });
         });

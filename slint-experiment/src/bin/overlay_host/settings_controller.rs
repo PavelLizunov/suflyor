@@ -2616,17 +2616,11 @@ pub(crate) fn populate_token_status(
     // Cloud recognition model (stt_model): turbo → 0, large-v3 → 1.
     win.set_stt_cloud_model_index(cloud_model_index(&c.stt_model));
     if !win.get_stt_gigaam_installing() {
-        let installed = super::settings_stt::installed_gigaam_dir(&c.stt_gigaam_dir);
         win.set_stt_gigaam_install_failed(false);
         win.set_stt_gigaam_install_cancelled(false);
         win.set_stt_gigaam_install_progress(0.0);
         win.set_stt_gigaam_install_done(SharedString::from("0"));
         win.set_stt_gigaam_install_total(SharedString::from("214"));
-        win.set_stt_gigaam_dir_input(SharedString::from(
-            installed
-                .map(|path| path.to_string_lossy().into_owned())
-                .unwrap_or_else(|| c.stt_gigaam_dir.clone()),
-        ));
         super::settings_stt::populate_gigaam_model(win, &c);
     }
     win.set_stt_gigaam_gpu(c.stt_gigaam_gpu);

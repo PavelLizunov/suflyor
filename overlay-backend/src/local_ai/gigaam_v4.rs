@@ -170,6 +170,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn checking_a_corrupt_managed_file_allows_a_clean_retry() {
+        let root = tempfile::tempdir().unwrap();
+        let precision = GigaamV4Precision::Int4;
+        let dir = precision.directory(root.path());
+        std::fs::create_dir(&dir).unwrap();
+        let frontend = dir.join(FRONTEND.filename);
+        std::fs::write(&frontend, vec![0u8; FRONTEND.size as usize]).unwrap();
+        let error = precision
+            .install(root.path(), &AtomicBool::new(false), &|_| {})
+            .unwrap_err();
+        assert!(error.to_string().contains("SHA-256"));
+        assert!(!frontend.exists());
+    }
+
+    #[test]
     fn v4_precisions_have_separate_directories_and_require_all_files() {
         let root = tempfile::tempdir().unwrap();
         let int8 = GigaamV4Precision::Int8;

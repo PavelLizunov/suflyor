@@ -2550,6 +2550,19 @@ fn macos_fallback_cannot_be_enabled_by_a_saved_device_id() {
 }
 
 #[test]
+fn custom_v3_folder_survives_local_saves_but_is_not_exported() {
+    let old: Config = serde_json::from_str("{}").unwrap();
+    assert!(old.stt_gigaam_v3_custom_dir.is_empty());
+    let mut cfg = old;
+    cfg.stt_gigaam_v3_custom_dir = "custom-speech-folder".into();
+    let restored: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(restored.stt_gigaam_v3_custom_dir, "custom-speech-folder");
+    let exported = String::from_utf8(portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert!(!exported.contains("stt_gigaam_v3_custom_dir"));
+    assert!(!exported.contains("custom-speech-folder"));
+}
+
+#[test]
 fn gigaam_dir_without_a_model_follows_the_complete_managed_install() {
     let tmp = tempfile::tempdir().unwrap();
     let managed = tmp.path().join("managed");

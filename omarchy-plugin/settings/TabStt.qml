@@ -123,12 +123,12 @@ Column {
           if (root.installing) return root.service.tr("Downloading and verifying…", [])
           if (root.failed) return root.service.tr("Download or activation failed. Retry when ready.", [])
             + " (" + root.service.tr(root.modelAction, []) + ")"
-          if (root.installed) return root.service.tr("Installed", [])
           if (root.cancelled)
             return root.service.tr("Download cancelled. Resume keeps verified files.", [])
+          if (root.installed) return root.service.tr("Installed", [])
           return root.service.tr("Not installed", [])
         }
-        tone: root.failed ? "danger" : root.installed ? "good" : "neutral"
+        tone: root.failed ? "danger" : root.installed && !root.installing && !root.cancelled ? "good" : "neutral"
         font.pixelSize: Style.font.body
       }
       C.SettingsCaption {
@@ -142,7 +142,7 @@ Column {
       C.SettingsButtonsRow {
         C.SettingsButton {
           text: root.service ? root.service.tr(root.modelAction, []) : ""
-          enabled: !root.installing && !(root.installed && root.win && root.win.prop("stt-gigaam-custom", false))
+          enabled: !root.installing && !(root.selectedModel === root.activeModel && root.win && root.win.prop("stt-gigaam-custom", false))
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-gigaam-install", [])
         }
         C.SettingsButton {

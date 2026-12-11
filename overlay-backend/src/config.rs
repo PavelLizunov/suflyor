@@ -301,6 +301,9 @@ pub struct Config {
     /// Defaults to the same `~/suflyor-local-ai/gigaam-v3` path the installer uses.
     #[serde(default = "default_stt_gigaam_dir")]
     pub stt_gigaam_dir: String,
+    /// Last custom v3 folder on this machine while a v4 package is selected.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stt_gigaam_v3_custom_dir: String,
     /// Run GigaAM through DirectML on Windows or Core ML on macOS. DirectML is
     /// the Windows default; Core ML is macOS opt-in because short utterances
     /// measured slower with substantially higher RSS. Both fall back to CPU
@@ -864,6 +867,7 @@ impl Config {
             subscription_stt_id: String::new(),
             subscription_stt_processor: String::new(),
             stt_gigaam_dir: default_stt_gigaam_dir(),
+            stt_gigaam_v3_custom_dir: String::new(),
             stt_gigaam_gpu: default_stt_gigaam_gpu(),
             stt_whisper_url: default_stt_whisper_url(),
             stt_whisper_bearer: String::new(),
@@ -2215,6 +2219,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
         fields.remove("deep_lock");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
+        fields.remove("stt_gigaam_v3_custom_dir");
         if cfg
             .mic_device
             .as_deref()
@@ -2248,6 +2253,8 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
     cfg.macos_system_output_uid
         .clone_from(&local.macos_system_output_uid);
+    cfg.stt_gigaam_v3_custom_dir
+        .clone_from(&local.stt_gigaam_v3_custom_dir);
     save(&cfg).context("persist imported config")?;
     Ok(cfg)
 }

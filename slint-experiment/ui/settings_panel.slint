@@ -4357,12 +4357,12 @@ export component SettingsWindow inherits Window {
                             Text {
                                 text: root.stt-gigaam-installing ? @tr("Downloading and verifying…")
                                     : root.stt-gigaam-install-failed ? @tr("Download or activation failed. Retry when ready.")
-                                    : root.stt-gigaam-installed ? @tr("Installed")
                                     : root.stt-gigaam-install-cancelled ? @tr("Download cancelled. Resume keeps verified files.")
+                                    : root.stt-gigaam-installed ? @tr("Installed")
                                     : @tr("Not installed");
                                 font-size: Metrics.font-label;
                                 color: root.stt-gigaam-install-failed ? Theme.danger
-                                    : root.stt-gigaam-installed ? Theme.success
+                                    : root.stt-gigaam-installed && !root.stt-gigaam-installing && !root.stt-gigaam-install-cancelled ? Theme.success
                                     : Theme.text-secondary;
                             }
                             if root.stt-gigaam-installing : Text {
@@ -4392,7 +4392,7 @@ export component SettingsWindow inherits Window {
                                         : root.stt-gigaam-model-index == root.stt-gigaam-active-index ? @tr("Check files")
                                         : @tr("Use this model");
                                     enabled: !root.stt-gigaam-installing
-                                        && !(root.stt-gigaam-installed && root.stt-gigaam-custom);
+                                        && !(root.stt-gigaam-custom && root.stt-gigaam-active-index == root.stt-gigaam-model-index);
                                     clicked => { root.stt-gigaam-install(); }
                                 }
                                 if root.stt-gigaam-installing : Button {
