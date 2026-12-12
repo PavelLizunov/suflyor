@@ -271,6 +271,9 @@ pub(crate) fn wire_local_ai(
                 let mut opts = overlay_backend::local_ai::InstallOptions {
                     download_only,
                     skip_whisper: download_only,
+                    // Speech setup owns GigaAM on platforms with the managed
+                    // RNN-T option. Installing an LLM must not also fetch v3.
+                    skip_gigaam: overlay_backend::local_ai::GigaamRnnt::supported(),
                     ..Default::default()
                 };
                 let (restore_previous, restore_whisper, previous_choice) = {
@@ -350,7 +353,6 @@ pub(crate) fn wire_local_ai(
                     }
                     Ok(res) => {
                         let model = res.ai_local_model.clone();
-                        let gigaam_dir = res.stt_gigaam_dir.clone();
                         let on_gpu = res.on_gpu;
                         let quality = res.ai_local_quality;
                         let quality_selection_allowed =
@@ -424,7 +426,7 @@ pub(crate) fn wire_local_ai(
                                 w.set_stt_whisper_url_input(SharedString::from(
                                     c.stt_whisper_url.as_str(),
                                 ));
-                                w.set_stt_gigaam_dir_input(SharedString::from(gigaam_dir));
+                                super::settings_stt::populate_gigaam_model(&w, &c);
                             }
                             if let Some(o) = overlay_done.upgrade() {
                                 o.set_active_stack(SharedString::from(active_stack_label(

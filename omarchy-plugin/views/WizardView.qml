@@ -238,7 +238,7 @@ Item {
                   }
                   Small.Action {
                     visible: checkPanel.modelData.step === 2 && root.p("gigaam-offer", false)
-                    text: root.tr("Choose a local GigaAM model")
+                    text: root.tr("Set up GigaAM v4")
                     iconText: "\uf019"
                     onClicked: root.call("install-gigaam-clicked")
                   }

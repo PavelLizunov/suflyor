@@ -2099,6 +2099,10 @@ fn migrate_macos_gigaam_cpu_default(cfg: &mut Config) -> bool {
 /// the check and the session load the folder the person sees.
 fn repair_gigaam_dir(cfg: &mut Config, managed_complete: Option<&std::path::Path>) -> bool {
     let saved = std::path::Path::new(cfg.stt_gigaam_dir.trim());
+    // A missing RNN-T package needs repair, never a silent switch to v3.
+    if crate::local_ai::GigaamRnnt::is_dir(saved) {
+        return false;
+    }
     let saved_has_model = crate::local_ai::gigaam_model_file_exists(saved);
     match managed_complete {
         Some(managed) if cfg.stt_provider == "gigaam" && !saved_has_model => {

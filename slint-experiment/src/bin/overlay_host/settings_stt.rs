@@ -17,7 +17,7 @@
 //! `overlay_backend` config + stt helpers). That is intentional for the move;
 //! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
-use overlay_backend::local_ai::GigaamV4Precision;
+use overlay_backend::local_ai::{GigaamRnnt, GigaamV4Precision};
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -71,18 +71,19 @@ fn managed_gigaam_dir() -> PathBuf {
 }
 
 pub(crate) fn installed_gigaam_dir(saved: &str) -> Option<PathBuf> {
-    let saved = Path::new(saved.trim());
-    if !saved.as_os_str().is_empty() && overlay_backend::local_ai::gigaam_model_present(saved) {
-        return Some(saved.to_path_buf());
-    }
-    let managed = managed_gigaam_dir();
-    overlay_backend::local_ai::gigaam_model_present(&managed).then_some(managed)
+    overlay_backend::local_ai::available_gigaam_dir(
+        &overlay_backend::local_ai::default_root(),
+        saved,
+    )
 }
+
+const RNNT: i32 = 3;
 
 /// A model folder other than the managed install. "Check files" verifies the
 /// managed copy only, so it stays off for such a folder.
 pub(crate) fn is_custom_gigaam_dir(dir: &Path) -> bool {
     dir != managed_gigaam_dir()
+        && !GigaamRnnt::is_dir(dir)
         && GigaamV4Precision::installed_precision(dir).is_none_or(|precision| {
             dir != precision.directory(&overlay_backend::local_ai::default_root())
         })
@@ -97,6 +98,9 @@ fn selected_v4(index: i32) -> Option<GigaamV4Precision> {
 }
 
 fn gigaam_model_index(path: &Path) -> i32 {
+    if GigaamRnnt::is_dir(path) && GigaamRnnt::supported() {
+        return RNNT;
+    }
     match GigaamV4Precision::installed_precision(path) {
         Some(GigaamV4Precision::Int8) => 1,
         Some(GigaamV4Precision::Int4) => 2,
@@ -107,7 +111,9 @@ fn gigaam_model_index(path: &Path) -> i32 {
 fn v3_picker_dir(cfg: &overlay_backend::config::Config) -> PathBuf {
     let current = Path::new(cfg.stt_gigaam_dir.trim());
     if gigaam_model_index(current) == 0 {
-        return installed_gigaam_dir(&cfg.stt_gigaam_dir).unwrap_or_else(|| current.to_owned());
+        return installed_gigaam_dir(&cfg.stt_gigaam_dir)
+            .filter(|dir| gigaam_model_index(dir) == 0)
+            .unwrap_or_else(|| current.to_owned());
     }
     installed_gigaam_dir(&cfg.stt_gigaam_v3_custom_dir)
         .filter(|dir| gigaam_model_index(dir) == 0)
@@ -126,7 +132,11 @@ fn show_gigaam_state(w: &SettingsWindow, cfg: &overlay_backend::config::Config) 
     };
     w.set_stt_gigaam_active_index(active_index);
     let selected = w.get_stt_gigaam_model_index();
-    if let Some(precision) = selected_v4(selected) {
+    if selected == RNNT {
+        let dir = GigaamRnnt::directory(&overlay_backend::local_ai::default_root());
+        w.set_stt_gigaam_installed(GigaamRnnt::installed_in(&dir));
+        w.set_stt_gigaam_custom(false);
+    } else if let Some(precision) = selected_v4(selected) {
         let dir = precision.directory(&overlay_backend::local_ai::default_root());
         w.set_stt_gigaam_installed(precision.installed_in(&dir));
         w.set_stt_gigaam_custom(false);
@@ -139,9 +149,23 @@ fn show_gigaam_state(w: &SettingsWindow, cfg: &overlay_backend::config::Config) 
     }
 }
 
+fn suggested_model(root: &Path, saved: &str) -> i32 {
+    if let Some(dir) = overlay_backend::local_ai::available_gigaam_dir(root, saved) {
+        return gigaam_model_index(&dir);
+    }
+    if GigaamRnnt::supported() {
+        RNNT
+    } else {
+        0
+    }
+}
+
 pub(crate) fn populate_gigaam_model(w: &SettingsWindow, cfg: &overlay_backend::config::Config) {
-    let saved = Path::new(cfg.stt_gigaam_dir.trim());
-    w.set_stt_gigaam_model_index(gigaam_model_index(saved));
+    w.set_stt_gigaam_rnnt_mib(((GigaamRnnt::download_bytes() + 524_288) / 1_048_576) as i32);
+    w.set_stt_gigaam_model_index(suggested_model(
+        &overlay_backend::local_ai::default_root(),
+        &cfg.stt_gigaam_dir,
+    ));
     w.set_stt_gigaam_dir_input(SharedString::from(
         v3_picker_dir(cfg).to_string_lossy().into_owned(),
     ));
@@ -204,7 +228,9 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         let cfg = cfg.clone();
         win.on_stt_gigaam_model_changed(move |index| {
             if let Some(w) = weak.upgrade() {
-                if w.get_stt_gigaam_installing() || !(0..=2).contains(&index) {
+                if w.get_stt_gigaam_installing()
+                    || !((0..=2).contains(&index) || (index == RNNT && GigaamRnnt::supported()))
+                {
                     return;
                 }
                 w.set_stt_test_result(SharedString::default());
@@ -234,17 +260,19 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             w.set_stt_gigaam_install_cancelled(false);
             w.set_stt_gigaam_install_progress(0.0);
             w.set_stt_gigaam_install_done(SharedString::from("0"));
-            let precision = selected_v4(w.get_stt_gigaam_model_index());
+            let selected = w.get_stt_gigaam_model_index();
+            let precision = selected_v4(selected);
             // Reuse an installed custom v3 folder through the same validation
             // as Save. The managed installer must never write to that folder.
             let folder = folder.or_else(|| {
-                (precision.is_none() && w.get_stt_gigaam_custom())
+                (selected == 0 && w.get_stt_gigaam_custom())
                     .then(|| w.get_stt_gigaam_dir_input().trim().to_owned())
             });
-            let total = precision.map_or_else(
-                || "214".into(),
-                |value| format_mebibytes(value.download_bytes()),
-            );
+            let total = match precision {
+                Some(value) => format_mebibytes(value.download_bytes()),
+                None if selected == RNNT => format_mebibytes(GigaamRnnt::download_bytes()),
+                None => "214".into(),
+            };
             w.set_stt_gigaam_install_total(SharedString::from(total));
             let weak_done = w.as_weak();
             let cfg_t = cfg_c.clone();
@@ -291,10 +319,20 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                     (None, Some(precision)) => precision
                         .install(&options.root, &cancel_t, &report)
                         .map(|dir| dir.to_string_lossy().into_owned()),
-                    (None, None) => {
+                    (None, None) if selected == RNNT => {
+                        if cfg_t.read().deep_lock || overlay_backend::deep_lock::deep_lock_active()
+                        {
+                            Err(anyhow::anyhow!("Local setup locked"))
+                        } else {
+                            GigaamRnnt::install(&options.root, &cancel_t, &report)
+                                .map(|dir| dir.to_string_lossy().into_owned())
+                        }
+                    }
+                    (None, None) if selected == 0 => {
                         overlay_backend::local_ai::install(&options, &cancel_t, &report)
                             .map(|result| result.stt_gigaam_dir)
                     }
+                    _ => Err(anyhow::anyhow!("Unsupported GigaAM selection")),
                 };
                 let result = download.and_then(|dir| {
                     anyhow::ensure!(
@@ -305,7 +343,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                         !cancel_t.load(Ordering::Acquire),
                         "GigaAM install cancelled"
                     );
-                    overlay_backend::stt::validate_gigaam_dir(&dir)?;
+                    let prepared = overlay_backend::stt::prepare_gigaam_dir(&dir)?;
                     let mut c = cfg_t.write();
                     anyhow::ensure!(
                         !cancel_t.load(Ordering::Acquire),
@@ -316,7 +354,9 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                             == (previous.0.as_str(), previous.1.as_str()),
                         "STT selection changed during GigaAM install"
                     );
-                    activate_gigaam(&mut c, dir, overlay_backend::config::save)
+                    activate_gigaam(&mut c, dir, overlay_backend::config::save)?;
+                    prepared.activate();
+                    Ok(())
                 });
                 let cancelled = result.is_err() && cancel_t.load(Ordering::Acquire);
                 if result.is_err() && !cancelled {
@@ -572,6 +612,19 @@ mod tests {
         assert_eq!(stt_provider_from_index(0), "cloud");
         assert_eq!(stt_provider_from_index(1), "gigaam");
         assert_eq!(stt_provider_from_index(2), "whisper");
+    }
+
+    #[test]
+    fn clean_picker_prefers_rnnt_on_supported_targets() {
+        let root = Path::new("missing-rnnt-test-root");
+        let default = if GigaamRnnt::supported() { RNNT } else { 0 };
+        assert_eq!(suggested_model(root, ""), default);
+        assert_eq!(
+            suggested_model(root, "missing-rnnt-test-root/gigaam-v3"),
+            default
+        );
+        assert_eq!(gigaam_model_index(&GigaamRnnt::directory(root)), default);
+        assert_eq!(gigaam_model_index(&root.join("gigaam-v3")), 0);
     }
 
     #[test]

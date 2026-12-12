@@ -1,4 +1,4 @@
-"""Run the opt-in live ONNX test with pinned, public English speech on CI."""
+"""Run pinned CTC and RNN-T speech tests in an isolated model root."""
 
 import hashlib
 import os
@@ -22,16 +22,17 @@ def main():
         env = dict(os.environ, SUFLYOR_GIGAAM_V4_TEST_MODELS=tmp,
                    SUFLYOR_GIGAAM_V4_TEST_WAV=str(wav),
                    SUFLYOR_GIGAAM_V4_TEST_DOWNLOAD="1")
-        result = subprocess.run(
-            ["cargo", "test", "--manifest-path", "overlay-backend/Cargo.toml",
-             "--lib", "stt::gigaam_v4::tests::real_gigaam_v4_recognizes_speech",
-             "--", "--ignored", "--exact"],
-            env=env, stdout=subprocess.PIPE, text=True, timeout=900,
-        )
-        print(result.stdout)
-        result.check_returncode()
-        if "1 passed" not in result.stdout:
-            raise SystemExit("The live GigaAM test was not run")
+        for model in ("gigaam_v4", "gigaam_rnnt"):
+            result = subprocess.run(
+                ["cargo", "test", "--manifest-path", "overlay-backend/Cargo.toml",
+                 "--lib", f"stt::{model}::tests::real_{model}_recognizes_speech",
+                 "--", "--ignored", "--exact"],
+                env=env, stdout=subprocess.PIPE, text=True, timeout=900,
+            )
+            print(result.stdout)
+            result.check_returncode()
+            if "1 passed" not in result.stdout:
+                raise SystemExit(f"The live {model} test was not run")
         if "--windows-ui" in sys.argv:
             from gigaam_windows_ui import verify
             verify(Path(tmp))

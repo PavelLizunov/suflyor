@@ -11,6 +11,7 @@ Column {
   property var service: null
   readonly property int provider: win ? win.prop("stt-provider-index", 0) : 0
   readonly property int selectedModel: win ? win.prop("stt-gigaam-model-index", 0) : 0
+  readonly property int rnntMiB: win ? win.prop("stt-gigaam-rnnt-mib", 0) : 0
   readonly property int activeModel: win ? win.prop("stt-gigaam-active-index", -1) : -1
   readonly property bool installing: win ? win.prop("stt-gigaam-installing", false) : false
   readonly property bool failed: win ? win.prop("stt-gigaam-install-failed", false) : false
@@ -88,7 +89,7 @@ Column {
           root.service.tr("GigaAM v3 INT8 (214 MiB)", []),
           root.service.tr("GigaAM v4 INT8 (231 MiB)", []),
           root.service.tr("GigaAM v4 INT4 (145 MiB)", [])
-        ] : []
+        ].concat(root.rnntMiB > 0 ? [root.service.tr("GigaAM v4 RNN-T Q8 ({} MiB)", [root.rnntMiB])] : []) : []
         currentIndex: root.selectedModel
         onSelected: function(index) {
           if (root.win && root.service)
@@ -97,7 +98,8 @@ Column {
       }
       C.SettingsCaption {
         visible: root.provider === 1 && root.activeModel >= 0
-        text: root.service ? root.service.tr(root.activeModel === 2 ? "Selected: GigaAM v4 INT4"
+        text: root.service ? root.service.tr(root.activeModel === 3 ? "Selected: GigaAM v4 RNN-T Q8"
+          : root.activeModel === 2 ? "Selected: GigaAM v4 INT4"
           : root.activeModel === 1 ? "Selected: GigaAM v4 INT8" : "Selected: GigaAM v3 INT8", []) : ""
       }
       C.SettingsFieldRow {
@@ -152,7 +154,9 @@ Column {
         }
       }
       C.SettingsCaption {
-        text: root.service ? root.service.tr(root.selectedModel !== 0
+        text: root.service ? root.service.tr(root.selectedModel === 3
+          ? "Russian and English on CPU. Includes CrispASR. Speech stays on this computer."
+          : root.selectedModel !== 0
           ? "GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8."
           : "GigaAM uses the native ONNX Runtime CPU backend on Linux.", []) : ""
       }

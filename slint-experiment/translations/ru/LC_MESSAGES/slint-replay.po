@@ -724,6 +724,15 @@ msgstr "GigaAM v4 INT8 (231 МиБ)"
 msgid "GigaAM v4 INT4 (145 MiB)"
 msgstr "GigaAM v4 INT4 (145 МиБ)"
 
+msgid "GigaAM v4 RNN-T Q8 ({} MiB)"
+msgstr "GigaAM v4 RNN-T Q8 ({} МиБ)"
+
+msgid "Selected: GigaAM v4 RNN-T Q8"
+msgstr "Выбрана: GigaAM v4 RNN-T Q8"
+
+msgid "Russian and English on CPU. Includes CrispASR. Speech stays on this computer."
+msgstr "Русский и английский на CPU. В комплект входит CrispASR. Записи остаются на этом компьютере."
+
 msgid "Selected: GigaAM v3 INT8"
 msgstr "Выбрана: GigaAM v3 INT8"
 
@@ -2488,8 +2497,8 @@ msgstr "Проверьте распознавание речи или выбер
 msgid "Set up speech"
 msgstr "Настроить распознавание"
 
-msgid "Choose a local GigaAM model"
-msgstr "Выбрать модель GigaAM"
+msgid "Set up GigaAM v4"
+msgstr "Настроить GigaAM v4"
 
 msgid "Open settings"
 msgstr "Открыть настройки"

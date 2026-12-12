@@ -2574,6 +2574,11 @@ fn gigaam_dir_without_a_model_follows_the_complete_managed_install() {
     assert!(repair_gigaam_dir(&mut c, Some(&managed)));
     assert_eq!(c.stt_gigaam_dir, managed.to_string_lossy());
 
+    let rnnt = crate::local_ai::GigaamRnnt::directory(tmp.path());
+    c.stt_gigaam_dir = rnnt.to_string_lossy().into_owned();
+    assert!(!repair_gigaam_dir(&mut c, Some(&managed)));
+    assert_eq!(c.stt_gigaam_dir, rnnt.to_string_lossy());
+
     c.stt_gigaam_dir = custom.to_string_lossy().into_owned();
     std::fs::write(custom.join("model.int8.onnx"), b"model").unwrap();
     assert!(

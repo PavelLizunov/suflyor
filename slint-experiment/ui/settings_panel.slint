@@ -664,6 +664,7 @@ export component SettingsWindow inherits Window {
     in-out property <int> stt-cloud-model-index: 0;
     in-out property <string> stt-gigaam-dir-input: "";
     in-out property <int> stt-gigaam-model-index: 0;
+    in property <int> stt-gigaam-rnnt-mib: 0;
     in property <int> stt-gigaam-active-index: -1;
     callback stt-gigaam-model-changed(int);
     in-out property <bool> stt-gigaam-installed: false;
@@ -4317,7 +4318,12 @@ export component SettingsWindow inherits Window {
                         }
                         if root.stt-provider-index == 1 : SettingsComboBox {
                             accessible-label: @tr("GigaAM model");
-                            model: [
+                            model: root.stt-gigaam-rnnt-mib > 0 ? [
+                                @tr("GigaAM v3 INT8 (214 MiB)"),
+                                @tr("GigaAM v4 INT8 (231 MiB)"),
+                                @tr("GigaAM v4 INT4 (145 MiB)"),
+                                @tr("GigaAM v4 RNN-T Q8 ({} MiB)", root.stt-gigaam-rnnt-mib)
+                            ] : [
                                 @tr("GigaAM v3 INT8 (214 MiB)"),
                                 @tr("GigaAM v4 INT8 (231 MiB)"),
                                 @tr("GigaAM v4 INT4 (145 MiB)")
@@ -4327,7 +4333,8 @@ export component SettingsWindow inherits Window {
                             selected => { root.stt-gigaam-model-changed(self.current-index); }
                         }
                         if root.stt-provider-index == 1 && root.stt-gigaam-active-index >= 0 : Text {
-                            text: root.stt-gigaam-active-index == 2 ? @tr("Selected: GigaAM v4 INT4")
+                            text: root.stt-gigaam-active-index == 3 ? @tr("Selected: GigaAM v4 RNN-T Q8")
+                                : root.stt-gigaam-active-index == 2 ? @tr("Selected: GigaAM v4 INT4")
                                 : root.stt-gigaam-active-index == 1 ? @tr("Selected: GigaAM v4 INT8")
                                 : @tr("Selected: GigaAM v3 INT8");
                             font-size: Metrics.font-caption;
@@ -4402,7 +4409,8 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.stt-provider-index == 1 && (root.stt-gigaam-model-index != 0 || Platform.is-linux) : Text {
-                            text: root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
+                            text: root.stt-gigaam-model-index == 3 ? @tr("Russian and English on CPU. Includes CrispASR. Speech stays on this computer.")
+                                : root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
                                 : @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;

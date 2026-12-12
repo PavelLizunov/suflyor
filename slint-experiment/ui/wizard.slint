@@ -148,8 +148,7 @@ export component WizardWindow inherits Window {
     in-out property <int> setup-action;
     in-out property <bool> setup-busy;
     in-out property <string> setup-detail;
-    // The host offers the managed GigaAM download only off macOS and only while
-    // no GigaAM model (managed or custom) is present.
+    // The host offers setup only while no GigaAM model is present.
     in-out property <bool> gigaam-offer;
     in-out property <bool> automatic-available;
     in-out property <int> strata-tune-minutes;
@@ -527,7 +526,7 @@ export component WizardWindow inherits Window {
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test STT"); clicked => { root.stt-test-clicked(); } }
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up speech"); clicked => { root.open-setup-settings(12); } }
                             }
-                            if root.gigaam-offer : Button { text: @tr("Choose a local GigaAM model"); clicked => { root.install-gigaam-clicked(); } }
+                            if root.gigaam-offer : Button { text: @tr("Set up GigaAM v4"); clicked => { root.install-gigaam-clicked(); } }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: root.level-text(root.stt-level); color: root.level-color(root.stt-level); font-weight: 700; vertical-alignment: top; }

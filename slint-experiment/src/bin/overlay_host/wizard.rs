@@ -724,9 +724,9 @@ pub(crate) fn open_wizard(
     if win.get_step() == 6 {
         refill_wizard_summary(&win, cfg);
     }
-    // Offer the managed Russian speech download only where the wizard is wired
-    // and no GigaAM model (managed or a custom folder) is present yet.
-    let gigaam_offer = !cfg!(target_os = "macos")
+    // This action opens the model picker and does not download on its own.
+    let gigaam_offer = (!cfg!(target_os = "macos")
+        || overlay_backend::local_ai::GigaamRnnt::supported())
         && super::settings_stt::installed_gigaam_dir(&cfg.read().stt_gigaam_dir).is_none();
     win.set_gigaam_offer(gigaam_offer);
     let cancellation = Arc::new(AtomicBool::new(false));
@@ -794,6 +794,7 @@ pub(crate) fn open_wizard(
                 w.set_active_tab(12);
                 w.invoke_tab_selected(12);
                 w.set_stt_provider_index(1);
+                w.invoke_stt_provider_changed(1);
             }
         });
     }

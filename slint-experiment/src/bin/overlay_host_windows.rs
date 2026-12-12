@@ -5569,6 +5569,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // per review-agent finding 2026-05-27 (previous comment claimed
     // unconditional graceful drop, which is wrong).
     tokio_rt.shutdown_timeout(Duration::from_secs(2));
+    overlay_backend::stt::reset_gigaam_cache();
     result
 }
 

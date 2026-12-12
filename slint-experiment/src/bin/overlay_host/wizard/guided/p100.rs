@@ -23,7 +23,6 @@ use overlay_backend::{
     local_ai,
 };
 use std::{
-    path::Path,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
@@ -130,7 +129,11 @@ fn open_external(url: &str) {
         log::warn!("guided P100: could not open the subscription link: {error}");
     }
     #[cfg(target_os = "macos")]
-    if std::process::Command::new("/usr/bin/open").arg(url).spawn().is_err() {
+    if std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .is_err()
+    {
         log::warn!("guided P100: could not open the subscription link");
     }
 }
@@ -1665,11 +1668,7 @@ fn save_route(
 }
 
 fn gigaam_present(saved: &str) -> bool {
-    let saved = Path::new(saved.trim());
-    if !saved.as_os_str().is_empty() && local_ai::gigaam_model_present(saved) {
-        return true;
-    }
-    local_ai::gigaam_model_present(&local_ai::gigaam_default_dir(&local_ai::default_root()))
+    local_ai::available_gigaam_dir(&local_ai::default_root(), saved).is_some()
 }
 
 fn start_gigaam(
@@ -2764,7 +2763,10 @@ mod tests {
 
     #[test]
     fn only_windows_can_replace_a_factory_answer_route_without_confirmation() {
-        assert_eq!(default_answer_slot(&config::Config::defaults()), cfg!(windows));
+        assert_eq!(
+            default_answer_slot(&config::Config::defaults()),
+            cfg!(windows)
+        );
         assert!(!default_answer_slot(&prior()));
         let mut local = config::Config::defaults();
         local.ai_provider = "local".into();

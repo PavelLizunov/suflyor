@@ -23,6 +23,8 @@ pub(crate) const SUBSCRIPTION_STT_MAX_SECONDS: u64 = 60;
 const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this platform";
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod gigaam_rnnt;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_v4;
 
 /// Private cfg-selected shim isolating the Windows/macOS `transcribe-rs` GigaAM
@@ -37,6 +39,7 @@ mod gigaam_shim {
     pub(super) enum Model {
         V3(GigaAMModel),
         V4(super::gigaam_v4::Model),
+        Rnnt(super::gigaam_rnnt::Model),
     }
 
     pub(super) fn configure_accelerator(use_gpu: bool) {
@@ -65,6 +68,9 @@ mod gigaam_shim {
     /// Load under the configured ORT accelerator, falling back to CPU if the
     /// platform provider (DirectML/Core ML) cannot build this model.
     pub(super) fn load(dir: &str) -> anyhow::Result<Model> {
+        if crate::local_ai::GigaamRnnt::is_dir(Path::new(dir)) {
+            return super::gigaam_rnnt::Model::load(Path::new(dir)).map(Model::Rnnt);
+        }
         #[cfg(all(target_os = "linux", feature = "cuda"))]
         {
             static RUNTIME: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
@@ -116,14 +122,23 @@ mod gigaam_shim {
     }
 
     impl Model {
-        /// One transcription. `samples` is f32 mono 16 kHz in [-1, 1].
-        pub(super) fn transcribe_f32(&mut self, samples: &[f32]) -> anyhow::Result<String> {
+        pub(super) fn stopped(&self) -> bool {
+            matches!(self, Self::Rnnt(model) if model.stopped())
+        }
+
+        pub(super) fn transcribe(&mut self, pcm: &[i16]) -> anyhow::Result<String> {
+            let as_float = || {
+                pcm.iter()
+                    .map(|&s| f32::from(s) / 32768.0)
+                    .collect::<Vec<_>>()
+            };
             match self {
                 Self::V3(model) => model
-                    .transcribe(samples, &TranscribeOptions::default())
+                    .transcribe(&as_float(), &TranscribeOptions::default())
                     .map(|r| r.text)
                     .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}")),
-                Self::V4(model) => model.transcribe(samples),
+                Self::V4(model) => model.transcribe(&as_float()),
+                Self::Rnnt(model) => model.transcribe(pcm),
             }
         }
     }
@@ -147,7 +162,10 @@ mod gigaam_shim {
     }
 
     impl Model {
-        pub(super) fn transcribe_f32(&mut self, _samples: &[f32]) -> anyhow::Result<String> {
+        pub(super) fn stopped(&self) -> bool {
+            true
+        }
+        pub(super) fn transcribe(&mut self, _samples: &[i16]) -> anyhow::Result<String> {
             Err(unsupported())
         }
     }
@@ -281,7 +299,7 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
         SttBackendCfg::Gigaam { model_dir } => {
             let dir = model_dir.clone();
             tokio::task::spawn_blocking(move || {
-                load_gigaam(&dir)
+                shared_gigaam_model(&dir)
                     .map(|_model| "GigaAM model loaded OK".to_string())
                     .map_err(|e| {
                         if e.to_string() == GIGAAM_NOT_DOWNLOADED {
@@ -856,19 +874,54 @@ type SharedGigaamModel = Arc<Mutex<gigaam_shim::Model>>;
 static GIGAAM_CACHE: std::sync::OnceLock<Mutex<Option<(String, SharedGigaamModel)>>> =
     std::sync::OnceLock::new();
 
+/// Keep a verified candidate separate until the caller persists its selection.
+/// Cancelling or failing to save drops the candidate and its owned process.
+pub struct PreparedGigaam(String, SharedGigaamModel);
+
+impl PreparedGigaam {
+    pub fn activate(self) {
+        let mut guard = GIGAAM_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *guard = Some((self.0, self.1));
+    }
+}
+
+fn current_model(
+    cached: &Option<(String, SharedGigaamModel)>,
+    dir: &str,
+) -> Option<SharedGigaamModel> {
+    let (path, model) = cached.as_ref()?;
+    if path != dir || model.try_lock().is_ok_and(|m| m.stopped()) {
+        return None;
+    }
+    Some(model.clone())
+}
+
+pub fn prepare_gigaam_dir(model_dir: &str) -> Result<PreparedGigaam> {
+    let guard = GIGAAM_CACHE
+        .get_or_init(|| Mutex::new(None))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let model = match current_model(&guard, model_dir) {
+        Some(model) => model,
+        None => Arc::new(Mutex::new(load_gigaam(model_dir)?)),
+    };
+    Ok(PreparedGigaam(model_dir.to_owned(), model))
+}
+
 fn shared_gigaam_model(model_dir: &str) -> Result<SharedGigaamModel> {
     let mut guard = GIGAAM_CACHE
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if !matches!(&*guard, Some((cached_dir, _)) if cached_dir == model_dir) {
-        let model = load_gigaam(model_dir)?;
-        *guard = Some((model_dir.to_string(), Arc::new(Mutex::new(model))));
+    if let Some(model) = current_model(&guard, model_dir) {
+        return Ok(model);
     }
-    guard
-        .as_ref()
-        .map(|(_, model)| model.clone())
-        .ok_or_else(|| anyhow::anyhow!("GigaAM cache empty after load"))
+    let model = Arc::new(Mutex::new(load_gigaam(model_dir)?));
+    *guard = Some((model_dir.to_string(), model.clone()));
+    Ok(model)
 }
 
 /// Drop the cache's strong model handle. In-flight live/ad-hoc calls retain
@@ -1157,16 +1210,13 @@ async fn finish_transcript(
     }
 }
 
-/// Run one in-process GigaAM transcription (called on a blocking thread).
-/// Converts i16 PCM (16 kHz mono) to f32 in [-1, 1] then runs the shared model
-/// under its mutex. GigaAM is Russian-specialised and takes no prompt.
+/// Run one GigaAM transcription on a blocking thread. Only ONNX needs f32.
 fn gigaam_transcribe(model: &Arc<Mutex<gigaam_shim::Model>>, pcm: &[i16]) -> Result<String> {
-    let f32s: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
     // Recover from a poisoned mutex instead of erroring out: a single ORT
     // panic on one utterance must not brick STT for the rest of the session
     // (the model's internal state is re-entrant per transcribe call).
     let mut m = model.lock().unwrap_or_else(|p| p.into_inner());
-    m.transcribe_f32(&f32s)
+    m.transcribe(pcm)
 }
 
 /// Canonical Latin spellings of high-frequency loanwords that Whisper

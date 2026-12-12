@@ -421,7 +421,8 @@ fn macos_gigaam_is_coreml_backed_and_primary_on_fresh_config() {
     assert!(settings.contains("win.on_stt_gigaam_install("));
     assert!(settings.contains("win.on_stt_gigaam_install_cancel("));
     assert!(settings.contains("installed_gigaam_dir(&cfg.stt_gigaam_dir)"));
-    assert!(settings.contains("overlay_backend::stt::validate_gigaam_dir(&dir)?"));
+    assert!(settings.contains("overlay_backend::stt::prepare_gigaam_dir(&dir)?"));
+    assert!(settings.contains("prepared.activate();"));
     assert!(ui.contains("root.stt-gigaam-active-index == root.stt-gigaam-model-index"));
     assert!(controller.contains("populate_gigaam_model(win, &c)"));
     assert!(settings.contains("GigaamV4Precision::Int8"));

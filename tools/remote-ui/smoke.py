@@ -84,7 +84,8 @@ def main():
     # Exercise the real Settings callback across the socket, including
     # returning to v3. Browsing alone must not activate or download anything.
     previous = st.get("stt-gigaam-active-index", -1)
-    for model in (1, 2, 0):
+    choices = (1, 2, 0, 3) if st.get("stt-gigaam-rnnt-mib", 0) > 0 else (1, 2, 0)
+    for model in choices:
         send({"t": "call", "win": settings(), "name": "stt-gigaam-model-changed",
               "args": [model], "id": model + 2})
         if not pump(5, lambda: st.get("stt-gigaam-model-index") == model):

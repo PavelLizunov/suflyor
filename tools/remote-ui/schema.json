@@ -5903,6 +5903,13 @@
             "prim": "int"
           }
         },
+        "stt-gigaam-rnnt-mib": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "stt-language-index": {
           "default": 0.0,
           "dir": "in-out",

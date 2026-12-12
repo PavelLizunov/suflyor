@@ -324,16 +324,38 @@ pub fn gigaam_default_dir(root: &Path) -> PathBuf {
     root.join("gigaam-v3")
 }
 
+/// Keep an existing choice, including custom ONNX folders. A downloaded
+/// RNN-T package can be reused by setup before the user has activated it.
+pub fn available_gigaam_dir(root: &Path, saved: &str) -> Option<PathBuf> {
+    let saved = Path::new(saved.trim());
+    if !saved.as_os_str().is_empty() && gigaam_model_present(saved) {
+        return Some(saved.to_owned());
+    }
+    let rnnt = super::GigaamRnnt::directory(root);
+    if super::GigaamRnnt::is_dir(saved) {
+        return super::GigaamRnnt::installed_in(&rnnt).then_some(rnnt);
+    }
+    [gigaam_default_dir(root), rnnt]
+        .into_iter()
+        .find(|dir| gigaam_model_present(dir))
+}
+
 /// True when a complete GigaAM model lives in `dir` (`model.int8.onnx` present
 /// at the pinned size). Mirrors the installer's own "needs download?" size check
 /// so the readiness API can't disagree with it; a truncated file reads as absent.
 #[must_use]
 pub fn gigaam_model_present(dir: &Path) -> bool {
+    if super::GigaamRnnt::is_dir(dir) {
+        return super::GigaamRnnt::installed_in(dir);
+    }
     super::GigaamV4Precision::installed_precision(dir).is_some()
         || file_len(&dir.join("model.int8.onnx")) >= GIGAAM_MODEL_SIZE
 }
 
 pub(crate) fn gigaam_model_file_exists(dir: &Path) -> bool {
+    if super::GigaamRnnt::is_dir(dir) {
+        return super::GigaamRnnt::installed_in(dir);
+    }
     !dir.as_os_str().is_empty()
         && (super::GigaamV4Precision::installed_precision(dir).is_some()
             || file_len(&dir.join("model.int8.onnx")) > 0)
@@ -343,6 +365,9 @@ pub(crate) fn gigaam_model_file_exists(dir: &Path) -> bool {
 /// missing or empty. The model does not load without it, while the presence
 /// check above reads only the model file. Returns `true` when it wrote one.
 pub fn repair_gigaam_vocab(dir: &Path) -> std::io::Result<bool> {
+    if super::GigaamRnnt::is_dir(dir) {
+        return Ok(false);
+    }
     let vocab = dir.join("vocab.txt");
     if file_len(&dir.join("model.int8.onnx")) < GIGAAM_MODEL_SIZE || file_len(&vocab) > 0 {
         return Ok(false);

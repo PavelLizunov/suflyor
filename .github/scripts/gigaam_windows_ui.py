@@ -1,4 +1,4 @@
-"""Exercise the two managed v4 choices on a disposable Windows runner."""
+"""Exercise all managed v4 choices on a disposable Windows runner."""
 
 import json
 import os
@@ -78,23 +78,27 @@ def verify(models):
         open_stt(win)
         mcp.click(control(win, "Cloud (Groq Whisper)", "value"))
         mcp.click(control(win, "Local GigaAM"))
-        previous = "v3 INT8"
-        for model in ("v4 INT8", "v4 INT4"):
-            mcp.click(control(win, f"GigaAM {previous} (", "value"))
-            mcp.click(control(win, f"GigaAM {model} ("))
+        previous = None
+        for model, folder in (("v4 RNN-T Q8", "gigaam-v4-rnnt-q8"),
+                              ("v4 INT8", "gigaam-v4-int8"), ("v4 INT4", "gigaam-v4-int4")):
+            if previous:
+                mcp.click(control(win, f"GigaAM {previous[0]} (", "value"))
+                mcp.click(control(win, f"GigaAM {model} ("))
+            else:
+                control(win, f"GigaAM {model} (", "value")
             use = control(win, "Use this model")
             saved = json.loads(config.read_text(encoding="utf-8"))
-            if previous == "v3 INT8":
+            if not previous:
                 assert saved["stt_provider"] == "cloud"
             else:
-                assert saved["stt_gigaam_dir"].endswith("gigaam-v4-int8")
+                assert saved["stt_gigaam_dir"].endswith(previous[1])
             mcp.click(use)
             control(win, f"Selected: GigaAM {model}")
             saved = json.loads(config.read_text(encoding="utf-8"))
             assert saved["stt_provider"] == "gigaam"
-            assert saved["stt_gigaam_dir"].endswith("gigaam-" + model.lower().replace(" ", "-"))
+            assert saved["stt_gigaam_dir"].endswith(folder)
             print(f"Windows Settings activated GigaAM {model}")
-            previous = model
+            previous = (model, folder)
     finally:
         host.terminate()
         try:

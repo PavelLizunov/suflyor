@@ -4096,6 +4096,7 @@ struct SettingsWindowProps {
     stt_gigaam_installed: bool,
     stt_gigaam_installing: bool,
     stt_gigaam_model_index: i32,
+    stt_gigaam_rnnt_mib: i32,
     stt_language_index: i32,
     stt_provider_index: i32,
     stt_test_result: slint::SharedString,
@@ -4570,6 +4571,7 @@ impl Default for SettingsWindowProps {
             stt_gigaam_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            stt_gigaam_rnnt_mib: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_provider_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -6947,6 +6949,15 @@ impl SettingsWindow {
     }
     pub fn get_stt_gigaam_model_index(&self) -> i32 {
         self.0.props.borrow().stt_gigaam_model_index.clone()
+    }
+    pub fn set_stt_gigaam_rnnt_mib(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("stt-gigaam-rnnt-mib", value.to_json());
+        self.0.props.borrow_mut().stt_gigaam_rnnt_mib = value;
+    }
+    pub fn get_stt_gigaam_rnnt_mib(&self) -> i32 {
+        self.0.props.borrow().stt_gigaam_rnnt_mib.clone()
     }
     pub fn set_stt_language_index(&self, value: i32) {
         self.0.base.send_prop("stt-language-index", value.to_json());
@@ -10452,6 +10463,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "stt-gigaam-model-index".into(),
             p.stt_gigaam_model_index.to_json(),
+        );
+        m.insert(
+            "stt-gigaam-rnnt-mib".into(),
+            p.stt_gigaam_rnnt_mib.to_json(),
         );
         m.insert("stt-language-index".into(), p.stt_language_index.to_json());
         m.insert("stt-provider-index".into(), p.stt_provider_index.to_json());

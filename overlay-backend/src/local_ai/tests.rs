@@ -1616,6 +1616,33 @@ fn apply_download_result_only_records_local_assets_and_keeps_providers() {
 }
 
 #[test]
+fn rnnt_has_no_implicit_v3_fallback_or_llm_installer_switch() {
+    let root = tempfile::tempdir().unwrap();
+    let v3 = gigaam_default_dir(root.path());
+    std::fs::create_dir(&v3).unwrap();
+    std::fs::File::create(v3.join("model.int8.onnx"))
+        .unwrap()
+        .set_len(GIGAAM_MODEL_SIZE)
+        .unwrap();
+    assert_eq!(available_gigaam_dir(root.path(), ""), Some(v3.clone()));
+    let rnnt = GigaamRnnt::directory(root.path())
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(available_gigaam_dir(root.path(), &rnnt), None);
+    let mut config = crate::config::Config {
+        stt_provider: "gigaam".into(),
+        stt_gigaam_dir: rnnt.clone(),
+        ..Default::default()
+    };
+    let result = local_result(false, true);
+    apply_download_result(&mut config, &result);
+    apply_result(&mut config, &result);
+    assert_eq!(config.stt_provider, "gigaam");
+    assert_eq!(config.stt_gigaam_dir, rnnt);
+    assert!(gigaam_model_present(&v3));
+}
+
+#[test]
 fn apply_download_result_keeps_a_working_gigaam_folder() {
     let tmp = tempfile::tempdir().unwrap();
     let own = tmp.path().join("own-gigaam");

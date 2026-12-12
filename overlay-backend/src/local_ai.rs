@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
+mod gigaam_rnnt;
 mod gigaam_v4;
 mod hardware_profile;
 pub mod hub;
@@ -35,6 +36,7 @@ mod model_state;
 mod running;
 mod strata;
 
+pub use gigaam_rnnt::GigaamRnnt;
 pub use gigaam_v4::GigaamV4Precision;
 pub use hardware_profile::*;
 pub use inventory::*;
@@ -412,7 +414,7 @@ fn vram_is_at_baseline(baseline_mib: u64, after_mib: Option<u64>) -> bool {
 pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     let saved_gigaam = Path::new(cfg.stt_gigaam_dir.trim());
     let saved_has_model = gigaam_model_file_exists(saved_gigaam);
-    if !res.stt_gigaam_dir.is_empty() && !saved_has_model {
+    if !res.stt_gigaam_dir.is_empty() && !saved_has_model && !GigaamRnnt::is_dir(saved_gigaam) {
         cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
     }
 }
@@ -430,11 +432,14 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_local_quality = res.ai_local_quality;
     // Default STT to Whisper (mixed RU+EN); the GigaAM dir is also filled so the
     // user can switch to GigaAM (best Russian) in Settings without re-installing.
-    if cfg.stt_provider != "subscription" {
+    if cfg.stt_provider != "subscription"
+        && !(cfg.stt_provider == "gigaam"
+            && GigaamRnnt::is_dir(Path::new(cfg.stt_gigaam_dir.trim())))
+    {
         cfg.stt_provider = "whisper".to_string();
         cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
         cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
-        cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
+        apply_download_result(cfg, res);
     }
     // Preserve an explicitly configured cloud/separate vision endpoint; only a
     // route that resolves back to managed :8080 is disabled.

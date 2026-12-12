@@ -549,6 +549,13 @@ fn ensure_gigaam(
     progress(Progress::Step(
         "Downloading the Russian speech model".to_string(),
     ));
+    if local_ai::GigaamRnnt::supported() {
+        let result = local_ai::GigaamRnnt::install(&local_ai::default_root(), cancel, progress);
+        if cancel.load(Ordering::Acquire) {
+            return Err(cancelled(ru));
+        }
+        return result.map_err(|_| model_install_failed(ru));
+    }
     let options = InstallOptions {
         skip_llama: true,
         skip_whisper: true,
@@ -602,12 +609,7 @@ fn repair_russian_speech(
 
 /// The saved GigaAM folder when complete, else the managed install folder.
 fn installed_gigaam_dir(saved: &str) -> Option<PathBuf> {
-    let saved = Path::new(saved.trim());
-    if !saved.as_os_str().is_empty() && local_ai::gigaam_model_present(saved) {
-        return Some(saved.to_path_buf());
-    }
-    let managed = local_ai::gigaam_default_dir(&local_ai::default_root());
-    local_ai::gigaam_model_present(&managed).then_some(managed)
+    local_ai::available_gigaam_dir(&local_ai::default_root(), saved)
 }
 
 /// One bounded recognition call on a private runtime. The 60 s cap covers a

@@ -135,6 +135,9 @@ pub(super) fn memory_size_label(bytes: Option<u64>) -> String {
 pub(super) fn gigaam_stack_name(c: &config::Config) -> String {
     use overlay_backend::local_ai::GigaamV4Precision;
     let path = std::path::Path::new(c.stt_gigaam_dir.trim());
+    if overlay_backend::local_ai::GigaamRnnt::is_dir(path) {
+        return "GigaAM v4 RNN-T Q8 CPU".into();
+    }
     match GigaamV4Precision::installed_precision(path) {
         Some(GigaamV4Precision::Int8) => "GigaAM v4 INT8 CPU".into(),
         Some(GigaamV4Precision::Int4) => "GigaAM v4 INT4 CPU".into(),
