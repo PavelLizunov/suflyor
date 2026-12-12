@@ -1,7 +1,9 @@
-//! Inactivity expiry for native Windows answer tiles.
+//! Inactivity expiry for native answer tiles.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+#[cfg(windows)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -10,18 +12,28 @@ use slint::private_unstable_api::re_exports::{WindowInner, WindowKind};
 use slint::winit_030::winit::dpi::PhysicalPosition;
 use slint::winit_030::winit::event::{ElementState, TouchPhase, WindowEvent};
 use slint::{ComponentHandle, Timer, TimerMode, Weak, Window};
+#[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+#[cfg(windows)]
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONULL};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, WM_ENTERMENULOOP, WM_EXITMENULOOP, WM_NCDESTROY, WM_SHOWWINDOW,
 };
 
-use crate::{grab_hwnd, kbd_shortcuts, CaptureOverlay, TileWindow};
+#[cfg(windows)]
+use crate::grab_hwnd;
+use crate::{kbd_shortcuts, CaptureOverlay, TileWindow};
+#[cfg(target_os = "macos")]
+use slint_replay::native::window::{is_tracking_input, mouse_button_down, tile_is_visible};
 
 #[derive(Clone)]
 struct Environment {
@@ -33,7 +45,7 @@ thread_local! {
     static ENVIRONMENT: RefCell<Option<Environment>> = const { RefCell::new(None) };
 }
 
-pub(crate) fn configure_windows_tile_idle(
+pub(crate) fn configure_native_tile_idle(
     config: &SharedConfig,
     capture_overlay: &RefCell<Option<CaptureOverlay>>,
 ) {
@@ -155,26 +167,31 @@ impl Interaction {
     }
 }
 
+#[cfg(windows)]
 fn mouse_button_down() -> bool {
     [VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2]
         .into_iter()
         .any(|key| unsafe { GetAsyncKeyState(i32::from(key.0)) < 0 })
 }
 
+#[cfg(windows)]
 const IDLE_SUBCLASS_ID: usize = 0x55F1_0004;
 
+#[cfg(windows)]
 #[derive(Clone, Copy, Default)]
 struct NativeActivity {
     revision: u64,
     menu_open: bool,
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 struct NativeTiles {
     windows: HashMap<isize, NativeActivity>,
     revision: u64,
 }
 
+#[cfg(windows)]
 impl NativeTiles {
     fn record(&mut self, hwnd: isize, menu_open: Option<bool>) {
         self.revision = self.revision.wrapping_add(1);
@@ -186,6 +203,7 @@ impl NativeTiles {
     }
 }
 
+#[cfg(windows)]
 thread_local! {
     // Owned by the UI thread and removed on WM_NCDESTROY, even if the tile
     // remains in read-aloud undo. COMCTL32 v5 lacks GetWindowSubclass by name.
@@ -195,6 +213,7 @@ thread_local! {
 // Native context menus can run their own message loop, and capture can hide
 // and re-show a tile in the same UI turn. Preserve those transitions between
 // timer ticks.
+#[cfg(windows)]
 unsafe extern "system" fn track_native_activity(
     hwnd: HWND,
     message: u32,
@@ -224,6 +243,7 @@ unsafe extern "system" fn track_native_activity(
     }
 }
 
+#[cfg(windows)]
 fn native_activity(hwnd: HWND) -> Option<NativeActivity> {
     let key = hwnd.0 as isize;
     let snapshot = || NATIVE_TILES.with(|tiles| tiles.borrow().windows.get(&key).copied());
@@ -243,6 +263,7 @@ fn native_activity(hwnd: HWND) -> Option<NativeActivity> {
     snapshot()
 }
 
+#[cfg(windows)]
 fn visible_on_desktop(hwnd: HWND) -> bool {
     // Native capture and virtual-desktop switching can hide a window while
     // Slint still considers it shown. Stealth realization starts off-screen.
@@ -270,6 +291,7 @@ struct TileIdle {
     display: Timer,
     expiry: Timer,
     deadline: Cell<Option<Deadline>>,
+    #[cfg(windows)]
     native_revision: Cell<u64>,
     interaction: Interaction,
 }
@@ -306,6 +328,7 @@ impl TileIdle {
             return;
         }
 
+        #[cfg(windows)]
         let (native_held, native_changed) = grab_hwnd(tile.window())
             .ok()
             .and_then(|hwnd| native_activity(hwnd).map(|state| (hwnd, state)))
@@ -313,6 +336,11 @@ impl TileIdle {
                 let changed = self.native_revision.replace(state.revision) != state.revision;
                 (state.menu_open || !visible_on_desktop(hwnd), changed)
             });
+        #[cfg(target_os = "macos")]
+        let (native_held, native_changed) = (
+            is_tracking_input() || !tile_is_visible(tile.window()),
+            false,
+        );
         let current = self.deadline.get();
         let next = Deadline::update(
             current,
@@ -401,6 +429,7 @@ pub(super) fn install(tile: &TileWindow) {
         display: Timer::default(),
         expiry: Timer::default(),
         deadline: Cell::new(None),
+        #[cfg(windows)]
         native_revision: Cell::new(0),
         interaction: Interaction::default(),
     });
@@ -430,6 +459,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(windows)]
     #[test]
     fn window_activity_survives_visibility_changes_and_resets_on_handle_reuse() {
         let mut tiles = NativeTiles::default();

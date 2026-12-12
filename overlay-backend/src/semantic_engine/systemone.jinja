@@ -1,0 +1,10 @@
+{{- '<|im_start|>user\nDecide using the state below. Return only the label of the best option.\nState:\n' -}}
+{{- state -}}
+{{- '\nQuestion:\n' -}}
+{{- instructions -}}
+{{- '\nOptions:\n' -}}
+{%- set labels = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'] -%}
+{%- for opt in options -%}
+    {{- ('\n' if not loop.first else '') + labels[loop.index0] + ': ' + (opt.description or opt.key) -}}
+{%- endfor -%}
+{{- '<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n' -}}

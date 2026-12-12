@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
+mod gigaam_v4;
 mod hardware_profile;
 pub mod hub;
 mod inventory;
@@ -34,6 +35,7 @@ mod model_state;
 mod running;
 mod strata;
 
+pub use gigaam_v4::GigaamV4Precision;
 pub use hardware_profile::*;
 pub use inventory::*;
 pub use model_choice::*;
@@ -409,8 +411,7 @@ fn vram_is_at_baseline(baseline_mib: u64, after_mib: Option<u64>) -> bool {
 /// is untouched, and GigaAM moves only when the saved folder has no model.
 pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     let saved_gigaam = Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = !cfg.stt_gigaam_dir.trim().is_empty()
-        && file_len(&saved_gigaam.join("model.int8.onnx")) > 0;
+    let saved_has_model = gigaam_model_file_exists(saved_gigaam);
     if !res.stt_gigaam_dir.is_empty() && !saved_has_model {
         cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
     }
@@ -429,10 +430,12 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_local_quality = res.ai_local_quality;
     // Default STT to Whisper (mixed RU+EN); the GigaAM dir is also filled so the
     // user can switch to GigaAM (best Russian) in Settings without re-installing.
-    cfg.stt_provider = "whisper".to_string();
-    cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
-    cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
-    cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
+    if cfg.stt_provider != "subscription" {
+        cfg.stt_provider = "whisper".to_string();
+        cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
+        cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
+        cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
+    }
     // Preserve an explicitly configured cloud/separate vision endpoint; only a
     // route that resolves back to managed :8080 is disabled.
     cfg.ai_local_vision = res.ai_local_vision;
@@ -3207,7 +3210,7 @@ fn archive_entry_is_safe(entry: &str) -> bool {
     })
 }
 
-fn extract_zip(zip: &Path, dest_dir: &Path) -> Result<()> {
+pub(crate) fn extract_zip(zip: &Path, dest_dir: &Path) -> Result<()> {
     // System32-pinned bsdtar (P1-1) so a `tar.exe` earlier on PATH can't be run.
     let tar = system_tar();
     let tar_s = tar.to_string_lossy().to_string();
@@ -3363,7 +3366,7 @@ fn archive_link_target_is_safe(link_path: &str, target: &str) -> bool {
 /// resumes from the current file length) until the file reaches `expected`,
 /// polling the file size meanwhile for live progress. Mirrors the script's
 /// `Save-Model` loop (the HuggingFace Xet CDN resets open-ended GETs).
-fn curl_resumable(
+pub(crate) fn curl_resumable(
     url: &str,
     out: &Path,
     expected: u64,
@@ -3753,7 +3756,7 @@ const WHISPER_BINARIES_ALLOWANCE: u64 = 1_000_000_000;
 /// Stream a file through SHA-256, returning lowercase hex. None on an open/read
 /// error (the caller decides whether that's fatal). Shared by `verify_sha256`
 /// (the post-download gate) and `reuse_if_available` (the candidate check).
-fn sha256_hex_of(path: &Path) -> Option<String> {
+pub(crate) fn sha256_hex_of(path: &Path) -> Option<String> {
     sha256_hex_with_progress(path, |_| Ok(())).ok()
 }
 
@@ -3904,7 +3907,7 @@ impl std::fmt::Display for DiskSpaceError {
 
 impl std::error::Error for DiskSpaceError {}
 
-fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
+pub(crate) fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
     let want = name.to_ascii_lowercase();
     let want_bare = want.strip_suffix(".exe").unwrap_or(&want);
     let mut stack = vec![dir.to_path_buf()];
@@ -3947,7 +3950,7 @@ fn spawn_hidden(exe: &str, args: &[&str]) -> Result<Child> {
 /// Spawn a prepared command without a console window and tie it to the app's
 /// lifetime job. Child modules (Strata) build their own command lines, but
 /// spawning stays here.
-fn spawn_owned(cmd: &mut Command) -> Result<Child> {
+pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
     crate::download::no_window(cmd);
     #[cfg(target_os = "linux")]
     {

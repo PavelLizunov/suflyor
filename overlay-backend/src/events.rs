@@ -28,6 +28,10 @@ pub trait RuntimeEvents: Send + Sync {
     /// "health:update" / "session:started" / "session:stopped".
     fn emit(&self, channel: &str, payload: serde_json::Value);
 
+    /// Paint the accumulated answer for this request. Every raw ai:event
+    /// still reaches emit, including deltas between partial frames.
+    fn repaint_stream(&self) {}
+
     /// Whether a streamed placeholder still belongs to the UI. Closing it must
     /// cancel generation, not just discard rendered deltas. Headless sinks keep
     /// their existing behavior.

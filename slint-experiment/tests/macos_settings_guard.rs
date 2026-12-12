@@ -23,6 +23,22 @@ fn canonical_runtime_reaches_the_shared_settings_controller() {
 }
 
 #[test]
+fn overlay_system_audio_probe_uses_the_platform_capture_route() {
+    let host = read("src/bin/overlay_host_windows.rs");
+    let probe = host
+        .split_once("overlay.on_sys_toggle_clicked(move || {")
+        .expect("overlay system-audio toggle")
+        .1
+        .split_once("let peak_dbfs = match samples")
+        .expect("overlay system-audio probe result")
+        .0;
+
+    assert!(probe.contains("let sys_device = cfg_sys.read().system_capture_device();"));
+    assert!(probe.contains("audio::record_sys_blocking(PROBE_DURATION_MS, sys_device)"));
+    assert!(!probe.contains(".system_audio_device"));
+}
+
+#[test]
 fn macos_reports_builtin_apple_vision_without_tesseract_install_actions() {
     let settings = read("src/bin/overlay_host/settings_controller.rs");
     let vision = read("src/bin/overlay_host/settings_vision.rs");
@@ -40,21 +56,26 @@ fn macos_reports_builtin_apple_vision_without_tesseract_install_actions() {
 }
 
 #[test]
-fn macos_settings_hide_windows_only_setup_and_managed_local_actions() {
+fn macos_settings_open_manual_setup_without_managed_local_actions() {
     let host = read("src/bin/overlay_host_windows.rs");
     let settings = read("src/bin/overlay_host/settings_controller.rs");
     let ui = read("ui/settings_panel.slint");
 
-    assert!(host.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    if first_run {"));
-    assert!(host.contains(
-        "#[cfg(any(windows, target_os = \"linux\"))]\n#[path = \"overlay_host/wizard.rs\"]"
+    let wizard = read("src/bin/overlay_host/wizard.rs");
+    let wizard_ui = read("ui/wizard.slint");
+    assert!(host.contains("\n    if first_run {\n"));
+    assert!(!host.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    if first_run {"));
+    assert!(host.contains("#[path = \"overlay_host/wizard.rs\"]\nmod wizard;"));
+    assert!(settings.contains("win.on_open_wizard_clicked(move || {"));
+    assert!(wizard.contains(
+        "#[cfg(any(not(target_os = \"macos\"), not(feature = \"remote-ui\")))]\n#[path = \"wizard/guided.rs\"]"
     ));
-    assert!(settings.contains(
-        "#[cfg(any(windows, target_os = \"linux\"))]\n    {\n        // The wizard slot"
-    ));
+    assert!(wizard.contains("current.system_capture_device()"));
+    assert!(wizard.contains("run_mac_system_cue(cancelled.clone(), route)"));
+    assert!(wizard_ui.contains("!Platform.is-macos && root.manual-mode"));
     assert!(settings.contains("#[cfg(any(windows, target_os = \"linux\"))]\n    wire_local_ai(&win, cfg, state, overlay_weak);"));
     assert!(ui.contains(
-        "if !Platform.is-macos : SettingsRow {\n                                label: @tr(\"Setup\")"
+        "\n                            SettingsRow {\n                                label: @tr(\"Setup\")"
     ));
     let local = ui
         .split_once("// ============================ LOCAL")
@@ -293,10 +314,13 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains("if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 3 : WrapBlock"));
     assert!(ui.contains("if !Platform.is-macos && root.vision-provider-index == 6 : WrapBlock"));
     assert!(ui.contains("if root.stt-provider-index == 0 : WrapBlock"));
-    assert!(ui.contains("if Platform.is-macos && root.ai-provider-index < 0 : Text"));
+    assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == -1 : Text"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index < 0 : Text"));
     assert!(ui.contains("@tr(\"Use Apple Core ML — faster on Apple Silicon\")"));
-    assert!(ui.contains("if root.stt-provider-index == 1 : HorizontalLayout"));
+    assert!(ui.contains(concat!(
+        "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0",
+        " : HorizontalLayout"
+    )));
     assert!(ui.contains("entry[0] == \"Ctrl+F8\" ? @tr(\"Control+F8\")"));
     assert!(ui.contains("entry[0] == \"Shift+Alt+2\" ? @tr(\"Shift+Option+2\")"));
     assert!(ui.contains(
@@ -396,15 +420,19 @@ fn macos_gigaam_is_coreml_backed_and_primary_on_fresh_config() {
     assert!(settings.contains("skip_whisper: true,"));
     assert!(settings.contains("win.on_stt_gigaam_install("));
     assert!(settings.contains("win.on_stt_gigaam_install_cancel("));
-    assert!(settings.contains("installed_gigaam_dir(&c.stt_gigaam_dir)"));
-    assert!(controller.contains("set_stt_gigaam_installed(installed.is_some())"));
+    assert!(settings.contains("installed_gigaam_dir(&cfg.stt_gigaam_dir)"));
+    assert!(settings.contains("overlay_backend::stt::validate_gigaam_dir(&dir)?"));
+    assert!(ui.contains("root.stt-gigaam-active-index == root.stt-gigaam-model-index"));
+    assert!(controller.contains("populate_gigaam_model(win, &c)"));
+    assert!(settings.contains("GigaamV4Precision::Int8"));
+    assert!(settings.contains("GigaamV4Precision::Int4"));
     // A wizard-started download stays visible until the provider can be selected.
     assert!(ui.contains(concat!(
         "if root.stt-provider-index == 1 || root.stt-gigaam-installing ",
         "|| root.stt-gigaam-install-failed || root.stt-gigaam-install-cancelled : VerticalLayout"
     )));
-    assert!(ui
-        .contains("root.stt-gigaam-installed ? @tr(\"Check files\") : @tr(\"Download / Resume\")"));
+    assert!(ui.contains("!root.stt-gigaam-installed ? @tr(\"Download / Resume\")"));
+    assert!(ui.contains("@tr(\"Use this model\")"));
     assert!(ui.contains("root.stt-gigaam-install-progress"));
 }
 

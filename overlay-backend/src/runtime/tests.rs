@@ -727,6 +727,83 @@ async fn reask_last_no_prior_qa_emits_error_and_returns_none() {
     assert!(outcome.is_none(), "no-prior-QA path must return None");
 }
 
+#[tokio::test]
+async fn paused_stream_paints_the_tail_before_done_and_preserves_raw_deltas() {
+    use tokio::sync::mpsc;
+    struct Recorder {
+        text: Mutex<String>,
+        frames: mpsc::UnboundedSender<String>,
+        received: Mutex<Vec<String>>,
+    }
+    impl RuntimeEvents for Recorder {
+        fn emit(&self, channel: &str, payload: serde_json::Value) {
+            if channel == "ai:event" {
+                self.received
+                    .lock()
+                    .unwrap()
+                    .push(payload["type"].as_str().unwrap().into());
+                if let Some(delta) = payload["text"].as_str() {
+                    self.text.lock().unwrap().push_str(delta);
+                }
+            }
+        }
+        fn repaint_stream(&self) {
+            self.frames.send(self.text.lock().unwrap().clone()).unwrap();
+        }
+        fn spawn_tile_full(
+            &self,
+            _: TileSpec,
+            _: MonitorHint,
+            _: bool,
+            _: TileKind,
+        ) -> Result<String, String> {
+            panic!("unexpected new tile");
+        }
+    }
+    let (updates, mut paints) = mpsc::unbounded_channel();
+    let sink = Arc::new(Recorder {
+        text: Mutex::default(),
+        frames: updates,
+        received: Mutex::default(),
+    });
+    let (tx, rx) = mpsc::channel(3);
+    let task = tokio::spawn(ask_stream_loop(
+        sink.clone(),
+        rx,
+        "local".into(),
+        "live_ask",
+        true,
+        String::new(),
+        String::new(),
+        None,
+        Arc::new(HealthSignals::default()),
+        std::time::Instant::now(),
+        Box::new(|_| 0.0),
+    ));
+    // Only release the next fragment after the previous one became visible.
+    // A renderer that waits for the next token to flush would deadlock here.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        for (fragment, visible) in [("first", "first"), (" tail", "first tail")] {
+            tx.send(ai::AiEvent::Delta {
+                text: fragment.into(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(paints.recv().await.as_deref(), Some(visible));
+        }
+        tx.send(ai::AiEvent::Done {
+            reason: "stop".into(),
+        })
+        .await
+        .unwrap();
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(*sink.received.lock().unwrap(), ["delta", "delta", "done"]);
+    assert!(paints.try_recv().is_err());
+}
+
 /// `ask_stream_loop` end-to-end with a hand-fed receiver:
 /// 3 Deltas + 1 Done → accumulator hits 3 tokens, cost_apply
 /// called exactly once with non-zero micro, Done emitted.
@@ -808,6 +885,7 @@ async fn ask_stream_loop_error_path_does_not_journal_partial_response() {
         .unwrap();
         tx.send(ai::AiEvent::Error {
             message: "stream died: upstream 503".into(),
+            rate_limit: None,
         })
         .await
         .unwrap();
@@ -1324,6 +1402,81 @@ fn a_terms_line_being_written_is_not_shown() {
     // A line that only starts like the label is shown once it is not one.
     let tls = format!("{head}\nTLS 1.3 короче");
     assert_eq!(hide_terms_line_while_streaming(&tls), tls);
+}
+
+#[test]
+fn streaming_hides_marked_up_terms_across_deltas_and_trailing_line_breaks() {
+    let body = "A useful answer.";
+    for (prefix, label) in [
+        ("**", "Terms**: etcd, Raft"),
+        ("- __", "Термины__ : etcd, Raft"),
+        ("", "ТЕРМИНЫ: **etcd**, Raft"),
+    ] {
+        let first = format!("{body}\r\n{prefix}");
+        let full = format!("{first}{label}\r\n  \n");
+        for (index, ch) in full.char_indices().skip_while(|(i, _)| *i < first.len()) {
+            let partial = &full[..index + ch.len_utf8()];
+            assert_eq!(streaming_answer_text(partial), body, "{partial:?}");
+        }
+        let (visible, terms) = split_terms_line(&full);
+        assert_eq!(visible, body);
+        assert_eq!(terms, ["etcd", "Raft"]);
+        let continued = format!("{full}Next paragraph.");
+        assert_eq!(streaming_answer_text(&continued), continued);
+        assert_eq!(split_terms_line(&continued), (continued, vec![]));
+    }
+    for plain in ["- **TLS**: transport", "Term: singular", "Terms apply.\n  "] {
+        assert_eq!(streaming_answer_text(plain), plain);
+    }
+}
+
+#[test]
+fn a_finished_terms_sentence_is_visible_even_before_done() {
+    for sentence in [
+        "Answer.\r\n**Terms:** Payment is due within thirty days after delivery.\r\n".to_owned(),
+        "Ответ.\nТермины: etcd; один два три четыре пять шесть\n\n".to_owned(),
+        format!("Ответ.\nТермины: {}\n", "я".repeat(49)),
+    ] {
+        assert_eq!(streaming_answer_text(&sentence), sentence);
+        assert_eq!(split_terms_line(&sentence), (sentence, vec![]));
+    }
+    let list = format!(
+        "Answer.\nTerms: one two three four five, {}\n",
+        "я".repeat(48)
+    );
+    assert_eq!(streaming_answer_text(&list), "Answer.");
+    assert_eq!(split_terms_line(&list).1.len(), 2);
+}
+
+#[test]
+fn streaming_answer_borrows_visible_text_and_done_rechecks_the_last_line() {
+    for (answer, visible) in [
+        ("Ответ. \r\n  __ТЕР", "Ответ."),
+        ("Answer.\n- **TeRmS:** etcd", "Answer."),
+        ("**ТЕРМИНЫ:** etcd", ""),
+        (
+            "Answer.\nTerms: etcd\nMore text.  ",
+            "Answer.\nTerms: etcd\nMore text.  ",
+        ),
+        (
+            "Answer.\nTerms and conditions  ",
+            "Answer.\nTerms and conditions  ",
+        ),
+        (
+            "Answer.\nTerms: payment is due within thirty days after delivery.",
+            "Answer.",
+        ),
+    ] {
+        let owned = answer.to_owned();
+        let shown = streaming_answer_text(&owned);
+        assert_eq!(shown, visible);
+        if !visible.is_empty() {
+            assert!(std::ptr::eq(shown.as_ptr(), owned.as_ptr()));
+        }
+    }
+
+    let prose = "Answer.\nTerms: payment is due within thirty days after delivery.";
+    assert_eq!(split_terms_line(prose), (prose.to_owned(), Vec::new()));
 }
 
 #[test]

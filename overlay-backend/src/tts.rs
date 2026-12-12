@@ -19,6 +19,8 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine as _;
 
+pub mod byo;
+
 // ===== Engine selection (RC17) =====
 
 /// Read-aloud engine selection (config `tts_engine`). Diarization is NOT
@@ -158,6 +160,19 @@ static SPEAKING_STATE: Mutex<SpeakingState> = Mutex::new(SpeakingState {
     next_generation: 1,
 });
 
+static HOST_PLAYBACK: Mutex<(bool, u64)> = Mutex::new((false, 0));
+
+/// Track host-owned PCM playback, separately from the sidecars' generations.
+pub fn set_host_playback_active(active: bool) {
+    let mut playback = HOST_PLAYBACK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if playback.0 && !active {
+        playback.1 = (crate::journal::now_unix_ms() as u64).saturating_add(STT_TAIL_DRAIN_MS);
+    }
+    playback.0 = active;
+}
+
 /// Current read rate (−10..+10), so the speaking-duration estimate scales with
 /// speed (a slower rate = longer audio = longer suppression window).
 static SPEAK_RATE: AtomicI32 = AtomicI32::new(0);
@@ -243,10 +258,18 @@ pub fn is_loading() -> bool {
 /// chunks after playback drains; the public speaking state still ends exactly
 /// on DONE, while queued loopback audio cannot seed a fresh transcript buffer.
 pub fn should_suppress_stt() -> bool {
+    let now = crate::journal::now_unix_ms() as u64;
+    {
+        let playback = HOST_PLAYBACK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if playback.0 || now < playback.1 {
+            return true;
+        }
+    }
     let state = SPEAKING_STATE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let now = crate::journal::now_unix_ms() as u64;
     (!state.paused && state.active_generation != 0 && now < state.until_ms)
         || now < state.stt_tail_until_ms
 }
@@ -1249,7 +1272,7 @@ impl Tts {
     /// a dead engine neither plays nor falsely silences the mic. Callers gate
     /// their "this tile is speaking" state on this.
     pub fn speak(&self, text: &str) -> bool {
-        let spoken = crate::tts_normalize::normalize_for_speech(&speech_text::to_speech(text));
+        let spoken = prepare_text(text);
         if spoken.trim().is_empty() {
             return false;
         }
@@ -1435,14 +1458,24 @@ static GLOBAL: std::sync::OnceLock<std::sync::Mutex<Tts>> = std::sync::OnceLock:
 /// load. Safe to do eagerly: the sidecars carry their own onnxruntimes, never
 /// sharing the host's `ort`/GigaAM binary.
 pub fn init(engine: Option<String>, voice_id: Option<String>, rate: i32, lang: &str) {
+    let engine = engine.unwrap_or_default();
+    let subscription = engine == crate::config::SUBSCRIPTION_TTS_ENGINE;
     let tts = Tts::spawn(
-        parse_engine(&engine.unwrap_or_default()),
-        voice_id,
+        parse_engine(&engine),
+        if subscription { None } else { voice_id },
         rate,
         lang,
     );
-    tts.warm();
+    if !subscription {
+        tts.warm();
+    }
     let _ = GLOBAL.set(std::sync::Mutex::new(tts));
+}
+
+/// Prepare tile Markdown for read-aloud without performing any I/O.
+#[must_use]
+pub fn prepare_text(text: &str) -> String {
+    crate::tts_normalize::normalize_for_speech(&speech_text::to_speech(text))
 }
 
 fn with<R>(f: impl FnOnce(&Tts) -> R) -> Option<R> {

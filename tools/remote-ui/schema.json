@@ -519,6 +519,19 @@
         }
       }
     },
+    "LiveTranscriptRow": {
+      "struct": {
+        "mic": {
+          "prim": "bool"
+        },
+        "offset-label": {
+          "prim": "string"
+        },
+        "text": {
+          "prim": "string"
+        }
+      }
+    },
     "MarkdownBlock": {
       "struct": {
         "display-text": {
@@ -572,6 +585,36 @@
           "prim": "string"
         },
         "title": {
+          "prim": "string"
+        }
+      }
+    },
+    "QueueQuestionItem": {
+      "struct": {
+        "answered-number": {
+          "prim": "int"
+        },
+        "key": {
+          "prim": "string"
+        },
+        "question": {
+          "prim": "string"
+        },
+        "reasons": {
+          "array": {
+            "prim": "int"
+          }
+        },
+        "sending": {
+          "prim": "bool"
+        },
+        "target-busy": {
+          "prim": "bool"
+        },
+        "target-number": {
+          "prim": "int"
+        },
+        "target-title": {
           "prim": "string"
         }
       }
@@ -1554,6 +1597,12 @@
             "prim": "void"
           }
         },
+        "questions-queue-clicked": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "quit-cancel": {
           "args": [],
           "ret": {
@@ -1816,6 +1865,18 @@
         "open-tiles": {
           "default": 0.0,
           "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "questions-queue-visible": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "questions-ready-count": {
+          "dir": "in",
           "type": {
             "prim": "int"
           }
@@ -2085,6 +2146,191 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        }
+      }
+    },
+    "QuestionsQueueWindow": {
+      "callbacks": {
+        "answer-requested": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "close-requested": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "dismiss-requested": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "drag-moved": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "drag-start-requested": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "inspection-requested": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "tab-changed": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        }
+      },
+      "functions": {
+        "clear-focus": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "focus": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        }
+      },
+      "properties": {
+        "active-tab": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "context-text": {
+          "dir": "in",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "detector-state": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "dispatch-failed": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "original-text": {
+          "dir": "in",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "overflowed": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "ready-count": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "ready-items": {
+          "dir": "in",
+          "type": {
+            "array": {
+              "ref": "QueueQuestionItem"
+            }
+          }
+        },
+        "review-count": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "review-items": {
+          "dir": "in",
+          "type": {
+            "array": {
+              "ref": "QueueQuestionItem"
+            }
+          }
+        },
+        "selected-answerable": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "selected-key": {
+          "dir": "in",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "selected-target-busy": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "selected-target-number": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "transcript-rows": {
+          "dir": "in",
+          "type": {
+            "array": {
+              "ref": "LiveTranscriptRow"
+            }
           }
         }
       }
@@ -3008,6 +3254,19 @@
             "prim": "void"
           }
         },
+        "macos-mic-fallback-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "measure-model-speed": {
           "args": [],
           "ret": {
@@ -3457,6 +3716,43 @@
             "prim": "void"
           }
         },
+        "semantic-model-cancel": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "semantic-model-delete": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "semantic-model-install": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "semantic-option-selected": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "server-edited": {
           "args": [
             {
@@ -3611,6 +3907,19 @@
         },
         "stt-gigaam-install-cancel": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "stt-gigaam-model-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -5026,6 +5335,45 @@
             "prim": "int"
           }
         },
+        "macos-mic-fallback": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "macos-mic-legacy": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "macos-mic-missing-label": {
+          "dir": "out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "macos-mic-selected": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "macos-output-missing-label": {
+          "dir": "out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "macos-system-mix-label": {
+          "dir": "out",
+          "type": {
+            "prim": "string"
+          }
+        },
         "managed-local-server": {
           "default": false,
           "dir": "in-out",
@@ -5524,6 +5872,66 @@
             "prim": "string"
           }
         },
+        "semantic-accelerator": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-delivery": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-detector": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-download-percent": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-job-state": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-model-state": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-operation-error": {
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "semantic-save-failed": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "semantic-settings-available": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "semantic-tier": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
         "server-busy": {
           "default": false,
           "dir": "in-out",
@@ -5641,6 +6049,13 @@
         },
         "show-unavailable-models": {
           "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "simple-settings-available": {
+          "default": false,
+          "dir": "in",
           "type": {
             "prim": "bool"
           }
@@ -5806,6 +6221,13 @@
             "prim": "int"
           }
         },
+        "stt-gigaam-active-index": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "stt-gigaam-custom": {
           "default": false,
           "dir": "in-out",
@@ -5874,6 +6296,13 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "stt-gigaam-model-index": {
+          "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "stt-language-index": {
@@ -6534,7 +6963,26 @@
           }
         }
       },
-      "functions": {},
+      "functions": {
+        "begin-followup-append": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "end-followup-append": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "jump-to-bottom": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        }
+      },
       "properties": {
         "answer-terms": {
           "default": [],
@@ -6649,6 +7097,13 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "has-unread-followup": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "mark-anchor": {
@@ -7716,6 +8171,25 @@
             "prim": "void"
           }
         },
+        "subscription-choice": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "suggest-setup": {
           "args": [
             {
@@ -7988,6 +8462,34 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "subscription-answer-names": {
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
+        "subscription-voice-busy": {
+          "dir": "in",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "subscription-voice-names": {
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
+        "subscription-voice-status": {
+          "dir": "in",
+          "type": {
+            "prim": "string"
           }
         },
         "summary-ai": {

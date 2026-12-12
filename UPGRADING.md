@@ -47,6 +47,11 @@ settings..." restores it.
 
 ## Going back to an older version
 
+If you use GigaAM v4, select **GigaAM v3 INT8** in **Settings → STT**
+before returning to an older build. Choose **Use this model** or
+**Download / Resume** and wait until v3 is selected. Older builds cannot
+load the v4 package.
+
 Download the older installer from
 [Releases](https://github.com/PavelLizunov/suflyor/releases) and run it. The
 Windows installer is per-user, installs into `%LOCALAPPDATA%\suflyor-slint\` and

@@ -59,20 +59,26 @@ fn cargo_toml_version_matches_macos_info_plist_version() {
     let plist = fs::read_to_string(&plist_path)
         .unwrap_or_else(|e| panic!("read {}: {e}", plist_path.display()));
 
-    let short_version_key = "<key>CFBundleShortVersionString</key>";
-    let (_, rest) = plist
-        .split_once(short_version_key)
-        .expect("missing CFBundleShortVersionString in Info.plist");
-    let value = rest
-        .trim_start()
-        .strip_prefix("<string>")
-        .and_then(|r| r.split_once("</string>"))
-        .map(|(v, _)| v.trim())
-        .expect("CFBundleShortVersionString must be a <string>");
-
-    assert_eq!(
-        cargo_version, value,
-        "version drift: Cargo.toml = {cargo_version}, macos/Info.plist \
-         CFBundleShortVersionString = {value}. Bump BOTH to the same value."
+    let core = format!(
+        "{}.{}.{}",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR"),
+        env!("CARGO_PKG_VERSION_PATCH")
     );
+    for (key, expected) in [
+        ("CFBundleShortVersionString", core.as_str()),
+        ("CFBundleVersion", core.as_str()),
+        ("SuflyorReleaseVersion", cargo_version),
+    ] {
+        let value = plist
+            .split_once(&format!("<key>{key}</key>"))
+            .and_then(|(_, rest)| rest.trim_start().strip_prefix("<string>"))
+            .and_then(|rest| rest.split_once("</string>"))
+            .map(|(value, _)| value.trim());
+        assert_eq!(
+            value,
+            Some(expected),
+            "version drift: Cargo.toml = {cargo_version}, macos/Info.plist {key}"
+        );
+    }
 }

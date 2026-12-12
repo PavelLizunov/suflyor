@@ -122,10 +122,36 @@ pub(crate) fn tool_body(name: &str, detail: &str, is_ru: bool) -> String {
     }
 }
 
-/// State label of a finished answer. A normal finish says nothing more; any
-/// other reason (length, content filter) is shown.
+pub(crate) fn completion_label(label: String, reason: &str, is_ru: bool) -> String {
+    if let Some(notice) = output_limit_notice(reason, is_ru) {
+        format!("{notice} · {label}")
+    } else {
+        label
+    }
+}
+
+fn output_limit_notice(reason: &str, is_ru: bool) -> Option<&'static str> {
+    if matches!(reason, "length" | "max_tokens" | "max_output_tokens") {
+        Some(if is_ru {
+            "Ответ обрезан"
+        } else {
+            "Answer cut short"
+        })
+    } else {
+        None
+    }
+}
+
+/// State label of a finished answer. A normal finish says nothing more.
 pub(crate) fn done_label(reason: &str, is_ru: bool) -> String {
-    let done = if is_ru { "AI · готово" } else { "ai · done" };
+    if let Some(notice) = output_limit_notice(reason, is_ru) {
+        return notice.to_string();
+    }
+    let done = if is_ru {
+        "AI · готово"
+    } else {
+        "ai · done"
+    };
     if reason.is_empty() || reason == "stop" {
         done.to_string()
     } else {
@@ -178,8 +204,26 @@ mod tests {
     fn a_normal_finish_shows_no_reason() {
         assert_eq!(done_label("stop", false), "ai · done");
         assert_eq!(done_label("", true), "AI · готово");
-        assert_eq!(done_label("length", false), "ai · done (length)");
-        assert_eq!(done_label("length", true), "AI · готово (length)");
+        assert_eq!(
+            done_label("content_filter", false),
+            "ai · done (content_filter)"
+        );
+    }
+
+    #[test]
+    fn length_limit_is_localized_and_precedes_model_metadata() {
+        for reason in ["length", "max_tokens", "max_output_tokens"] {
+            assert_eq!(done_label(reason, false), "Answer cut short");
+            assert_eq!(done_label(reason, true), "Ответ обрезан");
+            assert_eq!(
+                completion_label("ai · long-model-name".into(), reason, true),
+                "Ответ обрезан · ai · long-model-name"
+            );
+        }
+        assert_eq!(
+            completion_label("ai · model".into(), "stop", false),
+            "ai · model"
+        );
     }
 
     #[test]
@@ -188,9 +232,18 @@ mod tests {
             tool_body("web_search", "курс доллара", true),
             "*Ищу в интернете: курс доллара*"
         );
-        assert_eq!(tool_body("open_url", "docs.rs", false), "*Reading a page: docs.rs*");
-        assert_eq!(tool_body("kb_search", "", false), "*Searching the knowledge base…*");
-        assert_eq!(tool_body("web_search", "a*b_c", false), "*Searching the web: a b c*");
+        assert_eq!(
+            tool_body("open_url", "docs.rs", false),
+            "*Reading a page: docs.rs*"
+        );
+        assert_eq!(
+            tool_body("kb_search", "", false),
+            "*Searching the knowledge base…*"
+        );
+        assert_eq!(
+            tool_body("web_search", "a*b_c", false),
+            "*Searching the web: a b c*"
+        );
     }
 
     #[test]
@@ -200,7 +253,10 @@ mod tests {
         assert_eq!(kind_label(TileKind::Ai, true, false), "ai · stealth");
         assert_eq!(kind_label(TileKind::Error, false, false), "notice");
         assert_eq!(kind_label(TileKind::Error, false, true), "сообщение");
-        assert_eq!(kind_label(TileKind::Summary, true, true), "сводка · скрыт от захвата");
+        assert_eq!(
+            kind_label(TileKind::Summary, true, true),
+            "сводка · скрыт от захвата"
+        );
         assert_eq!(kind_label(TileKind::Manual, false, true), "manual");
     }
 
@@ -225,6 +281,9 @@ mod tests {
             assert!(ru.chars().any(|c| ('а'..='я').contains(&c)), "{ru}");
         }
         assert_eq!(error_body("x", false), "x. Check Settings → AI providers.");
-        assert_eq!(error_body("x", true), "x. Проверьте Настройки → AI-провайдеры.");
+        assert_eq!(
+            error_body("x", true),
+            "x. Проверьте Настройки → AI-провайдеры."
+        );
     }
 }

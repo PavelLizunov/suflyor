@@ -27,7 +27,7 @@
 use crate::runtime_state::{lock, push_transcript_line, SharedSlintRuntime, SlintRuntime};
 use anyhow::{Context, Result};
 use overlay_backend::audio::{self, AudioChunk, AudioSource, TranscriptLine};
-use overlay_backend::config::SharedConfig;
+use overlay_backend::config::{SharedConfig, SttBackendCfg};
 use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use overlay_backend::journal::{now_unix_ms, Journal, JournalEvent};
 use overlay_backend::recorder::SessionRecorder;
@@ -137,7 +137,7 @@ async fn stream_auto_tile_answer(
         {
             return Ok((String::new(), "cancelled".into()));
         }
-        let mut rx = if ai::tools::web_enabled() {
+        let rx = if ai::tools::web_enabled() {
             ai::stream_live_chat_endpoint(
                 endpoint.clone(),
                 ask.messages.clone(),
@@ -153,15 +153,28 @@ async fn stream_auto_tile_answer(
             )
         };
         let mut answer = String::new();
-        let mut last_push: Option<Instant> = None;
+        let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
         let outcome = loop {
             if label.is_some_and(|label| !events.tile_request_open(label)) {
                 return Ok((String::new(), "cancelled".into()));
             }
             // Wake up now and then so a stopped session closes the tile even
             // while the request still waits for its first token.
-            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, rx.recv()).await {
-                Ok(next) => next,
+            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
+                Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
+                Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
+                    if lock(rt).session_gen != session_gen {
+                        break Ok("cancelled".to_string());
+                    }
+                    if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
+                        events.emit(
+                            AUTO_TILE_STREAM_CHANNEL,
+                            serde_json::json!({ "label": label, "text": answer }),
+                        );
+                    }
+                    continue;
+                }
+                Ok(None) => None,
                 Err(_) if lock(rt).session_gen != session_gen => {
                     break Ok("cancelled".to_string());
                 }
@@ -172,17 +185,6 @@ async fn stream_auto_tile_answer(
                     answer.push_str(&text);
                     if lock(rt).session_gen != session_gen {
                         break Ok("cancelled".to_string());
-                    }
-                    let due = match last_push {
-                        None => true,
-                        Some(at) => at.elapsed() >= AUTO_TILE_STREAM_PUSH,
-                    };
-                    if let (Some(label), true) = (label, due) {
-                        events.emit(
-                            AUTO_TILE_STREAM_CHANNEL,
-                            serde_json::json!({ "label": label, "text": answer }),
-                        );
-                        last_push = Some(Instant::now());
                     }
                 }
                 Some(ai::AiEvent::Tool { name, detail }) => {
@@ -203,7 +205,13 @@ async fn stream_auto_tile_answer(
                     break Err("AI stream closed without an answer".to_string());
                 }
                 Some(ai::AiEvent::Done { reason }) => break Ok(reason),
-                Some(ai::AiEvent::Error { message }) => break Err(message),
+                Some(ai::AiEvent::Error {
+                    rate_limit: Some(rate_limit),
+                    ..
+                }) => {
+                    return Err(rate_limit.into());
+                }
+                Some(ai::AiEvent::Error { message, .. }) => break Err(message),
                 Some(_) => {}
                 None => break Err("AI stream ended without an answer".to_string()),
             }
@@ -497,6 +505,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // A fresh session always starts un-paused (the bar's Pause chip resets
         // its own AppState flag in the timer handler).
         s.paused = false;
+        s.semantic_session = None;
         // v0.22.0 — clear the previous session's auto-name + its latches/throttle.
         s.session_name = None;
         s.session_name_requested = false;
@@ -566,32 +575,36 @@ fn start_session_inner(
     events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
 
     // ===== 2. Read cfg fields needed for capture + STT =====
-    let (mic_dev, sys_dev, stt_backend, stt_is_local, groq_key, language, whisper_prompt) = {
+    let (mic_dev, sys_dev, stt_backend, language, whisper_prompt) = {
         let c = cfg.read();
         (
-            c.mic_device.clone(),
-            c.system_audio_device.clone(),
+            c.mic_capture_device(),
+            c.system_capture_device(),
             c.stt_backend(),
-            c.stt_is_local(),
-            c.groq_api_key.clone(),
             c.stt_language.clone(),
             stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context),
         )
     };
     // QA builds may replay transcript lines instead; then no STT is checked.
     let qa_rx = qa_transcript_source();
-    // Only the cloud (Groq) backend needs a key — local GigaAM/Whisper don't.
-    if qa_rx.is_none() && !stt_is_local && groq_key.trim().is_empty() {
-        anyhow::bail!("Groq API key not set in settings (cfg.groq_api_key empty)");
-    }
-    // Local GigaAM: validate the model dir loads up front so we fail fast with a
-    // clear message instead of silently producing no transcripts once capture
-    // starts (mirrors the cloud-key bail above). One-shot blocking load (~0.5s).
-    if let (None, overlay_backend::config::SttBackendCfg::Gigaam { model_dir }) =
-        (&qa_rx, &stt_backend)
-    {
-        if let Err(e) = stt::validate_gigaam_dir(model_dir) {
-            anyhow::bail!("GigaAM model dir invalid: {e}");
+    if qa_rx.is_none() {
+        match &stt_backend {
+            SttBackendCfg::Cloud { api_key, .. } if api_key.trim().is_empty() => {
+                anyhow::bail!("Groq API key not set in settings (cfg.groq_api_key empty)");
+            }
+            SttBackendCfg::Subscription { id, processor }
+                if id.trim().is_empty() || processor.trim().is_empty() =>
+            {
+                anyhow::bail!(
+                    "Subscription speech has no confirmed processor; choose it again in setup"
+                );
+            }
+            SttBackendCfg::Gigaam { model_dir } => {
+                if let Err(e) = stt::validate_gigaam_dir(model_dir) {
+                    anyhow::bail!("GigaAM model dir invalid: {e}");
+                }
+            }
+            _ => {}
         }
     }
     // Phase E6 diagnostic — surface device names so we can debug
@@ -605,15 +618,14 @@ fn start_session_inner(
     // and is meaningless for the local engines). model= still shown for the
     // Whisper-family backends where it's the actual model id.
     let backend_desc = match &stt_backend {
-        overlay_backend::config::SttBackendCfg::Cloud { model, .. } => {
-            format!("cloud-groq (model={model})")
-        }
-        overlay_backend::config::SttBackendCfg::Whisper {
+        SttBackendCfg::Cloud { model, .. } => format!("cloud-groq (model={model})"),
+        SttBackendCfg::Subscription { .. } => "cloud-subscription".into(),
+        SttBackendCfg::Whisper {
             base_url, model, ..
-        } => format!("local-whisper (url={base_url} model={model})"),
-        overlay_backend::config::SttBackendCfg::Gigaam { model_dir } => {
-            format!("local-gigaam (dir={model_dir})")
+        } => {
+            format!("local-whisper (url={base_url} model={model})")
         }
+        SttBackendCfg::Gigaam { model_dir } => format!("local-gigaam (dir={model_dir})"),
     };
     log_info(&format!(
         "stt config — backend={backend_desc} language={:?} whisper_prompt={}",
@@ -748,10 +760,43 @@ fn start_session_inner(
     let health_task = tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(2));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(target_os = "macos")]
+        let mut fallback_notified = false;
         loop {
             tick.tick().await;
             let now_ms = now_unix_ms() as u64;
             let snap = health_for_tick.snapshot(now_ms);
+            #[cfg(target_os = "macos")]
+            if !fallback_notified
+                && lock(&rt_for_tick)
+                    .capture
+                    .as_ref()
+                    .is_some_and(audio::CaptureHandle::microphone_using_fallback)
+            {
+                fallback_notified = true;
+                let (stealth, ui_is_ru) = {
+                    let config = cfg_for_tick.read();
+                    (config.stealth_enabled, config.ui_is_ru())
+                };
+                let (question, answer) = if ui_is_ru {
+                    ("Включён резервный микрофон", "Выбранный микрофон недоступен. До конца этого звонка используется системный микрофон по умолчанию. При следующем звонке приложение снова попробует выбранный микрофон.")
+                } else {
+                    ("Using the backup microphone", "The selected microphone is unavailable. This call uses the system default microphone. The next call will try the selected microphone again.")
+                };
+                let _ = events_for_tick.spawn_tile_full(
+                    TileSpec {
+                        question: question.into(),
+                        answer: answer.into(),
+                        source: "mic_fallback".into(),
+                        is_translation: false,
+                        highlights: Vec::new(),
+                        summary_session: None,
+                    },
+                    MonitorHint::Auto,
+                    stealth,
+                    TileKind::Error,
+                );
+            }
             // Suflyor E2 — a mic that fails to open/capture used to be
             // log-only; now one GENERIC notice tile per failure episode
             // (latched; re-arms on recovery). Same Error-tile machinery as
@@ -795,6 +840,17 @@ fn start_session_inner(
     lock(&rt).health_task = Some(health_task);
 
     // ===== 7. Spawn transcript forwarder =====
+    let session_gen = {
+        use overlay_backend::semantic_engine::live::{LiveOptions, LiveSemanticSession};
+
+        let c = cfg.read();
+        let mut state = lock(&rt);
+        state.semantic_skip_mic = c.detector_skip_mic;
+        state.semantic_session = c
+            .semantic_uses_question_queue()
+            .then(|| LiveSemanticSession::start(LiveOptions::from_config(&c, 2)));
+        state.session_gen
+    };
     let events_for_fwd = events.clone();
     let rt_for_fwd = rt.clone();
     let journal_for_fwd = journal.clone();
@@ -805,6 +861,7 @@ fn start_session_inner(
         cfg_for_fwd,
         rt_for_fwd,
         journal_for_fwd,
+        session_gen,
     ));
     lock(&rt).transcript_task = Some(forwarder);
 
@@ -843,17 +900,21 @@ fn qa_transcript_source() -> Option<tokio::sync::mpsc::Receiver<stt::TranscriptE
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         let started = Instant::now();
-        for (delay, source, text) in lines {
+        for (index, (delay, source, text)) in lines.into_iter().enumerate() {
             tokio::time::sleep(Duration::from_millis(delay)).await;
             log_info(&format!(
                 "QA transcript line sent at unix_ms={} ({} chars)",
                 now_unix_ms(),
                 text.chars().count()
             ));
+            let timestamp_ms = started.elapsed().as_millis() as u64;
             let event = stt::TranscriptEvent {
                 source,
                 text,
-                timestamp_ms: started.elapsed().as_millis() as u64,
+                timestamp_ms,
+                segment_id: index as u64 + 1,
+                flush_reason: stt::FlushReason::Silence,
+                speech_end_ts_ms: timestamp_ms,
             };
             if tx.send(event).await.is_err() {
                 return;
@@ -955,6 +1016,7 @@ async fn transcript_forwarder(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     journal: Journal,
+    session_gen: u64,
 ) {
     while let Some(ev) = stt_rx.recv().await {
         // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
@@ -987,10 +1049,26 @@ async fn transcript_forwarder(
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        {
+        let legacy_detect = {
+            let c = cfg.read();
             let mut s = lock(&rt);
+            if s.session_gen != session_gen {
+                break;
+            }
+            if s.paused || (line.source == AudioSource::Mic && s.mic_muted) {
+                continue;
+            }
+            let detect = detector_allows(line.source, c.detector_skip_mic);
+            s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-        }
+            match s.semantic_session.as_ref() {
+                Some(semantic) => {
+                    semantic.submit(ev, detect);
+                    false
+                }
+                None => detect,
+            }
+        };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
         // a cheap no-op on most calls).
@@ -1024,8 +1102,7 @@ async fn transcript_forwarder(
         // src-tauri's "skip mic when configured" rule so the user can
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
-        let skip_mic = cfg.read().detector_skip_mic;
-        if detector_allows(line.source, skip_mic) {
+        if legacy_detect {
             let events_for_tile = events.clone();
             let cfg_for_tile = cfg.clone();
             let rt_for_tile = rt.clone();
@@ -1033,7 +1110,6 @@ async fn transcript_forwarder(
             let line_text = line.text.clone();
             // Stamp the task with the current session generation so it can
             // detect a stop/restart that happens during its AI call.
-            let gen_for_tile = lock(&rt).session_gen;
             tokio::spawn(async move {
                 maybe_spawn_auto_tile(
                     events_for_tile,
@@ -1041,7 +1117,7 @@ async fn transcript_forwarder(
                     rt_for_tile,
                     journal_for_tile,
                     line_text,
-                    gen_for_tile,
+                    session_gen,
                 )
                 .await;
             });
@@ -1648,6 +1724,27 @@ async fn maybe_spawn_auto_tile(
                 // deep-locked managed server gets the specific localized
                 // notice so the absence of answers reads as deliberate.
                 let ui_is_ru = cfg.read().ui_is_ru();
+                if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
+                    let _ = events.spawn_tile_full(
+                        TileSpec {
+                            question: if ui_is_ru {
+                                "AI: лимит запросов"
+                            } else {
+                                "AI rate limit"
+                            }
+                            .into(),
+                            answer: crate::app_state::ai_rate_limit_text(*rate_limit, ui_is_ru),
+                            source: "ai_error".into(),
+                            is_translation: false,
+                            highlights: vec!["AI error".into()],
+                            summary_session: None,
+                        },
+                        MonitorHint::Auto,
+                        stealth,
+                        TileKind::Error,
+                    );
+                    return;
+                }
                 if overlay_backend::deep_lock::is_blocked_error(&chain) {
                     let _ = events.spawn_tile_full(
                         TileSpec {
@@ -1833,9 +1930,9 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
     let mut s = lock(&rt);
     let capture = s.capture.take();
     #[cfg(target_os = "macos")]
-    let system_start_pending = capture.as_ref().is_some_and(|capture| {
-        capture.system_capture_state() == overlay_backend::audio::SystemCaptureState::Pending
-    });
+    let system_start_pending = capture
+        .as_ref()
+        .is_some_and(|capture| capture.request_stop_and_check_native_start());
     #[cfg(not(target_os = "macos"))]
     let system_start_pending = false;
     if system_start_pending {
@@ -1844,6 +1941,7 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
         SYSTEM_AUDIO_SESSION_STUCK.store(true, Ordering::Release);
     }
     s.system_audio_collector = None;
+    s.semantic_session = None;
     // Independent manual asks must stop before their journal is closed.
     s.cancel_session_requests();
     // Bump generation so an in-flight auto-tile call from this session
@@ -2653,9 +2751,14 @@ mod tests {
                 let mut sent = vec![0u8; len];
                 let _ = reader.read_exact(&mut sent);
                 let mut stream = reader.into_inner();
+                let extra = if status == 429 {
+                    "Retry-After: 90\r\n"
+                } else {
+                    ""
+                };
                 let _ = write!(
                     stream,
-                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    "HTTP/1.1 {status} X\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
                     body.len()
                 );
             }
@@ -2841,5 +2944,22 @@ data: [DONE]\n\n";
                 .await
                 .unwrap();
         assert_eq!(answer, "first answer");
+    }
+
+    #[tokio::test]
+    async fn auto_tile_answer_stops_on_rate_limit_with_retry_after() {
+        let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
+        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
+        let rt: SharedSlintRuntime = Arc::default();
+        let error = stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<overlay_backend::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
     }
 }

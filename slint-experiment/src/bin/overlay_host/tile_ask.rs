@@ -43,12 +43,16 @@ use super::{
     ai, apply_tile_hwnd_with_monitor, cost_cap_reason, fire_followup_ask, fire_regenerate,
     gated_events, grab_hwnd, install_streaming_tile, journal, live_route, present_tile_window,
     refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, select_recent_labeled,
-    show_mlx_runtime_error, spawn_mlx_runtime_error, to_md_blocks, toggle_tile_maximize,
+    semantic_answer_callback, semantic_transcript_context, show_mlx_runtime_error,
+    spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks, toggle_tile_maximize,
     user_turn_markdown, wire_copy, wire_escalate, wire_speak, wire_tile_drag, wire_voice_followup,
     Arc, AskRoute, ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarBridge,
-    OverlayBarWindow, RuntimeEvents, SharedSlintRuntime, SharedString, StreamingTile, TileKind,
-    TileSpec, TileWindow, TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime, SharedString,
+    StreamingTile, TileAnswerCallback, TileKind, TileSpec, TileStreamOwner, TileWindow,
+    TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
+use overlay_backend::semantic_engine::live::SelectedQuestion;
+use slint_replay::runtime_state::{lock, until_session_changes};
 
 /// Phase E3 slice 3 — F3 reask handler.
 ///
@@ -377,6 +381,92 @@ pub(crate) fn fire_f9_ask(
     // tile-create + stream + cost + journal + follow-up pipeline.
     typed_question: Option<String>,
 ) {
+    fire_f9_ask_inner(
+        bridge,
+        events,
+        cfg,
+        slint_rt,
+        rt_handle,
+        tiles,
+        weak_overlay,
+        route,
+        typed_question,
+        None,
+    );
+}
+
+struct SemanticNewTile {
+    session_gen: u64,
+    transcript: Vec<String>,
+    on_answer: TileAnswerCallback,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    dead_code,
+    reason = "Questions queue controls are wired in Stage 3"
+)]
+pub(crate) fn fire_semantic_new_tile_ask(
+    selected: &SelectedQuestion,
+    session_gen: u64,
+    on_answer: Option<TileAnswerCallback>,
+    bridge: &Arc<OverlayBarBridge>,
+    events: &Arc<dyn RuntimeEvents>,
+    cfg: &overlay_backend::config::SharedConfig,
+    slint_rt: &SharedSlintRuntime,
+    rt_handle: &tokio::runtime::Handle,
+    tiles: &TileWindows,
+    weak_overlay: &slint::Weak<OverlayBarWindow>,
+) -> Option<i32> {
+    let question = selected.preview.question.text.trim();
+    if question.is_empty() {
+        return None;
+    }
+    fire_f9_ask_inner(
+        bridge,
+        events,
+        cfg,
+        slint_rt,
+        rt_handle,
+        tiles,
+        weak_overlay,
+        AskRoute::Text,
+        Some(question.to_string()),
+        Some(SemanticNewTile {
+            session_gen,
+            transcript: semantic_transcript_context(selected),
+            on_answer: semantic_answer_callback(
+                slint_rt,
+                session_gen,
+                selected.preview.id,
+                on_answer,
+            ),
+        }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fire_f9_ask_inner(
+    bridge: &Arc<OverlayBarBridge>,
+    events: &Arc<dyn RuntimeEvents>,
+    cfg: &overlay_backend::config::SharedConfig,
+    slint_rt: &SharedSlintRuntime,
+    rt_handle: &tokio::runtime::Handle,
+    tiles: &TileWindows,
+    weak_overlay: &slint::Weak<OverlayBarWindow>,
+    route: AskRoute,
+    typed_question: Option<String>,
+    semantic: Option<SemanticNewTile>,
+) -> Option<i32> {
+    let semantic_scope = if let Some(semantic) = &semantic {
+        let mut state = lock(slint_rt);
+        if state.session_gen != semantic.session_gen {
+            return None;
+        }
+        Some(state.session_request_scope())
+    } else {
+        None
+    };
     let missing_cloud_auth = {
         let c = cfg.read();
         (!route.has_required_auth(&c))
@@ -403,7 +493,7 @@ pub(crate) fn fire_f9_ask(
         ) {
             eprintln!("[overlay-host] Shift+F9 notice tile spawn failed: {e}");
         }
-        return;
+        return None;
     }
 
     let is_text = typed_question.is_some();
@@ -412,7 +502,7 @@ pub(crate) fn fire_f9_ask(
         Ok(t) => t,
         Err(e) => {
             eprintln!("[overlay-host] F9: TileWindow::new failed: {e}");
-            return;
+            return None;
         }
     };
     // Phase E6 fix — share the same display-sequence counter so F9
@@ -421,9 +511,12 @@ pub(crate) fn fire_f9_ask(
     let seq = TILE_DISPLAY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
     tile.set_sequence(seq as i32);
     let tile_is_ru = cfg.read().ui_is_ru();
-    tile.set_tile_title(SharedString::from(crate::tile_text::ask_title(
-        is_text, tile_is_ru,
-    )));
+    let title = if semantic.is_some() {
+        slint_replay::app_state::tile_title_line(typed_question.as_deref().unwrap_or_default())
+    } else {
+        crate::tile_text::ask_title(is_text, tile_is_ru).to_string()
+    };
+    tile.set_tile_title(SharedString::from(title));
     tile.set_source_label(SharedString::from(crate::tile_text::asking_label(
         tile_is_ru,
     )));
@@ -572,20 +665,25 @@ pub(crate) fn fire_f9_ask(
     let weak_for_mlx_error = weak_for_stream.clone();
     tiles.borrow_mut().push(tile);
     refresh_open_tiles(weak_overlay, tiles);
+    sync_live_tile_registry(slint_rt, bridge);
 
     // ===== 2. Register the tile in the bridge's streaming slot =====
     // request_messages is filled once `messages` is built below (before
     // the stream task spawns, so no event can fold an empty history).
-    let generation = install_streaming_tile(
-        bridge,
-        StreamingTile {
-            weak: weak_for_stream,
-            accumulated: String::new(),
-            prefix: initial_prefix,
-            convo_id,
-            request_messages: Vec::new(),
-        },
-    );
+    let generation = if semantic.is_none() {
+        Some(install_streaming_tile(
+            bridge,
+            StreamingTile {
+                weak: weak_for_stream.clone(),
+                accumulated: String::new(),
+                prefix: initial_prefix.clone(),
+                convo_id,
+                request_messages: Vec::new(),
+            },
+        ))
+    } else {
+        None
+    };
 
     // ===== 3. Snapshot cfg + cost-cap + transcript + screenshot =====
     let (
@@ -644,7 +742,18 @@ pub(crate) fn fire_f9_ask(
         }
     }
 
-    let (transcript_lines, screenshot, last_line) = {
+    let (transcript_lines, screenshot, last_line, owner) = if let Some(semantic) = semantic {
+        let owner = Arc::new(TileStreamOwner {
+            runtime: slint_rt.clone(),
+            session_gen: semantic.session_gen,
+            tile_id,
+            append: false,
+            question: typed_question.clone().unwrap_or_default(),
+            preserve_rendered: None,
+            on_answer: std::sync::Mutex::new(Some(semantic.on_answer)),
+        });
+        (semantic.transcript, None, None, Some(owner))
+    } else {
         let mut s = slint_replay::runtime_state::lock(slint_rt);
         let lines = select_recent_labeled(&s.transcript, 8);
         let shot = s.last_screenshot.take();
@@ -656,7 +765,7 @@ pub(crate) fn fire_f9_ask(
             .find(|line| line.source == overlay_backend::audio::AudioSource::System)
             .or_else(|| s.transcript.back())
             .map(|line| line.text.clone());
-        (lines, shot, last_line)
+        (lines, shot, last_line, None)
     };
     // What F3 re-asks after this answer: the typed text, or the line the ask is about.
     let remembered_question = typed_question
@@ -682,7 +791,7 @@ pub(crate) fn fire_f9_ask(
         (s.journal.clone(), s.health.clone())
     };
     // ===== 4. Cancel in-flight (UI thread, immediate — same as before) =====
-    {
+    if generation.is_some() {
         let mut s = slint_replay::runtime_state::lock(slint_rt);
         if let Some(h) = s.ai_task.take() {
             h.abort();
@@ -704,7 +813,19 @@ pub(crate) fn fire_f9_ask(
             match resolve_route_endpoint(route, &cfg_for_work) {
                 Ok(endpoint) => endpoint,
                 Err(()) => {
-                    show_mlx_runtime_error(weak_for_mlx_error, ui_is_ru);
+                    if owner.is_some() {
+                        TileStreamOwner::on_tile(
+                            owner,
+                            weak_for_mlx_error,
+                            convo_id,
+                            true,
+                            move |tile, _| {
+                                show_mlx_runtime_error(tile.as_weak(), ui_is_ru);
+                            },
+                        );
+                    } else {
+                        show_mlx_runtime_error(weak_for_mlx_error, ui_is_ru);
+                    }
                     return;
                 }
             }
@@ -730,7 +851,11 @@ pub(crate) fn fire_f9_ask(
             Some(q) => ai::build_live_request(
                 &meeting_context,
                 &response_language,
-                &[],
+                if owner.is_some() {
+                    &transcript_lines
+                } else {
+                    &[]
+                },
                 None,
                 Some(q),
                 fast,
@@ -769,15 +894,29 @@ pub(crate) fn fire_f9_ask(
             // A newer ask may have superseded this one while the worker ran; the
             // generation check skips the fill/stream so the latest ask wins (the
             // same invariant gated_events enforces on the stream's emits).
-            if bridge_for_work.stream_gen.load(Ordering::SeqCst) != generation
-                || !super::tile_request_open(tile_id)
+            if !super::tile_request_open(tile_id)
+                || generation.is_some_and(|generation| {
+                    bridge_for_work.stream_gen.load(Ordering::SeqCst) != generation
+                })
             {
                 return;
+            }
+            if let Some(owner) = &owner {
+                if !owner.is_current() {
+                    TileStreamOwner::on_tile(
+                        Some(owner.clone()),
+                        weak_for_stream,
+                        convo_id,
+                        true,
+                        |_, _| {},
+                    );
+                    return;
+                }
             }
             // Phase E6 v45 — record the sent messages in the streaming slot so
             // AiEvent::Done can fold this turn into the tile's conversation for
             // follow-ups. Filled before the stream task spawns → no race.
-            {
+            if generation.is_some() {
                 let mut slot = match bridge_for_work.current_streaming.lock() {
                     Ok(g) => g,
                     Err(p) => p.into_inner(),
@@ -798,61 +937,90 @@ pub(crate) fn fire_f9_ask(
                 });
             }
             let rt_for_cost = slint_rt_for_work.clone();
+            let semantic_gen = owner.as_ref().map(|owner| owner.session_gen);
             let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
                 // Local, Codex and the owner's P100 subscription are free; the
                 // billed cloud path is unchanged.
                 let micro = if cost_free { 0 } else { micro };
                 let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
-                s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
+                if semantic_gen.is_none_or(|generation| generation == s.session_gen) {
+                    s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
+                }
                 overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
             });
             let t0 = std::time::Instant::now();
-            let events_for_task = gated_events(
-                &bridge_for_work,
-                Arc::new(RememberAnswer {
-                    inner: events_for_work.clone(),
-                    rt: slint_rt_for_work.clone(),
-                    question: remembered_question,
-                    answer: std::sync::Mutex::new(String::new()),
-                }),
-                generation,
-            );
+            let events_for_task: Arc<dyn RuntimeEvents> = if let Some(owner) = owner {
+                Arc::new(
+                    PttStreamSink::new(
+                        bridge_for_work.clone(),
+                        events_for_work.clone(),
+                        weak_for_stream,
+                        convo_id,
+                        initial_prefix,
+                        messages.clone(),
+                    )
+                    .owned(owner),
+                )
+            } else if let Some(generation) = generation {
+                gated_events(
+                    &bridge_for_work,
+                    Arc::new(RememberAnswer {
+                        inner: events_for_work.clone(),
+                        rt: slint_rt_for_work.clone(),
+                        question: remembered_question,
+                        answer: std::sync::Mutex::new(String::new()),
+                    }),
+                    generation,
+                )
+            } else {
+                return;
+            };
             // CRITICAL: `ai::stream_chat` internally calls `tokio::spawn`, which
             // panics with "there is no reactor running" off a tokio thread; the
             // rt_handle.spawn future provides the runtime context.
             let task = rt_handle_for_work.spawn(async move {
-                let ai_rx = ai::stream_live_chat_endpoint(
-                    ai::AiEndpoint {
-                        protocol,
-                        base_url,
-                        bearer,
-                        model: model.clone(),
-                        reasoning_effort,
-                        is_local,
-                    },
-                    messages,
-                    AI_STREAM_MAX_TOKENS,
-                    fast,
-                );
-                overlay_backend::runtime::ask_stream_loop(
-                    events_for_task,
-                    ai_rx,
-                    model,
-                    purpose,
-                    cost_free,
-                    sys_full,
-                    usr_full,
-                    journal_for_loop,
-                    health_for_stream,
-                    t0,
-                    cost_apply,
-                )
-                .await;
+                let request = async move {
+                    let ai_rx = ai::stream_live_chat_endpoint(
+                        ai::AiEndpoint {
+                            protocol,
+                            base_url,
+                            bearer,
+                            model: model.clone(),
+                            reasoning_effort,
+                            is_local,
+                        },
+                        messages,
+                        AI_STREAM_MAX_TOKENS,
+                        fast,
+                    );
+                    overlay_backend::runtime::ask_stream_loop(
+                        events_for_task,
+                        ai_rx,
+                        model,
+                        purpose,
+                        cost_free,
+                        sys_full,
+                        usr_full,
+                        journal_for_loop,
+                        health_for_stream,
+                        t0,
+                        cost_apply,
+                    )
+                    .await;
+                };
+                if let Some(scope) = semantic_scope {
+                    until_session_changes(scope, request).await;
+                } else {
+                    request.await;
+                }
             });
             super::register_tile_stream(tile_id, task.abort_handle());
-            slint_replay::runtime_state::lock(&slint_rt_for_work).ai_task = Some(task);
+            if generation.is_some() {
+                lock(&slint_rt_for_work).ai_task = Some(task);
+            }
         });
     });
+    Some(seq as i32)
 }
 
 #[cfg(test)]

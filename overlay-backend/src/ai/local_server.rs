@@ -332,6 +332,9 @@ pub async fn prime_hot_prompt() {
     let Some((id, endpoint, system, user_head)) = hot_snapshot() else {
         return;
     };
+    let Ok(path) = super::provider::endpoint_path(endpoint.protocol) else {
+        return;
+    };
     // Only when nothing else runs or waits, and with one permit, so a
     // question that comes in meanwhile is not held back by the prime.
     let Some(_permit) = super::queue::try_acquire_idle() else {
@@ -362,11 +365,7 @@ pub async fn prime_hot_prompt() {
             obj.insert("strata_prefix".into(), json!({ "message": 1, "chars": 1 }));
         }
     }
-    let url = format!(
-        "{}/{}",
-        endpoint.base_url.trim_end_matches('/'),
-        super::provider::endpoint_path(endpoint.protocol)
-    );
+    let url = format!("{}/{path}", endpoint.base_url.trim_end_matches('/'));
     let t0 = std::time::Instant::now();
     let sent = super::provider::authorize(
         http_client().post(&url).timeout(Duration::from_secs(20)),

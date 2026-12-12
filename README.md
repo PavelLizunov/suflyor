@@ -28,11 +28,17 @@ More screenshots: [docs/showcase/](docs/showcase/).
   managed llama.cpp with Gemma profiles (CUDA or CPU), or managed MLX on Apple
   Silicon.
 - **Speech-to-text.** Groq Whisper in the cloud, a local whisper.cpp server, or
-  GigaAM-v3 in-process for Russian.
+  in-process GigaAM. Version 0.41 adds v4 INT8 and INT4 for Russian and
+  English alongside v3 INT8 for Russian.
 - **Overlay bar.** Always on top: session status, live transcript, microphone
   and system-audio toggles, timer.
 - **AI tiles.** Markdown answers with pin, maximize, copy and follow-up.
-  A question detector can open them automatically.
+  A question detector can open them automatically or collect questions for
+  review. In **Settings → Auto-tiles**, choose the question queue and start
+  a new session. The queue uses rules by default. Optional T-Decision models
+  (0.8B or 2B) run locally with a compatible llama-server.
+  Open **Questions** to inspect the original transcript or request an answer
+  in a new tile or an existing text conversation.
 - **Meeting summary.** One click; long sessions are processed in chunks.
 - **Recording and archive (F7).** Microphone and system audio as separate WAV
   files, full-text search over past sessions, a player with click-to-seek.
@@ -51,14 +57,25 @@ More screenshots: [docs/showcase/](docs/showcase/).
 
 | Channel | Windows x64 | macOS (Apple Silicon) | Omarchy x86_64 (experimental) |
 |---|---|---|---|
-| [Stable v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0) | Installer | No DMG | Archive |
-| [Preview v0.41.0-rc.2](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.2) | Installer | DMG | No archive |
-| [Preview v0.41.0-rc.1](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.1) | Installer | DMG | Archive |
+| [Latest stable](https://github.com/PavelLizunov/suflyor/releases/latest) | Installer | DMG from 0.41.0 | Archive |
+| [Preview v0.41.0-rc.5](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0-rc.5) | Installer | DMG | Archive |
 
-Use `rc.2` to try the fix for [truncated manual `+` answers](https://github.com/PavelLizunov/suflyor/issues/366):
-with Fast answers off, `+` now requests up to 4096 tokens instead of 600 and
-marks replies cut short by the provider's token limit. `rc.1` does not include
-this fix. See the `rc.2` release notes for what was and was not tested.
+The [manual + answer fix](https://github.com/PavelLizunov/suflyor/issues/366)
+is included in 0.41. With Fast answers off, a manual tile requests up to
+4096 tokens and marks answers cut short by the provider's token limit.
+
+### Local speech recognition
+
+Open **Settings → STT → Local GigaAM**. Choose **v4 INT8** (231 MiB) or
+**v4 INT4** (145 MiB), then select **Download / Resume**. Both run on the
+CPU. Downloads are separate from **v3 INT8** (214 MiB). An existing v3
+installation stays on disk.
+
+The selected model changes after the package passes verification and loads.
+You can cancel a download and resume it later. To switch back to an installed
+model, choose it and click **Use this model**. Start a new session for the
+change to take effect. Switching speech recognition to local leaves your
+chosen AI answer provider unchanged.
 
 ### Windows
 
@@ -76,16 +93,16 @@ applies to the next session.
 
 ### macOS (Apple Silicon)
 
-Download `Suflyor-0.41.0-rc.2-macos-arm64.dmg` from the `rc.2` preview and
+Download the Apple Silicon DMG from a release that includes it and
 follow the [macOS installation and permissions guide](docs/macos-install.md)
 before the first launch. The package is ad-hoc signed and not notarized, so
-Gatekeeper asks for confirmation.
+Gatekeeper asks for confirmation. Check system audio before a meeting.
+The capture test can time out on some Macs.
 
 ### Omarchy (Linux x86_64)
 
-Download `suflyor-<version>-omarchy-linux-x86_64.tar.zst` from `v0.40.0` or,
-for the experimental preview, `v0.41.0-rc.1`. Do not use the `rc.1` archive to
-test the `rc.2` fix.
+Download `suflyor-<version>-omarchy-linux-x86_64.tar.zst` from the stable or preview
+release above.
 Extract it and run `./install.sh`; on a first installation, run
 `omarchy bar put io.github.pavellizunov.suflyor`. No Rust toolchain is required.
 The current Omarchy shell, an AVX2 CPU and native audio/capture tools are needed.

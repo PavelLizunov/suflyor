@@ -612,10 +612,7 @@ pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
         return None;
     }
     if !looks_like_real_speech(trimmed) {
-        log::debug!(
-            "detector noise-filter: '{}'",
-            trimmed.chars().take(60).collect::<String>()
-        );
+        log::debug!("detector noise-filter: {} chars", trimmed.chars().count());
         return None;
     }
 

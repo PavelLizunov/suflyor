@@ -7,6 +7,9 @@ extern "C" {
     fn suflyor_macos_configure_floating_window(view: *mut c_void) -> c_int;
     fn suflyor_macos_begin_window_drag(view: *mut c_void) -> c_int;
     fn suflyor_macos_raise_window_key_front(view: *mut c_void) -> c_int;
+    fn suflyor_macos_tile_is_visible(view: *mut c_void) -> c_int;
+    fn suflyor_macos_is_tracking_input() -> c_int;
+    fn suflyor_macos_mouse_button_down() -> c_int;
     fn suflyor_macos_get_window_rect(
         view: *mut c_void,
         out_x: *mut i32,
@@ -77,6 +80,18 @@ pub fn raise_key_front_by_id(view_id: isize) -> Result<(), Box<dyn std::error::E
     } else {
         Err("AppKit view has no window".into())
     }
+}
+
+pub fn tile_is_visible(window: &slint::Window) -> bool {
+    appkit_view(window).is_ok_and(|view| unsafe { suflyor_macos_tile_is_visible(view) == 1 })
+}
+
+pub fn is_tracking_input() -> bool {
+    unsafe { suflyor_macos_is_tracking_input() == 1 }
+}
+
+pub fn mouse_button_down() -> bool {
+    unsafe { suflyor_macos_mouse_button_down() == 1 }
 }
 
 /// Read an AppKit window frame in CoreGraphics global screen coordinates.

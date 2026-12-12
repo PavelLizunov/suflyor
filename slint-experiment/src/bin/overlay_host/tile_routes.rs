@@ -97,6 +97,11 @@ mod tests {
     use super::AskRoute;
 
     #[test]
+    fn standard_text_route_has_the_full_answer_budget() {
+        assert_eq!(AskRoute::Text.max_tokens(), 4096);
+    }
+
+    #[test]
     fn remote_routes_require_bearer_and_local_does_not() {
         let mut config = overlay_backend::config::Config {
             ai_bearer: " \t".into(),

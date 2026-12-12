@@ -329,7 +329,14 @@ pub fn gigaam_default_dir(root: &Path) -> PathBuf {
 /// so the readiness API can't disagree with it; a truncated file reads as absent.
 #[must_use]
 pub fn gigaam_model_present(dir: &Path) -> bool {
-    file_len(&dir.join("model.int8.onnx")) >= GIGAAM_MODEL_SIZE
+    super::GigaamV4Precision::installed_precision(dir).is_some()
+        || file_len(&dir.join("model.int8.onnx")) >= GIGAAM_MODEL_SIZE
+}
+
+pub(crate) fn gigaam_model_file_exists(dir: &Path) -> bool {
+    !dir.as_os_str().is_empty()
+        && (super::GigaamV4Precision::installed_precision(dir).is_some()
+            || file_len(&dir.join("model.int8.onnx")) > 0)
 }
 
 /// Write the bundled `vocab.txt` beside a complete GigaAM-v3 model when it is
@@ -337,7 +344,7 @@ pub fn gigaam_model_present(dir: &Path) -> bool {
 /// check above reads only the model file. Returns `true` when it wrote one.
 pub fn repair_gigaam_vocab(dir: &Path) -> std::io::Result<bool> {
     let vocab = dir.join("vocab.txt");
-    if !gigaam_model_present(dir) || file_len(&vocab) > 0 {
+    if file_len(&dir.join("model.int8.onnx")) < GIGAAM_MODEL_SIZE || file_len(&vocab) > 0 {
         return Ok(false);
     }
     std::fs::write(vocab, super::GIGAAM_VOCAB)?;

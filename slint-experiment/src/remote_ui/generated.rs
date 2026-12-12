@@ -274,6 +274,36 @@ impl RemoteValue for FoundModel {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiveTranscriptRow {
+    pub mic: bool,
+    pub offset_label: slint::SharedString,
+    pub text: slint::SharedString,
+}
+impl RemoteValue for LiveTranscriptRow {
+    fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("mic".into(), self.mic.to_json());
+        m.insert("offset-label".into(), self.offset_label.to_json());
+        m.insert("text".into(), self.text.to_json());
+        Value::Object(m)
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        Some(Self {
+            mic: o.get("mic").and_then(<bool>::from_json).unwrap_or_default(),
+            offset_label: o
+                .get("offset-label")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            text: o
+                .get("text")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct MarkdownBlock {
     pub display_text: slint::SharedString,
     pub kind: i32,
@@ -396,6 +426,69 @@ impl RemoteValue for PaletteResult {
                 .unwrap_or_default(),
             title: o
                 .get("title")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct QueueQuestionItem {
+    pub answered_number: i32,
+    pub key: slint::SharedString,
+    pub question: slint::SharedString,
+    pub reasons: slint::ModelRc<i32>,
+    pub sending: bool,
+    pub target_busy: bool,
+    pub target_number: i32,
+    pub target_title: slint::SharedString,
+}
+impl RemoteValue for QueueQuestionItem {
+    fn to_json(&self) -> Value {
+        let mut m = serde_json::Map::new();
+        m.insert("answered-number".into(), self.answered_number.to_json());
+        m.insert("key".into(), self.key.to_json());
+        m.insert("question".into(), self.question.to_json());
+        m.insert("reasons".into(), self.reasons.to_json());
+        m.insert("sending".into(), self.sending.to_json());
+        m.insert("target-busy".into(), self.target_busy.to_json());
+        m.insert("target-number".into(), self.target_number.to_json());
+        m.insert("target-title".into(), self.target_title.to_json());
+        Value::Object(m)
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        let o = v.as_object()?;
+        Some(Self {
+            answered_number: o
+                .get("answered-number")
+                .and_then(<i32>::from_json)
+                .unwrap_or_default(),
+            key: o
+                .get("key")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            question: o
+                .get("question")
+                .and_then(<slint::SharedString>::from_json)
+                .unwrap_or_default(),
+            reasons: o
+                .get("reasons")
+                .and_then(<slint::ModelRc<i32>>::from_json)
+                .unwrap_or_default(),
+            sending: o
+                .get("sending")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            target_busy: o
+                .get("target-busy")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            target_number: o
+                .get("target-number")
+                .and_then(<i32>::from_json)
+                .unwrap_or_default(),
+            target_title: o
+                .get("target-title")
                 .and_then(<slint::SharedString>::from_json)
                 .unwrap_or_default(),
         })
@@ -2038,6 +2131,8 @@ struct OverlayBarWindowProps {
     mic_recording: bool,
     mlx_memory: slint::SharedString,
     open_tiles: i32,
+    questions_queue_visible: bool,
+    questions_ready_count: i32,
     quit_armed: bool,
     restart_armed: bool,
     session_name: slint::SharedString,
@@ -2089,6 +2184,8 @@ impl Default for OverlayBarWindowProps {
             mlx_memory: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             open_tiles: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            questions_queue_visible: Default::default(),
+            questions_ready_count: Default::default(),
             quit_armed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             restart_armed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             session_name: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -2136,6 +2233,7 @@ struct OverlayBarWindowCallbacks {
     ptt_mic_released: Handler<dyn FnMut() -> ()>,
     ptt_sys_pressed: Handler<dyn FnMut() -> ()>,
     ptt_sys_released: Handler<dyn FnMut() -> ()>,
+    questions_queue_clicked: Handler<dyn FnMut() -> ()>,
     quit_cancel: Handler<dyn FnMut() -> ()>,
     quit_clicked: Handler<dyn FnMut() -> ()>,
     quit_confirm: Handler<dyn FnMut() -> ()>,
@@ -2333,6 +2431,24 @@ impl OverlayBarWindow {
     }
     pub fn get_open_tiles(&self) -> i32 {
         self.0.props.borrow().open_tiles.clone()
+    }
+    pub fn set_questions_queue_visible(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("questions-queue-visible", value.to_json());
+        self.0.props.borrow_mut().questions_queue_visible = value;
+    }
+    pub fn get_questions_queue_visible(&self) -> bool {
+        self.0.props.borrow().questions_queue_visible.clone()
+    }
+    pub fn set_questions_ready_count(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("questions-ready-count", value.to_json());
+        self.0.props.borrow_mut().questions_ready_count = value;
+    }
+    pub fn get_questions_ready_count(&self) -> i32 {
+        self.0.props.borrow().questions_ready_count.clone()
     }
     pub fn set_quit_armed(&self, value: bool) {
         self.0.base.send_prop("quit-armed", value.to_json());
@@ -2696,6 +2812,18 @@ impl OverlayBarWindow {
         self.0.base.send_invoke("ptt-sys-released", vec![]);
         Default::default()
     }
+    pub fn on_questions_queue_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().questions_queue_clicked = Handler(Some(f));
+    }
+    pub fn invoke_questions_queue_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().questions_queue_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("questions-queue-clicked", vec![]);
+        Default::default()
+    }
     pub fn on_quit_cancel(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().quit_cancel = Handler(Some(f));
@@ -2918,6 +3046,14 @@ impl RemoteObject for OverlayBarWindowInner {
         m.insert("mic-recording".into(), p.mic_recording.to_json());
         m.insert("mlx-memory".into(), p.mlx_memory.to_json());
         m.insert("open-tiles".into(), p.open_tiles.to_json());
+        m.insert(
+            "questions-queue-visible".into(),
+            p.questions_queue_visible.to_json(),
+        );
+        m.insert(
+            "questions-ready-count".into(),
+            p.questions_ready_count.to_json(),
+        );
         m.insert("quit-armed".into(), p.quit_armed.to_json());
         m.insert("restart-armed".into(), p.restart_armed.to_json());
         m.insert("session-name".into(), p.session_name.to_json());
@@ -3150,6 +3286,13 @@ impl RemoteObject for OverlayBarWindowInner {
             }
             "ptt-sys-released" => {
                 let handler = self.callbacks.borrow().ptt_sys_released.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "questions-queue-clicked" => {
+                let handler = self.callbacks.borrow().questions_queue_clicked.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -3610,6 +3753,442 @@ impl slint::ComponentHandle for PaletteWindow {
     }
 }
 
+// ---- QuestionsQueueWindow
+struct QuestionsQueueWindowProps {
+    active_tab: i32,
+    context_text: slint::SharedString,
+    detector_state: i32,
+    dispatch_failed: bool,
+    original_text: slint::SharedString,
+    overflowed: bool,
+    ready_count: i32,
+    ready_items: slint::ModelRc<QueueQuestionItem>,
+    review_count: i32,
+    review_items: slint::ModelRc<QueueQuestionItem>,
+    selected_answerable: bool,
+    selected_key: slint::SharedString,
+    selected_target_busy: bool,
+    selected_target_number: i32,
+    transcript_rows: slint::ModelRc<LiveTranscriptRow>,
+}
+impl Default for QuestionsQueueWindowProps {
+    fn default() -> Self {
+        Self {
+            active_tab: Default::default(),
+            context_text: Default::default(),
+            detector_state: Default::default(),
+            dispatch_failed: Default::default(),
+            original_text: Default::default(),
+            overflowed: Default::default(),
+            ready_count: Default::default(),
+            ready_items: Default::default(),
+            review_count: Default::default(),
+            review_items: Default::default(),
+            selected_answerable: Default::default(),
+            selected_key: Default::default(),
+            selected_target_busy: Default::default(),
+            selected_target_number: Default::default(),
+            transcript_rows: Default::default(),
+        }
+    }
+}
+#[derive(Default)]
+struct QuestionsQueueWindowCallbacks {
+    answer_requested: Handler<dyn FnMut(slint::SharedString, bool) -> ()>,
+    close_requested: Handler<dyn FnMut() -> ()>,
+    dismiss_requested: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    drag_moved: Handler<dyn FnMut() -> ()>,
+    drag_start_requested: Handler<dyn FnMut() -> ()>,
+    inspection_requested: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    tab_changed: Handler<dyn FnMut() -> ()>,
+}
+pub struct QuestionsQueueWindowInner {
+    base: RemoteBase,
+    props: RefCell<QuestionsQueueWindowProps>,
+    callbacks: RefCell<QuestionsQueueWindowCallbacks>,
+}
+pub struct QuestionsQueueWindow(Rc<QuestionsQueueWindowInner>);
+
+impl QuestionsQueueWindow {
+    pub fn new() -> Result<Self, slint::PlatformError> {
+        let base = RemoteBase::new("QuestionsQueueWindow")?;
+        let inner = Rc::new(QuestionsQueueWindowInner {
+            base,
+            props: Default::default(),
+            callbacks: Default::default(),
+        });
+        register(
+            inner.base.id(),
+            Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
+        );
+        inner.base.send_snapshot(inner.snapshot());
+        Ok(Self(inner))
+    }
+    pub fn set_active_tab(&self, value: i32) {
+        self.0.base.send_prop("active-tab", value.to_json());
+        self.0.props.borrow_mut().active_tab = value;
+    }
+    pub fn get_active_tab(&self) -> i32 {
+        self.0.props.borrow().active_tab.clone()
+    }
+    pub fn set_context_text(&self, value: slint::SharedString) {
+        self.0.base.send_prop("context-text", value.to_json());
+        self.0.props.borrow_mut().context_text = value;
+    }
+    pub fn get_context_text(&self) -> slint::SharedString {
+        self.0.props.borrow().context_text.clone()
+    }
+    pub fn set_detector_state(&self, value: i32) {
+        self.0.base.send_prop("detector-state", value.to_json());
+        self.0.props.borrow_mut().detector_state = value;
+    }
+    pub fn get_detector_state(&self) -> i32 {
+        self.0.props.borrow().detector_state.clone()
+    }
+    pub fn set_dispatch_failed(&self, value: bool) {
+        self.0.base.send_prop("dispatch-failed", value.to_json());
+        self.0.props.borrow_mut().dispatch_failed = value;
+    }
+    pub fn get_dispatch_failed(&self) -> bool {
+        self.0.props.borrow().dispatch_failed.clone()
+    }
+    pub fn set_original_text(&self, value: slint::SharedString) {
+        self.0.base.send_prop("original-text", value.to_json());
+        self.0.props.borrow_mut().original_text = value;
+    }
+    pub fn get_original_text(&self) -> slint::SharedString {
+        self.0.props.borrow().original_text.clone()
+    }
+    pub fn set_overflowed(&self, value: bool) {
+        self.0.base.send_prop("overflowed", value.to_json());
+        self.0.props.borrow_mut().overflowed = value;
+    }
+    pub fn get_overflowed(&self) -> bool {
+        self.0.props.borrow().overflowed.clone()
+    }
+    pub fn set_ready_count(&self, value: i32) {
+        self.0.base.send_prop("ready-count", value.to_json());
+        self.0.props.borrow_mut().ready_count = value;
+    }
+    pub fn get_ready_count(&self) -> i32 {
+        self.0.props.borrow().ready_count.clone()
+    }
+    pub fn set_ready_items(&self, value: slint::ModelRc<QueueQuestionItem>) {
+        self.0.base.send_prop("ready-items", value.to_json());
+        self.0.props.borrow_mut().ready_items = value;
+    }
+    pub fn get_ready_items(&self) -> slint::ModelRc<QueueQuestionItem> {
+        self.0.props.borrow().ready_items.clone()
+    }
+    pub fn set_review_count(&self, value: i32) {
+        self.0.base.send_prop("review-count", value.to_json());
+        self.0.props.borrow_mut().review_count = value;
+    }
+    pub fn get_review_count(&self) -> i32 {
+        self.0.props.borrow().review_count.clone()
+    }
+    pub fn set_review_items(&self, value: slint::ModelRc<QueueQuestionItem>) {
+        self.0.base.send_prop("review-items", value.to_json());
+        self.0.props.borrow_mut().review_items = value;
+    }
+    pub fn get_review_items(&self) -> slint::ModelRc<QueueQuestionItem> {
+        self.0.props.borrow().review_items.clone()
+    }
+    pub fn set_selected_answerable(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("selected-answerable", value.to_json());
+        self.0.props.borrow_mut().selected_answerable = value;
+    }
+    pub fn get_selected_answerable(&self) -> bool {
+        self.0.props.borrow().selected_answerable.clone()
+    }
+    pub fn set_selected_key(&self, value: slint::SharedString) {
+        self.0.base.send_prop("selected-key", value.to_json());
+        self.0.props.borrow_mut().selected_key = value;
+    }
+    pub fn get_selected_key(&self) -> slint::SharedString {
+        self.0.props.borrow().selected_key.clone()
+    }
+    pub fn set_selected_target_busy(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("selected-target-busy", value.to_json());
+        self.0.props.borrow_mut().selected_target_busy = value;
+    }
+    pub fn get_selected_target_busy(&self) -> bool {
+        self.0.props.borrow().selected_target_busy.clone()
+    }
+    pub fn set_selected_target_number(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("selected-target-number", value.to_json());
+        self.0.props.borrow_mut().selected_target_number = value;
+    }
+    pub fn get_selected_target_number(&self) -> i32 {
+        self.0.props.borrow().selected_target_number.clone()
+    }
+    pub fn set_transcript_rows(&self, value: slint::ModelRc<LiveTranscriptRow>) {
+        self.0.base.send_prop("transcript-rows", value.to_json());
+        self.0.props.borrow_mut().transcript_rows = value;
+    }
+    pub fn get_transcript_rows(&self) -> slint::ModelRc<LiveTranscriptRow> {
+        self.0.props.borrow().transcript_rows.clone()
+    }
+    pub fn on_answer_requested(&self, f: impl FnMut(slint::SharedString, bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString, bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().answer_requested = Handler(Some(f));
+    }
+    pub fn invoke_answer_requested(&self, arg0: slint::SharedString, arg1: bool) -> () {
+        let handler = self.0.callbacks.borrow().answer_requested.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("answer-requested", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
+    pub fn on_close_requested(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().close_requested = Handler(Some(f));
+    }
+    pub fn invoke_close_requested(&self) -> () {
+        let handler = self.0.callbacks.borrow().close_requested.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("close-requested", vec![]);
+        Default::default()
+    }
+    pub fn on_dismiss_requested(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().dismiss_requested = Handler(Some(f));
+    }
+    pub fn invoke_dismiss_requested(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().dismiss_requested.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("dismiss-requested", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_drag_moved(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().drag_moved = Handler(Some(f));
+    }
+    pub fn invoke_drag_moved(&self) -> () {
+        let handler = self.0.callbacks.borrow().drag_moved.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("drag-moved", vec![]);
+        Default::default()
+    }
+    pub fn on_drag_start_requested(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().drag_start_requested = Handler(Some(f));
+    }
+    pub fn invoke_drag_start_requested(&self) -> () {
+        let handler = self.0.callbacks.borrow().drag_start_requested.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("drag-start-requested", vec![]);
+        Default::default()
+    }
+    pub fn on_inspection_requested(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().inspection_requested = Handler(Some(f));
+    }
+    pub fn invoke_inspection_requested(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().inspection_requested.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("inspection-requested", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_tab_changed(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().tab_changed = Handler(Some(f));
+    }
+    pub fn invoke_tab_changed(&self) -> () {
+        let handler = self.0.callbacks.borrow().tab_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("tab-changed", vec![]);
+        Default::default()
+    }
+    pub fn invoke_clear_focus(&self) -> () {
+        self.0.base.send_invoke("clear-focus", vec![]);
+        Default::default()
+    }
+    pub fn invoke_focus(&self) -> () {
+        self.0.base.send_invoke("focus", vec![]);
+        Default::default()
+    }
+}
+
+impl RemoteObject for QuestionsQueueWindowInner {
+    fn snapshot(&self) -> Value {
+        let p = self.props.borrow();
+        let mut m = serde_json::Map::new();
+        m.insert("active-tab".into(), p.active_tab.to_json());
+        m.insert("context-text".into(), p.context_text.to_json());
+        m.insert("detector-state".into(), p.detector_state.to_json());
+        m.insert("dispatch-failed".into(), p.dispatch_failed.to_json());
+        m.insert("original-text".into(), p.original_text.to_json());
+        m.insert("overflowed".into(), p.overflowed.to_json());
+        m.insert("ready-count".into(), p.ready_count.to_json());
+        m.insert("ready-items".into(), p.ready_items.to_json());
+        m.insert("review-count".into(), p.review_count.to_json());
+        m.insert("review-items".into(), p.review_items.to_json());
+        m.insert(
+            "selected-answerable".into(),
+            p.selected_answerable.to_json(),
+        );
+        m.insert("selected-key".into(), p.selected_key.to_json());
+        m.insert(
+            "selected-target-busy".into(),
+            p.selected_target_busy.to_json(),
+        );
+        m.insert(
+            "selected-target-number".into(),
+            p.selected_target_number.to_json(),
+        );
+        m.insert("transcript-rows".into(), p.transcript_rows.to_json());
+        self.base.snapshot(Value::Object(m))
+    }
+    fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
+        let mut p = self.props.borrow_mut();
+        match name {
+            "active-tab" => p.active_tab = <i32>::from_json(value).ok_or("bad value")?,
+            _ => return Err(format!("not settable: {name}")),
+        }
+        Ok(())
+    }
+    fn call(&self, name: &str, args: &[Value]) -> Result<Value, String> {
+        match name {
+            "answer-requested" => {
+                let (a0, a1) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <bool>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().answer_requested.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "close-requested" => {
+                let handler = self.callbacks.borrow().close_requested.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "dismiss-requested" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().dismiss_requested.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "drag-moved" => {
+                let handler = self.callbacks.borrow().drag_moved.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "drag-start-requested" => {
+                let handler = self.callbacks.borrow().drag_start_requested.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "inspection-requested" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().inspection_requested.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "tab-changed" => {
+                let handler = self.callbacks.borrow().tab_changed.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            _ => Err(format!("unknown callback: {name}")),
+        }
+    }
+    fn poll_models(&self) {
+        let p = self.props.borrow();
+        self.base.poll_model("ready-items", p.ready_items.to_json());
+        self.base
+            .poll_model("review-items", p.review_items.to_json());
+        self.base
+            .poll_model("transcript-rows", p.transcript_rows.to_json());
+    }
+}
+
+impl Drop for QuestionsQueueWindowInner {
+    fn drop(&mut self) {
+        self.base.closed();
+    }
+}
+
+impl slint::StrongHandle for QuestionsQueueWindow {
+    type WeakInner = std::rc::Weak<QuestionsQueueWindowInner>;
+    fn upgrade_from_weak_inner(inner: &Self::WeakInner) -> Option<Self> {
+        inner.upgrade().map(Self)
+    }
+}
+impl slint::ComponentHandle for QuestionsQueueWindow {
+    fn as_weak(&self) -> slint::Weak<Self> {
+        slint::Weak::new(Rc::downgrade(&self.0))
+    }
+    fn clone_strong(&self) -> Self {
+        Self(self.0.clone())
+    }
+    fn show(&self) -> Result<(), slint::PlatformError> {
+        self.0.base.show()
+    }
+    fn hide(&self) -> Result<(), slint::PlatformError> {
+        self.0.base.hide()
+    }
+    fn window(&self) -> &slint::Window {
+        self.0.base.window()
+    }
+    fn run(&self) -> Result<(), slint::PlatformError> {
+        self.show()?;
+        slint::run_event_loop()?;
+        self.hide()
+    }
+    fn global<'a, T: slint::Global<'a, Self>>(&'a self) -> T {
+        T::get(self)
+    }
+}
+
 // ---- RecoverOfferWindow
 struct RecoverOfferWindowProps {
     has_qa: bool,
@@ -3973,6 +4552,12 @@ struct SettingsWindowProps {
     local_model_resource_warning: slint::SharedString,
     local_more_open: bool,
     local_strata_job: i32,
+    macos_mic_fallback: bool,
+    macos_mic_legacy: bool,
+    macos_mic_missing_label: slint::SharedString,
+    macos_mic_selected: bool,
+    macos_output_missing_label: slint::SharedString,
+    macos_system_mix_label: slint::SharedString,
     managed_local_server: bool,
     meeting_context_input: slint::SharedString,
     meeting_context_result: slint::SharedString,
@@ -4043,6 +4628,16 @@ struct SettingsWindowProps {
     record_audio: bool,
     retention_mode: i32,
     retention_value: slint::SharedString,
+    semantic_accelerator: i32,
+    semantic_delivery: i32,
+    semantic_detector: i32,
+    semantic_download_percent: i32,
+    semantic_job_state: i32,
+    semantic_model_state: i32,
+    semantic_operation_error: i32,
+    semantic_save_failed: bool,
+    semantic_settings_available: bool,
+    semantic_tier: i32,
     server_busy: bool,
     server_clear_key: bool,
     server_index: i32,
@@ -4061,6 +4656,7 @@ struct SettingsWindowProps {
     server_url: slint::SharedString,
     server_verifying: bool,
     show_unavailable_models: bool,
+    simple_settings_available: bool,
     stealth_effective: bool,
     stealth_toggle: bool,
     strata_active: bool,
@@ -4084,6 +4680,7 @@ struct SettingsWindowProps {
     strata_vision_progress: f32,
     strata_vision_status: slint::SharedString,
     stt_cloud_model_index: i32,
+    stt_gigaam_active_index: i32,
     stt_gigaam_custom: bool,
     stt_gigaam_dir_input: slint::SharedString,
     stt_gigaam_gpu: bool,
@@ -4094,6 +4691,7 @@ struct SettingsWindowProps {
     stt_gigaam_install_total: slint::SharedString,
     stt_gigaam_installed: bool,
     stt_gigaam_installing: bool,
+    stt_gigaam_model_index: i32,
     stt_language_index: i32,
     stt_provider_index: i32,
     stt_test_result: slint::SharedString,
@@ -4388,6 +4986,12 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             local_more_open: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             local_strata_job: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
+            macos_mic_fallback: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            macos_mic_legacy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            macos_mic_missing_label: Default::default(),
+            macos_mic_selected: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            macos_output_missing_label: Default::default(),
+            macos_system_mix_label: Default::default(),
             managed_local_server: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             meeting_context_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -4492,6 +5096,16 @@ impl Default for SettingsWindowProps {
             retention_mode: <i32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
             retention_value: <slint::SharedString>::from_json(&serde_json::json!("10"))
                 .unwrap_or_default(),
+            semantic_accelerator: Default::default(),
+            semantic_delivery: Default::default(),
+            semantic_detector: Default::default(),
+            semantic_download_percent: Default::default(),
+            semantic_job_state: Default::default(),
+            semantic_model_state: Default::default(),
+            semantic_operation_error: Default::default(),
+            semantic_save_failed: Default::default(),
+            semantic_settings_available: Default::default(),
+            semantic_tier: Default::default(),
             server_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_clear_key: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
@@ -4518,6 +5132,8 @@ impl Default for SettingsWindowProps {
             server_url: Default::default(),
             server_verifying: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             show_unavailable_models: Default::default(),
+            simple_settings_available: <bool>::from_json(&serde_json::json!(false))
+                .unwrap_or_default(),
             stealth_effective: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stealth_toggle: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             strata_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -4550,6 +5166,7 @@ impl Default for SettingsWindowProps {
             strata_vision_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             stt_cloud_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            stt_gigaam_active_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             stt_gigaam_custom: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_dir_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -4566,6 +5183,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             stt_gigaam_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             stt_gigaam_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            stt_gigaam_model_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_language_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_provider_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             stt_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -4719,6 +5337,7 @@ struct SettingsWindowCallbacks {
     kb_open_clicked: Handler<dyn FnMut() -> ()>,
     language_selected: Handler<dyn FnMut(i32) -> ()>,
     local_engine_activate: Handler<dyn FnMut(i32) -> ()>,
+    macos_mic_fallback_changed: Handler<dyn FnMut(bool) -> ()>,
     measure_model_speed: Handler<dyn FnMut() -> ()>,
     meeting_context_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     memory_add_fact: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -4766,6 +5385,10 @@ struct SettingsWindowCallbacks {
     profile_selected: Handler<dyn FnMut(i32) -> ()>,
     record_audio_changed: Handler<dyn FnMut(bool) -> ()>,
     retention_changed: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
+    semantic_model_cancel: Handler<dyn FnMut() -> ()>,
+    semantic_model_delete: Handler<dyn FnMut() -> ()>,
+    semantic_model_install: Handler<dyn FnMut() -> ()>,
+    semantic_option_selected: Handler<dyn FnMut(i32, i32) -> ()>,
     server_edited: Handler<dyn FnMut(bool) -> ()>,
     server_request: Handler<dyn FnMut(bool) -> ()>,
     stealth_changed: Handler<dyn FnMut(bool) -> ()>,
@@ -4783,6 +5406,7 @@ struct SettingsWindowCallbacks {
     stt_gigaam_gpu_changed: Handler<dyn FnMut(bool) -> ()>,
     stt_gigaam_install: Handler<dyn FnMut() -> ()>,
     stt_gigaam_install_cancel: Handler<dyn FnMut() -> ()>,
+    stt_gigaam_model_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_language_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_provider_changed: Handler<dyn FnMut(i32) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
@@ -5984,6 +6608,54 @@ impl SettingsWindow {
     pub fn get_local_strata_job(&self) -> i32 {
         self.0.props.borrow().local_strata_job.clone()
     }
+    pub fn set_macos_mic_fallback(&self, value: bool) {
+        self.0.base.send_prop("macos-mic-fallback", value.to_json());
+        self.0.props.borrow_mut().macos_mic_fallback = value;
+    }
+    pub fn get_macos_mic_fallback(&self) -> bool {
+        self.0.props.borrow().macos_mic_fallback.clone()
+    }
+    pub fn set_macos_mic_legacy(&self, value: bool) {
+        self.0.base.send_prop("macos-mic-legacy", value.to_json());
+        self.0.props.borrow_mut().macos_mic_legacy = value;
+    }
+    pub fn get_macos_mic_legacy(&self) -> bool {
+        self.0.props.borrow().macos_mic_legacy.clone()
+    }
+    pub fn set_macos_mic_missing_label(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("macos-mic-missing-label", value.to_json());
+        self.0.props.borrow_mut().macos_mic_missing_label = value;
+    }
+    pub fn get_macos_mic_missing_label(&self) -> slint::SharedString {
+        self.0.props.borrow().macos_mic_missing_label.clone()
+    }
+    pub fn set_macos_mic_selected(&self, value: bool) {
+        self.0.base.send_prop("macos-mic-selected", value.to_json());
+        self.0.props.borrow_mut().macos_mic_selected = value;
+    }
+    pub fn get_macos_mic_selected(&self) -> bool {
+        self.0.props.borrow().macos_mic_selected.clone()
+    }
+    pub fn set_macos_output_missing_label(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("macos-output-missing-label", value.to_json());
+        self.0.props.borrow_mut().macos_output_missing_label = value;
+    }
+    pub fn get_macos_output_missing_label(&self) -> slint::SharedString {
+        self.0.props.borrow().macos_output_missing_label.clone()
+    }
+    pub fn set_macos_system_mix_label(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("macos-system-mix-label", value.to_json());
+        self.0.props.borrow_mut().macos_system_mix_label = value;
+    }
+    pub fn get_macos_system_mix_label(&self) -> slint::SharedString {
+        self.0.props.borrow().macos_system_mix_label.clone()
+    }
     pub fn set_managed_local_server(&self, value: bool) {
         self.0
             .base
@@ -6514,6 +7186,88 @@ impl SettingsWindow {
     pub fn get_retention_value(&self) -> slint::SharedString {
         self.0.props.borrow().retention_value.clone()
     }
+    pub fn set_semantic_accelerator(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("semantic-accelerator", value.to_json());
+        self.0.props.borrow_mut().semantic_accelerator = value;
+    }
+    pub fn get_semantic_accelerator(&self) -> i32 {
+        self.0.props.borrow().semantic_accelerator.clone()
+    }
+    pub fn set_semantic_delivery(&self, value: i32) {
+        self.0.base.send_prop("semantic-delivery", value.to_json());
+        self.0.props.borrow_mut().semantic_delivery = value;
+    }
+    pub fn get_semantic_delivery(&self) -> i32 {
+        self.0.props.borrow().semantic_delivery.clone()
+    }
+    pub fn set_semantic_detector(&self, value: i32) {
+        self.0.base.send_prop("semantic-detector", value.to_json());
+        self.0.props.borrow_mut().semantic_detector = value;
+    }
+    pub fn get_semantic_detector(&self) -> i32 {
+        self.0.props.borrow().semantic_detector.clone()
+    }
+    pub fn set_semantic_download_percent(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("semantic-download-percent", value.to_json());
+        self.0.props.borrow_mut().semantic_download_percent = value;
+    }
+    pub fn get_semantic_download_percent(&self) -> i32 {
+        self.0.props.borrow().semantic_download_percent.clone()
+    }
+    pub fn set_semantic_job_state(&self, value: i32) {
+        self.0.base.send_prop("semantic-job-state", value.to_json());
+        self.0.props.borrow_mut().semantic_job_state = value;
+    }
+    pub fn get_semantic_job_state(&self) -> i32 {
+        self.0.props.borrow().semantic_job_state.clone()
+    }
+    pub fn set_semantic_model_state(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("semantic-model-state", value.to_json());
+        self.0.props.borrow_mut().semantic_model_state = value;
+    }
+    pub fn get_semantic_model_state(&self) -> i32 {
+        self.0.props.borrow().semantic_model_state.clone()
+    }
+    pub fn set_semantic_operation_error(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("semantic-operation-error", value.to_json());
+        self.0.props.borrow_mut().semantic_operation_error = value;
+    }
+    pub fn get_semantic_operation_error(&self) -> i32 {
+        self.0.props.borrow().semantic_operation_error.clone()
+    }
+    pub fn set_semantic_save_failed(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("semantic-save-failed", value.to_json());
+        self.0.props.borrow_mut().semantic_save_failed = value;
+    }
+    pub fn get_semantic_save_failed(&self) -> bool {
+        self.0.props.borrow().semantic_save_failed.clone()
+    }
+    pub fn set_semantic_settings_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("semantic-settings-available", value.to_json());
+        self.0.props.borrow_mut().semantic_settings_available = value;
+    }
+    pub fn get_semantic_settings_available(&self) -> bool {
+        self.0.props.borrow().semantic_settings_available.clone()
+    }
+    pub fn set_semantic_tier(&self, value: i32) {
+        self.0.base.send_prop("semantic-tier", value.to_json());
+        self.0.props.borrow_mut().semantic_tier = value;
+    }
+    pub fn get_semantic_tier(&self) -> i32 {
+        self.0.props.borrow().semantic_tier.clone()
+    }
     pub fn set_server_busy(&self, value: bool) {
         self.0.base.send_prop("server-busy", value.to_json());
         self.0.props.borrow_mut().server_busy = value;
@@ -6653,6 +7407,15 @@ impl SettingsWindow {
     }
     pub fn get_show_unavailable_models(&self) -> bool {
         self.0.props.borrow().show_unavailable_models.clone()
+    }
+    pub fn set_simple_settings_available(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("simple-settings-available", value.to_json());
+        self.0.props.borrow_mut().simple_settings_available = value;
+    }
+    pub fn get_simple_settings_available(&self) -> bool {
+        self.0.props.borrow().simple_settings_available.clone()
     }
     pub fn set_stealth_effective(&self, value: bool) {
         self.0.base.send_prop("stealth-effective", value.to_json());
@@ -6839,6 +7602,15 @@ impl SettingsWindow {
     pub fn get_stt_cloud_model_index(&self) -> i32 {
         self.0.props.borrow().stt_cloud_model_index.clone()
     }
+    pub fn set_stt_gigaam_active_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("stt-gigaam-active-index", value.to_json());
+        self.0.props.borrow_mut().stt_gigaam_active_index = value;
+    }
+    pub fn get_stt_gigaam_active_index(&self) -> i32 {
+        self.0.props.borrow().stt_gigaam_active_index.clone()
+    }
     pub fn set_stt_gigaam_custom(&self, value: bool) {
         self.0.base.send_prop("stt-gigaam-custom", value.to_json());
         self.0.props.borrow_mut().stt_gigaam_custom = value;
@@ -6924,6 +7696,15 @@ impl SettingsWindow {
     }
     pub fn get_stt_gigaam_installing(&self) -> bool {
         self.0.props.borrow().stt_gigaam_installing.clone()
+    }
+    pub fn set_stt_gigaam_model_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("stt-gigaam-model-index", value.to_json());
+        self.0.props.borrow_mut().stt_gigaam_model_index = value;
+    }
+    pub fn get_stt_gigaam_model_index(&self) -> i32 {
+        self.0.props.borrow().stt_gigaam_model_index.clone()
     }
     pub fn set_stt_language_index(&self, value: i32) {
         self.0.base.send_prop("stt-language-index", value.to_json());
@@ -8564,6 +9345,20 @@ impl SettingsWindow {
             .send_invoke("local-engine-activate", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_macos_mic_fallback_changed(&self, f: impl FnMut(bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().macos_mic_fallback_changed = Handler(Some(f));
+    }
+    pub fn invoke_macos_mic_fallback_changed(&self, arg0: bool) -> () {
+        let handler = self.0.callbacks.borrow().macos_mic_fallback_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("macos-mic-fallback-changed", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_measure_model_speed(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().measure_model_speed = Handler(Some(f));
@@ -9135,6 +9930,57 @@ impl SettingsWindow {
             .send_invoke("retention-changed", vec![arg0.to_json(), arg1.to_json()]);
         Default::default()
     }
+    pub fn on_semantic_model_cancel(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().semantic_model_cancel = Handler(Some(f));
+    }
+    pub fn invoke_semantic_model_cancel(&self) -> () {
+        let handler = self.0.callbacks.borrow().semantic_model_cancel.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("semantic-model-cancel", vec![]);
+        Default::default()
+    }
+    pub fn on_semantic_model_delete(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().semantic_model_delete = Handler(Some(f));
+    }
+    pub fn invoke_semantic_model_delete(&self) -> () {
+        let handler = self.0.callbacks.borrow().semantic_model_delete.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("semantic-model-delete", vec![]);
+        Default::default()
+    }
+    pub fn on_semantic_model_install(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().semantic_model_install = Handler(Some(f));
+    }
+    pub fn invoke_semantic_model_install(&self) -> () {
+        let handler = self.0.callbacks.borrow().semantic_model_install.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("semantic-model-install", vec![]);
+        Default::default()
+    }
+    pub fn on_semantic_option_selected(&self, f: impl FnMut(i32, i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().semantic_option_selected = Handler(Some(f));
+    }
+    pub fn invoke_semantic_option_selected(&self, arg0: i32, arg1: i32) -> () {
+        let handler = self.0.callbacks.borrow().semantic_option_selected.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0.base.send_invoke(
+            "semantic-option-selected",
+            vec![arg0.to_json(), arg1.to_json()],
+        );
+        Default::default()
+    }
     pub fn on_server_edited(&self, f: impl FnMut(bool) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().server_edited = Handler(Some(f));
@@ -9355,6 +10201,20 @@ impl SettingsWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("stt-gigaam-install-cancel", vec![]);
+        Default::default()
+    }
+    pub fn on_stt_gigaam_model_changed(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().stt_gigaam_model_changed = Handler(Some(f));
+    }
+    pub fn invoke_stt_gigaam_model_changed(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().stt_gigaam_model_changed.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("stt-gigaam-model-changed", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_stt_language_changed(&self, f: impl FnMut(i32) -> () + 'static) {
@@ -10146,6 +11006,21 @@ impl RemoteObject for SettingsWindowInner {
         );
         m.insert("local-more-open".into(), p.local_more_open.to_json());
         m.insert("local-strata-job".into(), p.local_strata_job.to_json());
+        m.insert("macos-mic-fallback".into(), p.macos_mic_fallback.to_json());
+        m.insert("macos-mic-legacy".into(), p.macos_mic_legacy.to_json());
+        m.insert(
+            "macos-mic-missing-label".into(),
+            p.macos_mic_missing_label.to_json(),
+        );
+        m.insert("macos-mic-selected".into(), p.macos_mic_selected.to_json());
+        m.insert(
+            "macos-output-missing-label".into(),
+            p.macos_output_missing_label.to_json(),
+        );
+        m.insert(
+            "macos-system-mix-label".into(),
+            p.macos_system_mix_label.to_json(),
+        );
         m.insert(
             "managed-local-server".into(),
             p.managed_local_server.to_json(),
@@ -10276,6 +11151,34 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("record-audio".into(), p.record_audio.to_json());
         m.insert("retention-mode".into(), p.retention_mode.to_json());
         m.insert("retention-value".into(), p.retention_value.to_json());
+        m.insert(
+            "semantic-accelerator".into(),
+            p.semantic_accelerator.to_json(),
+        );
+        m.insert("semantic-delivery".into(), p.semantic_delivery.to_json());
+        m.insert("semantic-detector".into(), p.semantic_detector.to_json());
+        m.insert(
+            "semantic-download-percent".into(),
+            p.semantic_download_percent.to_json(),
+        );
+        m.insert("semantic-job-state".into(), p.semantic_job_state.to_json());
+        m.insert(
+            "semantic-model-state".into(),
+            p.semantic_model_state.to_json(),
+        );
+        m.insert(
+            "semantic-operation-error".into(),
+            p.semantic_operation_error.to_json(),
+        );
+        m.insert(
+            "semantic-save-failed".into(),
+            p.semantic_save_failed.to_json(),
+        );
+        m.insert(
+            "semantic-settings-available".into(),
+            p.semantic_settings_available.to_json(),
+        );
+        m.insert("semantic-tier".into(), p.semantic_tier.to_json());
         m.insert("server-busy".into(), p.server_busy.to_json());
         m.insert("server-clear-key".into(), p.server_clear_key.to_json());
         m.insert("server-index".into(), p.server_index.to_json());
@@ -10314,6 +11217,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "show-unavailable-models".into(),
             p.show_unavailable_models.to_json(),
+        );
+        m.insert(
+            "simple-settings-available".into(),
+            p.simple_settings_available.to_json(),
         );
         m.insert("stealth-effective".into(), p.stealth_effective.to_json());
         m.insert("stealth-toggle".into(), p.stealth_toggle.to_json());
@@ -10374,6 +11281,10 @@ impl RemoteObject for SettingsWindowInner {
             "stt-cloud-model-index".into(),
             p.stt_cloud_model_index.to_json(),
         );
+        m.insert(
+            "stt-gigaam-active-index".into(),
+            p.stt_gigaam_active_index.to_json(),
+        );
         m.insert("stt-gigaam-custom".into(), p.stt_gigaam_custom.to_json());
         m.insert(
             "stt-gigaam-dir-input".into(),
@@ -10407,6 +11318,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "stt-gigaam-installing".into(),
             p.stt_gigaam_installing.to_json(),
+        );
+        m.insert(
+            "stt-gigaam-model-index".into(),
+            p.stt_gigaam_model_index.to_json(),
         );
         m.insert("stt-language-index".into(), p.stt_language_index.to_json());
         m.insert("stt-provider-index".into(), p.stt_provider_index.to_json());
@@ -10956,6 +11871,27 @@ impl RemoteObject for SettingsWindowInner {
             "local-strata-job" => {
                 p.local_strata_job = <i32>::from_json(value).ok_or("bad value")?
             }
+            "macos-mic-fallback" => {
+                p.macos_mic_fallback = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "macos-mic-legacy" => {
+                p.macos_mic_legacy = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "macos-mic-missing-label" => {
+                p.macos_mic_missing_label =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "macos-mic-selected" => {
+                p.macos_mic_selected = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "macos-output-missing-label" => {
+                p.macos_output_missing_label =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "macos-system-mix-label" => {
+                p.macos_system_mix_label =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "managed-local-server" => {
                 p.managed_local_server = <bool>::from_json(value).ok_or("bad value")?
             }
@@ -11153,6 +12089,16 @@ impl RemoteObject for SettingsWindowInner {
             "retention-value" => {
                 p.retention_value = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "semantic-accelerator" => {
+                p.semantic_accelerator = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "semantic-delivery" => {
+                p.semantic_delivery = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "semantic-detector" => {
+                p.semantic_detector = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "semantic-tier" => p.semantic_tier = <i32>::from_json(value).ok_or("bad value")?,
             "server-busy" => p.server_busy = <bool>::from_json(value).ok_or("bad value")?,
             "server-clear-key" => {
                 p.server_clear_key = <bool>::from_json(value).ok_or("bad value")?
@@ -11300,6 +12246,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "stt-gigaam-installing" => {
                 p.stt_gigaam_installing = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "stt-gigaam-model-index" => {
+                p.stt_gigaam_model_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "stt-language-index" => {
                 p.stt_language_index = <i32>::from_json(value).ok_or("bad value")?
@@ -12240,6 +13189,15 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "macos-mic-fallback-changed" => {
+                let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().macos_mic_fallback_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "measure-model-speed" => {
                 let handler = self.callbacks.borrow().measure_model_speed.clone();
                 Ok(handler
@@ -12618,6 +13576,40 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "semantic-model-cancel" => {
+                let handler = self.callbacks.borrow().semantic_model_cancel.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "semantic-model-delete" => {
+                let handler = self.callbacks.borrow().semantic_model_delete.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "semantic-model-install" => {
+                let handler = self.callbacks.borrow().semantic_model_install.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "semantic-option-selected" => {
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <i32>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().semantic_option_selected.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "server-edited" => {
                 let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
@@ -12754,6 +13746,15 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().stt_gigaam_install_cancel.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "stt-gigaam-model-changed" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().stt_gigaam_model_changed.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -13371,6 +14372,7 @@ struct TileWindowProps {
     copied_block_index: i32,
     followup_busy: bool,
     followup_text: slint::SharedString,
+    has_unread_followup: bool,
     mark_anchor: i32,
     marked_count: i32,
     pinned: bool,
@@ -13418,6 +14420,7 @@ impl Default for TileWindowProps {
             copied_block_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             followup_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             followup_text: Default::default(),
+            has_unread_followup: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             mark_anchor: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             marked_count: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             pinned: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -13619,6 +14622,15 @@ impl TileWindow {
     }
     pub fn get_followup_text(&self) -> slint::SharedString {
         self.0.props.borrow().followup_text.clone()
+    }
+    pub fn set_has_unread_followup(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("has-unread-followup", value.to_json());
+        self.0.props.borrow_mut().has_unread_followup = value;
+    }
+    pub fn get_has_unread_followup(&self) -> bool {
+        self.0.props.borrow().has_unread_followup.clone()
     }
     pub fn set_mark_anchor(&self, value: i32) {
         self.0.base.send_prop("mark-anchor", value.to_json());
@@ -14125,6 +15137,18 @@ impl TileWindow {
         self.0.base.send_invoke("toggle-select-mode", vec![]);
         Default::default()
     }
+    pub fn invoke_begin_followup_append(&self) -> () {
+        self.0.base.send_invoke("begin-followup-append", vec![]);
+        Default::default()
+    }
+    pub fn invoke_end_followup_append(&self) -> () {
+        self.0.base.send_invoke("end-followup-append", vec![]);
+        Default::default()
+    }
+    pub fn invoke_jump_to_bottom(&self) -> () {
+        self.0.base.send_invoke("jump-to-bottom", vec![]);
+        Default::default()
+    }
 }
 
 impl RemoteObject for TileWindowInner {
@@ -14150,6 +15174,10 @@ impl RemoteObject for TileWindowInner {
         m.insert("copied-block-index".into(), p.copied_block_index.to_json());
         m.insert("followup-busy".into(), p.followup_busy.to_json());
         m.insert("followup-text".into(), p.followup_text.to_json());
+        m.insert(
+            "has-unread-followup".into(),
+            p.has_unread_followup.to_json(),
+        );
         m.insert("mark-anchor".into(), p.mark_anchor.to_json());
         m.insert("marked-count".into(), p.marked_count.to_json());
         m.insert("pinned".into(), p.pinned.to_json());
@@ -14206,6 +15234,9 @@ impl RemoteObject for TileWindowInner {
             "followup-busy" => p.followup_busy = <bool>::from_json(value).ok_or("bad value")?,
             "followup-text" => {
                 p.followup_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "has-unread-followup" => {
+                p.has_unread_followup = <bool>::from_json(value).ok_or("bad value")?
             }
             "mark-anchor" => p.mark_anchor = <i32>::from_json(value).ok_or("bad value")?,
             "marked-count" => p.marked_count = <i32>::from_json(value).ok_or("bad value")?,
@@ -15909,6 +16940,10 @@ struct WizardWindowProps {
     strata_tune_minutes: i32,
     stt_detail: slint::SharedString,
     stt_level: i32,
+    subscription_answer_names: slint::ModelRc<slint::SharedString>,
+    subscription_voice_busy: bool,
+    subscription_voice_names: slint::ModelRc<slint::SharedString>,
+    subscription_voice_status: slint::SharedString,
     summary_ai: slint::SharedString,
     summary_mic: slint::SharedString,
     summary_stt: slint::SharedString,
@@ -15958,6 +16993,10 @@ impl Default for WizardWindowProps {
             strata_tune_minutes: Default::default(),
             stt_detail: Default::default(),
             stt_level: <i32>::from_json(&serde_json::json!(3.0)).unwrap_or_default(),
+            subscription_answer_names: Default::default(),
+            subscription_voice_busy: Default::default(),
+            subscription_voice_names: Default::default(),
+            subscription_voice_status: Default::default(),
             summary_ai: Default::default(),
             summary_mic: Default::default(),
             summary_stt: Default::default(),
@@ -16003,6 +17042,7 @@ struct WizardWindowCallbacks {
     p100_text_only: Handler<dyn FnMut() -> ()>,
     stealth_toggled: Handler<dyn FnMut(bool) -> ()>,
     stt_test_clicked: Handler<dyn FnMut() -> ()>,
+    subscription_choice: Handler<dyn FnMut(bool, i32) -> ()>,
     suggest_setup: Handler<dyn FnMut(slint::SharedString) -> ()>,
     sys_test_clicked: Handler<dyn FnMut() -> ()>,
 }
@@ -16308,6 +17348,42 @@ impl WizardWindow {
     }
     pub fn get_stt_level(&self) -> i32 {
         self.0.props.borrow().stt_level.clone()
+    }
+    pub fn set_subscription_answer_names(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0
+            .base
+            .send_prop("subscription-answer-names", value.to_json());
+        self.0.props.borrow_mut().subscription_answer_names = value;
+    }
+    pub fn get_subscription_answer_names(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().subscription_answer_names.clone()
+    }
+    pub fn set_subscription_voice_busy(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("subscription-voice-busy", value.to_json());
+        self.0.props.borrow_mut().subscription_voice_busy = value;
+    }
+    pub fn get_subscription_voice_busy(&self) -> bool {
+        self.0.props.borrow().subscription_voice_busy.clone()
+    }
+    pub fn set_subscription_voice_names(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0
+            .base
+            .send_prop("subscription-voice-names", value.to_json());
+        self.0.props.borrow_mut().subscription_voice_names = value;
+    }
+    pub fn get_subscription_voice_names(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().subscription_voice_names.clone()
+    }
+    pub fn set_subscription_voice_status(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("subscription-voice-status", value.to_json());
+        self.0.props.borrow_mut().subscription_voice_status = value;
+    }
+    pub fn get_subscription_voice_status(&self) -> slint::SharedString {
+        self.0.props.borrow().subscription_voice_status.clone()
     }
     pub fn set_summary_ai(&self, value: slint::SharedString) {
         self.0.base.send_prop("summary-ai", value.to_json());
@@ -16768,6 +17844,20 @@ impl WizardWindow {
         self.0.base.send_invoke("stt-test-clicked", vec![]);
         Default::default()
     }
+    pub fn on_subscription_choice(&self, f: impl FnMut(bool, i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool, i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().subscription_choice = Handler(Some(f));
+    }
+    pub fn invoke_subscription_choice(&self, arg0: bool, arg1: i32) -> () {
+        let handler = self.0.callbacks.borrow().subscription_choice.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("subscription-choice", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
     pub fn on_suggest_setup(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().suggest_setup = Handler(Some(f));
@@ -16859,6 +17949,22 @@ impl RemoteObject for WizardWindowInner {
         );
         m.insert("stt-detail".into(), p.stt_detail.to_json());
         m.insert("stt-level".into(), p.stt_level.to_json());
+        m.insert(
+            "subscription-answer-names".into(),
+            p.subscription_answer_names.to_json(),
+        );
+        m.insert(
+            "subscription-voice-busy".into(),
+            p.subscription_voice_busy.to_json(),
+        );
+        m.insert(
+            "subscription-voice-names".into(),
+            p.subscription_voice_names.to_json(),
+        );
+        m.insert(
+            "subscription-voice-status".into(),
+            p.subscription_voice_status.to_json(),
+        );
         m.insert("summary-ai".into(), p.summary_ai.to_json());
         m.insert("summary-mic".into(), p.summary_mic.to_json());
         m.insert("summary-stt".into(), p.summary_stt.to_json());
@@ -16949,6 +18055,14 @@ impl RemoteObject for WizardWindowInner {
                 p.stt_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "stt-level" => p.stt_level = <i32>::from_json(value).ok_or("bad value")?,
+            "subscription-answer-names" => {
+                p.subscription_answer_names =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
+            "subscription-voice-names" => {
+                p.subscription_voice_names =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
             "summary-ai" => {
                 p.summary_ai = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -17224,6 +18338,19 @@ impl RemoteObject for WizardWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "subscription-choice" => {
+                let (a0, a1) = (
+                    <bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <i32>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().subscription_choice.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "suggest-setup" => {
                 let (a0,) = (
                     <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
@@ -17245,7 +18372,17 @@ impl RemoteObject for WizardWindowInner {
             _ => Err(format!("unknown callback: {name}")),
         }
     }
-    fn poll_models(&self) {}
+    fn poll_models(&self) {
+        let p = self.props.borrow();
+        self.base.poll_model(
+            "subscription-answer-names",
+            p.subscription_answer_names.to_json(),
+        );
+        self.base.poll_model(
+            "subscription-voice-names",
+            p.subscription_voice_names.to_json(),
+        );
+    }
 }
 
 impl Drop for WizardWindowInner {
@@ -17566,6 +18703,15 @@ impl<'a> slint::Global<'a, PaletteWindow> for Metrics<'a> {
         slint::Weak::new(())
     }
 }
+impl<'a> slint::Global<'a, QuestionsQueueWindow> for Metrics<'a> {
+    type StaticSelf = Metrics<'static>;
+    fn get(_: &'a QuestionsQueueWindow) -> Self {
+        Self(std::marker::PhantomData)
+    }
+    fn as_weak(&self) -> slint::Weak<Self::StaticSelf> {
+        slint::Weak::new(())
+    }
+}
 impl<'a> slint::Global<'a, RecoverOfferWindow> for Metrics<'a> {
     type StaticSelf = Metrics<'static>;
     fn get(_: &'a RecoverOfferWindow) -> Self {
@@ -17704,6 +18850,15 @@ impl<'a> slint::Global<'a, OverlayBarWindow> for Platform<'a> {
 impl<'a> slint::Global<'a, PaletteWindow> for Platform<'a> {
     type StaticSelf = Platform<'static>;
     fn get(_: &'a PaletteWindow) -> Self {
+        Self(std::marker::PhantomData)
+    }
+    fn as_weak(&self) -> slint::Weak<Self::StaticSelf> {
+        slint::Weak::new(())
+    }
+}
+impl<'a> slint::Global<'a, QuestionsQueueWindow> for Platform<'a> {
+    type StaticSelf = Platform<'static>;
+    fn get(_: &'a QuestionsQueueWindow) -> Self {
         Self(std::marker::PhantomData)
     }
     fn as_weak(&self) -> slint::Weak<Self::StaticSelf> {
@@ -18064,6 +19219,15 @@ impl<'a> slint::Global<'a, OverlayBarWindow> for Theme<'a> {
 impl<'a> slint::Global<'a, PaletteWindow> for Theme<'a> {
     type StaticSelf = Theme<'static>;
     fn get(_: &'a PaletteWindow) -> Self {
+        Self(std::marker::PhantomData)
+    }
+    fn as_weak(&self) -> slint::Weak<Self::StaticSelf> {
+        slint::Weak::new(())
+    }
+}
+impl<'a> slint::Global<'a, QuestionsQueueWindow> for Theme<'a> {
+    type StaticSelf = Theme<'static>;
+    fn get(_: &'a QuestionsQueueWindow) -> Self {
         Self(std::marker::PhantomData)
     }
     fn as_weak(&self) -> slint::Weak<Self::StaticSelf> {

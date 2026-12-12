@@ -1,0 +1,127 @@
+name: RC native smoke
+
+on:
+  push:
+    branches: [codex/macos-audio-cue]
+    paths:
+      - .github/workflows/rc-native-smoke.yml
+      - .github/scripts/test-rc-*.sh
+      - .github/scripts/test-rc-*.ps1
+      - .github/scripts/rc_system_audio_smoke.rs
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Published prerelease tag (vX.Y.Z-rc.N)
+        type: string
+        required: true
+      build_sha256:
+        description: SHA-256 of the BUILD.json prepared for that release
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      build_sha256:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  RC_TAG: ${{ inputs.tag }}
+  CARGO_INCREMENTAL: '0'
+  CARGO_BUILD_JOBS: '2'
+  RUST_TEST_THREADS: '2'
+
+jobs:
+  manifest:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+      tree: ${{ steps.pin.outputs.tree }}
+      windows: ${{ steps.pin.outputs.windows }}
+      macos: ${{ steps.pin.outputs.macos }}
+      omarchy: ${{ steps.pin.outputs.omarchy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release metadata against the tag and expected manifest
+        id: pin
+        env:
+          BUILD_SHA256: ${{ inputs.build_sha256 }}
+        run: python3 .github/scripts/rc_manifest.py
+
+  windows-installer:
+    needs: manifest
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_INSTALLER_SHA256: ${{ needs.manifest.outputs.windows }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install, launch and uninstall the published Windows package
+        shell: pwsh
+        run: ./.github/scripts/test-rc-windows.ps1
+
+  macos-package:
+    needs: manifest
+    runs-on: macos-26
+    timeout-minutes: 10
+    env:
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_DMG_SHA256: ${{ needs.manifest.outputs.macos }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Mount, verify and launch the published macOS package
+        run: bash .github/scripts/test-rc-macos.sh package
+
+  omarchy-package:
+    needs: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_TREE: ${{ needs.manifest.outputs.tree }}
+      RC_ARCHIVE_SHA256: ${{ needs.manifest.outputs.omarchy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and start the published Omarchy daemon without a compositor
+        run: bash .github/scripts/test-rc-omarchy.sh
+
+  macos-audio:
+    needs: manifest
+    # Dedicated audio-development pushes probe the checked-out branch.
+    # Release probes must build the exact verified tag.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.manifest.result == 'success') }}
+    runs-on: macos-26
+    timeout-minutes: 35
+    env:
+      RC_COMMIT: ${{ github.event_name == 'push' && github.sha || needs.manifest.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the RC source for the native audio probe
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RC_COMMIT }}
+          path: rc-source
+          persist-credentials: false
+      - name: Install Rust 1.97.1
+        uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09
+      - name: Run the system audio cue through the real CoreAudio tap
+        run: bash .github/scripts/test-rc-macos.sh audio

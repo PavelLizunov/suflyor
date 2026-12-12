@@ -81,6 +81,19 @@ pub(super) fn install_with_observer(
     });
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn install_with_observer(
+    win: &slint::Window,
+    observer: impl Fn(&slint::Window, &slint::winit_030::winit::event::WindowEvent) + 'static,
+) {
+    use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+    win.on_winit_window_event(move |window, event| {
+        observer(window, event);
+        EventResult::Propagate
+    });
+}
+
 /// True if the given virtual key is currently held (GetKeyState high bit).
 #[cfg(windows)]
 fn key_down(vk: VIRTUAL_KEY) -> bool {

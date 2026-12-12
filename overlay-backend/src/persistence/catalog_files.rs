@@ -5,69 +5,11 @@ use rusqlite::{Connection, OpenFlags};
 use std::io;
 use std::path::{Path, PathBuf};
 
-pub(super) fn create_dir(dir: &Path, managed: bool) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        if managed {
-            restrict_dir(&open_managed_dir(dir, true)?)
-        } else {
-            create_private_dir(dir)
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = managed;
-        std::fs::create_dir_all(dir)
-    }
-}
-
 #[cfg(unix)]
-fn create_private_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-
-    std::fs::create_dir_all(parent_dir(dir))?;
-    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && dir.is_dir() => Ok(()),
-        result => result,
-    }
-}
-
-/// Only the designated directory is opened without following a symlink.
-/// Resolution of ancestors relies on the user's existing data-root layout.
+use crate::paths::storage::effective_uid;
+pub(super) use crate::paths::storage::{create_dir, parent_dir};
 #[cfg(unix)]
-pub(super) fn open_managed_dir(dir: &Path, create: bool) -> io::Result<std::fs::File> {
-    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-
-    if create {
-        create_private_dir(dir)?;
-    }
-    let dir = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)?;
-    if dir.metadata()?.uid() != effective_uid() {
-        return Err(io::Error::other(
-            "managed catalog directory must be owned by the user",
-        ));
-    }
-    Ok(dir)
-}
-
-#[cfg(unix)]
-pub(super) fn restrict_dir(dir: &std::fs::File) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-
-    if dir.metadata()?.permissions().mode() & 0o7777 != 0o700 {
-        dir.set_permissions(std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn effective_uid() -> libc::uid_t {
-    // SAFETY: geteuid has no arguments and returns the calling user's effective UID.
-    unsafe { libc::geteuid() }
-}
+pub(super) use crate::paths::storage::{open_managed_dir, restrict_dir};
 
 #[cfg(unix)]
 pub(super) fn user_controlled_dir(metadata: &std::fs::Metadata) -> bool {
@@ -193,12 +135,6 @@ pub(super) fn prepare(path: &Path, create: bool) -> Result<bool> {
 pub(super) fn open_existing(path: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::default() - (OpenFlags::SQLITE_OPEN_CREATE | OpenFlags::SQLITE_OPEN_URI);
     Connection::open_with_flags(path, flags)
-}
-
-pub(super) fn parent_dir(path: &Path) -> &Path {
-    path.parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."))
 }
 
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {

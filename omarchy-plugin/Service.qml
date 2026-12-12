@@ -111,7 +111,7 @@ Item {
   // Shown on Omarchy by other means: the tray menu by the bar widget, the lock menu
   // inside the bar panel, region capture by slurp.
   readonly property var auxTypes: ["ArchiveWindow", "TranscriptWindow", "PaletteWindow", "HelpWindow",
-    "WizardWindow", "RecoverOfferWindow", "TextAskWindow"]
+    "WizardWindow", "RecoverOfferWindow", "TextAskWindow", "QuestionsQueueWindow"]
   Variants {
     model: remoteClient.windowList.filter(function (w) { return root.auxTypes.indexOf(w.type) >= 0 })
     delegate: AuxLayer { service: root }

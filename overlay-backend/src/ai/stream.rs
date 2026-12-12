@@ -91,6 +91,7 @@ fn stream_chat_endpoint_with(
                 let _ = tx
                     .send(AiEvent::Error {
                         message: error.to_string(),
+                        rate_limit: None,
                     })
                     .await;
                 return;
@@ -127,6 +128,7 @@ fn stream_chat_endpoint_with(
                     let _ = tx
                         .send(AiEvent::Error {
                             message: codex_failure_message(failure).to_string(),
+                            rate_limit: None,
                         })
                         .await;
                 }
@@ -134,6 +136,7 @@ fn stream_chat_endpoint_with(
                     let _ = tx
                         .send(AiEvent::Error {
                             message: "Codex answer unavailable".into(),
+                            rate_limit: None,
                         })
                         .await;
                 }
@@ -147,6 +150,7 @@ fn stream_chat_endpoint_with(
             let _ = tx
                 .send(AiEvent::Error {
                     message: crate::deep_lock::BLOCKED_ERROR.to_string(),
+                    rate_limit: None,
                 })
                 .await;
             return;
@@ -187,6 +191,7 @@ fn stream_chat_endpoint_with(
             let _ = tx
                 .send(AiEvent::Error {
                     message: format!("{e:#}"),
+                    rate_limit: e.downcast_ref::<crate::RateLimit>().copied(),
                 })
                 .await;
         }
@@ -224,6 +229,15 @@ pub(crate) async fn stream_inner(
     request_id: u64,
     request_started_at: std::time::Instant,
 ) -> Result<()> {
+    if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+        let (text, reason) =
+            super::subscription_answers::answer_with_limit(&endpoint.model, &messages, max_tokens)
+                .await?;
+        if tx.send(AiEvent::Delta { text }).await.is_ok() {
+            let _ = tx.send(AiEvent::Done { reason }).await;
+        }
+        return Ok(());
+    }
     if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
     {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
@@ -267,7 +281,7 @@ pub(crate) async fn stream_plain(
     let url = format!(
         "{}/{}",
         endpoint.base_url.trim_end_matches('/'),
-        provider::endpoint_path(endpoint.protocol)
+        provider::endpoint_path(endpoint.protocol)?
     );
     let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
         && endpoint.protocol.supports_prompt_cache_control();
@@ -314,6 +328,9 @@ pub(crate) async fn stream_plain(
     };
 
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(rate_limit.into());
+        }
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         log::warn!(

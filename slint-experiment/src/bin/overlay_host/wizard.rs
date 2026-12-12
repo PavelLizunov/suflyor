@@ -31,9 +31,29 @@ use super::{
     try_acquire_mic, ComponentHandle, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString,
     WindowRegistry, WizardWindow,
 };
+use std::sync::{atomic::AtomicBool, Arc};
 
+#[cfg(any(not(target_os = "macos"), not(feature = "remote-ui")))]
 #[path = "wizard/guided.rs"]
 mod guided;
+
+#[cfg(all(windows, not(feature = "remote-ui")))]
+thread_local! {
+    static RETURN_FROM_SETTINGS: RefCell<Option<slint::Weak<WizardWindow>>> = const { RefCell::new(None) };
+}
+
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(super) fn return_from_setup_settings() {
+    if let Some(w) = RETURN_FROM_SETTINGS
+        .with_borrow_mut(Option::take)
+        .and_then(|handle| handle.upgrade())
+    {
+        present_window_stealth_aware(&w, |hwnd| {
+            let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
+            focus_window(hwnd);
+        });
+    }
+}
 
 /// Refill the step-7 summary rows. Renders ONLY secret-free values: the live
 /// check detail a step already painted (plain words, secret-free, same as the
@@ -149,6 +169,7 @@ pub(crate) fn wire_wizard_steps(
     // per-window clones + loop (palette_ref / text_ask_ref / help_ref /
     // recover_offer_ref / tiles are all reached via the registry now).
     registry: &WindowRegistry,
+    #[cfg(target_os = "macos")] cancellation: &Arc<AtomicBool>,
 ) {
     // nav-next: advance + auto-run the NEW step's check; refill summary at step 7.
     {
@@ -160,10 +181,24 @@ pub(crate) fn wire_wizard_steps(
             w.set_step(n);
             save_wizard_progress(&w);
             match n {
-                1 => w.invoke_ai_test_clicked(),
-                2 => w.invoke_stt_test_clicked(),
-                3 => w.invoke_mic_test_clicked(),
-                4 => w.invoke_sys_test_clicked(),
+                1 if !cfg!(target_os = "macos") => w.invoke_ai_test_clicked(),
+                2 if !cfg!(target_os = "macos") => w.invoke_stt_test_clicked(),
+                3 if w.get_mic_level() == 3 => w.set_mic_detail(
+                    if cfg_c.read().ui_is_ru() {
+                        "Микрофон выключен. Для проверки нажмите кнопку записи."
+                    } else {
+                        "The microphone is off. Press Record test to check it."
+                    }
+                    .into(),
+                ),
+                4 if w.get_sys_level() == 3 => w.set_sys_detail(
+                    if cfg_c.read().ui_is_ru() {
+                        "Тест не запускался. Нажмите кнопку проверки системного звука."
+                    } else {
+                        "Not tested. Press Check system audio to run the test."
+                    }
+                    .into(),
+                ),
                 6 => refill_wizard_summary(&w, &cfg_c),
                 _ => {}
             }
@@ -238,6 +273,8 @@ pub(crate) fn wire_wizard_steps(
             if let Some(w) = weak.upgrade() {
                 w.set_manual_mode(true);
                 save_wizard_progress(&w);
+                #[cfg(windows)]
+                w.invoke_open_setup_settings(11);
             }
         });
     }
@@ -336,7 +373,7 @@ pub(crate) fn wire_wizard_steps(
                             ),
                             Err(e) => (
                                 4,
-                                super::status_copy::connection_failed(ui_is_ru, &format!("{e:#}")),
+                                super::status_copy::speech_connection_failed(ui_is_ru, &e),
                             ),
                         }
                     }
@@ -360,6 +397,9 @@ pub(crate) fn wire_wizard_steps(
         let weak = win.as_weak();
         win.on_mic_test_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_mic_level() == -1 {
+                return;
+            }
             w.set_mic_level(-1);
             let ui_is_ru = cfg_c.read().ui_is_ru();
             w.set_mic_detail(SharedString::from(if ui_is_ru {
@@ -367,7 +407,7 @@ pub(crate) fn wire_wizard_steps(
             } else {
                 "Recording 3 seconds…"
             }));
-            let dev = cfg_c.read().mic_device.clone();
+            let dev = cfg_c.read().mic_capture_device();
             let wr = w.as_weak();
             std::thread::spawn(move || {
                 let mic_guard = try_acquire_mic();
@@ -382,10 +422,10 @@ pub(crate) fn wire_wizard_steps(
                         .to_string(),
                     )
                 } else {
-                    let r = overlay_backend::audio::record_mic_blocking(3000, dev);
+                    let r = super::diagnostics::record_mic_probe(dev);
                     drop(mic_guard); // release before processing (RAII: also on panic)
                     match r {
-                        Ok(s) if s.is_empty() => (
+                        Ok((s, _)) if s.is_empty() => (
                             4,
                             if ui_is_ru {
                                 "Звук не записан"
@@ -394,9 +434,9 @@ pub(crate) fn wire_wizard_steps(
                             }
                             .to_string(),
                         ),
-                        Ok(s) => {
+                        Ok((s, fallback)) => {
                             let d = overlay_backend::audio::rms_dbfs(&s);
-                            if d >= -45.0 {
+                            let (level, message) = if d >= -45.0 {
                                 (
                                     0,
                                     if ui_is_ru {
@@ -414,15 +454,24 @@ pub(crate) fn wire_wizard_steps(
                                         format!("Capture works · quiet ({d:.0} dBFS)")
                                     },
                                 )
-                            }
+                            };
+                            (
+                                level,
+                                super::diagnostics::mic_probe_message(message, fallback, ui_is_ru),
+                            )
                         }
                         Err(e) => {
                             log::warn!("wizard: mic check failed: {e}");
                             (
                                 4,
-                                super::diagnostics::mic_open_failed(
-                                    ui_is_ru,
-                                    ("Record test", "Записать тест"),
+                                super::diagnostics::mic_record_error(&e, ui_is_ru).map_or_else(
+                                    || {
+                                        super::diagnostics::mic_open_failed(
+                                            ui_is_ru,
+                                            ("Record test", "Записать тест"),
+                                        )
+                                    },
+                                    str::to_owned,
                                 ),
                             )
                         }
@@ -440,6 +489,7 @@ pub(crate) fn wire_wizard_steps(
 
     // Step 5: system audio — REUSE play_tone_and_capture (the diag sys-phase
     // self-test: play a tone through the default output, hear it on loopback).
+    #[cfg(not(target_os = "macos"))]
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
@@ -482,6 +532,44 @@ pub(crate) fn wire_wizard_steps(
             });
         });
     }
+    #[cfg(target_os = "macos")]
+    {
+        let cfg = cfg.clone();
+        let weak = win.as_weak();
+        let cancellation = cancellation.clone();
+        win.on_sys_test_clicked(move || {
+            let Some(win) = weak.upgrade() else { return };
+            if win.get_sys_level() == -1 {
+                return;
+            }
+            win.set_sys_level(-1);
+            win.set_sys_detail(SharedString::default());
+            let (ru, route) = {
+                let current = cfg.read();
+                (current.ui_is_ru(), current.system_capture_device())
+            };
+            let cancelled = cancellation.clone();
+            let weak = win.as_weak();
+            let cfg = cfg.clone();
+            std::thread::spawn(move || {
+                let outcome = super::diagnostics::run_mac_system_cue(cancelled.clone(), route);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                        return;
+                    }
+                    if let Some(win) = weak.upgrade() {
+                        let (level, detail) =
+                            super::diagnostics::mac_system_cue_message(outcome, ru);
+                        win.set_sys_level(level);
+                        win.set_sys_detail(detail.into());
+                        if win.get_step() == 6 {
+                            refill_wizard_summary(&win, &cfg);
+                        }
+                    }
+                });
+            });
+        });
+    }
 
     // Step 6: "Open diagnostics" — dismiss the wizard first (it's always-on-top,
     // so otherwise the re-shown Settings opens BEHIND it and looks like nothing
@@ -500,6 +588,9 @@ pub(crate) fn wire_wizard_steps(
             // 🩺 Diagnostics tab (index 13) + auto-run the readiness check.
             if let Some(sw) = set.borrow().as_ref() {
                 sw.set_active_tab(13);
+                #[cfg(target_os = "macos")]
+                sw.invoke_tab_selected(13);
+                #[cfg(not(target_os = "macos"))]
                 sw.invoke_diagnostics_check_all_clicked();
             }
         });
@@ -538,6 +629,9 @@ pub(crate) fn wire_wizard_steps(
         let cfg_c = cfg.clone();
         let state_c = state.clone();
         win.on_stealth_toggled(move |on| {
+            if cfg!(target_os = "macos") {
+                return;
+            }
             {
                 let mut st = match state_c.lock() {
                     Ok(g) => g,
@@ -603,13 +697,29 @@ pub(crate) fn open_wizard(
         }
     };
     apply_scheme_wizard(&win, global_scheme());
+    win.global::<super::ui::Platform>()
+        .set_is_macos(cfg!(target_os = "macos"));
     win.set_stealth_on(global_stealth());
     restore_wizard_progress(&win);
-    let resumed = win.get_step() > 0 || win.get_manual_mode();
-    #[cfg(not(feature = "remote-ui"))]
-    let resumed = resumed || win.get_p100_mode();
-    if resumed {
-        super::app_bootstrap::mark_setup_pending();
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(not(feature = "remote-ui"))]
+        {
+            let subscription = win.get_step() == 0 && win.get_p100_mode();
+            win.set_p100_mode(subscription);
+            win.set_manual_mode(!subscription);
+        }
+        #[cfg(feature = "remote-ui")]
+        win.set_manual_mode(true);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let resumed = win.get_step() > 0 || win.get_manual_mode();
+        #[cfg(not(feature = "remote-ui"))]
+        let resumed = resumed || win.get_p100_mode();
+        if resumed {
+            super::app_bootstrap::mark_setup_pending();
+        }
     }
     if win.get_step() == 6 {
         refill_wizard_summary(&win, cfg);
@@ -619,21 +729,42 @@ pub(crate) fn open_wizard(
     let gigaam_offer = !cfg!(target_os = "macos")
         && super::settings_stt::installed_gigaam_dir(&cfg.read().stt_gigaam_dir).is_none();
     win.set_gigaam_offer(gigaam_offer);
-    wire_wizard_steps(&win, cfg, state, overlay_weak, settings_ref, registry);
-    let cancellation = guided::wire(&win, cfg, state);
+    let cancellation = Arc::new(AtomicBool::new(false));
+    wire_wizard_steps(
+        &win,
+        cfg,
+        state,
+        overlay_weak,
+        settings_ref,
+        registry,
+        #[cfg(target_os = "macos")]
+        &cancellation,
+    );
+    #[cfg(any(not(target_os = "macos"), not(feature = "remote-ui")))]
+    guided::wire(&win, cfg, state, &cancellation);
     {
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
         let settings = settings_ref.clone();
         win.on_open_setup_settings(move |tab| {
             let Some(w) = weak.upgrade() else { return };
+            #[cfg(not(all(windows, not(feature = "remote-ui"))))]
             w.invoke_cancelled();
             if let Some(o) = ow.upgrade() {
                 o.invoke_open_settings_clicked();
             }
-            if let Some(w) = settings.borrow().as_ref() {
-                w.set_active_tab(tab);
-                w.invoke_tab_selected(tab);
+            if let Some(panel) = settings.borrow().as_ref() {
+                panel.set_active_tab(tab);
+                panel.invoke_tab_selected(tab);
+                #[cfg(all(windows, not(feature = "remote-ui")))]
+                {
+                    if w.get_p100_mode() {
+                        w.invoke_p100_cancel();
+                    }
+                    save_wizard_progress(&w);
+                    RETURN_FROM_SETTINGS.with_borrow_mut(|slot| *slot = Some(w.as_weak()));
+                    let _ = w.hide();
+                }
             }
         });
     }
@@ -650,13 +781,9 @@ pub(crate) fn open_wizard(
         });
     }
     {
-        // Same install job, progress and Cancel as the STT tab: open it for the
-        // progress, then start only when no GigaAM model is present. The job
-        // switches the saved provider after a verified install, never before.
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
         let settings = settings_ref.clone();
-        let cfg_c = cfg.clone();
         win.on_install_gigaam_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
             w.invoke_cancelled();
@@ -666,18 +793,21 @@ pub(crate) fn open_wizard(
             if let Some(w) = settings.borrow().as_ref() {
                 w.set_active_tab(12);
                 w.invoke_tab_selected(12);
-                if super::settings_stt::installed_gigaam_dir(&cfg_c.read().stt_gigaam_dir).is_none()
-                {
-                    w.invoke_stt_gigaam_install();
-                }
+                w.set_stt_provider_index(1);
             }
         });
     }
     {
         let weak = win.as_weak();
         let slot = slot_ref.clone();
+        let cancellation = cancellation.clone();
         win.on_finished(move || {
+            cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
+                #[cfg(not(feature = "remote-ui"))]
+                if w.get_p100_mode() {
+                    w.invoke_p100_cancel();
+                }
                 super::app_bootstrap::mark_setup_completed();
                 let _ = w.hide();
             }
@@ -698,6 +828,20 @@ pub(crate) fn open_wizard(
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
+        });
+    }
+    #[cfg(any(target_os = "macos", all(windows, not(feature = "remote-ui"))))]
+    {
+        let weak = win.as_weak();
+        win.window().on_close_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                w.invoke_cancelled();
+            }
+            if cfg!(target_os = "macos") {
+                slint::CloseRequestResponse::HideWindow
+            } else {
+                slint::CloseRequestResponse::KeepWindowShown
+            }
         });
     }
     present_window_stealth_aware(&win, |hwnd| {

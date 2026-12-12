@@ -10,7 +10,7 @@
 ;   slint-experiment/target/release/bundle/suflyor-slint-setup.exe
 
 !define PRODUCT_NAME "suflyor"
-!define PRODUCT_VERSION "0.40.0"
+!define PRODUCT_VERSION "0.41.0"
 !define PRODUCT_PUBLISHER "x3d_mutant"
 !define PRODUCT_EXE "overlay-host.exe"
 !define PRODUCT_INSTALL_DIR "$LOCALAPPDATA\suflyor-slint"
@@ -77,10 +77,10 @@ Section "Main" SEC_MAIN
   ; startup. Older Windows 10 builds ship a system DirectML.dll without that
   ; export, so bundle the exact redistributable selected by ort at build time.
   File "..\slint-experiment\target\release\DirectML.dll"
-  ; Isolated Nemotron V3 runtime; model weights stay in selected model storage.
-  SetOutPath "$INSTDIR\nemotron"
-  File /r "..\slint-experiment\target\release\nemotron\*.*"
-  SetOutPath "$INSTDIR"
+  ; Nemotron V3 diarization runtime (~102 MB CUDA zip) and GGUF weights are
+  ; downloaded on demand inside the app (Settings / Transcript -> Diarization)
+  ; instead of inflating every Windows installer download. Legacy $INSTDIR\nemotron
+  ; folders from 0.39.0-0.41.0-rc.3 are still cleaned on uninstall below.
   ; App icon — used by the Start-menu + Desktop shortcuts and the
   ; Add/Remove Programs entry (the .exe also embeds it via build.rs).
   File "..\slint-experiment\assets\icon.ico"

@@ -391,9 +391,11 @@ fn updates_tab_check_result_is_reset_on_reopen() {
     let body = populate_body(&rs);
 
     let missing: Vec<&str> = [
-        "set_update_available(",
-        "set_update_checking(",
-        "set_update_download_url(",
+        "\n    win.set_update_status(blank());",
+        "\n    win.set_update_available(false);",
+        "\n    win.set_update_checking(false);",
+        "\n    win.set_update_download_url(blank());",
+        "\n    super::settings_updates_macos::reset(win);",
     ]
     .into_iter()
     .filter(|setter| !body.contains(setter))

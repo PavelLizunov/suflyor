@@ -417,9 +417,12 @@ pub(crate) fn wire_local_ai(
                                     overlay_backend::local_ai::LLAMA_BASE_URL.to_string(),
                                     model,
                                 );
-                                w.set_stt_provider_index(2);
+                                let c = cfg_done.read();
+                                w.set_stt_provider_index(super::settings_stt::stt_provider_index(
+                                    &c.stt_provider,
+                                ));
                                 w.set_stt_whisper_url_input(SharedString::from(
-                                    overlay_backend::local_ai::WHISPER_BASE_URL,
+                                    c.stt_whisper_url.as_str(),
                                 ));
                                 w.set_stt_gigaam_dir_input(SharedString::from(gigaam_dir));
                             }

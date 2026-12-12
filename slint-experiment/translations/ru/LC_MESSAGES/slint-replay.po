@@ -356,6 +356,12 @@ msgstr "Проверка…"
 msgid "Update now"
 msgstr "Обновить сейчас"
 
+msgid "Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready."
+msgstr "Проверьте, есть ли стабильная версия для этого Mac. Суфлёр проверит и откроет образ диска. Установите обновление в Finder, когда будете готовы."
+
+msgid "Download and open disk image"
+msgstr "Скачать и открыть образ диска"
+
 msgid "Export settings (incl. keys)…"
 msgstr "Экспорт настроек (с ключами)…"
 
@@ -386,6 +392,33 @@ msgstr "По умолчанию Windows"
 
 msgid "System default"
 msgstr "Системное по умолчанию"
+
+msgid "Preferred microphone unavailable"
+msgstr "Основной микрофон недоступен"
+
+msgid "The preferred microphone is unavailable. The next capture will try the system default."
+msgstr "Основной микрофон недоступен. При следующей записи приложение попробует системный микрофон."
+
+msgid "The old microphone choice used the system default. Select a device to use it directly."
+msgstr "Раньше использовался системный микрофон. Выберите устройство, чтобы использовать его напрямую."
+
+msgid "Use the default mic as backup"
+msgstr "Использовать системный микрофон как резервный"
+
+msgid "If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again."
+msgstr "Если основной микрофон отключится, звонок может перейти на системный. При следующей записи или звонке приложение снова попробует основной микрофон."
+
+msgid "System mix"
+msgstr "Системный микс"
+
+msgid "Selected output unavailable"
+msgstr "Выбранный выход недоступен"
+
+msgid "Choose what to capture next time. This does not change macOS playback or read-aloud."
+msgstr "Выберите источник для следующего захвата. Это не меняет воспроизведение в macOS или озвучивание."
+
+msgid "Reconnect the selected output or choose System mix. Capture will not switch automatically."
+msgstr "Подключите выбранный выход или выберите «Системный микс». Автоматического переключения не будет."
 
 msgid "Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained."
 msgstr "Проверьте новую версию на GitHub. Для обновления пакета Linux откройте страницу релиза. Настройки и модели сохраняются."
@@ -676,8 +709,35 @@ msgstr "Движок распознавания речи. Локальные в�
 msgid "Cloud (Groq Whisper)"
 msgstr "Облако (Groq Whisper)"
 
-msgid "Local GigaAM-v3 (Russian)"
-msgstr "Локально GigaAM-v3 (русский)"
+msgid "Local GigaAM"
+msgstr "Локальный GigaAM"
+
+msgid "GigaAM model"
+msgstr "Модель GigaAM"
+
+msgid "GigaAM v3 INT8 (214 MiB)"
+msgstr "GigaAM v3 INT8 (214 МиБ)"
+
+msgid "GigaAM v4 INT8 (231 MiB)"
+msgstr "GigaAM v4 INT8 (231 МиБ)"
+
+msgid "GigaAM v4 INT4 (145 MiB)"
+msgstr "GigaAM v4 INT4 (145 МиБ)"
+
+msgid "Selected: GigaAM v3 INT8"
+msgstr "Выбрана: GigaAM v3 INT8"
+
+msgid "Selected: GigaAM v4 INT8"
+msgstr "Выбрана: GigaAM v4 INT8"
+
+msgid "Selected: GigaAM v4 INT4"
+msgstr "Выбрана: GigaAM v4 INT4"
+
+msgid "Use this model"
+msgstr "Использовать модель"
+
+msgid "GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8."
+msgstr "GigaAM v4 работает на CPU. INT4 занимает меньше места, чем INT8."
 
 msgid "Local Whisper (whisper.cpp)"
 msgstr "Локально Whisper (whisper.cpp)"
@@ -685,8 +745,8 @@ msgstr "Локально Whisper (whisper.cpp)"
 msgid "External Whisper (whisper-server)"
 msgstr "Внешний Whisper (whisper-server)"
 
-msgid "Recognition language — Auto detects per phrase (Whisper/Groq). GigaAM is Russian-only."
-msgstr "Язык распознавания — «Авто» определяет по фразе (Whisper/Groq). GigaAM только русский."
+msgid "Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model."
+msgstr "Выбор языка применяется к Whisper и Groq. GigaAM распознаёт языки, поддерживаемые моделью."
 
 msgid "Auto-detect"
 msgstr "Авто"
@@ -712,8 +772,8 @@ msgstr "Id модели на сервере (дополнительно) — н�
 msgid "Cloud: audio is sent to Groq's API for recognition. Requires a Groq API key. Supports many languages."
 msgstr "Облако: аудио отправляется в API Groq для распознавания. Нужен ключ API Groq. Поддерживает много языков."
 
-msgid "Local: runs entirely on this PC, no cloud. Russian only. Requires the GigaAM model folder set below."
-msgstr "Локально: работает полностью на этом ПК, без облака. Только русский. Нужна папка модели GigaAM (ниже)."
+msgid "Local: runs entirely on this PC. GigaAM v3 supports Russian; v4 supports Russian and English."
+msgstr "Распознавание работает на этом ПК. GigaAM v3 поддерживает русский, v4 — русский и английский."
 
 msgid "Local: runs on your whisper-server. Multilingual. Configure the server URL and model below."
 msgstr "Локально: работает на вашем whisper-server. Много языков. Настройте URL и модель сервера ниже."
@@ -2428,8 +2488,8 @@ msgstr "Проверьте распознавание речи или выбер
 msgid "Set up speech"
 msgstr "Настроить распознавание"
 
-msgid "Install local Russian speech (GigaAM, 214 MiB)"
-msgstr "Установить локальную русскую речь (GigaAM, 214 МиБ)"
+msgid "Choose a local GigaAM model"
+msgstr "Выбрать модель GigaAM"
 
 msgid "Open settings"
 msgstr "Открыть настройки"
@@ -2598,3 +2658,255 @@ msgstr "Подберите локальную модель для быстрых
 
 msgid "Record the phrase and tune Strata (about {} min)"
 msgstr "Записать фразу и оптимизировать Strata (около {} мин)"
+
+msgid "Set up with my subscription"
+msgstr "Настроить по моей подписке"
+
+msgid "Use your personal VPNRouter link for the services included with Ninitux. No separate provider keys."
+msgstr "Личная ссылка VPNRouter подключит услуги вашей подписки Ninitux. Отдельные ключи не нужны."
+
+msgid "Set up without a subscription"
+msgstr "Настроить без подписки"
+
+msgid "Choose your own answer model, speech recognition and voice. No Ninitux account required."
+msgstr "Выберите свою модель для ответов, распознавание речи и голос. Аккаунт Ninitux не нужен."
+
+msgid "Model for call answers"
+msgstr "Модель для ответов на созвоне"
+
+msgid "Voice for reading aloud"
+msgstr "Голос для чтения вслух"
+
+msgid "Back to basic settings"
+msgstr "Назад к основным настройкам"
+
+msgid "Advanced local model setup"
+msgstr "Расширенная настройка локальной модели"
+
+msgid "Suflyor looks for VPNRouter on this PC. If no subscription is found, paste your personal link once. The public Boosty page is not a sign-in link."
+msgstr "Суфлёр сам ищет VPNRouter на этом компьютере. Если подписка не найдена, один раз вставьте личную ссылку. Публичная страница Boosty не подходит для входа."
+
+msgid "Get a subscription on Boosty"
+msgstr "Оформить на Boosty"
+
+msgid "Use P100 for answers"
+msgstr "Использовать P100 для ответов"
+
+msgid "Use {} for answers"
+msgstr "Использовать {} для ответов"
+
+msgid "Connect voice: {}"
+msgstr "Подключить голос: {}"
+
+msgid "Use my own speech recognition"
+msgstr "Настроить распознавание самостоятельно"
+
+msgid "Advanced settings"
+msgstr "Расширенные настройки"
+
+msgid "Basic call settings"
+msgstr "Основные настройки созвона"
+
+msgid "Once your answer model and call audio are working, press Ask on the bar (F9 by default). Read aloud is optional."
+msgstr "Когда модель и звук созвона работают, нажмите «Спросить» на панели (по умолчанию F9). Озвучка необязательна."
+
+msgid "Answer model"
+msgstr "Модель для ответов"
+
+msgid "Speech recognition"
+msgstr "Распознавание речи"
+
+msgid "Voice settings"
+msgstr "Настройки голоса"
+
+msgid "Open audio diagnostics"
+msgstr "Открыть диагностику звука"
+
+msgid "Finish setup for now"
+msgstr "Завершить без проверки"
+
+msgid "Connecting a voice sends only a test sentence to the named processor. Nothing is played."
+msgstr "При подключении голоса указанный обработчик получит только проверочное предложение. Вслух ничего не прозвучит."
+
+msgid "New follow-up"
+msgstr "Новое уточнение"
+
+msgid "Question detection & queue"
+msgstr "Распознавание и очередь вопросов"
+
+msgid "Delivery mode"
+msgstr "Режим выдачи"
+
+msgid "Question queue (1-click)"
+msgstr "Очередь вопросов (в один клик)"
+
+msgid "Works with any speech recognition backend. Archive and recording settings are unchanged."
+msgstr "Работает с любым движком распознавания речи. Настройки архива и записи не меняются."
+
+msgid "Question detector"
+msgstr "Детектор вопросов"
+
+msgid "Rules (fast, 0 MB)"
+msgstr "Правила (быстро, 0 МБ)"
+
+msgid "Local T-Decision model"
+msgstr "Локальная модель T-Decision"
+
+msgid "The detector is used by the question queue. Changes take effect with the next session."
+msgstr "Детектор используется в очереди вопросов. Изменения вступят в силу со следующей сессии."
+
+msgid "Could not save question detection settings."
+msgstr "Не удалось сохранить настройки распознавания вопросов."
+
+msgid "Model tier"
+msgstr "Размер модели"
+
+msgid "0.8B Q4_K_M (~0.98 GB)"
+msgstr "0.8B Q4_K_M (~0,98 ГБ)"
+
+msgid "2B Q6_K (~2.4 GB)"
+msgstr "2B Q6_K (~2,4 ГБ)"
+
+msgid "Accelerator"
+msgstr "Ускоритель"
+
+msgid "Auto (GPU when cloud AI)"
+msgstr "Авто (GPU при облачном ИИ)"
+
+msgid "CPU only"
+msgstr "Только CPU"
+
+msgid "Downloading... {}%"
+msgstr "Загрузка... {}%"
+
+msgid "Patching metadata..."
+msgstr "Подготовка метаданных..."
+
+msgid "Cancelling..."
+msgstr "Отмена..."
+
+msgid "Deleting model..."
+msgstr "Удаление модели..."
+
+msgid "Model installed; install llama-server in Local AI"
+msgstr "Модель установлена. Установите llama-server в разделе «Локальный ИИ»"
+
+msgid "Model needs verification"
+msgstr "Модель требует проверки"
+
+msgid "Could not install the question detector model."
+msgstr "Не удалось установить модель детектора вопросов."
+
+msgid "Could not delete the question detector model."
+msgstr "Не удалось удалить модель детектора вопросов."
+
+msgid "Questions"
+msgstr "Вопросы"
+
+msgid "Questions ({})"
+msgstr "Вопросы ({})"
+
+msgid "Live questions queue"
+msgstr "Очередь вопросов"
+
+msgid "Ready ({})"
+msgstr "Готовые ({})"
+
+msgid "Needs review ({})"
+msgstr "На проверку ({})"
+
+msgid "Live transcript"
+msgstr "Транскрипт в реальном времени"
+
+msgid "Rules active"
+msgstr "Работают правила"
+
+msgid "Loading model (rules active)"
+msgstr "Загрузка модели (работают правила)"
+
+msgid "T-Decision active"
+msgstr "Работает T-Decision"
+
+msgid "Fallback to rules"
+msgstr "Резервный режим: правила"
+
+msgid "Waiting for speaker"
+msgstr "Ожидание продолжения речи"
+
+msgid "Paused"
+msgstr "Пауза"
+
+msgid "Start a session to collect questions"
+msgstr "Начните сессию, чтобы собирать вопросы"
+
+msgid "Question queue will start with the next session"
+msgstr "Очередь вопросов начнёт работать со следующей сессии"
+
+msgid "Older queue items were evicted"
+msgstr "Старые элементы удалены из очереди"
+
+msgid "No ready questions yet."
+msgstr "Готовых вопросов пока нет."
+
+msgid "No questions need review."
+msgstr "Нет вопросов для проверки."
+
+msgid "Live speech will appear here while a session is running."
+msgstr "Во время сессии здесь появится распознанная речь."
+
+msgid "Unclear meaning"
+msgstr "Неясный смысл"
+
+msgid "Ambiguous transcript"
+msgstr "Неоднозначная запись речи"
+
+msgid "Missing referent"
+msgstr "Неясно, о чём речь"
+
+msgid "Incomplete pause"
+msgstr "Пауза в незаконченной фразе"
+
+msgid "Ambiguous tile target"
+msgstr "Неясно, к какому тайлу относится вопрос"
+
+msgid "Matched by rules"
+msgstr "Найдено по правилам"
+
+msgid "Answered in Tile #{}"
+msgstr "Ответ в тайле №{}"
+
+msgid "Target: Tile #{} - {}"
+msgstr "Цель: тайл №{} - {}"
+
+msgid "-> Tile #{}"
+msgstr "-> Тайл №{}"
+
+msgid "New tile"
+msgstr "Новый тайл"
+
+msgid "Answer"
+msgstr "Ответить"
+
+msgid "Sending..."
+msgstr "Отправка..."
+
+msgid "Show original"
+msgstr "Показать оригинал"
+
+msgid "Hide original"
+msgstr "Скрыть оригинал"
+
+msgid "Original"
+msgstr "Оригинал"
+
+msgid "Original speech"
+msgstr "Исходная речь"
+
+msgid "Cited context"
+msgstr "Связанный контекст"
+
+msgid "Could not send this question. Try again or choose New tile."
+msgstr "Не удалось отправить вопрос. Повторите попытку или выберите «Новый тайл»."
+
+msgid "x"
+msgstr "x"

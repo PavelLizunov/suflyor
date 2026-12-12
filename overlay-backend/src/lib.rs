@@ -23,6 +23,8 @@ pub mod audio;
 #[path = "audio_unavailable.rs"]
 pub mod audio;
 pub mod audio_metrics;
+#[cfg(any(windows, target_os = "macos"))]
+mod audio_probe;
 // WASAPI route-change watcher; only the Windows audio.rs consumes it.
 #[cfg(windows)]
 pub(crate) mod audio_route;
@@ -42,6 +44,7 @@ pub mod guided_setup;
 pub mod health;
 pub mod hermes_install;
 pub(crate) mod http_log;
+pub use http_log::RateLimit;
 pub mod journal;
 pub mod kb;
 pub mod local_ai;
@@ -56,6 +59,8 @@ pub mod persistence;
 pub mod re_transcribe;
 pub mod recorder;
 pub mod runtime;
+pub mod semantic_engine;
+pub mod semantic_install;
 pub mod session_admin;
 pub mod session_audio;
 pub mod session_names;

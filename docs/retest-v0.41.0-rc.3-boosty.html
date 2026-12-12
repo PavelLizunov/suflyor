@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Suflyor v0.41.0-rc.3 — ретест</title>
+<style>
+  :root{--bg:#0f1216;--card:#171c22;--line:#262d36;--txt:#e6eaf0;--mut:#9aa6b2;--acc:#5b9dff;--ok:#3fb950;--fail:#f85149;--na:#8b949e;--warn:#d29922}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;padding:24px}
+  h1{font-size:21px;margin:0 0 4px}
+  .sub{color:var(--mut);font-size:13px;margin-bottom:18px}
+  .meta{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 16px;margin-bottom:20px;font-size:13px}
+  .meta b{color:var(--acc)}
+  .grp{margin:22px 0 8px;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:var(--acc)}
+  .item{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+  .item .id{font-weight:700}
+  .sev{font-size:11px;padding:2px 7px;border-radius:20px;margin-left:8px;vertical-align:middle}
+  .sev.p0{background:#3a1416;color:#ff7b72}.sev.p1{background:#3a2c10;color:#e3b341}.sev.f{background:#16303a;color:#79c0ff}
+  .steps{margin:8px 0}.exp{margin:6px 0 10px;color:var(--mut);font-size:13.5px}.exp b{color:var(--ok)}
+  .lang{display:inline-block;font-size:11px;background:#1f2630;border:1px solid var(--line);border-radius:5px;padding:1px 6px;color:var(--mut);margin-right:6px}
+  .ctl{display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;margin-top:8px}
+  .seg{display:flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
+  .seg button{background:transparent;color:var(--mut);border:0;padding:6px 14px;cursor:pointer;font:inherit}
+  .seg button.on[data-v=pass]{background:var(--ok);color:#04130a}
+  .seg button.on[data-v=fail]{background:var(--fail);color:#1a0405}
+  .seg button.on[data-v=na]{background:var(--na);color:#0c0f12}
+  textarea{flex:1;min-width:240px;min-height:38px;background:#0d1116;border:1px solid var(--line);color:var(--txt);border-radius:8px;padding:7px 10px;font:inherit;resize:vertical}
+  .bar{position:sticky;bottom:0;margin-top:24px;background:#0d1116ee;backdrop-filter:blur(6px);border-top:1px solid var(--line);padding:14px 0;display:flex;gap:12px;align-items:center}
+  .bar button{background:var(--acc);color:#04122e;border:0;border-radius:8px;padding:10px 18px;font:inherit;font-weight:700;cursor:pointer}
+  .bar button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+  .tally{color:var(--mut);font-size:13px}.tally b{color:var(--txt)}
+  .note{color:var(--warn);font-size:12.5px;margin-top:4px}
+  code{background:#0d1116;border:1px solid var(--line);border-radius:4px;padding:1px 5px;font-size:13px}
+</style>
+</head>
+<body>
+<h1>Suflyor v0.41.0-rc.3 — ретест</h1>
+<div class="sub">Boosty, thinking, регрессии RC2 и проверка установленных пакетов.</div>
+<div class="meta"><b>Сборка:</b> 0.41.0-rc.3. Запиши точный SHA клиента и адаптера, платформу и SHA-256 пакета. Используй изолированный профиль и синтетические данные. Не прикладывай токены и ссылки подписки.</div>
+
+<div id="items">
+  <div class="item" data-id="Boosty — право на модели">
+    <span class="id">Boosty: право на модели</span><span class="sev f">feature</span>
+    <div class="steps"><span class="lang">RU</span><span class="lang">EN</span><b>Шаги:</b> Открой мастер и настройки ИИ с активной подпиской, с непривязанной учётной записью и после отзыва доступа. Повтори запрос ранее выданным разрешением.</div>
+    <div class="exp"><b>Ожидание:</b> Подписчик с доступом видит P100, DeepSeek Flash и HY4 Flash; отзыв доступа лишает права на Flash, включая ранее выданное разрешение. Существующий P100 не отзывается только из-за удаления доступа к Flash.</div>
+  </div>
+  <div class="item" data-id="Thinking — реальный ответ без подмены">
+    <span class="id">Thinking: реальный ответ без подмены</span><span class="sev p0">release gate</span>
+    <div class="steps"><b>Шаги:</b> Из сборки-кандидата вызови все три модели через отдельный адаптер. Сравни контроль без флага и проверь отказ на недоступном маршруте или при ненулевом reasoning.</div>
+    <div class="exp"><b>Ожидание:</b> Есть непустой ответ от ожидаемой модели и подтверждение нулевого reasoning. Отказ не приводит к смене модели или повтору без флага. Запрос без флага сохраняет поведение провайдера, общий API не меняется.</div>
+  </div>
+  <div class="item" data-id="Windows — установщик и лимит ответа">
+    <span class="id">Windows: установщик и лимит ответа из #366</span><span class="sev p1">fix</span>
+    <div class="steps"><b>Шаги:</b> Запусти установщик, открой приложение из установленного ярлыка и повтори сценарий ограничения ответа RC2 в обычном и быстром режиме. После smoke удали тестовую установку.</div>
+    <div class="exp"><b>Ожидание:</b> Установленная версия соответствует пакету, лимит ответа не регрессировал, удаление не трогает пользовательский профиль.</div>
+  </div>
+  <div class="item" data-id="macOS — DMG и захват реального сигнала">
+    <span class="id">macOS: DMG и захват реального сигнала</span><span class="sev p0">release gate</span>
+    <div class="steps"><b>Шаги:</b> Подключи DMG, запусти приложение и прогони реальный CoreAudio cue на выходе по умолчанию и явно выбранном UID при выключенном микрофоне. Проверь недоступный UID.</div>
+    <div class="exp"><b>Ожидание:</b> В захвате обнаружен именно воспроизведённый сигнал; недоступный UID не заменяется другим выходом. Таймаут и отсутствие разрешения не считаются успешным захватом.</div>
+  </div>
+  <div class="item" data-id="Omarchy — установка плагина и Wayland">
+    <span class="id">Omarchy: установка плагина и Wayland</span><span class="sev f">experimental</span>
+    <div class="steps"><b>Шаги:</b> Распакуй архив в изолированной сессии Omarchy, вызови входящий в архив установщик, добавь плагин на панель и запусти удалённый интерфейс.</div>
+    <div class="exp"><b>Ожидание:</b> Загружен плагин из архива, запущен хост версии RC3 и интерфейс доступен в живом Wayland-сеансе. Экспериментальный статус платформы сохраняется.</div>
+  </div>
+</div>
+
+<div class="bar">
+  <button onclick="exportResults()">⬇ Экспортировать результаты</button>
+  <button class="ghost" onclick="copyResults()">⧉ Скопировать</button>
+  <span class="tally" id="tally"></span>
+</div>
+
+<script>
+  const VERSION = "v0.41.0-rc.3";
+  const state={};
+  document.querySelectorAll('.item').forEach(it=>{
+    const id=it.dataset.id; state[id]={status:'',comment:''};
+    const ctl=document.createElement('div');ctl.className='ctl';
+    const seg=document.createElement('div');seg.className='seg';
+    [['pass','✓ Прошло'],['fail','✗ Не прошло'],['na','— Н/Д']].forEach(([v,lbl])=>{
+      const b=document.createElement('button');b.dataset.v=v;b.textContent=lbl;
+      b.onclick=()=>{state[id].status=v;seg.querySelectorAll('button').forEach(x=>x.classList.remove('on'));b.classList.add('on');tally();};
+      seg.appendChild(b);
+    });
+    const ta=document.createElement('textarea');ta.placeholder='Комментарий / что увидел…';
+    ta.oninput=()=>{state[id].comment=ta.value;};
+    ctl.appendChild(seg);ctl.appendChild(ta);it.appendChild(ctl);
+  });
+  function tally(){
+    const v=Object.values(state),p=v.filter(x=>x.status==='pass').length,f=v.filter(x=>x.status==='fail').length,n=v.filter(x=>x.status==='na').length;
+    document.getElementById('tally').innerHTML=`<b>${p}</b> прошло · <b>${f}</b> не прошло · <b>${n}</b> н/д · <b>${v.length-p-f-n}</b> осталось`;
+  }
+  tally();
+  function build(){
+    let o=`suflyor ${VERSION} — ретест\nДата: ${new Date().toLocaleString('ru-RU')}\n==============================\n\n`;
+    document.querySelectorAll('.item').forEach(it=>{
+      const s=state[it.dataset.id],L={pass:'ПРОШЛО',fail:'НЕ ПРОШЛО',na:'Н/Д','':'(не отмечено)'}[s.status];
+      o+=`[${L}] ${it.dataset.id}\n`; if(s.comment.trim())o+=`    ${s.comment.trim().replace(/\n/g,'\n    ')}\n`; o+=`\n`;
+    });
+    const v=Object.values(state);
+    o+=`Итог: ${v.filter(x=>x.status==='pass').length} прошло, ${v.filter(x=>x.status==='fail').length} не прошло, ${v.filter(x=>x.status==='na').length} н/д, ${v.filter(x=>!x.status).length} не отмечено.\n`;
+    return o;
+  }
+  function exportResults(){const b=new Blob([build()],{type:'text/plain;charset=utf-8'});const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download=`retest-${VERSION}-results.txt`;a.click();}
+  async function copyResults(){try{await navigator.clipboard.writeText(build());alert('Скопировано.');}catch(e){exportResults();}}
+</script>
+</body>
+</html>

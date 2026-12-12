@@ -34,6 +34,22 @@ pub async fn complete_with_usage_endpoint(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<(String, TokenUsage)> {
+    if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+        check_deep_lock(&endpoint.base_url)?;
+        let _permit = super::queue::acquire()
+            .await
+            .map_err(|_| anyhow!("AI request replaced by a newer one"))?;
+        let (text, finish_reason) =
+            super::subscription_answers::answer_with_limit(&endpoint.model, &messages, max_tokens)
+                .await?;
+        return Ok((
+            text,
+            TokenUsage {
+                finish_reason,
+                ..TokenUsage::default()
+            },
+        ));
+    }
     if endpoint.protocol == AiProtocol::CodexSubscription {
         let model = endpoint.model.clone();
         let reasoning_effort = endpoint.reasoning_effort.clone();
@@ -96,7 +112,10 @@ pub async fn complete_endpoint(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<String> {
-    if endpoint.protocol == AiProtocol::CodexSubscription {
+    if matches!(
+        endpoint.protocol,
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers
+    ) {
         return complete_with_usage_endpoint(endpoint, messages, max_tokens)
             .await
             .map(|(text, _)| text);
@@ -210,7 +229,7 @@ async fn complete_with_usage_unlocked(
             Ok(result) => return Ok(result),
             Err(e) => {
                 let msg = format!("{e:#}");
-                if is_permanent_ai_error(&msg) {
+                if e.is::<crate::RateLimit>() || is_permanent_ai_error(&msg) {
                     log::warn!("AI complete permanent failure (no retry): {msg}");
                     return Err(e);
                 }
@@ -266,7 +285,7 @@ pub(crate) async fn complete_once(
     let url = format!(
         "{}/{}",
         base_url.trim_end_matches('/'),
-        provider::endpoint_path(protocol)
+        provider::endpoint_path(protocol)?
     );
     let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
         && protocol.supports_prompt_cache_control();
@@ -308,6 +327,9 @@ pub(crate) async fn complete_once(
         }
     };
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(rate_limit.into());
+        }
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         log::warn!(

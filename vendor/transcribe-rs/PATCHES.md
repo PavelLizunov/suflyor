@@ -12,10 +12,14 @@ the library (`src/`, `build.rs`) never references it: only the retained
 `tests/` and `examples/` call `env_logger`. env_logger 0.10 pulls `humantime`,
 which RUSTSEC-2026-0542 marks unmaintained in all versions (no patched release).
 
-Local change: move `env_logger` from `[dependencies]` to `[dev-dependencies]`
-and use the maintained 0.11 line, whose timestamp formatting uses `jiff`, not
-`humantime`. No library source, feature, build script, or public API changes;
+The manifest moves `env_logger` from `[dependencies]` to `[dev-dependencies]`
+and uses the maintained 0.11 line, whose timestamp formatting uses `jiff`.
 `ort` remains `2.0.0-rc.12`.
+
+In `src/features/mel.rs`, the GigaAM spectrogram reuses the FFT input and
+scratch buffers across frames within a single utterance. Each frame overwrites
+every complex input, including the imaginary part. Check this optimization
+when upgrading the vendored library.
 
 `env_logger` 0.11 retains the APIs used by the examples/tests (`init`,
 `try_init`, `builder().is_test(..).try_init()`). The published binary sample

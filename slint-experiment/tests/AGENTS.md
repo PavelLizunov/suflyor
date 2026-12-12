@@ -43,8 +43,8 @@ Tests in `tests/*.rs` fall into two primary categories:
 
 ### Gate Script Selection (`scripts/git-gate-native.ps1`)
 
-- **Targeted Slint Gate:** For non-docs Slint changes, `git-gate-native.ps1` runs `cargo fmt --all -- --check` and `cargo check --locked --bin overlay-host`. Both UI-only and Rust changes run these 15 test targets:
-  `codex_copy_guard`, `i18n_guard`, `icon_guard`, `lock_chip_geometry_guard`, `lock_chip_layout_guard`, `lock_mode_menu_guard`, `macos_settings_guard`, `rc3_regression_guard`, `settings_download_lifecycle`, `settings_provider_geometry`, `settings_reset_guard`, `tera_tts_layout_guard`, `tile_player_layout_guard`, `tray_guard`, `version_guard`.
+- **Targeted Slint Gate:** For non-docs Slint changes, `git-gate-native.ps1` runs `cargo fmt --all -- --check` and `cargo check --locked --bin overlay-host`. Both UI-only and Rust changes run these 19 test targets:
+  `audio_settings_guard`, `codex_copy_guard`, `design_guard`, `i18n_guard`, `icon_guard`, `lock_chip_geometry_guard`, `lock_chip_layout_guard`, `lock_mode_menu_guard`, `lock_mode_menu_interaction`, `macos_settings_guard`, `overlay_bar_geometry`, `rc3_regression_guard`, `settings_download_lifecycle`, `settings_provider_geometry`, `settings_reset_guard`, `tera_tts_layout_guard`, `tile_player_layout_guard`, `tray_guard`, `version_guard`.
 - **Unit Tests:** If the Slint diff contains `.rs`, `.toml`, `.lock` or `build.rs`, the targeted gate also runs `cargo test --locked --lib --bin overlay-host`. It does not run every integration target. The gate builds the selected unit and guard binaries with `--no-run`, stages DirectML, then runs them.
 - **GitHub CI:** The non-full Slint step in `.github/workflows/ci.yml` runs lib/bin tests and the same targets; keep the two lists equal.
 - **Registering New Guards:** Update the `$guards` list in `scripts/git-gate-native.ps1` and the applicable lists in `scripts/git-gate-macos.sh` and `.github/workflows/ci.yml` when adding a guard to targeted coverage.

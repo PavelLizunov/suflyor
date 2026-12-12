@@ -26,6 +26,11 @@ use snippets::default_snippets;
 /// NOT need a bump — `#[serde(default)]` already loads old files.
 const CURRENT_CONFIG_VERSION: u32 = 2;
 
+pub const MACOS_MIC_UID_PREFIX: &str = "macos-uid:";
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_MIC_FALLBACK_PREFIX: &str = "macos-uid-fallback:";
+pub const SUBSCRIPTION_TTS_ENGINE: &str = "subscription";
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -49,6 +54,10 @@ pub struct Config {
     /// Audio device names (exact match against WASAPI enumeration).
     pub mic_device: Option<String>, // e.g. "Headset Microphone (A50 Mic)"
     pub system_audio_device: Option<String>, // e.g. "Line (A50 Stream Out)"
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub macos_system_output_uid: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub macos_mic_fallback: bool,
 
     /// AI proxy (OpenAI-compatible) — your Linux bridge.
     pub ai_base_url: String, // e.g. "http://192.168.0.142:18902/v1"
@@ -71,11 +80,15 @@ pub struct Config {
     /// "local" (an OpenAI-compatible local server like Ollama / llama-server),
     /// a direct API profile ("openai", "anthropic", "codex"), "mlx", or
     /// "p100" (the verified Ninitux P100 gateway, see
-    /// [`Config::set_p100_route`]). Lets a local or subscription model fully
+    /// [`Config::set_p100_route`]), or "subscription" (scoped answers).
+    /// Lets a local or subscription model fully
     /// REPLACE Claude. (Auto-fallback is a later phase.) `#[serde(default)]` →
     /// old configs default to "cloud".
     #[serde(default = "default_ai_provider")]
     pub ai_provider: String,
+    /// Explicit answer alias from the subscription catalogue, not a credential or URL.
+    #[serde(default)]
+    pub subscription_answer_id: String,
     /// Direct OpenAI Responses API profile. The API key is intentionally not
     /// serialized; it lives in Windows Credential Manager.
     #[serde(default = "default_openai_base_url")]
@@ -236,18 +249,25 @@ pub struct Config {
 
     /// Read-aloud (TTS, read-aloud feature): the voice to speak with, as a
     /// NAMESPACED reference — `piper:<voice-dir>` or `tera:<style>` (RC17).
-    /// Legacy bare ids from older configs resolve to Piper. Empty = auto-pick
+    /// Subscription TTS stores the server-issued voice ID without namespacing.
+    /// Legacy bare local ids resolve to Piper. Empty = auto-pick
     /// within the selected engine. A machine-local OUTPUT preference (like
     /// `vision_phonetics`) — deliberately NOT transferred on a server-settings
     /// import.
     #[serde(default)]
     pub tts_voice: String,
 
-    /// Read-aloud engine (RC17): "piper" (default) or "tera" — the
-    /// experimental TeraTTSv2 ONNX sidecar. Unknown values fall back to
-    /// Piper; diarization always stays on the Piper sidecar. Machine-local.
+    #[serde(default)]
+    pub tts_previous_local_voice: String,
+
+    /// Read-aloud engine: local "piper" or "tera", or explicit "subscription".
+    /// Diarization always stays on the Piper sidecar. Machine-local.
     #[serde(default)]
     pub tts_engine: String,
+
+    /// Confirmed processor for the subscription voice. Machine-local; never inferred.
+    #[serde(default)]
+    pub subscription_tts_processor: String,
 
     /// Read-aloud speech rate (range −10…+10, 0 = normal). Machine-local.
     #[serde(default)]
@@ -271,10 +291,19 @@ pub struct Config {
     /// best for mixed RU+EN). Missing fields follow the platform default.
     #[serde(default = "default_stt_provider")]
     pub stt_provider: String,
-    /// Directory holding the local GigaAM model (`model.int8.onnx` + `vocab.txt`).
+
+    /// Public catalogue grant and processor confirmed for subscription speech.
+    #[serde(default)]
+    pub subscription_stt_id: String,
+    #[serde(default)]
+    pub subscription_stt_processor: String,
+    /// Directory holding the selected local GigaAM ONNX package.
     /// Defaults to the same `~/suflyor-local-ai/gigaam-v3` path the installer uses.
     #[serde(default = "default_stt_gigaam_dir")]
     pub stt_gigaam_dir: String,
+    /// Last custom v3 folder on this machine while a v4 package is selected.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stt_gigaam_v3_custom_dir: String,
     /// Run GigaAM through DirectML on Windows or Core ML on macOS. DirectML is
     /// the Windows default; Core ML is macOS opt-in because short utterances
     /// measured slower with substantially higher RSS. Both fall back to CPU
@@ -299,6 +328,15 @@ pub struct Config {
     /// Whitespace-separated trigger keywords for auto-tile spawn (case-insensitive).
     /// Example: "kubernetes etcd terraform postgres". Plus any "?" sentence.
     pub trigger_keywords: String,
+
+    #[serde(default = "default_semantic_detector_mode")]
+    pub semantic_detector_mode: String,
+    #[serde(default = "default_semantic_output_mode")]
+    pub semantic_output_mode: String,
+    #[serde(default = "default_semantic_model_tier")]
+    pub semantic_model_tier: String,
+    #[serde(default = "default_semantic_gpu_mode")]
+    pub semantic_gpu_mode: String,
 
     /// Enable auto-detect of questions/keywords in transcript → spawn tiles.
     pub auto_tiles_enabled: bool,
@@ -604,10 +642,31 @@ fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
         && left.base_url == right.base_url
         && left.bearer == right.bearer
         && left.model == right.model
+        && left.reasoning_effort == right.reasoning_effort
         && left.is_local == right.is_local
 }
 
 impl Config {
+    pub fn remember_local_voice(&mut self) {
+        if matches!(self.tts_engine.as_str(), "piper" | "tera") && !self.tts_voice.is_empty() {
+            self.tts_previous_local_voice.clone_from(&self.tts_voice);
+        }
+    }
+
+    pub fn restore_local_voice(&mut self, engine: &str) {
+        let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
+        if !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine) {
+            self.tts_voice.clone_from(&self.tts_previous_local_voice);
+        } else {
+            self.tts_voice.clear();
+        }
+    }
+
+    #[must_use]
+    pub fn uses_subscription_tts(&self) -> bool {
+        self.tts_engine == SUBSCRIPTION_TTS_ENGINE
+    }
+
     /// Whether deterministic application chrome and notices should use Russian.
     /// AI answer language is a separate `response_language` preference.
     #[must_use]
@@ -757,6 +816,8 @@ impl Config {
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
+            macos_system_output_uid: None,
+            macos_mic_fallback: false,
             ai_base_url: FACTORY_BRIDGE_URL.into(),
             ai_bearer: String::new(),
             ai_keyless_bridge_url: String::new(),
@@ -764,6 +825,7 @@ impl Config {
             prep_model: "claude-sonnet-4-6".into(),
             ai_prompt_cache: false,
             ai_provider: default_ai_provider(),
+            subscription_answer_id: String::new(),
             openai_base_url: default_openai_base_url(),
             openai_model: default_openai_model(),
             ai_reasoning_effort: String::new(),
@@ -802,14 +864,19 @@ impl Config {
             vision_phonetics: false,
             vision_test_practice: false,
             tts_voice: "tera:ru_f1".into(),
+            tts_previous_local_voice: String::new(),
             tts_engine: "tera".into(),
+            subscription_tts_processor: String::new(),
             tts_rate: 0,
             response_language: "ru".into(),
             groq_api_key: String::new(),
             stt_language: Some("ru".into()),
             stt_model: "whisper-large-v3".into(),
             stt_provider: default_stt_provider(),
+            subscription_stt_id: String::new(),
+            subscription_stt_processor: String::new(),
             stt_gigaam_dir: default_stt_gigaam_dir(),
+            stt_gigaam_v3_custom_dir: String::new(),
             stt_gigaam_gpu: default_stt_gigaam_gpu(),
             stt_whisper_url: default_stt_whisper_url(),
             stt_whisper_bearer: String::new(),
@@ -817,6 +884,10 @@ impl Config {
             tile_monitor_name: None,
             stealth_enabled: false, // OFF by default — easier to debug & not every use case needs stealth
             trigger_keywords: default_trigger_keywords(),
+            semantic_detector_mode: default_semantic_detector_mode(),
+            semantic_output_mode: default_semantic_output_mode(),
+            semantic_model_tier: default_semantic_model_tier(),
+            semantic_gpu_mode: default_semantic_gpu_mode(),
             auto_tiles_enabled: true,
             ui_language: default_ui_language(),
             text_ask_pos: None,
@@ -884,6 +955,52 @@ pub struct ReadinessReport {
 }
 
 impl Config {
+    pub fn system_capture_device(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            self.macos_system_output_uid.clone()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.system_audio_device.clone()
+        }
+    }
+
+    pub fn mic_capture_device(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        {
+            let uid = self
+                .mic_device
+                .as_deref()?
+                .strip_prefix(MACOS_MIC_UID_PREFIX)?;
+            if self.macos_mic_fallback {
+                Some(format!("{MACOS_MIC_FALLBACK_PREFIX}{uid}"))
+            } else {
+                self.mic_device.clone()
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            self.mic_device.clone()
+        }
+    }
+
+    pub fn semantic_uses_local_model(&self) -> bool {
+        self.semantic_detector_mode == "local_model"
+    }
+
+    pub fn semantic_uses_question_queue(&self) -> bool {
+        self.semantic_output_mode == "question_queue"
+    }
+
+    pub fn ai_is_local(&self) -> bool {
+        matches!(self.ai_provider.as_str(), "local" | "mlx")
+    }
+
+    pub fn semantic_resolved_gpu_offload(&self) -> bool {
+        self.semantic_gpu_mode == "auto" && !self.ai_is_local()
+    }
+
     pub fn same_local_route(&self, before: &Self) -> bool {
         self.ai_provider == before.ai_provider
             && self.ai_local_base_url == before.ai_local_base_url
@@ -931,6 +1048,10 @@ impl Config {
     /// must discard the probe's result instead of overwriting the newer edit.
     #[must_use]
     pub fn same_p100_route(&self, before: &Self) -> bool {
+        self.same_answer_and_vision_routes(before)
+    }
+
+    pub(crate) fn same_answer_and_vision_routes(&self, before: &Self) -> bool {
         if self.ai_provider != before.ai_provider
             || self.vision_provider != before.vision_provider
             || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))
@@ -944,11 +1065,56 @@ impl Config {
         }
     }
 
-    /// The P100 text route is text-only: a live screenshot must never follow
-    /// it automatically. The separate `vision_provider` route is unaffected.
+    fn preserve_shared_vision(&mut self) -> Result<()> {
+        if self.vision_provider == "same" {
+            if let Some(previous) = self.vision_endpoint() {
+                match self.ai_provider.as_str() {
+                    "local" => {
+                        self.vision_local_base_url.clone_from(&previous.base_url);
+                        self.vision_local_bearer.clone_from(&previous.bearer);
+                        self.vision_local_model.clone_from(&previous.model);
+                    }
+                    "mlx" => self.vision_mlx_model.clone_from(&previous.model),
+                    "codex" if previous.reasoning_effort.is_none() => {}
+                    _ => anyhow::bail!("Choose an independent screenshot model first"),
+                }
+                self.vision_provider.clone_from(&self.ai_provider);
+                if !self
+                    .vision_endpoint()
+                    .is_some_and(|endpoint| endpoint_route_eq(&endpoint, &previous))
+                {
+                    anyhow::bail!("Choose an independent screenshot model first");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_guided_p100_route(
+        &mut self,
+        base_url: &str,
+        model: &str,
+        token: &str,
+    ) -> Result<()> {
+        let mut next = self.clone();
+        next.preserve_shared_vision()?;
+        next.set_p100_route(base_url, model, token);
+        *self = next;
+        Ok(())
+    }
+
+    pub(crate) fn set_subscription_answer_route(&mut self, alias: &str) -> Result<()> {
+        self.preserve_shared_vision()?;
+        self.ai_provider = "subscription".into();
+        self.subscription_answer_id = alias.into();
+        Ok(())
+    }
+
+    /// Subscription answer routes never take an automatic screenshot.
+    /// The separate `vision_provider` route is unaffected.
     #[must_use]
     pub fn text_route_rejects_screenshots(&self) -> bool {
-        self.ai_provider == P100_PROVIDER
+        matches!(self.ai_provider.as_str(), P100_PROVIDER | "subscription")
     }
 
     /// The token for the P100 route, or an empty string when the route address
@@ -978,9 +1144,9 @@ impl Config {
     /// Resolve which AI endpoint to use. `prep=true` selects the structuring
     /// model, else the live-answer model. Provider `"local"` uses the
     /// `ai_local_*` fields (a local prep model falls back to the local live
-    /// model), `"p100"` the verified gateway fields, and anything else
-    /// (default `"cloud"`) the bridge fields — so existing configs behave
-    /// exactly as before.
+    /// model), `"p100"` the verified gateway fields, and `"subscription"`
+    /// a catalogue alias for live text only. Unknown providers keep using
+    /// the legacy bridge fields.
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -1022,6 +1188,18 @@ impl Config {
                 reasoning_effort: None,
                 // An ordinary remote OpenAI-compatible endpoint: metered,
                 // bearer-gated, and never mistaken for local inference.
+                is_local: false,
+            },
+            "subscription" => AiEndpoint {
+                protocol: AiProtocol::SubscriptionAnswers,
+                base_url: String::new(),
+                bearer: String::new(),
+                model: if prep {
+                    String::new()
+                } else {
+                    self.subscription_answer_id.clone()
+                },
+                reasoning_effort: None,
                 is_local: false,
             },
             "openai" => AiEndpoint {
@@ -1091,7 +1269,10 @@ impl Config {
     /// routing, including Hermes as an OpenAI-compatible bridge.
     #[must_use]
     pub fn ai_endpoint_cloud(&self) -> AiEndpoint {
-        if matches!(self.ai_provider.as_str(), "openai" | "anthropic" | "codex") {
+        if matches!(
+            self.ai_provider.as_str(),
+            "openai" | "anthropic" | "codex" | "subscription"
+        ) {
             self.ai_endpoint(true)
         } else {
             AiEndpoint {
@@ -1154,6 +1335,9 @@ impl Config {
     /// A bridge that answered a real unauthenticated request may be used again.
     /// Native provider keys and unrelated bridge addresses remain independent.
     pub fn endpoint_has_auth(&self, endpoint: &AiEndpoint) -> bool {
+        if endpoint.protocol == AiProtocol::SubscriptionAnswers {
+            return !endpoint.model.trim().is_empty();
+        }
         !endpoint.requires_bearer()
             || !endpoint.bearer.trim().is_empty()
             || (endpoint.protocol == AiProtocol::OpenAiCompatible
@@ -1257,7 +1441,13 @@ impl Config {
     pub fn readiness(&self) -> ReadinessReport {
         // AI — resolve the ACTIVE provider (local vs cloud) via the resolver.
         let ep = self.ai_endpoint(false);
-        let ai_configured = if ep.protocol == AiProtocol::CodexSubscription {
+        let account_route = matches!(
+            ep.protocol,
+            AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers
+        );
+        let ai_configured = if ep.protocol == AiProtocol::SubscriptionAnswers {
+            !ep.model.trim().is_empty() && crate::guided_setup::has_identity()
+        } else if account_route {
             !ep.model.trim().is_empty()
         } else {
             !ep.base_url.trim().is_empty()
@@ -1272,8 +1462,9 @@ impl Config {
                 AiProtocol::OpenAiResponses => "openai",
                 AiProtocol::AnthropicMessages => "anthropic",
                 AiProtocol::CodexSubscription => "codex-subscription",
+                AiProtocol::SubscriptionAnswers => "subscription",
             };
-            if ep.protocol == AiProtocol::CodexSubscription {
+            if account_route {
                 format!("{} · {}", provider, ep.model)
             } else {
                 format!("{} · {} · {}", provider, ep.base_url, ep.model)
@@ -1302,6 +1493,17 @@ impl Config {
                 };
                 (ok, d)
             }
+            "subscription" => {
+                let ok = self.has_subscription_stt_consent();
+                (
+                    ok,
+                    if ok {
+                        "subscription".into()
+                    } else {
+                        String::new()
+                    },
+                )
+            }
             _ => {
                 let ok = !self.groq_api_key.trim().is_empty();
                 let d = if ok {
@@ -1317,6 +1519,13 @@ impl Config {
         // a valid config (configured = true); the live signal check lives on
         // the Audio tab. Empty detail → the UI renders the localized "default".
         let device_detail = |d: &Option<String>| match d.as_deref() {
+            Some(name) if name.starts_with(MACOS_MIC_UID_PREFIX) => if self.ui_is_ru() {
+                "Выбранный микрофон"
+            } else {
+                "Selected microphone"
+            }
+            .into(),
+            Some(_) if cfg!(target_os = "macos") => String::new(),
             Some(name) if !name.trim().is_empty() => name.to_string(),
             _ => String::new(),
         };
@@ -1358,7 +1567,16 @@ impl Config {
             },
             sys: ReadinessItem {
                 configured: true,
-                detail: device_detail(&self.system_audio_device),
+                detail: if cfg!(target_os = "macos") && self.macos_system_output_uid.is_some() {
+                    if self.ui_is_ru() {
+                        "Выбранный выход"
+                    } else {
+                        "Selected output"
+                    }
+                    .into()
+                } else {
+                    device_detail(&self.system_audio_device)
+                },
             },
             vision: ReadinessItem {
                 configured: vision_configured,
@@ -1369,6 +1587,22 @@ impl Config {
     }
 }
 
+fn default_semantic_detector_mode() -> String {
+    "rules".into()
+}
+
+fn default_semantic_output_mode() -> String {
+    "auto_tiles".into()
+}
+
+fn default_semantic_model_tier() -> String {
+    "0.8b".into()
+}
+
+fn default_semantic_gpu_mode() -> String {
+    "auto".into()
+}
+
 /// Resolved STT backend for a session. Mirrors [`AiEndpoint`]: the config's
 /// `stt_provider` string selects which transcription engine `stt::spawn` uses.
 /// "cloud" (Groq) is the default so existing configs are unchanged.
@@ -1376,13 +1610,15 @@ impl Config {
 pub enum SttBackendCfg {
     /// Groq Whisper cloud API.
     Cloud { api_key: String, model: String },
+    /// Subscription speech, pinned to the catalogue processor the user accepted.
+    Subscription { id: String, processor: String },
     /// Local whisper.cpp server (OpenAI-compatible `/audio/transcriptions`).
     Whisper {
         base_url: String,
         bearer: String,
         model: String,
     },
-    /// Local in-process GigaAM-v3 (ONNX). `model_dir` holds `model.int8.onnx` + `vocab.txt`.
+    /// Local in-process GigaAM (ONNX). The package directory selects the model.
     Gigaam { model_dir: String },
 }
 
@@ -1392,6 +1628,10 @@ impl Config {
     #[must_use]
     pub fn stt_backend(&self) -> SttBackendCfg {
         match self.stt_provider.as_str() {
+            "subscription" => SttBackendCfg::Subscription {
+                id: self.subscription_stt_id.clone(),
+                processor: self.subscription_stt_processor.clone(),
+            },
             "gigaam" => SttBackendCfg::Gigaam {
                 model_dir: self.stt_gigaam_dir.clone(),
             },
@@ -1407,11 +1647,27 @@ impl Config {
         }
     }
 
-    /// True when STT runs locally (GigaAM or local Whisper) — callers skip the
-    /// Groq-key "configured" check.
+    /// True when STT runs locally (GigaAM or local Whisper).
     #[must_use]
     pub fn stt_is_local(&self) -> bool {
         matches!(self.stt_provider.as_str(), "gigaam" | "whisper")
+    }
+
+    /// A choice to preserve during setup even if its recognizer is unavailable.
+    #[must_use]
+    pub fn has_selected_stt(&self) -> bool {
+        match self.stt_provider.as_str() {
+            "gigaam" | "whisper" => true,
+            "subscription" => self.has_subscription_stt_consent(),
+            _ => !self.groq_api_key.trim().is_empty(),
+        }
+    }
+
+    #[must_use]
+    pub fn has_subscription_stt_consent(&self) -> bool {
+        self.stt_provider == "subscription"
+            && !self.subscription_stt_id.trim().is_empty()
+            && !self.subscription_stt_processor.trim().is_empty()
     }
 }
 
@@ -1888,8 +2144,7 @@ fn migrate_macos_gigaam_cpu_default(cfg: &mut Config) -> bool {
 /// the check and the session load the folder the person sees.
 fn repair_gigaam_dir(cfg: &mut Config, managed_complete: Option<&std::path::Path>) -> bool {
     let saved = std::path::Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = !cfg.stt_gigaam_dir.trim().is_empty()
-        && std::fs::metadata(saved.join("model.int8.onnx")).is_ok_and(|m| m.len() > 0);
+    let saved_has_model = crate::local_ai::gigaam_model_file_exists(saved);
     match managed_complete {
         Some(managed) if cfg.stt_provider == "gigaam" && !saved_has_model => {
             cfg.stt_gigaam_dir = managed.to_string_lossy().into_owned();
@@ -1903,7 +2158,10 @@ fn migrate_macos_gigaam_default(cfg: &mut Config, managed_ready: bool) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
     }
-    let unknown_provider = !matches!(cfg.stt_provider.as_str(), "cloud" | "gigaam" | "whisper");
+    let unknown_provider = !matches!(
+        cfg.stt_provider.as_str(),
+        "cloud" | "gigaam" | "whisper" | "subscription"
+    );
     let unconfigured_cloud = cfg.stt_provider == "cloud" && cfg.groq_api_key.trim().is_empty();
     if managed_ready && (unconfigured_cloud || unknown_provider) {
         cfg.stt_provider = "gigaam".into();
@@ -2004,9 +2262,27 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("macos_mic_fallback");
+        fields.remove("macos_system_output_uid");
+        fields.remove("stt_gigaam_v3_custom_dir");
+        if cfg
+            .mic_device
+            .as_deref()
+            .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
+        {
+            fields.remove("mic_device");
+        }
         // Folders on this PC: another PC has its own Strata, or none.
         fields.remove("ai_strata_dir");
         fields.remove("ai_strata_config");
+        fields.remove("subscription_tts_processor");
+        fields.remove("subscription_answer_id");
+        fields.remove("tts_previous_local_voice");
+        if cfg.uses_subscription_tts() || cfg.tts_engine == "openai-tts" {
+            fields.remove("tts_voice");
+        }
+        fields.remove("subscription_stt_id");
+        fields.remove("subscription_stt_processor");
     }
     serde_json::to_vec_pretty(&value).context("serialize portable config")
 }
@@ -2015,12 +2291,15 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
 /// deserializing into `Config` (unknown fields ignored, missing fields
 /// filled by serde defaults), then persist to the canonical location.
 /// Returns the imported Config so the caller can re-apply live state.
-/// `local_deep_lock` is the current machine's state and is preserved rather
-/// than read from the portable profile.
-pub fn import_from(path: &std::path::Path, local_deep_lock: bool) -> Result<Config> {
+/// The current machine's deep lock and system output survive portable import.
+pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let bytes = std::fs::read(path).context("read import file")?;
     let cfg: Config = parse_config_bytes(&bytes).context("parse import JSON")?;
-    let cfg = preserve_local_import_state(cfg, local_deep_lock);
+    let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
+    cfg.macos_system_output_uid
+        .clone_from(&local.macos_system_output_uid);
+    cfg.stt_gigaam_v3_custom_dir
+        .clone_from(&local.stt_gigaam_v3_custom_dir);
     save(&cfg).context("persist imported config")?;
     Ok(cfg)
 }
@@ -2030,6 +2309,23 @@ fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config
     // being unloaded) — a transferred profile must neither lock nor unlock
     // this machine. Local persistence (load/save) still carries it.
     cfg.deep_lock = local_deep_lock;
+    cfg.macos_mic_fallback = false;
+    cfg.macos_system_output_uid = None;
+    if cfg
+        .mic_device
+        .as_deref()
+        .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
+    {
+        cfg.mic_device = None;
+    }
+    cfg.subscription_answer_id.clear();
+    cfg.tts_previous_local_voice.clear();
+    cfg.subscription_tts_processor.clear();
+    if cfg.uses_subscription_tts() || cfg.tts_engine == "openai-tts" {
+        cfg.tts_voice.clear();
+    }
+    cfg.subscription_stt_id.clear();
+    cfg.subscription_stt_processor.clear();
     if cfg.deep_lock && crate::deep_lock::cfg_is_managed_local(&cfg) {
         cfg.suppress_tiles = true;
     }
@@ -2048,6 +2344,9 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     let mut next = current.clone();
     // Cloud AI provider/endpoint.
     next.ai_provider = imported.ai_provider;
+    if current.ai_provider != "subscription" || next.ai_provider != "subscription" {
+        next.subscription_answer_id.clear();
+    }
     next.ai_base_url = imported.ai_base_url;
     next.ai_bearer = imported.ai_bearer;
     next.ai_keyless_bridge_url = imported.ai_keyless_bridge_url;
@@ -2106,6 +2405,10 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     // import must neither deep-lock this PC nor release its lock.
     // STT provider + per-backend server settings.
     next.stt_provider = imported.stt_provider;
+    if !current.has_subscription_stt_consent() || next.stt_provider != "subscription" {
+        next.subscription_stt_id.clear();
+        next.subscription_stt_processor.clear();
+    }
     next.groq_api_key = imported.groq_api_key;
     next.stt_language = imported.stt_language;
     next.stt_model = imported.stt_model;
@@ -2338,6 +2641,12 @@ pub fn preview_server_settings(current: &Config, imported: &Config) -> ServerSet
             false,
         ),
         "codex" => (String::new(), cfg.codex_model.clone(), false, false),
+        "subscription" => (
+            String::new(),
+            cfg.subscription_answer_id.clone(),
+            false,
+            false,
+        ),
         P100_PROVIDER => (
             cfg.ai_p100_base_url.clone(),
             cfg.ai_p100_model.clone(),
@@ -2459,6 +2768,51 @@ pub fn shared() -> SharedConfig {
 #[must_use]
 pub fn shared_from(cfg: Config) -> SharedConfig {
     Arc::new(RwLock::new(cfg))
+}
+
+#[cfg(test)]
+mod subscription_stt_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn subscription_stt_round_trips_and_never_migrates_to_gigaam() {
+        let cfg = Config {
+            stt_provider: "subscription".into(),
+            subscription_stt_id: "speech-v1".into(),
+            subscription_stt_processor: "Example Speech".into(),
+            ..Config::default()
+        };
+        let mut reloaded = parse_config_bytes(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+
+        assert!(!migrate_macos_gigaam_default(&mut reloaded, true));
+        assert!(reloaded.has_selected_stt());
+        assert!(reloaded.has_subscription_stt_consent());
+        assert!(!reloaded.stt_is_local());
+        assert_eq!(
+            reloaded.stt_backend(),
+            SttBackendCfg::Subscription {
+                id: "speech-v1".into(),
+                processor: "Example Speech".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn portable_imports_do_not_copy_subscription_speech_consent() {
+        let current = Config::default();
+        let offered = Config {
+            stt_provider: "subscription".into(),
+            subscription_stt_id: "speech-v1".into(),
+            subscription_stt_processor: "Example Speech".into(),
+            ..Config::default()
+        };
+        let exported = parse_config_bytes(&portable_config_bytes(&offered).unwrap()).unwrap();
+        assert!(!exported.has_selected_stt());
+        assert!(!exported.has_subscription_stt_consent());
+        assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
+        assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
+    }
 }
 
 #[cfg(test)]

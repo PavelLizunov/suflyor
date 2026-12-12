@@ -12,6 +12,7 @@
 // plain C struct with explicit ownership.
 
 #import <AVFoundation/AVFoundation.h>
+#import <AudioUnit/AudioUnit.h>
 #import <CoreAudio/CoreAudio.h>
 #import <stdatomic.h>
 #include <stdbool.h>
@@ -32,6 +33,8 @@ typedef struct MicController {
   AVAudioEngine *engine; // owned, released in mic_capture_stop
   id route_observer;     // AVAudioEngine configuration-change observer
   SuflyorMicRouteFlag *route_flag; // owned, retained by the observer block too
+  AVAudioInputNode *input;
+  AudioDeviceID selected_device;
   float *ring;           // owned, capacity is a power of two (samples)
   uint32_t capacity;
   _Atomic uint64_t head;    // next write slot, producer = audio tap
@@ -44,6 +47,8 @@ enum {
   MIC_START_PERMISSION = 1, // not determined / denied / restricted — never prompts
   MIC_START_NO_INPUT = 2,
   MIC_START_ENGINE = 3,
+  MIC_START_SELECTED_MISSING = 4,
+  MIC_START_SELECTED_BINDING = 5,
 };
 
 enum {
@@ -54,6 +59,132 @@ enum {
 };
 
 typedef void (*MicPermissionCallback)(uint32_t status, void *context);
+typedef void (*MicDeviceCallback)(const char *uid, const char *name,
+                                  void *context);
+
+static int32_t device_error(OSStatus status) {
+  return status == kAudioHardwareBadObjectError ||
+                 status == kAudioHardwareBadDeviceError
+             ? MIC_START_SELECTED_MISSING
+             : MIC_START_SELECTED_BINDING;
+}
+
+static int32_t input_status(AudioDeviceID device) {
+  if (device == kAudioObjectUnknown) {
+    return MIC_START_SELECTED_MISSING;
+  }
+  AudioObjectPropertyAddress alive_address = {kAudioDevicePropertyDeviceIsAlive,
+      kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  UInt32 alive = 0;
+  UInt32 size = sizeof(alive);
+  OSStatus status = AudioObjectGetPropertyData(device, &alive_address, 0, NULL,
+                                               &size, &alive);
+  if (status != noErr) {
+    return device_error(status);
+  }
+  if (alive == 0) {
+    return MIC_START_SELECTED_MISSING;
+  }
+  AudioObjectPropertyAddress streams_address = {kAudioDevicePropertyStreams,
+      kAudioDevicePropertyScopeInput, kAudioObjectPropertyElementMain};
+  size = 0;
+  status = AudioObjectGetPropertyDataSize(device, &streams_address, 0, NULL,
+                                          &size);
+  if (status != noErr) {
+    return device_error(status);
+  }
+  return size >= sizeof(AudioStreamID) ? MIC_START_OK : MIC_START_SELECTED_MISSING;
+}
+
+static bool is_internal_device(const char *uid) {
+  static const char prefix[] = "com.ninitux.suflyor.";
+  return strncmp(uid, prefix, sizeof(prefix) - 1) == 0;
+}
+
+static CFStringRef copy_device_string(AudioDeviceID device,
+                                      AudioObjectPropertySelector selector) {
+  AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+  CFStringRef string = NULL;
+  UInt32 size = sizeof(string);
+  if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &string) !=
+      noErr) {
+    return NULL;
+  }
+  return string;
+}
+
+bool mic_capture_list_inputs(MicDeviceCallback callback, void *context) {
+  @autoreleasepool {
+    AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &address, 0,
+                                       NULL, &size) != noErr) {
+      return false;
+    }
+    if (size == 0) {
+      return true;
+    }
+    AudioDeviceID *devices = malloc(size);
+    if (!devices) {
+      return false;
+    }
+    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address, 0, NULL,
+                                   &size, devices) != noErr) {
+      free(devices);
+      return false;
+    }
+    for (size_t index = 0; index < size / sizeof(*devices); ++index) {
+      AudioDeviceID device = devices[index];
+      if (input_status(device) != MIC_START_OK) {
+        continue;
+      }
+      CFStringRef uid = copy_device_string(device, kAudioDevicePropertyDeviceUID);
+      CFStringRef name = copy_device_string(device, kAudioObjectPropertyName);
+      if (uid && name) {
+        const char *uid_utf8 = [(NSString *)uid UTF8String];
+        const char *name_utf8 = [(NSString *)name UTF8String];
+        if (uid_utf8 && uid_utf8[0] && !is_internal_device(uid_utf8) &&
+            name_utf8 && name_utf8[0]) {
+          callback(uid_utf8, name_utf8, context);
+        }
+      }
+      if (uid) {
+        CFRelease(uid);
+      }
+      if (name) {
+        CFRelease(name);
+      }
+    }
+    free(devices);
+    return true;
+  }
+}
+
+static OSStatus resolve_device_uid(const char *uid, AudioDeviceID *device) {
+  CFStringRef string = CFStringCreateWithCString(kCFAllocatorDefault, uid,
+                                                 kCFStringEncodingUTF8);
+  if (!string) {
+    return kAudioHardwareIllegalOperationError;
+  }
+  AudioObjectPropertyAddress address = {kAudioHardwarePropertyTranslateUIDToDevice,
+      kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  UInt32 size = sizeof(*device);
+  OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject,
+      &address, sizeof(string), &string, &size, device);
+  CFRelease(string);
+  return status;
+}
+
+static bool uses_selected_device(AudioUnit unit, AudioDeviceID device) {
+  AudioDeviceID current = kAudioObjectUnknown;
+  UInt32 size = sizeof(current);
+  return unit && AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+      kAudioUnitScope_Global, 0, &current, &size) == noErr && current == device;
+}
+
+void mic_capture_stop(MicController *c);
 
 // ~1 s of audio at the native rate, at least 8192 frames; power of two so
 // the ring can wrap with a mask instead of a modulo.
@@ -110,7 +241,7 @@ void mic_capture_request_permission(MicPermissionCallback callback,
                            }];
 }
 
-MicController *mic_capture_start(uint32_t buffer_frames,
+static MicController *start_mic_capture(uint32_t buffer_frames, const char *uid,
                                  double *out_sample_rate,
                                  int32_t *out_error) {
   if (out_error) {
@@ -124,13 +255,46 @@ MicController *mic_capture_start(uint32_t buffer_frames,
     return NULL;
   }
 
+  AudioDeviceID selected = kAudioObjectUnknown;
+  if (uid) {
+    if (is_internal_device(uid)) {
+      if (out_error) {
+        *out_error = MIC_START_SELECTED_BINDING;
+      }
+      return NULL;
+    }
+    OSStatus status = resolve_device_uid(uid, &selected);
+    int32_t availability = status == noErr ? input_status(selected)
+                                           : MIC_START_SELECTED_BINDING;
+    if (availability != MIC_START_OK) {
+      if (out_error) {
+        *out_error = availability;
+      }
+      return NULL;
+    }
+  }
+
   AVAudioEngine *engine = [[AVAudioEngine alloc] init];
   AVAudioInputNode *input = engine.inputNode;
+  if (uid) {
+    AudioUnit unit = input.audioUnit;
+    if (!unit || AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice,
+            kAudioUnitScope_Global, 0, &selected, sizeof(selected)) != noErr ||
+        !uses_selected_device(unit, selected)) {
+      [engine release];
+      if (out_error) {
+        *out_error = input_status(selected) == MIC_START_SELECTED_MISSING
+                         ? MIC_START_SELECTED_MISSING : MIC_START_SELECTED_BINDING;
+      }
+      return NULL;
+    }
+  }
   AVAudioFormat *format = [input outputFormatForBus:0];
   if (format.sampleRate <= 0.0 || format.channelCount == 0) {
     [engine release];
     if (out_error) {
-      *out_error = MIC_START_NO_INPUT;
+      *out_error = uid && input_status(selected) == MIC_START_SELECTED_MISSING
+                       ? MIC_START_SELECTED_MISSING : MIC_START_NO_INPUT;
     }
     return NULL;
   }
@@ -218,7 +382,8 @@ MicController *mic_capture_start(uint32_t buffer_frames,
     [engine release];
     free(c);
     if (out_error) {
-      *out_error = MIC_START_ENGINE;
+      *out_error = uid && input_status(selected) == MIC_START_SELECTED_MISSING
+                       ? MIC_START_SELECTED_MISSING : MIC_START_ENGINE;
     }
     return NULL;
   }
@@ -233,11 +398,28 @@ MicController *mic_capture_start(uint32_t buffer_frames,
                     atomic_store_explicit(&route_flag->changed, true,
                                           memory_order_release);
                   }];
+  c->input = input;
+  c->selected_device = selected;
+  if (uid && !uses_selected_device(input.audioUnit, selected)) {
+    mic_capture_stop(c);
+    if (out_error) {
+      *out_error = input_status(selected) == MIC_START_SELECTED_MISSING
+                       ? MIC_START_SELECTED_MISSING : MIC_START_SELECTED_BINDING;
+    }
+    return NULL;
+  }
 
   if (out_sample_rate) {
     *out_sample_rate = format.sampleRate;
   }
   return c;
+}
+
+MicController *mic_capture_start(uint32_t buffer_frames, const char *uid,
+                                 double *out_sample_rate, int32_t *out_error) {
+  @autoreleasepool {
+    return start_mic_capture(buffer_frames, uid, out_sample_rate, out_error);
+  }
 }
 
 uint32_t mic_capture_ring_capacity(const MicController *c) {
@@ -270,14 +452,23 @@ uint64_t mic_capture_take_dropped(MicController *c) {
   return atomic_exchange_explicit(&c->dropped, 0, memory_order_relaxed);
 }
 
-uint32_t mic_capture_take_route_change(MicController *c) {
+bool mic_capture_take_route_change(MicController *c, bool verify_device) {
   if (!c || !c->route_flag) {
-    return 0;
+    return false;
   }
-  return atomic_exchange_explicit(&c->route_flag->changed, false,
-                                  memory_order_acq_rel)
-             ? 1
-             : 0;
+  if (atomic_exchange_explicit(&c->route_flag->changed, false,
+                               memory_order_acq_rel)) {
+    return true;
+  }
+  if (!verify_device || c->selected_device == kAudioObjectUnknown) {
+    return false;
+  }
+  @autoreleasepool {
+    return input_status(c->selected_device) != MIC_START_OK ||
+           !uses_selected_device(c->input.audioUnit, c->selected_device) ||
+           atomic_exchange_explicit(&c->route_flag->changed, false,
+                                    memory_order_acq_rel);
+  }
 }
 
 // Synchronous teardown: remove the tap, stop the engine, then release the
@@ -292,10 +483,13 @@ void mic_capture_stop(MicController *c) {
     c->route_observer = nil;
   }
   if (c->engine) {
-    [c->engine stop];
-    [c->engine.inputNode removeTapOnBus:0];
-    [c->engine release];
-    c->engine = nil;
+    @autoreleasepool {
+      [c->engine stop];
+      [c->input removeTapOnBus:0];
+      [c->engine release];
+      c->engine = nil;
+      c->input = nil;
+    }
   }
   [c->route_flag release];
   c->route_flag = nil;

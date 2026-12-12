@@ -80,13 +80,13 @@ pub(super) fn spawn_text_tile(
     // wire_speak/wire_copy read the text from here (NOT from tile.blocks).
     bridge.store_conversation(
         convo_id,
-        ConvoState {
-            messages: vec![ai::ChatMessage {
+        ConvoState::new(
+            vec![ai::ChatMessage {
                 role: "user".to_string(),
                 content: ai::MessageContent::Text(text.to_string()),
             }],
             rendered,
-        },
+        ),
     );
 
     {
@@ -223,7 +223,7 @@ pub(super) fn fill_ocr_tile(
         tile.set_source_label(SharedString::from(source));
         // Nothing to read or copy — don't present no-op 🔊/📋 controls (the
         // conversation is never seeded on this path, so they'd be dead anyway).
-        tile.set_can_speak(false);
+        super::tile_copy::disable_speak(&tile);
         tile.set_can_copy(false);
         return;
     }
@@ -233,13 +233,13 @@ pub(super) fn fill_ocr_tile(
     // from the conversation store, NOT tile.blocks).
     bridge.store_conversation(
         convo_id,
-        ConvoState {
-            messages: vec![ai::ChatMessage {
+        ConvoState::new(
+            vec![ai::ChatMessage {
                 role: "assistant".to_string(),
                 content: ai::MessageContent::Text(trimmed.to_string()),
             }],
-            rendered: trimmed.to_string(),
-        },
+            trimmed.to_string(),
+        ),
     );
     // Auto-read (mirror spawn_text_tile's tail). Mark the tile as speaking ONLY
     // when playback is accepted — a missing sidecar/voice must not show as
@@ -265,7 +265,7 @@ pub(super) fn fill_ocr_error_tile(
     });
     tile.set_followup_busy(false);
     tile.set_can_regenerate(false);
-    tile.set_can_speak(false);
+    super::tile_copy::disable_speak(&tile);
     tile.set_can_copy(false);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));

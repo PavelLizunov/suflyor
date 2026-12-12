@@ -13,6 +13,118 @@ Column {
   topPadding: 0
   spacing: Style.space(10)
 
+  function p(name, fallback) { return root.win ? root.win.prop(name, fallback) : fallback }
+  function tr(msgid, args) { return root.service ? root.service.tr(msgid, args || []) : msgid }
+  function call(name, args) {
+    if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
+  }
+
+  readonly property int semanticJobState: p("semantic-job-state", 0)
+  readonly property int semanticModelState: p("semantic-model-state", 0)
+  readonly property int semanticDownloadPercent: p("semantic-download-percent", 0)
+  readonly property int semanticOperationError: p("semantic-operation-error", 0)
+
+  C.SettingsCard {
+    width: Math.max(0, root.width - root.padding * 2)
+    visible: root.p("semantic-settings-available", false)
+    title: root.tr("Question detection & queue")
+
+    C.SettingsRow {
+      label: root.tr("Delivery mode")
+      C.SettingsComboBox {
+        Accessible.name: root.tr("Delivery mode")
+        model: [root.tr("Auto-tiles"), root.tr("Question queue (1-click)")]
+        currentIndex: root.p("semantic-delivery", 0)
+        onSelected: function(index) { root.call("semantic-option-selected", [0, index]) }
+      }
+    }
+    C.StatusLine {
+      tone: "muted"
+      text: root.tr("Works with any speech recognition backend. Archive and recording settings are unchanged.")
+    }
+    C.SettingsRow {
+      label: root.tr("Question detector")
+      C.SettingsComboBox {
+        Accessible.name: root.tr("Question detector")
+        model: [root.tr("Rules (fast, 0 MB)"), root.tr("Local T-Decision model")]
+        currentIndex: root.p("semantic-detector", 0)
+        enabled: root.semanticJobState === 0
+        onSelected: function(index) { root.call("semantic-option-selected", [1, index]) }
+      }
+    }
+    C.StatusLine {
+      tone: "muted"
+      text: root.tr("The detector is used by the question queue. Changes take effect with the next session.")
+    }
+    C.StatusLine {
+      tone: "danger"
+      text: root.p("semantic-save-failed", false) ? root.tr("Could not save question detection settings.") : ""
+    }
+
+    C.WrapBlock {
+      visible: root.p("semantic-detector", 0) === 1
+      spacing: Style.spacing.lg
+      C.SettingsRow {
+        label: root.tr("Model tier")
+        C.SettingsComboBox {
+          Accessible.name: root.tr("Model tier")
+          model: [root.tr("0.8B Q4_K_M (~0.98 GB)"), root.tr("2B Q6_K (~2.4 GB)")]
+          currentIndex: root.p("semantic-tier", 0)
+          enabled: root.semanticJobState === 0
+          onSelected: function(index) { root.call("semantic-option-selected", [2, index]) }
+        }
+      }
+      C.SettingsRow {
+        label: root.tr("Accelerator")
+        C.SettingsComboBox {
+          Accessible.name: root.tr("Accelerator")
+          model: [root.tr("Auto (GPU when cloud AI)"), root.tr("CPU only")]
+          currentIndex: root.p("semantic-accelerator", 0)
+          onSelected: function(index) { root.call("semantic-option-selected", [3, index]) }
+        }
+      }
+      C.StatusLine {
+        text: root.semanticJobState === 1 ? root.tr("Downloading... {}%", [root.semanticDownloadPercent])
+          : root.semanticJobState === 2 ? root.tr("Patching metadata...")
+          : root.semanticJobState === 3 ? root.tr("Cancelling...")
+          : root.semanticJobState === 4 ? root.tr("Deleting model...")
+          : root.semanticModelState === 2 ? root.tr("Model installed; install llama-server in Local AI")
+          : root.semanticModelState === 1 ? root.tr("Installed")
+          : root.semanticModelState === 3 ? root.tr("Model needs verification")
+          : root.tr("Not installed")
+      }
+      C.SuflyorDownloadProgress {
+        visible: root.semanticJobState === 1 || root.semanticJobState === 2
+        progress: root.semanticDownloadPercent / 100
+      }
+      C.StatusLine {
+        tone: "danger"
+        text: root.semanticOperationError === 0 ? ""
+          : root.semanticOperationError === 1 ? root.tr("Could not install the question detector model.")
+          : root.tr("Could not delete the question detector model.")
+      }
+      C.SettingsButtonsRow {
+        visible: root.semanticJobState !== 4
+        C.SettingsButton {
+          visible: root.semanticJobState === 0 && (root.semanticModelState === 0 || root.semanticModelState === 3)
+          text: root.tr("Install model")
+          onClicked: root.call("semantic-model-install")
+        }
+        C.SettingsDangerButton {
+          visible: root.semanticJobState === 0 && root.semanticModelState !== 0
+          text: root.tr("Delete")
+          onClicked: root.call("semantic-model-delete")
+        }
+        C.SettingsButton {
+          visible: root.semanticJobState > 0 && root.semanticJobState < 4
+          enabled: root.semanticJobState !== 3
+          text: root.tr("Cancel")
+          onClicked: root.call("semantic-model-cancel")
+        }
+      }
+    }
+  }
+
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
