@@ -96,6 +96,14 @@ jobs:
             suflyor-tts
             suflyor-teratts
           key: omarchy-release
+      # The shared target cache can restore the sherpa build-script fingerprint
+      # without target/sherpa-onnx-prebuilt. Rerun just that script so the TTS
+      # linker gets the matching native archive on both warm and cold runners.
+      - name: Refresh native Sherpa libraries after restoring the Rust cache
+        run: >-
+          cargo clean --locked --release --package sherpa-onnx-sys
+          --manifest-path suflyor-tts/Cargo.toml
+          --target-dir slint-experiment/target
       - name: Build and verify Omarchy release archive
         run: bash scripts/build-omarchy-package.sh slint-experiment/target/release/bundle
       - name: Read version
