@@ -609,6 +609,10 @@ fn start_tile_followup(
         let Some(state) = conversations.get(&convo_id) else {
             return false;
         };
+        // A suggested target can change between preview and dispatch.
+        if on_answer.is_some() && !state.supports_question_queue() {
+            return false;
+        }
         (state.messages.clone(), state.rendered.clone())
     };
     strip_followup_directives(&mut messages);

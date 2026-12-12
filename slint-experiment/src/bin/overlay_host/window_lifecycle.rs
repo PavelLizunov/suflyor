@@ -566,7 +566,6 @@ pub(crate) struct WindowRegistry {
     /// viewer — it MUST re-stealth on an OFF→ON toggle; otherwise an archive
     /// opened while stealth was off stays captured after stealth is turned on.
     pub archive: Rc<RefCell<Option<ArchiveWindow>>>,
-    #[cfg(not(feature = "remote-ui"))]
     pub questions: super::questions_queue::QueueWindowSlot,
     /// Transient lock-mode menu. Although short-lived, it can reveal the local
     /// AI state, so a live stealth/theme switch must reach it too.
@@ -660,7 +659,6 @@ impl WindowRegistry {
                 apply_stealth_one(hwnd, on);
             }
         }
-        #[cfg(not(feature = "remote-ui"))]
         if let Some(win) = self.questions.borrow().as_ref() {
             if let Ok(hwnd) = grab_hwnd(win.window()) {
                 apply_stealth_one(hwnd, on);
@@ -705,7 +703,6 @@ impl WindowRegistry {
         if let Some(a) = self.archive.borrow().as_ref() {
             apply_scheme_archive(a, scheme);
         }
-        #[cfg(not(feature = "remote-ui"))]
         if let Some(win) = self.questions.borrow().as_ref() {
             win.global::<ui::Theme>().set_scheme(scheme);
         }

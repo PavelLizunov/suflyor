@@ -2,7 +2,8 @@
 """Smoke test of suflyord without a shell: connect like the plugin, check the bar
 arrives, open Settings, and save every message to a log.
 
-Usage: smoke.py <socket> <log.jsonl>
+Usage: smoke.py <socket> <log.jsonl> [--questions]
+Use --questions only with an isolated profile, as it writes detector preferences.
 """
 import json
 import socket
@@ -40,13 +41,13 @@ def connect(path, deadline):
     raise SystemExit(f"suflyord did not open {path}")
 
 
-def main(path, log_path):
+def main(path, log_path, mode=None):
     with connect(path, time.time() + 120) as s, open(log_path, "w", encoding="utf-8") as log:
         s.settimeout(1.0)
-        run(s, log)
+        run(s, log, questions=mode == "--questions")
 
 
-def run(s, log):
+def run(s, log, questions=False):
     buf = b""
     windows = {}
     globals_ = {}
@@ -153,6 +154,52 @@ def run(s, log):
     if st[PICKER] != baseline[PICKER]:
         raise SystemExit("Reopening Settings did not restore the saved GigaAM model")
     print("GigaAM picker: INT8, INT4, v3, STT route unchanged after reopening")
+    if questions:
+        fields = ("semantic-delivery", "semantic-detector", "semantic-tier", "semantic-accelerator")
+        if st.get("semantic-settings-available") is not True or st.get("semantic-job-state") != 0:
+            raise SystemExit("Question detector settings missing or busy")
+        original = [st.get(k) for k in fields]
+        if any(type(v) is not int or v not in (0, 1) for v in original):
+            raise SystemExit("Invalid question detector preferences")
+
+        def option(index, value):
+            call(settings(), "semantic-option-selected", index, value)
+            props = windows[settings()]["props"]
+            if (props.get(fields[index]) != value or props.get("semantic-save-failed") is not False
+                    or props.get("semantic-job-state") != 0):
+                raise SystemExit(f"Cannot select {fields[index]} without starting a download")
+
+        def queue():
+            return next((k for k, w in windows.items()
+                         if w["type"] == "QuestionsQueueWindow" and w["visible"]), None)
+
+        try:
+            for index in range(len(fields)):
+                option(index, 1)
+            if not pump(5, lambda: windows[bar()]["props"].get("questions-queue-visible") is True):
+                raise SystemExit("Question queue button did not appear")
+            call(bar(), "questions-queue-clicked")
+            if not queue() and not pump(5, queue):
+                raise SystemExit("Question queue did not open")
+            win = queue()
+            props = windows[win]["props"]
+            for name in ("ready-items", "review-items", "transcript-rows"):
+                if props.get(name) != []:
+                    raise SystemExit(f"Expected an empty {name} before starting a session")
+            for tab in (1, 2, 0):
+                send({"t": "set", "win": win, "name": "active-tab", "value": tab})
+                call(win, "tab-changed")
+                # set does not echo. Ask for a fresh snapshot to verify the host state.
+                send({"t": "hello", "shell": "smoke", "locale": "en"})
+                if not pump(5, lambda: queue() == win and windows[win]["props"].get("active-tab") == tab):
+                    raise SystemExit(f"Queue tab {tab} was not selected")
+            call(win, "close-requested")
+            if queue() and not pump(5, lambda: not queue()):
+                raise SystemExit("Question queue did not close")
+        finally:
+            for index, value in reversed(list(enumerate(original))):
+                option(index, value)
+        print("T-Decision settings, question queue and transcript tabs passed")
     print("windows:", sorted({w["type"] for w in windows.values()}))
     if globals_.get("Suflyor.locale") not in ("ru", "en"):
         raise SystemExit(f"no interface language from suflyord: {globals_.get('Suflyor.locale')!r}")

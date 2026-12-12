@@ -759,6 +759,13 @@ pub(crate) struct ConvoState {
 }
 
 impl ConvoState {
+    // Queue follow-ups use the text provider, which can differ from Vision.
+    pub(super) fn supports_question_queue(&self) -> bool {
+        self.messages
+            .iter()
+            .all(|message| matches!(message.content, ai::MessageContent::Text(_)))
+    }
+
     pub(crate) fn new(messages: Vec<ai::ChatMessage>, rendered: String) -> Self {
         Self {
             messages,
@@ -805,23 +812,19 @@ pub(crate) fn collect_open_tile_summaries(
             if convo_id < 0 || !super::tile_request_open(tile.get_tile_id()) {
                 return None;
             }
-            let convo = conversations.get(&convo_id);
+            let convo = conversations
+                .get(&convo_id)
+                .filter(|state| state.supports_question_queue())?;
             let busy = tile.get_followup_busy() || tile.get_voice_recording();
-            if convo.is_none() && !busy {
-                return None;
-            }
             let title = tile.get_tile_title().to_string();
             let question = compact_excerpt(
-                convo
-                    .and_then(|state| last_turn(state, "user"))
+                last_turn(convo, "user")
                     .and_then(question_from_prompt)
                     .unwrap_or(&title),
                 100,
             );
             let reply = compact_excerpt(
-                convo
-                    .and_then(|state| last_turn(state, "assistant"))
-                    .unwrap_or_default(),
+                last_turn(convo, "assistant").unwrap_or_default(),
                 239 - question.chars().count(),
             );
             let excerpt = if reply.is_empty() {
@@ -835,7 +838,7 @@ pub(crate) fn collect_open_tile_summaries(
                 tile_number: tile.get_sequence(),
                 title,
                 excerpt,
-                last_updated_ms: convo.map_or(0, |state| state.last_updated_ms),
+                last_updated_ms: convo.last_updated_ms,
                 busy,
             })
         })
@@ -1643,6 +1646,30 @@ impl SlintUiBridge for OverlayBarBridge {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn question_queue_rejects_images_even_before_later_text_turns() {
+        let mut state = ConvoState::new(
+            vec![ai::ChatMessage {
+                role: "user".into(),
+                content: ai::MessageContent::Text("Follow up".into()),
+            }],
+            String::new(),
+        );
+        assert!(state.supports_question_queue());
+        state.messages.insert(
+            0,
+            ai::ChatMessage {
+                role: "user".into(),
+                content: ai::MessageContent::Parts(vec![ai::ContentPart::ImageUrl {
+                    image_url: ai::ImageUrl {
+                        url: "data:image/png;base64,AA==".into(),
+                    },
+                }]),
+            },
+        );
+        assert!(!state.supports_question_queue());
+    }
 
     #[test]
     fn completed_auto_tile_keeps_original_terms_for_followups() {
