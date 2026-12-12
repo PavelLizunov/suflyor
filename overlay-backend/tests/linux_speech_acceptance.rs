@@ -14,7 +14,7 @@ fn assert_speech(text: &str) {
     let text = text.to_lowercase();
     assert!(
         text.contains("проверка") && text.contains("связи"),
-        "unexpected public fixture transcript: {text}"
+        "missing expected words in the speech fixture"
     );
 }
 
@@ -22,9 +22,6 @@ fn assert_speech(text: &str) {
 #[ignore = "downloads a real GigaAM model; requires isolated PipeWire sink/source and a public speech fixture"]
 async fn managed_gigaam_transcribes_both_native_streams_and_records() {
     let root = PathBuf::from(required("SUFLYOR_TEST_MODEL_ROOT"));
-    let wav = PathBuf::from(required("SUFLYOR_TEST_SPEECH_WAV"));
-    let sink = required("SUFLYOR_TEST_AUDIO_SINK");
-    let source = required("SUFLYOR_TEST_AUDIO_SOURCE");
     let install_root = root.clone();
     let result = tokio::task::spawn_blocking(move || {
         local_ai::install(
@@ -60,13 +57,39 @@ async fn managed_gigaam_transcribes_both_native_streams_and_records() {
     assert_eq!(cfg.ai_provider, "cloud");
     assert_eq!(cfg.vision_provider, "off");
     assert_eq!(cfg.stt_provider, "cloud");
-    let backend = config::SttBackendCfg::Gigaam {
-        model_dir: result.stt_gigaam_dir,
-    };
+    verify_both_streams(result.stt_gigaam_dir).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "downloads INT8 and INT4 models and needs the same isolated PipeWire fixtures as v3"]
+async fn gigaam_v4_transcribes_both_native_streams_and_records() {
+    use local_ai::GigaamV4Precision::{Int4, Int8};
+    for precision in [Int8, Int4] {
+        let root = PathBuf::from(required("SUFLYOR_TEST_MODEL_ROOT"));
+        let dir = tokio::task::spawn_blocking(move || {
+            precision.install(&root, &AtomicBool::new(false), &|_| {})
+        })
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            local_ai::GigaamV4Precision::installed_precision(&dir),
+            Some(precision)
+        );
+        verify_both_streams(dir.to_str().unwrap().to_owned()).await;
+    }
+}
+
+async fn verify_both_streams(model_dir: String) {
+    let wav = PathBuf::from(required("SUFLYOR_TEST_SPEECH_WAV"));
+    let sink = required("SUFLYOR_TEST_AUDIO_SINK");
+    let source = required("SUFLYOR_TEST_AUDIO_SOURCE");
+    let backend = config::SttBackendCfg::Gigaam { model_dir };
     stt::configure_gigaam_accelerator(false);
     let mut reader = hound::WavReader::open(&wav).unwrap();
     assert_eq!(reader.spec().sample_rate, 16000);
     assert_eq!(reader.spec().channels, 1);
+    let capture_time = Duration::from_secs_f64(f64::from(reader.duration()) / 16_000.0 + 2.0);
     let samples = reader
         .samples::<i16>()
         .collect::<Result<Vec<_>, _>>()
@@ -96,7 +119,7 @@ async fn managed_gigaam_transcribes_both_native_streams_and_records() {
         .unwrap();
     let start = Instant::now();
     let mut counts = [0usize; 2];
-    while start.elapsed() < Duration::from_secs(5) {
+    while start.elapsed() < capture_time.max(Duration::from_secs(5)) {
         if let Ok(chunk) = tokio::time::timeout(Duration::from_millis(250), captured.recv()).await {
             let Some(chunk) = chunk else { break };
             let index = usize::from(chunk.source == audio::AudioSource::System);
@@ -128,8 +151,15 @@ async fn managed_gigaam_transcribes_both_native_streams_and_records() {
         "speech did not reach both transcript paths"
     );
     for name in ["mic.wav", "system.wav"] {
-        let recording = hound::WavReader::open(temporary.path().join("speech").join(name)).unwrap();
+        let mut recording =
+            hound::WavReader::open(temporary.path().join("speech").join(name)).unwrap();
         assert!(recording.duration() >= 32000, "short recorded channel");
+        assert!(
+            recording
+                .samples::<i16>()
+                .any(|sample| sample.unwrap().unsigned_abs() > 500),
+            "silent recorded channel: {name}"
+        );
     }
     stt::reset_gigaam_cache();
 }
