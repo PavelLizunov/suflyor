@@ -15,6 +15,8 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+pub(crate) mod storage;
+
 // Kept separate from portable settings: a model disk belongs to this machine.
 static MODEL_STORAGE_ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
 

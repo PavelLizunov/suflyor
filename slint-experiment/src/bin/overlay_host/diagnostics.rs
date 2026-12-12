@@ -47,7 +47,7 @@ pub(super) fn mic_record_error(error: &anyhow::Error, ru: bool) -> Option<&'stat
     #[cfg(target_os = "macos")]
     {
         use overlay_backend::audio::MicRouteError;
-        return Some(match (error.downcast_ref::<MicRouteError>()?, ru) {
+        Some(match (error.downcast_ref::<MicRouteError>()?, ru) {
             (MicRouteError::Unavailable, true) => {
                 "Выбранный микрофон недоступен. Подключите его или проверьте настройки звука."
             }
@@ -66,7 +66,7 @@ pub(super) fn mic_record_error(error: &anyhow::Error, ru: bool) -> Option<&'stat
             (MicRouteError::Interrupted, false) => {
                 "Audio device changed. Recording discarded — please try again."
             }
-        });
+        })
     }
     #[cfg(not(target_os = "macos"))]
     {

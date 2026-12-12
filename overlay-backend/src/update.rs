@@ -265,10 +265,14 @@ pub async fn download_installer(url: &str) -> Result<PathBuf> {
             "could not fetch the release digest to verify the installer ({e}) — refusing to auto-install; check your connection and retry, or update manually from the releases page"
         ),
     }
-    let dir = std::env::temp_dir().join("suflyor-update");
-    std::fs::create_dir_all(&dir).context("create temp update dir")?;
+    stage_installer(&std::env::temp_dir(), &bytes)
+}
+
+fn stage_installer(temp: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let dir = temp.join("suflyor-update");
+    crate::paths::storage::create_dir(&dir, true).context("create temp update dir")?;
     let path = dir.join(INSTALLER_ASSET);
-    std::fs::write(&path, &bytes).context("write installer to temp")?;
+    crate::paths::replace_private(&path, bytes).context("write installer to temp")?;
     Ok(path)
 }
 
@@ -288,6 +292,29 @@ pub fn run_installer(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_staging_is_private_and_does_not_follow_links() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("suflyor-update");
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other)?;
+        symlink(&other, &dir)?;
+        assert!(stage_installer(tmp.path(), b"new").is_err());
+        std::fs::remove_file(&dir)?;
+        std::fs::create_dir(&dir)?;
+        let target = other.join("existing");
+        std::fs::write(&target, b"saved")?;
+        symlink(&target, dir.join(INSTALLER_ASSET))?;
+        let file = stage_installer(tmp.path(), b"new")?;
+        assert_eq!(std::fs::read(&target)?, b"saved");
+        assert_eq!(std::fs::read(&file)?, b"new");
+        assert_eq!(std::fs::metadata(dir)?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(file)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
 
     #[test]
     fn version_compare() {
