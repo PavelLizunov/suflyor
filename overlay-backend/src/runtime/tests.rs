@@ -1353,6 +1353,24 @@ fn streaming_hides_marked_up_terms_across_deltas_and_trailing_line_breaks() {
 }
 
 #[test]
+fn a_finished_terms_sentence_is_visible_even_before_done() {
+    for sentence in [
+        "Answer.\r\n**Terms:** Payment is due within thirty days after delivery.\r\n".to_owned(),
+        "Ответ.\nТермины: etcd; один два три четыре пять шесть\n\n".to_owned(),
+        format!("Ответ.\nТермины: {}\n", "я".repeat(49)),
+    ] {
+        assert_eq!(streaming_answer_text(&sentence), sentence);
+        assert_eq!(split_terms_line(&sentence), (sentence, vec![]));
+    }
+    let list = format!(
+        "Answer.\nTerms: one two three four five, {}\n",
+        "я".repeat(48)
+    );
+    assert_eq!(streaming_answer_text(&list), "Answer.");
+    assert_eq!(split_terms_line(&list).1.len(), 2);
+}
+
+#[test]
 fn streaming_answer_borrows_visible_text_and_done_rechecks_the_last_line() {
     for (answer, visible) in [
         ("Ответ. \r\n  __ТЕР", "Ответ."),

@@ -37,7 +37,16 @@ pub fn streaming_answer_text(partial: &str) -> &str {
     // separate CRLF arrives before Done. Keep the original bytes for prose.
     let trimmed = partial.trim_end();
     let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
-    if matches_terms_label(terms_line_start(last), true) || terms_line_rest(last).is_some() {
+    if let Some(rest) = terms_line_rest(last) {
+        // Once the line ends, prose that cannot form a list should stay
+        // visible, even if the provider pauses before sending Done.
+        if partial[trimmed.len()..].contains('\n')
+            && rest.split([',', ';']).map(clean_term).any(term_is_prose)
+        {
+            return partial;
+        }
+        head.trim_end()
+    } else if matches_terms_label(terms_line_start(last), true) {
         head.trim_end()
     } else {
         partial
@@ -52,11 +61,15 @@ const MAX_TERM_WORDS: usize = 5;
 /// Token limit of a definition: two or three sentences and a terms line.
 pub const TERM_DEFINITION_MAX_TOKENS: u32 = 220;
 
-fn clean_term(raw: &str) -> String {
+fn clean_term(raw: &str) -> &str {
     raw.trim()
         .trim_matches(|c: char| matches!(c, '*' | '_' | '`' | '"' | '«' | '»' | '.' | ';'))
         .trim()
-        .to_string()
+}
+
+fn term_is_prose(term: &str) -> bool {
+    term.chars().nth(MAX_TERM_CHARS).is_some()
+        || term.split_whitespace().nth(MAX_TERM_WORDS).is_some()
 }
 
 /// Split an answer into the text to show and the terms of its last line.
@@ -66,18 +79,13 @@ fn clean_term(raw: &str) -> String {
 #[must_use]
 pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
     let trimmed = answer.trim_end();
-    let (head, last) = match trimmed.rfind('\n') {
-        Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
-        None => ("", trimmed),
-    };
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
     let Some(rest) = terms_line_rest(last) else {
         return (answer.to_string(), Vec::new());
     };
     let mut terms: Vec<String> = Vec::new();
-    for raw in rest.split([',', ';']) {
-        let term = clean_term(raw);
-        if term.chars().count() > MAX_TERM_CHARS || term.split_whitespace().count() > MAX_TERM_WORDS
-        {
+    for term in rest.split([',', ';']).map(clean_term) {
+        if term_is_prose(term) {
             return (answer.to_string(), Vec::new());
         }
         if term.is_empty()
@@ -88,7 +96,7 @@ pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
             continue;
         }
         if terms.len() < MAX_TERMS {
-            terms.push(term);
+            terms.push(term.to_owned());
         }
     }
     if terms.is_empty() {

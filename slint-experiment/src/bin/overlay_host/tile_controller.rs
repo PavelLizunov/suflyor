@@ -508,6 +508,18 @@ pub(crate) struct OverlayBarBridge {
     pub(crate) last_cap_notice: std::sync::Mutex<std::time::Instant>,
 }
 
+pub(crate) fn completed_tile_body(
+    kind: TileKind,
+    original: &str,
+) -> (std::borrow::Cow<'_, str>, Vec<String>) {
+    if kind == TileKind::Auto {
+        let (shown, terms) = overlay_backend::runtime::split_terms_line(original);
+        (std::borrow::Cow::Owned(shown), terms)
+    } else {
+        (std::borrow::Cow::Borrowed(original), Vec::new())
+    }
+}
+
 fn streaming_tile_body(
     prefix: &str,
     accumulated: &str,
@@ -1325,6 +1337,19 @@ impl SlintUiBridge for OverlayBarBridge {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn completed_auto_tile_keeps_original_terms_for_followups() {
+        let original = "Answer.\r\n**Terms:** etcd, Raft\r\n".to_string();
+        let (shown, terms) = completed_tile_body(TileKind::Auto, &original);
+        assert_eq!(shown.into_owned(), "Answer.");
+        assert_eq!(terms, ["etcd", "Raft"]);
+        for kind in [TileKind::Manual, TileKind::Summary, TileKind::Snippet] {
+            let (shown, terms) = completed_tile_body(kind, &original);
+            assert_eq!(shown, "Answer.\r\n**Terms:** etcd, Raft\r\n");
+            assert!(terms.is_empty());
+        }
+    }
 
     #[test]
     fn streaming_body_keeps_the_prefix_and_hides_terms_only_in_fast_answers() {

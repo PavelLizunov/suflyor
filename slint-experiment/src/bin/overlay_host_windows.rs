@@ -2111,22 +2111,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         const MAX_LIVE_TILES: usize = 16;
         let mut processed = 0;
         while processed < MAX_SPAWNS_PER_TICK {
-            let Ok(mut req) = spawn_rx.try_recv() else {
+            let Ok(req) = spawn_rx.try_recv() else {
                 break;
             };
             processed += 1;
             if req.generation != bridge_for_poll.spawn_generation.load(Ordering::SeqCst) {
                 continue;
             }
-            // A fast answer ends with its terms: shown as buttons, not as text.
-            // Only auto tiles ask for them; a note or a summary keeps its text.
-            let answer_terms = if req.kind == TileKind::Auto {
-                let (shown, terms) = overlay_backend::runtime::split_terms_line(&req.spec.answer);
-                req.spec.answer = shown;
-                terms
-            } else {
-                Vec::new()
-            };
+            // Auto tiles show terms as buttons. Preserve the provider's
+            // complete answer for follow-ups, just as F9 and PTT do.
+            let (display_answer, answer_terms) = completed_tile_body(req.kind, &req.spec.answer);
             // The end of a streaming auto tile reuses its window. A tile the
             // user already closed (or the cap evicted) stays closed.
             let reused = if req.action == SpawnAction::New {
@@ -2229,7 +2223,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
             // Render answer markdown via the spike adapter
             // (same pattern as on_spawn_tile_clicked at ~line 996).
-            let blocks: Vec<MarkdownBlock> = markdown::parse(&req.spec.answer)
+            let blocks: Vec<MarkdownBlock> = markdown::parse(&display_answer)
                 .into_iter()
                 .map(|b| MarkdownBlock {
                     kind: b.kind,
@@ -2319,7 +2313,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     | TileKind::Debrief
                     | TileKind::Summary
             );
-            if is_conversational && !req.spec.answer.trim().is_empty() {
+            if is_conversational && !display_answer.trim().is_empty() {
                 let convo_id = CONVO_SEQ.fetch_add(1, Ordering::Relaxed) as i32;
                 tile.set_convo_id(convo_id);
                 tile.set_followup_busy(false); // answer already complete
@@ -2431,7 +2425,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     tile.set_followup_busy(true);
                     let bridge_seed = bridge_for_poll.clone();
                     let weak_seed = tile.as_weak();
-                    let rendered = req.spec.answer.clone();
+                    let rendered = display_answer.into_owned();
+                    let original = req.spec.answer;
                     std::thread::spawn(move || {
                         let meeting_context = overlay_backend::memory::context_for_meeting(
                             &meeting_context,
@@ -2447,7 +2442,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         );
                         messages.push(ai::ChatMessage {
                             role: "assistant".into(),
-                            content: ai::MessageContent::Text(rendered.clone()),
+                            content: ai::MessageContent::Text(original),
                         });
                         let _ = slint::invoke_from_event_loop(move || {
                             // Seed + un-busy ONLY if that exact tile still exists — a tile
