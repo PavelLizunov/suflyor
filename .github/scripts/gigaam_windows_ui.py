@@ -46,7 +46,23 @@ def verify(models):
 
     def control(window, label, key="label"):
         return wait(lambda: next((e for e in mcp.tree(window)
-                                  if str(e[key]).startswith(label)), None), label)
+                                  if e["width"] > 0 and e["height"] > 0 and e["opacity"]
+                                  and str(e[key]).startswith(label)), None), label)
+
+    def open_stt(window):
+        # Windows starts on the basic pane, where the STT navigation item
+        # doesn't exist yet. A reused window can already be in advanced mode.
+        def navigation(labels):
+            return next((e for e in mcp.tree(window)
+                         if e["role"] == "Button" and e["label"] in labels
+                         and e["width"] > 0 and e["height"] > 0 and e["opacity"]), None)
+
+        entry = wait(lambda: navigation({"Advanced settings", "STT"}), "Settings navigation")
+        if entry["label"] == "Advanced settings":
+            mcp.click(entry)
+            print("Opened advanced Windows settings", flush=True)
+            entry = wait(lambda: navigation({"STT"}), "advanced STT tab")
+        mcp.click(entry)
 
     def connect():
         mcp.connect(f"http://127.0.0.1:{port}/mcp")
@@ -59,7 +75,7 @@ def verify(models):
                                 None), "bar")
         mcp.click(control(bar, "Settings"))
         win = wait(lambda: mcp.find_window("settings"), "settings")
-        mcp.click(control(win, "STT"))
+        open_stt(win)
         mcp.click(control(win, "Cloud (Groq Whisper)", "value"))
         mcp.click(control(win, "Local GigaAM"))
         previous = "v3 INT8"
