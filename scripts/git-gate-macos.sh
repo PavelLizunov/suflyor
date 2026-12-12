@@ -48,6 +48,16 @@ if $full; then
 fi
 cargo test --manifest-path overlay-backend/Cargo.toml
 
+echo "=== CoreAudio capture lifecycle (simulated devices) ==="
+(
+  fixture="$(mktemp -d "${TMPDIR:-/tmp}/suflyor-capture.XXXXXXXX")"
+  trap 'rm -f "$fixture/test"; rmdir "$fixture"' EXIT
+  xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=14.2 \
+    -I overlay-backend/native/macos -framework Foundation -framework CoreAudio \
+    overlay-backend/tests/macos_capture_lifecycle.m -o "$fixture/test"
+  "$fixture/test"
+)
+
 echo "=== macOS portable Slint/UI ==="
 cargo fmt --manifest-path slint-experiment/Cargo.toml --all -- --check
 cargo check --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host \
