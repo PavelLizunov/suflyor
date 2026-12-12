@@ -50,6 +50,26 @@ fn regular_file(file: &Path) -> bool {
     fs::symlink_metadata(file).is_ok_and(|meta| meta.is_file())
 }
 
+// A repair temporarily moves a damaged package aside. Once publication
+// succeeds, remove only our manifest files from that exact backup. Leave
+// unrelated files, directories and links intact, even inside staging.
+fn retire_replaced_package(previous: &Path, pkg: &Package) {
+    if !regular_dir(previous) {
+        return;
+    }
+    for asset in pkg.files.iter().chain([&MODEL]) {
+        let file = previous.join(asset.name);
+        if regular_file(&file) && fs::remove_file(file).is_err() {
+            log::warn!("Could not retire a replaced GigaAM RNN-T file");
+        }
+    }
+    if fs::remove_dir(previous).is_ok() {
+        if let Some(parent) = previous.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+}
+
 impl Asset {
     fn present(&self, dir: &Path) -> bool {
         let path = dir.join(self.name);
@@ -211,8 +231,7 @@ impl GigaamRnnt {
         fs::rename(&weight, candidate.join(MODEL.name))?;
         let publish = || -> Result<()> {
             bail_if_cancelled(cancel)?;
-            // Preserve a damaged installation for recovery. Never delete a
-            // previously selected folder or overwrite an ONNX model.
+            // Keep rollback possible until the new package is in place.
             let previous = if dir.exists() {
                 let backup = tempfile::Builder::new()
                     .prefix("previous-")
@@ -228,6 +247,9 @@ impl GigaamRnnt {
                     fs::rename(previous, &dir)?;
                 }
                 return Err(error.into());
+            }
+            if let Some(previous) = previous {
+                retire_replaced_package(&previous, pkg);
             }
             Ok(())
         };
@@ -355,6 +377,26 @@ mod tests {
         assert!(second.unwrap_err().to_string().contains("SHA-256"));
         assert!(!partial.exists());
         assert_eq!(fs::read(dir.join("keep")).unwrap(), b"previous");
+    }
+
+    #[test]
+    fn repairs_retire_only_managed_files_after_publication() {
+        let pkg = &manifest::PACKAGES[0];
+        let root = tempfile::tempdir().unwrap();
+        let backup = root.path().join("previous-test");
+        let dir = backup.join(DIRECTORY);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MODEL.name), b"damaged").unwrap();
+        fs::write(dir.join(pkg.files[0].name), b"replaced").unwrap();
+        fs::write(dir.join("notes"), b"preserve").unwrap();
+        retire_replaced_package(&dir, pkg);
+        assert_eq!(fs::read(dir.join("notes")).unwrap(), b"preserve");
+        assert!(!dir.join(MODEL.name).exists());
+        assert!(!dir.join(pkg.files[0].name).exists());
+        fs::remove_file(dir.join("notes")).unwrap();
+        retire_replaced_package(&dir, pkg);
+        assert!(!backup.exists());
+        assert!(root.path().is_dir());
     }
 
     #[test]

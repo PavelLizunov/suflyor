@@ -32,6 +32,13 @@ If the child exits between utterances, the next utterance starts a fresh
 verified instance. An upload that fails is never replayed. **Test STT
 connection** checks speech again on a warm RNN-T server.
 
+After a stop, the next session verifies the package and authenticates the
+new engine before capture. Only setup and explicit checks decode the synthetic
+probe. Ordinary starts and automatic recovery avoid that extra transcription.
+During repair the previous package stays available until the new directory
+is in place. The installer then retires replaced package files, leaving
+unrelated entries in the staging backup.
+
 Run the native RNN-T test in an isolated, writable directory by setting
 `SUFLYOR_GIGAAM_V4_TEST_MODELS` to its absolute path and running
 `cargo test --manifest-path overlay-backend/Cargo.toml --lib real_gigaam_rnnt_recognizes_speech -- --ignored`.

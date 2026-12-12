@@ -326,13 +326,9 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
     }
 }
 
-/// Synchronous one-shot validation that a GigaAM model directory actually
-/// loads. Used by the session-start path (which is sync + on the UI thread) to
-/// fail fast with a clear error BEFORE the capture/STT pipeline spins up,
-/// mirroring the cloud "Groq key not set" bail. Blocks for the load duration
-/// (~0.5 s) — acceptable for a once-per-session start gate. The validated model
-/// remains in the shared cache so `spawn` does not immediately load it again.
-/// On unsupported platforms this always fails with an explicit error.
+/// Fail before starting capture if the local recognizer cannot load. A cold
+/// RNN-T start checks the files and the server's identity. Speech verification
+/// belongs to setup and Settings. The live pipeline reuses the loaded model.
 pub fn validate_gigaam_dir(model_dir: &str) -> Result<()> {
     shared_gigaam_model(model_dir).map(|_model| ())
 }
@@ -927,12 +923,11 @@ pub fn prepare_gigaam_dir(model_dir: &str) -> Result<PreparedGigaam> {
     let current = current_model(&guard, model_dir);
     drop(guard);
     let model = match current {
-        Some(model) => {
-            model.lock().unwrap_or_else(|e| e.into_inner()).check()?;
-            model
-        }
+        Some(model) => model,
         None => Arc::new(Mutex::new(load_gigaam(model_dir)?)),
     };
+    // Require real speech both on the first activation and on a warm recheck.
+    model.lock().unwrap_or_else(|e| e.into_inner()).check()?;
     Ok(PreparedGigaam(model_dir.to_owned(), model))
 }
 

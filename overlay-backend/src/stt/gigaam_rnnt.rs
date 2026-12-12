@@ -110,15 +110,13 @@ impl Session {
                 Err(_) => anyhow::bail!("Local STT readiness failed"),
             }
         }
-        let result = self
-            .transcribe(&encode_wav_pcm_i16_mono_16k(&pcm(PROBE))?)
-            .await?;
-        check_speech(&result)
+        // Cold session starts and child restarts need an authenticated
+        // identity, without decoding a second, synthetic utterance. Setup
+        // and the explicit Settings check run the speech probe separately.
+        self.verify_identity().await
     }
 
-    async fn transcribe(&mut self, wav: &[u8]) -> Result<String> {
-        // Recheck identity before every upload. A port may have been reused
-        // since the previous utterance. Never retry the audio via another route.
+    async fn verify_identity(&mut self) -> Result<()> {
         self.alive()?;
         let reply = self
             .client
@@ -140,7 +138,13 @@ impl Session {
             matches_identity(&models, &self.id),
             "Unexpected local STT identity"
         );
-        self.alive()?;
+        self.alive()
+    }
+
+    async fn transcribe(&mut self, wav: &[u8]) -> Result<String> {
+        // Recheck identity before every upload. A port may have been reused
+        // since the previous utterance. Never retry the audio via another route.
+        self.verify_identity().await?;
         let text = transcribe_once_attempt(
             &self.client,
             &format!("{}/audio/transcriptions", self.url),
@@ -273,6 +277,21 @@ mod tests {
         let backend = crate::config::SttBackendCfg::Gigaam {
             model_dir: dir.to_string_lossy().into_owned(),
         };
+        let path = dir.to_str().unwrap();
+        let started = std::time::Instant::now();
+        let prepared = crate::stt::prepare_gigaam_dir(path).unwrap();
+        let setup = started.elapsed();
+        prepared.activate();
+        let started = std::time::Instant::now();
+        crate::stt::validate_gigaam_dir(path).unwrap();
+        let warm = started.elapsed();
+        crate::stt::reset_gigaam_cache();
+        let started = std::time::Instant::now();
+        crate::stt::validate_gigaam_dir(path).unwrap();
+        eprintln!(
+            "RNN-T setup with speech {setup:?}, cached start {warm:?}, cold start {:?}",
+            started.elapsed()
+        );
         let english = pcm(PROBE);
         let text = crate::stt::transcribe_once(&backend, &english, None, None)
             .await
