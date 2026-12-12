@@ -320,13 +320,8 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                         .install(&options.root, &cancel_t, &report)
                         .map(|dir| dir.to_string_lossy().into_owned()),
                     (None, None) if selected == RNNT => {
-                        if cfg_t.read().deep_lock || overlay_backend::deep_lock::deep_lock_active()
-                        {
-                            Err(anyhow::anyhow!("Local setup locked"))
-                        } else {
-                            GigaamRnnt::install(&options.root, &cancel_t, &report)
-                                .map(|dir| dir.to_string_lossy().into_owned())
-                        }
+                        GigaamRnnt::install(&options.root, &cancel_t, &report)
+                            .map(|dir| dir.to_string_lossy().into_owned())
                     }
                     (None, None) if selected == 0 => {
                         overlay_backend::local_ai::install(&options, &cancel_t, &report)

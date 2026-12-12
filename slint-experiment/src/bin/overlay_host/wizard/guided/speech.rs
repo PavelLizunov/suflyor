@@ -325,13 +325,13 @@ fn verify_inner(
         return Err(settings_changed(ru).into());
     }
     if ru {
-        let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
+        let (verified, model) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
         let backend = save_verified(
             cfg,
             &snapshot,
             &mic,
             &system,
-            VerifiedProvider::GigaAm(&dir),
+            VerifiedProvider::GigaAm(model),
             cancel,
             ru,
         )?;
@@ -581,8 +581,8 @@ fn ensure_gigaam(
 }
 
 /// Use the installed GigaAM (or install it with STT-only options) to
-/// transcribe the SAME recording. Returns the verified phrase and the folder
-/// to select; the caller saves it only after the phrase verifies.
+/// transcribe the SAME recording. The candidate stays outside the live cache
+/// until the phrase is verified and the selection is persisted.
 fn repair_russian_speech(
     cfg: &SharedConfig,
     snapshot: &Snapshot,
@@ -590,7 +590,7 @@ fn repair_russian_speech(
     ru: bool,
     progress: &dyn Fn(Progress),
     cancel: &AtomicBool,
-) -> Result<(String, String), String> {
+) -> Result<(String, stt::PreparedGigaam), String> {
     let dir = ensure_gigaam(cfg, &snapshot.gigaam_dir, cancel, ru, progress)?;
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled(ru));
@@ -602,9 +602,16 @@ fn repair_russian_speech(
     let backend = SttBackendCfg::Gigaam {
         model_dir: dir.clone(),
     };
-    let transcript = transcribe(&backend, pcm, "ru", ru)?;
+    let (transcript, model) = bounded_recognition(&backend, ru, async {
+        let samples = pcm.to_vec();
+        tokio::task::spawn_blocking(move || {
+            let model = stt::prepare_gigaam_dir(&dir)?;
+            Ok((model.transcribe(&samples)?, model))
+        })
+        .await?
+    })?;
     let verified = matched_phrase(&transcript, ru).ok_or_else(|| retry_phrase(ru, &transcript))?;
-    Ok((verified, dir))
+    Ok((verified, model))
 }
 
 /// The saved GigaAM folder when complete, else the managed install folder.
@@ -620,6 +627,18 @@ fn transcribe(
     language: &str,
     ru: bool,
 ) -> Result<String, String> {
+    bounded_recognition(
+        backend,
+        ru,
+        stt::transcribe_once(backend, pcm, Some(language), None),
+    )
+}
+
+fn bounded_recognition<T>(
+    backend: &SttBackendCfg,
+    ru: bool,
+    task: impl std::future::Future<Output = anyhow::Result<T>>,
+) -> Result<T, String> {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -630,13 +649,11 @@ fn transcribe(
             return Err(runtime_unavailable(ru));
         }
     };
-    let outcome = runtime.block_on(async {
-        tokio::time::timeout(
-            std::time::Duration::from_secs(60),
-            stt::transcribe_once(backend, pcm, Some(language), None),
-        )
-        .await
-    });
+    let outcome = runtime
+        .block_on(async { tokio::time::timeout(std::time::Duration::from_secs(60), task).await });
+    // Dropping a runtime synchronously waits for its blocking jobs. Allow a
+    // timed-out candidate to finish and drop without hanging the wizard.
+    runtime.shutdown_background();
     match outcome {
         Ok(Ok(transcript)) => Ok(transcript),
         Ok(Err(_)) => {
@@ -711,7 +728,7 @@ fn shown(text: &str) -> String {
 
 enum VerifiedProvider<'a> {
     KeepCurrent,
-    GigaAm(&'a str),
+    GigaAm(stt::PreparedGigaam),
     Whisper,
     Subscription {
         offer: &'a Speech,
@@ -749,13 +766,15 @@ fn save_verified(
         next.system_audio_device = system.clone();
         changed = true;
     }
+    let mut prepared = None;
     match provider {
-        VerifiedProvider::GigaAm(dir)
-            if next.stt_provider != "gigaam" || next.stt_gigaam_dir.as_str() != dir =>
-        {
-            next.stt_provider = "gigaam".to_string();
-            next.stt_gigaam_dir = dir.to_string();
-            changed = true;
+        VerifiedProvider::GigaAm(model) => {
+            if next.stt_provider != "gigaam" || next.stt_gigaam_dir != model.directory() {
+                next.stt_provider = "gigaam".to_string();
+                next.stt_gigaam_dir = model.directory().to_owned();
+                changed = true;
+            }
+            prepared = Some(model);
         }
         VerifiedProvider::Whisper => {
             next.stt_provider = "whisper".into();
@@ -771,19 +790,21 @@ fn save_verified(
             next.stt_language = Some(language.into());
             changed = true;
         }
-        VerifiedProvider::KeepCurrent | VerifiedProvider::GigaAm(_) => {}
+        VerifiedProvider::KeepCurrent => {}
     }
-    if !changed {
-        return Ok(current.stt_backend());
+    if changed {
+        if current.deep_lock || deep_lock::deep_lock_active() {
+            return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
+        }
+        config::save(&next).map_err(|_| {
+            log::warn!("guided speech: verified sound setting save failed");
+            cannot_save(ru)
+        })?;
+        *current = next;
     }
-    if current.deep_lock || deep_lock::deep_lock_active() {
-        return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
+    if let Some(model) = prepared {
+        model.activate();
     }
-    config::save(&next).map_err(|_| {
-        log::warn!("guided speech: verified sound setting save failed");
-        cannot_save(ru)
-    })?;
-    *current = next;
     Ok(current.stt_backend())
 }
 

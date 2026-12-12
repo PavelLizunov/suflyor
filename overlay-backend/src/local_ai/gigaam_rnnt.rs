@@ -4,7 +4,7 @@ mod manifest;
 
 use super::{
     bail_if_cancelled, curl_resumable, extract_zip, file_len, free_bytes_on_volume,
-    sha256_hex_with_progress, verify_sha256, Progress,
+    sha256_hex_with_progress, Progress,
 };
 use anyhow::{ensure, Context, Result};
 use std::fs;
@@ -59,6 +59,12 @@ impl Asset {
     fn partial(&self, staging: &Path) -> PathBuf {
         staging.join(format!("{}.part", self.name))
     }
+
+    fn matches(&self, path: &Path, cancel: &AtomicBool) -> Result<bool> {
+        Ok(regular_file(path)
+            && file_len(path) == self.bytes
+            && sha256_hex_with_progress(path, |_| bail_if_cancelled(cancel))? == self.sha256)
+    }
 }
 
 pub struct GigaamRnnt;
@@ -88,6 +94,15 @@ impl GigaamRnnt {
     }
 
     fn verify(dir: &Path, pkg: &Package, cancel: &AtomicBool) -> Result<()> {
+        Self::verify_runtime(dir, pkg, cancel)?;
+        ensure!(
+            MODEL.matches(&dir.join(MODEL.name), cancel)?,
+            "GigaAM RNN-T model failed SHA-256 verification"
+        );
+        Ok(())
+    }
+
+    fn verify_runtime(dir: &Path, pkg: &Package, cancel: &AtomicBool) -> Result<()> {
         // A plugin or an additional DLL in the executable search path is not
         // part of the pinned runtime. Refuse links and unexpected entries too.
         ensure!(regular_dir(dir), "GigaAM RNN-T directory unavailable");
@@ -100,12 +115,9 @@ impl GigaamRnnt {
                 "Unexpected file in GigaAM RNN-T package"
             );
         }
-        for asset in pkg.files.iter().chain([&MODEL]) {
+        for asset in pkg.files {
             ensure!(
-                asset.present(dir)
-                    && sha256_hex_with_progress(&dir.join(asset.name), |_| bail_if_cancelled(
-                        cancel
-                    ))? == asset.sha256,
+                asset.matches(&dir.join(asset.name), cancel)?,
                 "GigaAM RNN-T package failed SHA-256 verification"
             );
         }
@@ -179,7 +191,10 @@ impl GigaamRnnt {
                     }
                 },
             )?;
-            verify_sha256(&part, asset.sha256, LABEL)?;
+            if !asset.matches(&part, cancel)? {
+                fs::remove_file(&part)?;
+                anyhow::bail!("GigaAM RNN-T download failed SHA-256 verification");
+            }
             verified += asset.bytes;
             report(verified);
         }
@@ -188,11 +203,13 @@ impl GigaamRnnt {
         let archive = pkg.archive.partial(&staging);
         extract_zip(&archive, stage.path())?;
         let candidate = stage.path().join(pkg.folder);
-        ensure!(regular_dir(&candidate), "Missing CrispASR package");
+        // The GGUF has just been verified. Move it on the same volume only
+        // after checking the unpacked runtime. Verify both again before launch.
+        Self::verify_runtime(&candidate, pkg, cancel)?;
+        bail_if_cancelled(cancel)?;
         let weight = MODEL.partial(&staging);
         fs::rename(&weight, candidate.join(MODEL.name))?;
         let publish = || -> Result<()> {
-            Self::verify(&candidate, pkg, cancel)?;
             bail_if_cancelled(cancel)?;
             // Preserve a damaged installation for recovery. Never delete a
             // previously selected folder or overwrite an ONNX model.
@@ -202,8 +219,7 @@ impl GigaamRnnt {
                     .tempdir_in(&staging)?;
                 let path = backup.path().join(DIRECTORY);
                 fs::rename(&dir, &path)?;
-                backup.keep();
-                Some(path)
+                Some(backup.keep().join(DIRECTORY))
             } else {
                 None
             };
@@ -313,6 +329,32 @@ mod tests {
         );
         assert!(GigaamRnnt::install(root.path(), &AtomicBool::new(true), &|_| {}).is_err());
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn bad_download_does_not_replace_existing_files_and_cancel_keeps_part() {
+        let Some(pkg) = package() else { return };
+        let root = tempfile::tempdir().unwrap();
+        let dir = GigaamRnnt::directory(root.path());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("keep"), b"previous").unwrap();
+        let staging = root.path().join(".gigaam-rnnt-download");
+        fs::create_dir(&staging).unwrap();
+        let partial = pkg.archive.partial(&staging);
+        fs::File::create(&partial)
+            .unwrap()
+            .set_len(pkg.archive.bytes)
+            .unwrap();
+        let cancel = AtomicBool::new(false);
+        let first = GigaamRnnt::install(root.path(), &cancel, &|_| {
+            cancel.store(true, std::sync::atomic::Ordering::Release);
+        });
+        assert!(first.is_err() && partial.exists());
+        cancel.store(false, std::sync::atomic::Ordering::Release);
+        let second = GigaamRnnt::install(root.path(), &cancel, &|_| {});
+        assert!(second.unwrap_err().to_string().contains("SHA-256"));
+        assert!(!partial.exists());
+        assert_eq!(fs::read(dir.join("keep")).unwrap(), b"previous");
     }
 
     #[test]

@@ -122,6 +122,13 @@ mod gigaam_shim {
     }
 
     impl Model {
+        pub(super) fn check(&mut self) -> anyhow::Result<()> {
+            if let Self::Rnnt(model) = self {
+                model.check()?;
+            }
+            Ok(())
+        }
+
         pub(super) fn stopped(&self) -> bool {
             matches!(self, Self::Rnnt(model) if model.stopped())
         }
@@ -162,6 +169,10 @@ mod gigaam_shim {
     }
 
     impl Model {
+        pub(super) fn check(&mut self) -> anyhow::Result<()> {
+            Err(unsupported())
+        }
+
         pub(super) fn stopped(&self) -> bool {
             true
         }
@@ -299,7 +310,7 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
         SttBackendCfg::Gigaam { model_dir } => {
             let dir = model_dir.clone();
             tokio::task::spawn_blocking(move || {
-                shared_gigaam_model(&dir)
+                prepare_gigaam_dir(&dir)
                     .map(|_model| "GigaAM model loaded OK".to_string())
                     .map_err(|e| {
                         if e.to_string() == GIGAAM_NOT_DOWNLOADED {
@@ -879,6 +890,15 @@ static GIGAAM_CACHE: std::sync::OnceLock<Mutex<Option<(String, SharedGigaamModel
 pub struct PreparedGigaam(String, SharedGigaamModel);
 
 impl PreparedGigaam {
+    pub fn directory(&self) -> &str {
+        &self.0
+    }
+
+    /// Check a setup recording without replacing the current live recognizer.
+    pub fn transcribe(&self, pcm: &[i16]) -> Result<String> {
+        gigaam_transcribe(&self.1, pcm)
+    }
+
     pub fn activate(self) {
         let mut guard = GIGAAM_CACHE
             .get_or_init(|| Mutex::new(None))
@@ -904,8 +924,13 @@ pub fn prepare_gigaam_dir(model_dir: &str) -> Result<PreparedGigaam> {
         .get_or_init(|| Mutex::new(None))
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    let model = match current_model(&guard, model_dir) {
-        Some(model) => model,
+    let current = current_model(&guard, model_dir);
+    drop(guard);
+    let model = match current {
+        Some(model) => {
+            model.lock().unwrap_or_else(|e| e.into_inner()).check()?;
+            model
+        }
         None => Arc::new(Mutex::new(load_gigaam(model_dir)?)),
     };
     Ok(PreparedGigaam(model_dir.to_owned(), model))

@@ -52,6 +52,7 @@ impl Session {
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(1))
             .timeout(Duration::from_secs(45))
             .build()?;
@@ -77,6 +78,20 @@ impl Session {
         Ok(())
     }
 
+    // A live recording keeps the same Model for the entire session. Replace
+    // a lost child before a new utterance, never replay a failed upload.
+    async fn recognize(slot: &mut Option<Self>, dir: &Path, wav: &[u8]) -> Result<String> {
+        if !slot.as_mut().is_some_and(|s| s.alive().is_ok()) {
+            *slot = None;
+            *slot = Some(Self::start(dir).await?);
+        }
+        let result = slot.as_mut().context(STOPPED)?.transcribe(wav).await;
+        if result.is_err() {
+            *slot = None;
+        }
+        result
+    }
+
     async fn probe(&mut self) -> Result<()> {
         let models = format!("{}/models", self.url);
         loop {
@@ -97,13 +112,8 @@ impl Session {
         }
         let result = self
             .transcribe(&encode_wav_pcm_i16_mono_16k(&pcm(PROBE))?)
-            .await?
-            .to_lowercase();
-        ensure!(
-            result.contains("open") && result.contains("server"),
-            "Local GigaAM speech check failed"
-        );
-        Ok(())
+            .await?;
+        check_speech(&result)
     }
 
     async fn transcribe(&mut self, wav: &[u8]) -> Result<String> {
@@ -146,6 +156,15 @@ impl Session {
     }
 }
 
+fn check_speech(text: &str) -> Result<()> {
+    let text = text.to_lowercase();
+    ensure!(
+        text.contains("open") && text.contains("server"),
+        "Local GigaAM speech check failed"
+    );
+    Ok(())
+}
+
 type Request = (Vec<u8>, mpsc::Sender<Result<String>>);
 
 pub(super) struct Model {
@@ -169,14 +188,14 @@ impl Model {
                     Ok((rt, session))
                 });
                 match result {
-                    Ok((rt, mut session)) => {
+                    Ok((rt, session)) => {
                         if ready.send(Ok(())).is_err() {
                             return;
                         }
+                        let mut slot = Some(session);
                         for (wav, reply) in queue {
-                            let result = rt.block_on(session.transcribe(&wav));
-                            let failed = result.is_err();
-                            if reply.send(result).is_err() || failed {
+                            let result = rt.block_on(Session::recognize(&mut slot, &dir, &wav));
+                            if reply.send(result).is_err() {
                                 break;
                             }
                         }
@@ -198,6 +217,10 @@ impl Model {
         self.thread
             .as_ref()
             .is_none_or(thread::JoinHandle::is_finished)
+    }
+
+    pub(super) fn check(&mut self) -> Result<()> {
+        check_speech(&self.transcribe(&pcm(PROBE))?)
     }
 
     pub(super) fn transcribe(&mut self, samples: &[i16]) -> Result<String> {
@@ -268,5 +291,25 @@ mod tests {
             }
         }
         crate::stt::reset_gigaam_cache();
+
+        // Simulate a child lost between utterances. The same worker slot
+        // must serve the next utterance using a new, verified identity.
+        let mut session = Session::start(&dir).await.unwrap();
+        let old_id = session.id.clone();
+        session.child.kill().unwrap();
+        session.child.wait().unwrap();
+        let mut slot = Some(session);
+        let wav = encode_wav_pcm_i16_mono_16k(&ru).unwrap();
+        let text = Session::recognize(&mut slot, &dir, &wav).await.unwrap();
+        assert_ne!(slot.as_ref().unwrap().id, old_id);
+        assert!(text.to_lowercase().contains("погода"));
+
+        // A failed identity check must reject this upload without replaying
+        // it. The next request is free to start a clean child.
+        slot.as_mut().unwrap().id = "stale".to_owned();
+        assert!(Session::recognize(&mut slot, &dir, &wav).await.is_err());
+        assert!(slot.is_none());
+        let text = Session::recognize(&mut slot, &dir, &wav).await.unwrap();
+        assert!(text.to_lowercase().contains("сегодня"));
     }
 }

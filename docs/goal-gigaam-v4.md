@@ -28,6 +28,9 @@ its own key and model identifier. The client checks the child and identifier
 before sending speech, rejects redirects, and bypasses proxies. An English
 speech probe runs before activation. A failed install, validation or save
 leaves the selected route intact. The cache owns the server during dictation.
+If the child exits between utterances, the next utterance starts a fresh
+verified instance. An upload that fails is never replayed. **Test STT
+connection** checks speech again on a warm RNN-T server.
 
 Run the native RNN-T test in an isolated, writable directory by setting
 `SUFLYOR_GIGAAM_V4_TEST_MODELS` to its absolute path and running
@@ -42,7 +45,8 @@ resampled using `ffmpeg -i pipe:0 -ar 16000 -ac 1 -f s16le`.
 | `gigaam-rnnt-ru.s16` | `-v ru -s 156` | Сегодня хорошая погода. |
 
 The test covers each language and the two clips joined with 2,250 silent
-samples. It checks routing and decoding only. It cannot establish microphone
+samples. It also covers child exit and a stale model identifier. These
+checks cover routing, lifecycle and decoding. They cannot establish microphone
 quality or accuracy on spontaneous bilingual speech.
 
 ## ONNX CTC packages
