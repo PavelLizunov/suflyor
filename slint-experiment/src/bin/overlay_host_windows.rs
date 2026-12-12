@@ -817,7 +817,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         ai_in_flight: Arc::new(std::sync::atomic::AtomicI32::new(0)),
         conversations: std::sync::Mutex::new(std::collections::HashMap::new()),
         stream_gen: Arc::new(AtomicU64::new(0)),
-        last_tile_render: std::sync::Mutex::new(std::time::Instant::now()),
         last_transcript_push: std::sync::Mutex::new(
             std::time::Instant::now() - std::time::Duration::from_secs(1),
         ),

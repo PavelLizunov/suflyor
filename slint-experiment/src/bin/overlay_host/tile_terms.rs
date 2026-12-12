@@ -12,12 +12,12 @@ use overlay_backend::ai;
 use overlay_backend::config::SharedConfig;
 use overlay_backend::runtime::{
     build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line, term_rows,
-    TERM_DEFINITION_MAX_TOKENS,
+    StreamFrames, StreamUpdate, TERM_DEFINITION_MAX_TOKENS,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Width the term buttons are laid out in: a default tile less its padding.
 const TERM_ROW_BUDGET_PX: f32 = 400.0;
@@ -163,38 +163,39 @@ pub(crate) fn wire_terms(
             let weak = tile.as_weak();
             let generation = generation.clone();
             rt_handle.spawn(async move {
-                let mut rx = ai::stream_chat_endpoint_plain(
+                let rx = ai::stream_chat_endpoint_plain(
                     endpoint,
                     messages,
                     TERM_DEFINITION_MAX_TOKENS,
                     true,
                 );
                 let mut text = String::new();
-                let mut last_push: Option<Instant> = None;
+                let mut frames = StreamFrames::new(rx, TERM_STREAM_PUSH);
                 let outcome = loop {
-                    match rx.recv().await {
-                        Some(ai::AiEvent::Delta { text: delta }) => {
+                    match frames.recv().await {
+                        Some(StreamUpdate::Event(ai::AiEvent::Delta { text: delta })) => {
                             text.push_str(&delta);
                             if generation.load(Ordering::SeqCst) != gen {
                                 return;
                             }
-                            if last_push.is_none_or(|at| at.elapsed() >= TERM_STREAM_PUSH) {
-                                last_push = Some(Instant::now());
-                                let shown = hide_terms_line_while_streaming(&text);
-                                let weak = weak.clone();
-                                let generation = generation.clone();
-                                let _ = slint::invoke_from_event_loop(move || {
-                                    if generation.load(Ordering::SeqCst) != gen {
-                                        return;
-                                    }
-                                    if let Some(t) = weak.upgrade() {
-                                        t.set_term_definition(SharedString::from(shown));
-                                    }
-                                });
-                            }
                         }
-                        Some(ai::AiEvent::Done { .. }) => break !text.trim().is_empty(),
-                        Some(ai::AiEvent::Error { message }) => {
+                        Some(StreamUpdate::Repaint) => {
+                            let shown = hide_terms_line_while_streaming(&text);
+                            let weak = weak.clone();
+                            let generation = generation.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if generation.load(Ordering::SeqCst) != gen {
+                                    return;
+                                }
+                                if let Some(t) = weak.upgrade() {
+                                    t.set_term_definition(SharedString::from(shown));
+                                }
+                            });
+                        }
+                        Some(StreamUpdate::Event(ai::AiEvent::Done { .. })) => {
+                            break !text.trim().is_empty()
+                        }
+                        Some(StreamUpdate::Event(ai::AiEvent::Error { message })) => {
                             log::warn!("term definition failed: {message}");
                             break false;
                         }

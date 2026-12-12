@@ -137,7 +137,7 @@ async fn stream_auto_tile_answer(
         {
             return Ok((String::new(), "cancelled".into()));
         }
-        let mut rx = if ai::tools::web_enabled() {
+        let rx = if ai::tools::web_enabled() {
             ai::stream_live_chat_endpoint(
                 endpoint.clone(),
                 ask.messages.clone(),
@@ -153,15 +153,28 @@ async fn stream_auto_tile_answer(
             )
         };
         let mut answer = String::new();
-        let mut last_push: Option<Instant> = None;
+        let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
         let outcome = loop {
             if label.is_some_and(|label| !events.tile_request_open(label)) {
                 return Ok((String::new(), "cancelled".into()));
             }
             // Wake up now and then so a stopped session closes the tile even
             // while the request still waits for its first token.
-            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, rx.recv()).await {
-                Ok(next) => next,
+            let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
+                Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
+                Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
+                    if lock(rt).session_gen != session_gen {
+                        break Ok("cancelled".to_string());
+                    }
+                    if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
+                        events.emit(
+                            AUTO_TILE_STREAM_CHANNEL,
+                            serde_json::json!({ "label": label, "text": answer }),
+                        );
+                    }
+                    continue;
+                }
+                Ok(None) => None,
                 Err(_) if lock(rt).session_gen != session_gen => {
                     break Ok("cancelled".to_string());
                 }
@@ -172,17 +185,6 @@ async fn stream_auto_tile_answer(
                     answer.push_str(&text);
                     if lock(rt).session_gen != session_gen {
                         break Ok("cancelled".to_string());
-                    }
-                    let due = match last_push {
-                        None => true,
-                        Some(at) => at.elapsed() >= AUTO_TILE_STREAM_PUSH,
-                    };
-                    if let (Some(label), true) = (label, due) {
-                        events.emit(
-                            AUTO_TILE_STREAM_CHANNEL,
-                            serde_json::json!({ "label": label, "text": answer }),
-                        );
-                        last_push = Some(Instant::now());
                     }
                 }
                 Some(ai::AiEvent::Tool { name, detail }) => {

@@ -173,6 +173,37 @@ impl Drop for GenGatedEvents {
 }
 
 impl RuntimeEvents for GenGatedEvents {
+    fn repaint_stream(&self) {
+        let (weak, body) = {
+            let slot = self
+                .bridge
+                .current_streaming
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            if self.my_gen != self.bridge.stream_gen.load(Ordering::SeqCst) {
+                return;
+            }
+            let Some(stream) = slot.as_ref() else { return };
+            (
+                stream.weak.clone(),
+                streaming_tile_body(
+                    &stream.prefix,
+                    &stream.accumulated,
+                    &stream.request_messages,
+                ),
+            )
+        };
+        let generation = self.bridge.stream_gen.clone();
+        let expected = self.my_gen;
+        let _ = slint::invoke_from_event_loop(move || {
+            if generation.load(Ordering::SeqCst) == expected {
+                if let Some(tile) = weak.upgrade() {
+                    tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
+                }
+            }
+        });
+    }
+
     fn tile_request_open(&self, label: &str) -> bool {
         self.inner.tile_request_open(label)
     }
@@ -233,7 +264,6 @@ pub(crate) struct PttStreamSink {
     tile: slint::Weak<TileWindow>,
     convo_id: i32,
     state: std::sync::Mutex<PttSinkState>,
-    last_render: std::sync::Mutex<std::time::Instant>,
     in_flight: std::sync::atomic::AtomicBool,
 }
 
@@ -252,10 +282,6 @@ impl PttStreamSink {
         prefix: String,
         request_messages: Vec<ai::ChatMessage>,
     ) -> Self {
-        // Seed last_render in the past so the first delta paints immediately.
-        let seeded = std::time::Instant::now()
-            .checked_sub(std::time::Duration::from_secs(1))
-            .unwrap_or_else(std::time::Instant::now);
         Self {
             bridge,
             inner,
@@ -266,7 +292,6 @@ impl PttStreamSink {
                 prefix,
                 request_messages,
             }),
-            last_render: std::sync::Mutex::new(seeded),
             in_flight: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -285,6 +310,19 @@ impl Drop for PttStreamSink {
 }
 
 impl RuntimeEvents for PttStreamSink {
+    fn repaint_stream(&self) {
+        let body = {
+            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            streaming_tile_body(&st.prefix, &st.accumulated, &st.request_messages)
+        };
+        let weak = self.tile.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(tile) = weak.upgrade() {
+                tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
+            }
+        });
+    }
+
     fn tile_request_open(&self, label: &str) -> bool {
         self.inner.tile_request_open(label)
     }
@@ -318,30 +356,8 @@ impl RuntimeEvents for PttStreamSink {
                 });
             }
             ai::AiEvent::Delta { text } => {
-                // Accumulate every delta, then build the render body only when
-                // the 50ms throttle allows a repaint.
-                {
-                    let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    st.accumulated.push_str(&text);
-                }
-                {
-                    let now = std::time::Instant::now();
-                    let mut last = self.last_render.lock().unwrap_or_else(|p| p.into_inner());
-                    if now.duration_since(*last) < std::time::Duration::from_millis(50) {
-                        return;
-                    }
-                    *last = now;
-                }
-                let body = {
-                    let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    streaming_tile_body(&st.prefix, &st.accumulated, &st.request_messages)
-                };
-                let weak = self.tile.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(t) = weak.upgrade() {
-                        t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
-                    }
-                });
+                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                st.accumulated.push_str(&text);
             }
             ai::AiEvent::Done { reason } => {
                 self.finish_in_flight();
@@ -499,11 +515,6 @@ pub(crate) struct OverlayBarBridge {
     /// tile (closes the wrong-tile race that `JoinHandle::abort` alone
     /// leaves open until the next .await).
     pub(crate) stream_gen: Arc<AtomicU64>,
-    /// E9 — throttle for the streaming tile re-render. The Delta handler
-    /// re-parses the WHOLE answer markdown per token; gating it to ~50ms
-    /// bounds that cost independent of token speed. The terminal Done/Error
-    /// render is never throttled, so the final answer always shows in full.
-    pub(crate) last_tile_render: std::sync::Mutex<std::time::Instant>,
     /// Last time a cap event spawned a visible notice tile.
     pub(crate) last_cap_notice: std::sync::Mutex<std::time::Instant>,
 }
@@ -836,63 +847,15 @@ impl OverlayBarBridge {
         };
         match evt {
             ai::AiEvent::Delta { text } => {
-                // Accumulate the (cheap) push FIRST, throttle, then build the O(n)
-                // `prefix+accumulated` body ONLY when we actually render (audit P2).
-                // ~80% of token deltas are dropped by the 50ms throttle; the old
-                // order paid a full format!() copy on every dropped delta.
-                {
-                    let mut slot = match self.current_streaming.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    let Some(stream) = slot.as_mut() else {
-                        return; // No active stream; drop the delta.
-                    };
+                // Frame scheduling is local to this request's receiver. Keep
+                // every delta for the final render and follow-up history.
+                let mut slot = self
+                    .current_streaming
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                if let Some(stream) = slot.as_mut() {
                     stream.accumulated.push_str(&text);
                 }
-                // Throttle the full-answer re-parse to ~50ms. The text is
-                // already accumulated above; a skipped delta just defers its
-                // repaint, and the terminal Done render shows the full answer.
-                {
-                    let now = std::time::Instant::now();
-                    let mut last = match self.last_tile_render.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    if now.duration_since(*last) < std::time::Duration::from_millis(50) {
-                        return;
-                    }
-                    *last = now;
-                }
-                // Past the throttle — snapshot the tile handle AND body together
-                // under ONE lock so a concurrent stream swapping the slot can't
-                // pair stream-A's tile with stream-B's body (review NIT). `prefix`
-                // is empty for the first answer, non-empty after a follow-up. The
-                // stream may have just finished (Done took the slot) between locks
-                // → skip; Done renders the final.
-                let (weak, body) = {
-                    let slot = match self.current_streaming.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    let Some(stream) = slot.as_ref() else {
-                        return;
-                    };
-                    (
-                        stream.weak.clone(),
-                        streaming_tile_body(
-                            &stream.prefix,
-                            &stream.accumulated,
-                            &stream.request_messages,
-                        ),
-                    )
-                };
-                let _ = slint::invoke_from_event_loop(move || {
-                    let Some(tile) = weak.upgrade() else {
-                        return;
-                    };
-                    tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
-                });
             }
             ai::AiEvent::Done { reason } => {
                 // Take the finished stream out of the slot, then fold its

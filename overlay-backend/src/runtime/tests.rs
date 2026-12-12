@@ -727,6 +727,83 @@ async fn reask_last_no_prior_qa_emits_error_and_returns_none() {
     assert!(outcome.is_none(), "no-prior-QA path must return None");
 }
 
+#[tokio::test]
+async fn paused_stream_paints_the_tail_before_done_and_preserves_raw_deltas() {
+    use tokio::sync::mpsc;
+    struct Recorder {
+        text: Mutex<String>,
+        frames: mpsc::UnboundedSender<String>,
+        received: Mutex<Vec<String>>,
+    }
+    impl RuntimeEvents for Recorder {
+        fn emit(&self, channel: &str, payload: serde_json::Value) {
+            if channel == "ai:event" {
+                self.received
+                    .lock()
+                    .unwrap()
+                    .push(payload["type"].as_str().unwrap().into());
+                if let Some(delta) = payload["text"].as_str() {
+                    self.text.lock().unwrap().push_str(delta);
+                }
+            }
+        }
+        fn repaint_stream(&self) {
+            self.frames.send(self.text.lock().unwrap().clone()).unwrap();
+        }
+        fn spawn_tile_full(
+            &self,
+            _: TileSpec,
+            _: MonitorHint,
+            _: bool,
+            _: TileKind,
+        ) -> Result<String, String> {
+            panic!("unexpected new tile");
+        }
+    }
+    let (updates, mut paints) = mpsc::unbounded_channel();
+    let sink = Arc::new(Recorder {
+        text: Mutex::default(),
+        frames: updates,
+        received: Mutex::default(),
+    });
+    let (tx, rx) = mpsc::channel(3);
+    let task = tokio::spawn(ask_stream_loop(
+        sink.clone(),
+        rx,
+        "local".into(),
+        "live_ask",
+        true,
+        String::new(),
+        String::new(),
+        None,
+        Arc::new(HealthSignals::default()),
+        std::time::Instant::now(),
+        Box::new(|_| 0.0),
+    ));
+    // Only release the next fragment after the previous one became visible.
+    // A renderer that waits for the next token to flush would deadlock here.
+    tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        for (fragment, visible) in [("first", "first"), (" tail", "first tail")] {
+            tx.send(ai::AiEvent::Delta {
+                text: fragment.into(),
+            })
+            .await
+            .unwrap();
+            assert_eq!(paints.recv().await.as_deref(), Some(visible));
+        }
+        tx.send(ai::AiEvent::Done {
+            reason: "stop".into(),
+        })
+        .await
+        .unwrap();
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(*sink.received.lock().unwrap(), ["delta", "delta", "done"]);
+    assert!(paints.try_recv().is_err());
+}
+
 /// `ask_stream_loop` end-to-end with a hand-fed receiver:
 /// 3 Deltas + 1 Done → accumulator hits 3 tokens, cost_apply
 /// called exactly once with non-zero micro, Done emitted.
