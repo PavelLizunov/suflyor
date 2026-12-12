@@ -183,6 +183,10 @@ export component SelectableText inherits Rectangle {
     in property <string> mono-family;   // "" = default proportional font
     // (anchor-byte-offset, cursor-byte-offset) of the current selection.
     callback capture(int, int);
+    out property <bool> has-selection: ti.has-focus && root.text == root.source-text
+        && ti.anchor-position-byte-offset != ti.cursor-position_byte-offset;
+    callback selection-changed(bool);
+    changed has-selection => { root.selection-changed(root.has-selection); }
     ContextMenuArea {
         visible: root.text == root.source-text;
         Menu {

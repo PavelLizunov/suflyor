@@ -23,11 +23,17 @@ fn short_model_name(full: &str) -> String {
 pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String {
     let (stt, _stt_local): (String, bool) = match c.stt_provider.as_str() {
         // Show the platform accelerator so the bar reflects accelerated vs CPU.
-        "gigaam" => (
-            format!("GigaAM {}", gigaam_accelerator_name(c.stt_gigaam_gpu)),
-            true,
-        ),
+        "gigaam" => (gigaam_stack_name(c), true),
         "whisper" => ("Whisper".to_string(), true),
+        "subscription" => (
+            if c.ui_is_ru() {
+                "Подписка"
+            } else {
+                "Subscription"
+            }
+            .into(),
+            false,
+        ),
         _ => ("Groq".to_string(), false),
     };
     let ai_local = matches!(c.ai_provider.as_str(), "local" | "mlx");
@@ -126,7 +132,17 @@ pub(super) fn memory_size_label(bytes: Option<u64>) -> String {
     }
 }
 
-pub(super) fn gigaam_accelerator_name(enabled: bool) -> &'static str {
+pub(super) fn gigaam_stack_name(c: &config::Config) -> String {
+    use overlay_backend::local_ai::GigaamV4Precision;
+    let path = std::path::Path::new(c.stt_gigaam_dir.trim());
+    match GigaamV4Precision::installed_precision(path) {
+        Some(GigaamV4Precision::Int8) => "GigaAM v4 INT8 CPU".into(),
+        Some(GigaamV4Precision::Int4) => "GigaAM v4 INT4 CPU".into(),
+        None => format!("GigaAM {}", gigaam_accelerator_name(c.stt_gigaam_gpu)),
+    }
+}
+
+fn gigaam_accelerator_name(enabled: bool) -> &'static str {
     if !enabled || cfg!(target_os = "linux") {
         "CPU"
     } else if cfg!(target_os = "macos") {
@@ -404,6 +420,13 @@ pub(super) fn session_start_failed(ru: bool, chain: &str) -> &'static str {
     } else {
         "Session could not start. Open Settings > Diagnostics."
     }
+}
+
+pub(super) fn speech_connection_failed(ru: bool, error: &anyhow::Error) -> String {
+    if let Some(rate_limit) = error.downcast_ref::<overlay_backend::RateLimit>() {
+        return slint_replay::app_state::speech_rate_limit_text(*rate_limit, ru);
+    }
+    connection_failed(ru, &format!("{error:#}"))
 }
 
 /// One plain line for a failed connection test. The full error chain can carry

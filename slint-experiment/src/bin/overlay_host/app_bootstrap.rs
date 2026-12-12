@@ -12,6 +12,14 @@ const SETUP_COMPLETE_MARKER: &str = "setup-wizard.complete";
 /// restart during setup opens the wizard again and can restore its step.
 const SETUP_PENDING_MARKER: &str = "setup-wizard.pending";
 
+#[cfg(windows)]
+static NEW_PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+pub(crate) fn new_profile() -> bool {
+    NEW_PROFILE.load(std::sync::atomic::Ordering::Acquire)
+}
+
 fn marker_path(name: &str) -> Option<PathBuf> {
     overlay_backend::paths::data_root().map(|root| root.join(name))
 }
@@ -28,7 +36,7 @@ pub(crate) fn setup_completed() -> bool {
 /// finished, and an existing install without the new markers is not sent
 /// through onboarding after an upgrade.
 fn first_run_for(config_exists: bool, completed: bool, pending: bool) -> bool {
-    !config_exists || (!completed && pending)
+    !completed && (!config_exists || pending)
 }
 
 pub(crate) fn mark_setup_pending() {
@@ -45,7 +53,6 @@ pub(crate) fn mark_setup_pending() {
 
 /// Called only by the wizard's explicit Finish action. Cancelling or closing
 /// the wizard never sets this marker.
-#[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn mark_setup_completed() {
     if let Some(pending) = marker_path(SETUP_PENDING_MARKER) {
         let _ = std::fs::remove_file(pending);
@@ -134,6 +141,11 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         setup_completed(),
         marker_exists(SETUP_PENDING_MARKER),
     );
+    #[cfg(windows)]
+    NEW_PROFILE.store(
+        !config_exists && !setup_completed(),
+        std::sync::atomic::Ordering::Release,
+    );
     if first_run && !setup_completed() && !marker_exists(SETUP_PENDING_MARKER) {
         mark_setup_pending();
     }
@@ -191,5 +203,7 @@ mod tests {
         // Explicit completion wins even if an old pending marker survived.
         assert!(!first_run_for(true, true, true));
         assert!(!first_run_for(true, true, false));
+        assert!(!first_run_for(false, true, true));
+        assert!(!first_run_for(false, true, false));
     }
 }

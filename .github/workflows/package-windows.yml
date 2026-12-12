@@ -2,11 +2,61 @@ name: Package Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      full:
+        description: Run scripts/ci.ps1 across all five crates for a stable release
+        type: boolean
+        default: false
+      verify_gigaam:
+        description: Download and run both GigaAM v4 models on a pinned speech sample
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  native-gate:
+    if: inputs.verify_gigaam || inputs.full
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      RUST_TEST_THREADS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            overlay-backend
+            slint-experiment
+          key: windows-gigaam
+      - name: Run native checks against the preceding release
+        shell: powershell
+        env:
+          FULL_GATE: ${{ inputs.full }}
+        run: |
+          $base = git describe --tags --abbrev=0 --match 'v[0-9]*' 'HEAD^'
+          if ($LASTEXITCODE -ne 0 -or -not $base) { throw 'No previous release' }
+          ./scripts/git-gate-native.ps1 -Stage manual -Base $base -Full:($env:FULL_GATE -eq 'true')
+      - name: Build the separate Slint QA host
+        if: inputs.verify_gigaam
+        env:
+          SLINT_EMIT_DEBUG_INFO: "1"
+        run: cargo build --locked --manifest-path slint-experiment/Cargo.toml --bin overlay-host --features ui-mcp
+      - name: Verify both GigaAM v4 models and switch them in Settings
+        if: inputs.verify_gigaam
+        run: python .github/scripts/test-gigaam.py --windows-ui
+
   package:
     runs-on: windows-latest
     timeout-minutes: 90
@@ -16,8 +66,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.97.1
+        uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
 
       - name: Install NSIS
         shell: powershell
@@ -46,6 +96,16 @@ jobs:
           $match = Select-String -LiteralPath "slint-experiment/Cargo.toml" -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1
           if (-not $match) { throw "package version not found in slint-experiment/Cargo.toml" }
           "version=$($match.Matches[0].Groups[1].Value)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding ascii
+
+      - name: Verify installer version, install, launch, uninstall and preserve user files
+        shell: pwsh
+        env:
+          RC_TAG: v${{ steps.version.outputs.version }}
+          RC_COMMIT: ${{ github.sha }}
+        run: |
+          $bundle = "slint-experiment/target/release/bundle"
+          $env:RC_INSTALLER_SHA256 = (Get-Content "$bundle/SHA256SUMS.txt" | Where-Object { $_ -like 'sha256=*' }) -replace '^sha256=', ''
+          ./.github/scripts/test-rc-windows.ps1 -LocalInstaller "$bundle/suflyor-slint-setup.exe"
 
       - name: Upload installer
         uses: actions/upload-artifact@v4

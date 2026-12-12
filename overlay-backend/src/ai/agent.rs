@@ -222,6 +222,9 @@ pub(crate) async fn stream_agent(
             }
         };
         if !resp.status().is_success() {
+            if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+                return Err(rate_limit.into());
+            }
             let status = resp.status();
             let error_body = resp.text().await.unwrap_or_default();
             log::warn!(

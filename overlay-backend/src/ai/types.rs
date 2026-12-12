@@ -11,6 +11,7 @@ pub enum AiProtocol {
     /// Official Codex app-server account integration using the experimental,
     /// fail-closed no-tools permission contract.
     CodexSubscription,
+    SubscriptionAnswers,
 }
 
 impl AiProtocol {
@@ -21,6 +22,7 @@ impl AiProtocol {
             Self::OpenAiResponses => "openai-responses",
             Self::AnthropicMessages => "anthropic-messages",
             Self::CodexSubscription => "codex-subscription",
+            Self::SubscriptionAnswers => "subscription-answers",
         }
     }
 
@@ -55,15 +57,23 @@ pub struct AiEndpoint {
 impl AiEndpoint {
     #[must_use]
     pub const fn requires_bearer(&self) -> bool {
-        !self.is_local && !matches!(self.protocol, AiProtocol::CodexSubscription)
+        !self.is_local
+            && !matches!(
+                self.protocol,
+                AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers
+            )
     }
 
-    /// Local inference and the Codex subscription never add per-token cost.
+    /// Local inference and account subscriptions do not add per-token cost.
     /// This predates the P100 route; use [`Self::is_cost_free`] for billing
     /// decisions so the remote-but-unmetered P100 gateway is included too.
     #[must_use]
     pub const fn is_unmetered(&self) -> bool {
-        self.is_local || matches!(self.protocol, AiProtocol::CodexSubscription)
+        self.is_local
+            || matches!(
+                self.protocol,
+                AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers
+            )
     }
 
     /// The owner's P100 subscription gateway is REMOTE and still requires a
@@ -78,7 +88,7 @@ impl AiEndpoint {
     }
 
     /// True when a request to this endpoint must not add a per-token cost:
-    /// local inference, Codex, or the remote P100 subscription gateway.
+    /// local inference, account subscriptions, or the remote P100 gateway.
     /// Network limits and authentication are unaffected.
     #[must_use]
     pub fn is_cost_free(&self) -> bool {
@@ -98,7 +108,7 @@ impl AiEndpoint {
 
     #[must_use]
     pub const fn accepts_images(&self) -> bool {
-        true
+        !matches!(self.protocol, AiProtocol::SubscriptionAnswers)
     }
 }
 
@@ -122,11 +132,24 @@ impl std::fmt::Debug for AiEndpoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AiEvent {
-    Start { id: String },
-    Delta { text: String },
-    Tool { name: String, detail: String },
-    Done { reason: String },
-    Error { message: String },
+    Start {
+        id: String,
+    },
+    Delta {
+        text: String,
+    },
+    Tool {
+        name: String,
+        detail: String,
+    },
+    Done {
+        reason: String,
+    },
+    Error {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate_limit: Option<crate::RateLimit>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

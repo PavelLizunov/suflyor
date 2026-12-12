@@ -67,6 +67,9 @@ Run-Step "slint clippy -D warnings" {
 }
 # Stage ort's matching DirectML.dll beside the test executables (see
 # scripts/stage-directml.ps1) just like the release build does.
+Run-Step "build slint tests before staging DirectML" {
+    & $cargoExe test --manifest-path slint-experiment/Cargo.toml --no-run --quiet
+}
 Run-Step "stage DirectML for slint tests" {
     & (Join-Path $PSScriptRoot 'stage-directml.ps1') -CrateDir (Join-Path $projectRoot 'slint-experiment') -Required
 }
@@ -86,6 +89,9 @@ Run-Step "backend fmt --check" {
 }
 Run-Step "backend clippy -D warnings" {
     & $cargoExe clippy --manifest-path overlay-backend/Cargo.toml --all-targets -- -D warnings
+}
+Run-Step "build backend tests before staging DirectML" {
+    & $cargoExe test --manifest-path overlay-backend/Cargo.toml --no-run --quiet
 }
 Run-Step "stage DirectML for backend tests" {
     & (Join-Path $PSScriptRoot 'stage-directml.ps1') -CrateDir (Join-Path $projectRoot 'overlay-backend') -Required

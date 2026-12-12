@@ -8,6 +8,19 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-147 Cancelling a first local STT download can strand a cloud user   Severity: P1   Status: Candidate
+
+On `db2a9ae16`, selecting GigaAM in Settings persists the provider before any
+model exists. Cancelling the first download can leave the next session with
+no usable recognizer. Defer switching until installation or a valid folder
+save succeeds. Keep the connection test tied to the selected, active model.
+
+### D-146 macOS update page kept the old Backup heading   Severity: P3   Status: Candidate
+
+On `f08674935`, Mac mini Slint MCP screenshots in English and Russian showed
+the new Updates card and selected Updates item under the old Backup heading.
+Use the shared selected-tab title; leave the Backup and transfer card intact.
+
 ### D-143 Existing app-TTS masks retain broad Unix permissions   Severity: P2   Status: Candidate
 
 On `80c0ff9a`, a synthetic `SessionRecorder` run appended a span to an existing
@@ -15,6 +28,31 @@ On `80c0ff9a`, a synthetic `SessionRecorder` run appended a span to an existing
 intervals, not speech. Restrict the opened regular file to `0600` before
 appending; do not truncate it or change directory permissions. This is not a
 retroactive migration for recordings that are never opened for append again.
+
+### Boosty Windows baseline loses the built widget artifacts   Severity: P2   Status: Candidate
+
+The VM100 `f73a365ff` build completed on December 2, 2026, but the capture
+runner stopped with `Cannot identify the exact host Cargo fingerprint` and
+produced zero PNGs. The runner now selects the executable and widget inputs
+from Cargo JSON build messages instead of inferring private fingerprint names.
+
+### D-115 Windows cutoff test uses unrepresentable clock precision   Severity: P2   Status: Candidate
+
+The direct Windows test run on `b5647d5c` reached 935 passing backend tests and
+failed `tts::byo::tests::stops_at_start_of_january_6_2027_utc`. The test subtracts
+one nanosecond, below Windows `SystemTime` precision, so the test input can
+equal the cutoff. Use a representable preceding time while retaining the exact
+cutoff assertion and leaving provider behavior unchanged. Native retest pending.
+
+### D-113 Subscription and manual setup can leave users stuck   Severity: P1   Status: Candidate
+
+Static review of the unintegrated December 2 Boosty presentation patch found
+four issues: a verified alternate answer model cannot finish text-only after a
+speech failure; the manual shortcut page has no way to finish; testing a voice
+stops P100 approval polling; and Basic Settings implies call readiness and links
+its audio check only to STT. Preserve model and voice checks independently,
+offer an honest manual exit and text-only finish, and point the Basic call
+audio action at Diagnostics. Native reproduction and verification are pending.
 
 ### D-112 Model selection and unverified address changes on Windows   Severity: P2   Status: Candidate
 

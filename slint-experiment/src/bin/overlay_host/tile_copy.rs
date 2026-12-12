@@ -39,6 +39,8 @@ use super::{
 };
 use slint::Model;
 use std::cell::RefCell;
+#[path = "tile_copy/subscription_tts.rs"]
+pub(crate) mod subscription_tts;
 // `conversations_evict_keys` lives in `tile_controller.rs`; only this module's
 // eviction unit test (`copy_tests`) exercises it, so import it TEST-ONLY — a
 // plain module-level import would be unused in the normal build (clippy -D).
@@ -715,7 +717,9 @@ fn sync_speaking_tiles(active: Option<i32>) {
             };
             let is_active = active == Some(*id);
             tile.set_speak_active(is_active);
-            tile.set_speak_loading(is_active && overlay_backend::tts::is_loading());
+            tile.set_speak_loading(
+                is_active && (subscription_tts::is_loading() || overlay_backend::tts::is_loading()),
+            );
             tile.set_speak_speed_label(SharedString::from(speak_speed_label(if is_active {
                 SPEAK_SPEED_PERCENT.load(std::sync::atomic::Ordering::Acquire)
             } else {
@@ -731,6 +735,7 @@ fn sync_speaking_tiles(active: Option<i32>) {
 }
 
 fn clear_speaking_tile() {
+    subscription_tts::stop();
     SPEAKING_CONVO.store(i64::MIN, std::sync::atomic::Ordering::Release);
     reset_pause();
     sync_speaking_tiles(None);
@@ -740,7 +745,8 @@ fn clear_speaking_tile() {
 fn start_speaking_state_timer() {
     SPEAK_STATE_TIMER.with(|timer| {
         timer.start(TimerMode::Repeated, Duration::from_millis(100), || {
-            if !overlay_backend::tts::is_speaking() {
+            subscription_tts::advance();
+            if !read_aloud_active() {
                 clear_speaking_tile();
             } else {
                 let active = current_speaking_convo();
@@ -750,6 +756,35 @@ fn start_speaking_state_timer() {
             }
         });
     });
+}
+
+fn read_aloud_active() -> bool {
+    subscription_tts::is_active() || overlay_backend::tts::is_speaking()
+}
+
+fn read_aloud_available() -> bool {
+    if subscription_tts::selected() {
+        subscription_tts::available()
+    } else {
+        overlay_backend::tts::is_available()
+    }
+}
+
+pub(crate) fn refresh_speak_availability() {
+    let available = read_aloud_available();
+    SPEAK_TILES.with(|tiles| {
+        for (_, weak) in tiles.borrow().iter() {
+            if let Some(tile) = weak.upgrade() {
+                tile.set_can_speak(available);
+            }
+        }
+    });
+}
+
+pub(crate) fn disable_speak(tile: &TileWindow) {
+    let convo_id = tile.get_convo_id();
+    SPEAK_TILES.with(|tiles| tiles.borrow_mut().retain(|(id, _)| *id != convo_id));
+    tile.set_can_speak(false);
 }
 
 /// Record that `convo_id` started the current read-aloud.
@@ -765,17 +800,20 @@ fn set_speak_error(convo_id: i32, failed: bool) {
             if *id == convo_id {
                 if let Some(tile) = weak.upgrade() {
                     tile.set_speak_error(failed);
-                    tile.set_can_speak(overlay_backend::tts::is_available());
+                    tile.set_can_speak(read_aloud_available());
                 }
             }
         }
     });
 }
 
-/// Start a user-requested read immediately. The backend replaces any current
-/// utterance, so explicit SA1/SA2 requests never wait for the existing player
-/// to become idle.
+/// Start local read-aloud immediately. SA1/SA2 never upload captured content;
+/// with an online engine selected the user starts playback via the tile instead.
 pub(crate) fn speak_explicit(text: &str, convo_id: i32) -> bool {
+    if subscription_tts::selected() {
+        return false;
+    }
+    subscription_tts::stop();
     if !overlay_backend::tts::speak(text) {
         set_speak_error(convo_id, true);
         return false;
@@ -786,12 +824,58 @@ pub(crate) fn speak_explicit(text: &str, convo_id: i32) -> bool {
     true
 }
 
+fn start_online_read(
+    text: &str,
+    convo_id: i32,
+    expected_engine: Option<&str>,
+    on_complete: impl FnOnce(bool) + Send + 'static,
+) -> bool {
+    if !subscription_tts::start(text, expected_engine, move |accepted| {
+        if !accepted {
+            set_speak_error(convo_id, true);
+            clear_speaking_tile();
+        }
+        on_complete(accepted);
+    }) {
+        set_speak_error(convo_id, true);
+        return false;
+    }
+    set_speak_error(convo_id, false);
+    reset_pause();
+    mark_speaking(convo_id);
+    true
+}
+
+pub(crate) fn play_subscription_sample(on_complete: impl FnOnce(bool) + Send + 'static) -> bool {
+    play_online_sample(
+        overlay_backend::config::SUBSCRIPTION_TTS_ENGINE,
+        on_complete,
+    )
+}
+
+pub(crate) fn play_online_sample(
+    engine: &str,
+    on_complete: impl FnOnce(bool) + Send + 'static,
+) -> bool {
+    let convo_id = super::CONVO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as i32;
+    start_online_read(
+        subscription_tts::SAMPLE,
+        convo_id,
+        Some(engine),
+        on_complete,
+    )
+}
+
+pub(crate) fn stop_read_aloud() {
+    overlay_backend::tts::stop();
+    clear_speaking_tile();
+}
+
 /// Stop the read-aloud iff `convo_id` is the tile currently being spoken — called
 /// from each tile's close handler so closing the speaking tile silences it.
 pub(crate) fn stop_if_speaking(convo_id: i32) {
     if SPEAKING_CONVO.load(std::sync::atomic::Ordering::Acquire) == convo_id as i64 {
-        overlay_backend::tts::stop();
-        clear_speaking_tile();
+        stop_read_aloud();
     }
 }
 
@@ -830,16 +914,23 @@ fn next_speak_speed_percent(current: u16) -> u16 {
 fn set_speak_speed_percent(percent: u16) {
     let percent = percent.clamp(50, 300);
     SPEAK_SPEED_PERCENT.store(percent, std::sync::atomic::Ordering::Release);
-    overlay_backend::tts::set_playback_speed(f32::from(percent) / 100.0);
+    let speed = f32::from(percent) / 100.0;
+    subscription_tts::set_speed(speed);
+    overlay_backend::tts::set_playback_speed(speed);
 }
 
 /// Toggle pause/resume of the current read-aloud; returns the NEW paused state.
 pub(crate) fn toggle_pause() -> bool {
+    if subscription_tts::is_loading() {
+        return false;
+    }
     let now_paused = !SPEAK_PAUSED.fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-    if now_paused {
-        overlay_backend::tts::pause();
-    } else {
-        overlay_backend::tts::resume();
+    if !subscription_tts::set_paused(now_paused) {
+        if now_paused {
+            overlay_backend::tts::pause();
+        } else {
+            overlay_backend::tts::resume();
+        }
     }
     now_paused
 }
@@ -850,9 +941,8 @@ pub(crate) fn reset_pause() {
 }
 
 /// Read-aloud — wire a tile's 🔊 «Озвучить» + ⏯ pause/resume controls to the
-/// process-global neural TTS sidecar. Speaks ONLY the latest answer (never the
-/// prompts / earlier turns). Purely local — no network egress — so it stays safe
-/// under screen-share / stealth.
+/// configured read-aloud engine. Speaks ONLY the latest answer (never the
+/// prompts / earlier turns). An online request starts only on a click.
 pub(crate) fn wire_speak(tile: &TileWindow, convo_id: i32, bridge: &Arc<OverlayBarBridge>) {
     let bridge = bridge.clone();
     wire_speak_source(tile, convo_id, move || convo_speak_text(&bridge, convo_id));
@@ -867,9 +957,7 @@ pub(crate) fn wire_speak_text(tile: &TileWindow, text: &str) -> i32 {
 }
 
 fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String + 'static) {
-    // Only advertise a working 🔊 when a voice + the sidecar are actually
-    // installed; a missing engine must not show a usable action (F2).
-    tile.set_can_speak(overlay_backend::tts::is_available());
+    tile.set_can_speak(read_aloud_available());
     tile.set_speak_error(false);
     SPEAK_TILES.with(|tiles| {
         let mut tiles = tiles.borrow_mut();
@@ -879,21 +967,20 @@ fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String
     {
         let weak = tile.as_weak();
         tile.on_speak_clicked(move || {
-            if current_speaking_convo() == convo_id && overlay_backend::tts::is_speaking() {
-                overlay_backend::tts::stop();
-                clear_speaking_tile();
+            if current_speaking_convo() == convo_id && read_aloud_active() {
+                stop_read_aloud();
                 return;
             }
             let text = text();
             if text.trim().is_empty() {
                 return;
             }
-            // `tts::speak` re-checks availability (the sidecar/voice may have
-            // vanished since wiring — TOCTOU) and marks the STT suppression
-            // window ONLY when playback is accepted. Gate the tile's speaking
-            // state on that result so a missing engine neither shows as speaking
-            // nor falsely silences the mic (F2).
-            if !speak_explicit(&text, convo_id) {
+            let started = if subscription_tts::selected() {
+                start_online_read(&text, convo_id, None, |_| {})
+            } else {
+                speak_explicit(&text, convo_id)
+            };
+            if !started {
                 diag!("[overlay-host] read-aloud unavailable");
                 return;
             }
@@ -904,7 +991,7 @@ fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String
     }
     let weak_p = tile.as_weak();
     tile.on_speak_pause_clicked(move || {
-        if current_speaking_convo() != convo_id || !overlay_backend::tts::is_speaking() {
+        if current_speaking_convo() != convo_id || !read_aloud_active() {
             return;
         }
         // Shared global latch so this ⏯ button and the Shift+Alt+3 hotkey stay
@@ -915,13 +1002,17 @@ fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String
         }
     });
     tile.on_speak_seek_clicked(move |seconds| {
-        if current_speaking_convo() == convo_id && overlay_backend::tts::is_speaking() {
+        if current_speaking_convo() == convo_id
+            && read_aloud_active()
+            && !subscription_tts::is_loading()
+            && !subscription_tts::seek(seconds)
+        {
             overlay_backend::tts::seek_seconds(seconds);
         }
     });
     let weak_speed = tile.as_weak();
     tile.on_speak_speed_next_clicked(move || {
-        if current_speaking_convo() != convo_id || !overlay_backend::tts::is_speaking() {
+        if current_speaking_convo() != convo_id || !read_aloud_active() {
             return;
         }
         let next = next_speak_speed_percent(

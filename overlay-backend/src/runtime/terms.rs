@@ -5,8 +5,54 @@
 //! buttons, and asks the model for a short definition of the one clicked; a
 //! definition ends with a line of its own terms, so the listener can go deeper.
 
-/// The labels a terms line starts with, lowercase, without the colon.
 const TERMS_LABELS: [&str; 2] = ["термины", "terms"];
+
+fn matches_terms_label(text: &str, allow_prefix: bool) -> bool {
+    // A closing Markdown delimiter can arrive before the colon.
+    let text = text.trim().trim_end_matches(['*', '_']).trim_end();
+    !text.is_empty()
+        && TERMS_LABELS.iter().any(|label| {
+            let mut expected = label.chars();
+            text.chars()
+                .flat_map(char::to_lowercase)
+                .all(|ch| expected.next() == Some(ch))
+                && (allow_prefix || expected.next().is_none())
+        })
+}
+
+fn terms_line_start(line: &str) -> &str {
+    line.trim_start().trim_start_matches(['*', '_', '-', ' '])
+}
+
+/// The text of a terms line after its label, or `None` for any other line.
+fn terms_line_rest(line: &str) -> Option<&str> {
+    let (label, rest) = terms_line_start(line).split_once(':')?;
+    matches_terms_label(label, false).then(|| rest.trim_start_matches(['*', '_']))
+}
+
+/// The visible part of a Fast answer while its last line is still streaming.
+#[must_use]
+pub fn streaming_answer_text(partial: &str) -> &str {
+    // Match the same last nonblank line as split_terms_line, even when a
+    // separate CRLF arrives before Done. Keep the original bytes for prose.
+    let trimmed = partial.trim_end();
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
+    if let Some(rest) = terms_line_rest(last) {
+        // Once the line ends, prose that cannot form a list should stay
+        // visible, even if the provider pauses before sending Done.
+        if partial[trimmed.len()..].contains('\n')
+            && rest.split([',', ';']).map(clean_term).any(term_is_prose)
+        {
+            return partial;
+        }
+        head.trim_end()
+    } else if matches_terms_label(terms_line_start(last), true) {
+        head.trim_end()
+    } else {
+        partial
+    }
+}
+
 /// At most this many terms are shown for one answer or definition.
 const MAX_TERMS: usize = 6;
 /// A longer "term" is a sentence: the line is prose, not a list of terms.
@@ -15,26 +61,15 @@ const MAX_TERM_WORDS: usize = 5;
 /// Token limit of a definition: two or three sentences and a terms line.
 pub const TERM_DEFINITION_MAX_TOKENS: u32 = 220;
 
-/// The text of a terms line after its label, or `None` for any other line.
-fn terms_line_rest(line: &str) -> Option<&str> {
-    let line = line.trim().trim_start_matches(['*', '_', '-', ' ']);
-    let colon = line.find(':')?;
-    let label = line[..colon]
-        .trim()
-        .trim_end_matches(['*', '_'])
-        .trim()
-        .to_lowercase();
-    if !TERMS_LABELS.contains(&label.as_str()) {
-        return None;
-    }
-    Some(line[colon + 1..].trim_start_matches(['*', '_']))
-}
-
-fn clean_term(raw: &str) -> String {
+fn clean_term(raw: &str) -> &str {
     raw.trim()
         .trim_matches(|c: char| matches!(c, '*' | '_' | '`' | '"' | '«' | '»' | '.' | ';'))
         .trim()
-        .to_string()
+}
+
+fn term_is_prose(term: &str) -> bool {
+    term.chars().nth(MAX_TERM_CHARS).is_some()
+        || term.split_whitespace().nth(MAX_TERM_WORDS).is_some()
 }
 
 /// Split an answer into the text to show and the terms of its last line.
@@ -44,18 +79,13 @@ fn clean_term(raw: &str) -> String {
 #[must_use]
 pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
     let trimmed = answer.trim_end();
-    let (head, last) = match trimmed.rfind('\n') {
-        Some(i) => (&trimmed[..i], &trimmed[i + 1..]),
-        None => ("", trimmed),
-    };
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
     let Some(rest) = terms_line_rest(last) else {
         return (answer.to_string(), Vec::new());
     };
     let mut terms: Vec<String> = Vec::new();
-    for raw in rest.split([',', ';']) {
-        let term = clean_term(raw);
-        if term.chars().count() > MAX_TERM_CHARS || term.split_whitespace().count() > MAX_TERM_WORDS
-        {
+    for term in rest.split([',', ';']).map(clean_term) {
+        if term_is_prose(term) {
             return (answer.to_string(), Vec::new());
         }
         if term.is_empty()
@@ -66,7 +96,7 @@ pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
             continue;
         }
         if terms.len() < MAX_TERMS {
-            terms.push(term);
+            terms.push(term.to_owned());
         }
     }
     if terms.is_empty() {
@@ -79,25 +109,7 @@ pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
 /// finished terms line and without a last line that is becoming one.
 #[must_use]
 pub fn hide_terms_line_while_streaming(partial: &str) -> String {
-    let (head, last) = match partial.rfind('\n') {
-        Some(i) => (&partial[..i], &partial[i + 1..]),
-        None => ("", partial),
-    };
-    let start = last
-        .trim_start()
-        .trim_start_matches(['*', '_'])
-        .to_lowercase();
-    let becoming = !start.is_empty()
-        && !start.contains(':')
-        && TERMS_LABELS
-            .iter()
-            .any(|label| label.starts_with(start.as_str()));
-    // A finished label hides the line until the answer ends: its terms may
-    // still be on the way, and the complete answer decides what it was.
-    if becoming || terms_line_rest(last).is_some() {
-        return head.trim_end().to_string();
-    }
-    partial.to_string()
+    streaming_answer_text(partial).to_owned()
 }
 
 /// Terms that are not already on the path the listener came by.

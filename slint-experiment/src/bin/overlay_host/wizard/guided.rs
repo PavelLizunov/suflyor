@@ -1,10 +1,10 @@
 #[cfg(windows)]
 #[path = "guided/automatic.rs"]
 mod automatic;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "guided/p100.rs"]
 mod p100;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path = "guided/speech.rs"]
 mod speech;
 use super::{config, ComponentHandle, SharedString, WizardWindow};
@@ -247,13 +247,13 @@ pub(super) fn wire(
     win: &WizardWindow,
     cfg: &config::SharedConfig,
     state: &slint_replay::app_state::SharedState,
-) -> Arc<AtomicBool> {
+    cancelled: &Arc<AtomicBool>,
+) {
     let plans = Arc::new(Mutex::new(None::<Plan>));
-    let cancelled = Arc::new(AtomicBool::new(false));
     #[cfg(windows)]
-    automatic::wire(win, cfg, state, &cancelled);
-    #[cfg(windows)]
-    p100::wire(win, cfg, state, &cancelled);
+    automatic::wire(win, cfg, state, cancelled);
+    #[cfg(any(windows, target_os = "macos"))]
+    p100::wire(win, cfg, state, cancelled);
     {
         let (weak, cfg, plans, cancelled) =
             (win.as_weak(), cfg.clone(), plans.clone(), cancelled.clone());
@@ -404,7 +404,6 @@ pub(super) fn wire(
             });
         });
     }
-    cancelled
 }
 
 fn prior_engine(before: &config::Config) -> Prior {

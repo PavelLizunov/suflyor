@@ -52,6 +52,7 @@ Ui.Panel {
     switch (name) {
     case "open-settings-clicked":
     case "archive-clicked":
+    case "questions-queue-clicked":
     case "help-clicked":
     case "text-ask-clicked":
     case "spawn-tile-clicked":
@@ -314,6 +315,15 @@ Ui.Panel {
                 enabled: !root.p("summary-busy", false)
                 onClicked: root.fire("summary-clicked")
               }
+            }
+
+            Action {
+              objectName: "bar-questions-queue"
+              visible: root.p("questions-queue-visible", false)
+              text: root.p("questions-ready-count", 0) > 0
+                ? root.tr("Questions ({})", [root.p("questions-ready-count", 0)])
+                : root.tr("Questions")
+              onClicked: root.fire("questions-queue-clicked")
             }
 
             Ui.PanelSeparator { visible: !root.compact }

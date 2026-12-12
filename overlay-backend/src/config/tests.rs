@@ -913,6 +913,74 @@ fn p100_prior_config() -> Config {
 }
 
 #[test]
+fn guided_p100_keeps_the_existing_shared_image_model() {
+    let mut cfg = Config {
+        ai_provider: "local".into(),
+        ai_local_vision: true,
+        ai_local_model: "both".into(),
+        vision_provider: "same".into(),
+        ..p100_prior_config()
+    };
+    let original = cfg.vision_endpoint().unwrap();
+    cfg.set_guided_p100_route(P100_RELEASE_BASE_URL, "p100", "test-token")
+        .unwrap();
+    assert_eq!(cfg.ai_provider, P100_PROVIDER);
+    assert_eq!(cfg.vision_provider, "local");
+    assert!(endpoint_route_eq(
+        &cfg.vision_endpoint().unwrap(),
+        &original
+    ));
+}
+
+#[test]
+fn portable_answer_choice_requires_a_local_verification() {
+    let chosen = Config {
+        ai_provider: "subscription".into(),
+        subscription_answer_id: "subscriber-model".into(),
+        ..Config::defaults()
+    };
+    let exported = parse_config_bytes(&portable_config_bytes(&chosen).unwrap()).unwrap();
+    let imported = preserve_local_import_state(chosen.clone(), false);
+    let merged = merge_server_settings(&Config::defaults(), chosen.clone());
+    for cfg in [exported, imported, merged] {
+        assert!(cfg.subscription_answer_id.is_empty());
+        assert!(!cfg.readiness().ai.configured);
+        assert_eq!(
+            cfg.ai_endpoint(false).protocol,
+            crate::ai::AiProtocol::SubscriptionAnswers
+        );
+    }
+    let other = Config {
+        subscription_answer_id: "different".into(),
+        ..chosen.clone()
+    };
+    assert_eq!(
+        merge_server_settings(&chosen, other).subscription_answer_id,
+        "subscriber-model"
+    );
+}
+
+#[test]
+fn returning_to_local_read_aloud_restores_only_the_matching_engine() {
+    let mut cfg = Config {
+        tts_engine: "piper".into(),
+        tts_voice: "piper:local-test".into(),
+        ..Config::defaults()
+    };
+    cfg.remember_local_voice();
+    cfg.tts_engine = "openai-tts".into();
+    cfg.tts_voice = "coral".into();
+    cfg.remember_local_voice();
+    assert!(preserve_local_import_state(cfg.clone(), false)
+        .tts_voice
+        .is_empty());
+    cfg.restore_local_voice("tera");
+    assert!(cfg.tts_voice.is_empty());
+    cfg.restore_local_voice("piper");
+    assert_eq!(cfg.tts_voice, "piper:local-test");
+}
+
+#[test]
 fn p100_route_is_ordinary_openai_compatible_remote() {
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
@@ -1272,6 +1340,31 @@ fn fresh_and_untouched_legacy_tts_select_tera_ru_f1_only() {
     };
     assert!(!migrate_legacy_tts_default(&mut explicit_piper));
     assert_eq!(explicit_piper.tts_engine, "piper");
+}
+
+#[test]
+fn subscription_tts_selection_does_not_transfer_between_machines() {
+    let voice = Config {
+        tts_engine: SUBSCRIPTION_TTS_ENGINE.into(),
+        tts_voice: "voice/sample".into(),
+        subscription_tts_processor: "Test Processor".into(),
+        ..Config::defaults()
+    };
+    let portable = portable_config_bytes(&voice).expect("portable configuration");
+    let exported = parse_config_bytes(&portable).expect("read portable configuration");
+    assert!(exported.tts_voice.is_empty());
+    assert!(exported.subscription_tts_processor.is_empty());
+
+    let imported = preserve_local_import_state(voice.clone(), false);
+    assert!(imported.tts_voice.is_empty());
+    assert!(imported.subscription_tts_processor.is_empty());
+    let merged = merge_server_settings(&voice, Config::defaults());
+    assert!(merged.uses_subscription_tts());
+    assert_eq!(merged.tts_voice, voice.tts_voice);
+    assert_eq!(
+        merged.subscription_tts_processor,
+        voice.subscription_tts_processor
+    );
 }
 
 #[test]
@@ -2419,6 +2512,54 @@ fn fast_answers_default_on() {
     assert!(Config::defaults().ai_fast_answers);
     let old: Config = serde_json::from_str("{}").unwrap();
     assert!(old.ai_fast_answers);
+}
+
+#[test]
+fn macos_audio_route_and_fallback_are_not_transferred_in_profiles() {
+    let mut config = Config::defaults();
+    assert!(!config.macos_mic_fallback);
+    config.mic_device = Some("macos-uid:synthetic-input".into());
+    config.macos_system_output_uid = Some("synthetic-output".into());
+    config.macos_mic_fallback = true;
+    assert!(!config.readiness().mic.detail.contains("synthetic-input"));
+    assert!(!config.readiness().sys.detail.contains("synthetic-output"));
+    let portable: serde_json::Value =
+        serde_json::from_slice(&portable_config_bytes(&config).unwrap()).unwrap();
+    assert!(portable.get("mic_device").is_none());
+    assert!(portable.get("macos_mic_fallback").is_none());
+    assert!(portable.get("macos_system_output_uid").is_none());
+    let imported = preserve_local_import_state(config, false);
+    assert!(imported.mic_device.is_none());
+    assert!(!imported.macos_mic_fallback);
+    assert!(imported.macos_system_output_uid.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_fallback_cannot_be_enabled_by_a_saved_device_id() {
+    let mut config = Config::defaults();
+    config.mic_device = Some("macos-uid-fallback:synthetic-input".into());
+    assert!(config.mic_capture_device().is_none());
+    config.mic_device = Some("macos-uid:synthetic-input".into());
+    assert_eq!(config.mic_capture_device(), config.mic_device);
+    config.macos_mic_fallback = true;
+    assert_eq!(
+        config.mic_capture_device().as_deref(),
+        Some("macos-uid-fallback:synthetic-input")
+    );
+}
+
+#[test]
+fn custom_v3_folder_survives_local_saves_but_is_not_exported() {
+    let old: Config = serde_json::from_str("{}").unwrap();
+    assert!(old.stt_gigaam_v3_custom_dir.is_empty());
+    let mut cfg = old;
+    cfg.stt_gigaam_v3_custom_dir = "custom-speech-folder".into();
+    let restored: Config = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(restored.stt_gigaam_v3_custom_dir, "custom-speech-folder");
+    let exported = String::from_utf8(portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert!(!exported.contains("stt_gigaam_v3_custom_dir"));
+    assert!(!exported.contains("custom-speech-folder"));
 }
 
 #[test]

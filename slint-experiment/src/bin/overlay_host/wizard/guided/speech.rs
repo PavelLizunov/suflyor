@@ -9,11 +9,13 @@ use overlay_backend::{
     audio,
     config::{self, Config, SharedConfig, SttBackendCfg},
     deep_lock,
+    guided_setup::subscription::Speech,
     local_ai::{self, InstallOptions},
     stt,
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 pub use overlay_backend::local_ai::Progress;
 
@@ -51,21 +53,34 @@ pub fn prompt(ru: bool) -> &'static str {
 
 pub(super) struct VerifiedSpeech {
     pub words: String,
+    #[cfg(windows)]
     pcm: Vec<i16>,
+    #[cfg(windows)]
+    backend: SttBackendCfg,
 }
 
 impl VerifiedSpeech {
+    fn new(words: String, _pcm: Vec<i16>, _backend: SttBackendCfg) -> Self {
+        Self {
+            words,
+            #[cfg(windows)]
+            pcm: _pcm,
+            #[cfg(windows)]
+            backend: _backend,
+        }
+    }
+
     // The optional tuner reuses the explicitly recorded phrase. It never opens
     // the microphone again or stores the recording on disk.
+    #[cfg(windows)]
     pub(super) fn recheck(&self, cfg: &Config) -> anyhow::Result<()> {
         let ru = cfg.ui_is_ru();
-        let words = transcribe(
-            &cfg.stt_backend(),
-            &self.pcm,
-            if ru { "ru" } else { "en" },
-            ru,
-        )
-        .map_err(|_| anyhow::anyhow!("speech recognizer did not answer"))?;
+        anyhow::ensure!(
+            cfg.stt_backend() == self.backend,
+            "speech recognizer changed"
+        );
+        let words = transcribe(&self.backend, &self.pcm, if ru { "ru" } else { "en" }, ru)
+            .map_err(|_| anyhow::anyhow!("speech recognizer did not answer"))?;
         anyhow::ensure!(
             matched_phrase(&words, ru).is_some(),
             "phrase was not recognized"
@@ -81,40 +96,134 @@ impl VerifiedSpeech {
 /// between phases, the single-microphone guard, the saved device selection
 /// (falling back to a working default), the selected recognizer first, and the
 /// deep lock for any install or settings write.
+#[cfg(windows)]
 pub(super) fn verify(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
 ) -> Result<VerifiedSpeech, String> {
-    verify_inner(cfg, state, cancel, ru, progress, false)
+    verify_inner(cfg, state, cancel, ru, progress, VerificationMode::Repair)
+        .map_err(VerificationFailure::into_message)
 }
 
-/// P100 Russian setup prepares GigaAM early and must verify the same phrase
-/// with that local recognizer, not with a previously configured cloud backend.
 pub(super) fn verify_p100(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
-) -> Result<VerifiedSpeech, String> {
-    verify_inner(cfg, state, cancel, ru, progress, ru)
+    expected: &SttBackendCfg,
+) -> Result<VerifiedSpeech, VerificationFailure> {
+    verify_inner(
+        cfg,
+        state,
+        cancel,
+        ru,
+        progress,
+        VerificationMode::Preserve(expected),
+    )
+}
+
+pub(super) fn verify_subscription(
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    cancel: &Arc<AtomicBool>,
+    ru: bool,
+    progress: &dyn Fn(Progress),
+    consent: SubscriptionConsent<'_>,
+) -> Result<VerifiedSpeech, VerificationFailure> {
+    verify_inner(
+        cfg,
+        state,
+        cancel,
+        ru,
+        progress,
+        VerificationMode::Subscription(consent),
+    )
+}
+
+pub(super) enum VerificationFailure {
+    Check(String),
+    PreservedRecognizer(String),
+}
+
+impl VerificationFailure {
+    pub(super) fn into_message(self) -> String {
+        match self {
+            Self::Check(message) | Self::PreservedRecognizer(message) => message,
+        }
+    }
+}
+
+impl From<String> for VerificationFailure {
+    fn from(message: String) -> Self {
+        Self::Check(message)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SubscriptionConsent<'a> {
+    pub offer: &'a Speech,
+    pub before: &'a SttBackendCfg,
+    pub replacing: bool,
+}
+
+#[derive(Clone, Copy)]
+enum VerificationMode<'a> {
+    #[cfg(windows)]
+    Repair,
+    Preserve(&'a SttBackendCfg),
+    Subscription(SubscriptionConsent<'a>),
+}
+
+impl VerificationMode<'_> {
+    fn matches_snapshot(self, snapshot: &Snapshot) -> bool {
+        match self {
+            #[cfg(windows)]
+            Self::Repair => true,
+            Self::Preserve(expected) => expected == &snapshot.backend,
+            Self::Subscription(consent) => {
+                consent.before == &snapshot.backend && consent.replacing == snapshot.selected
+            }
+        }
+    }
+
+    fn permits_repair(self, snapshot: &Snapshot) -> bool {
+        cfg!(windows)
+            && match self {
+                #[cfg(windows)]
+                Self::Repair => !matches!(&snapshot.backend, SttBackendCfg::Subscription { .. }),
+                Self::Preserve(_) => !snapshot.selected,
+                Self::Subscription(_) => false,
+            }
+    }
+
+    fn recognizer_failed(self, message: String) -> VerificationFailure {
+        if matches!(self, Self::Preserve(_)) {
+            VerificationFailure::PreservedRecognizer(message)
+        } else {
+            VerificationFailure::Check(message)
+        }
+    }
 }
 
 fn verify_inner(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
-    prefer_local_gigaam: bool,
-) -> Result<VerifiedSpeech, String> {
+    mode: VerificationMode<'_>,
+) -> Result<VerifiedSpeech, VerificationFailure> {
     let snapshot = Snapshot::read(cfg);
     let language = if ru { "ru" } else { "en" };
     if cancel.load(Ordering::Acquire) {
-        return Err(cancelled(ru));
+        return Err(cancelled(ru).into());
+    }
+    if !mode.matches_snapshot(&snapshot) {
+        return Err(settings_changed(ru).into());
     }
 
     let (mic, system) = working_devices(&snapshot);
@@ -124,67 +233,85 @@ fn verify_inner(
     ));
     let guard = match try_acquire_mic() {
         Some(guard) => guard,
-        None => return Err(microphone_busy(ru)),
+        None => return Err(microphone_busy(ru).into()),
     };
     let captured = audio::record_mic_blocking(RECORD_MS, mic.clone());
     drop(guard);
     if cancel.load(Ordering::Acquire) {
-        return Err(cancelled(ru));
+        return Err(cancelled(ru).into());
     }
     let pcm = match captured {
         Ok(pcm) => pcm,
         Err(_) => {
             // Device errors can name the user's hardware; the log stays generic.
             log::warn!("guided speech: microphone capture failed");
-            return Err(no_audio(ru));
+            return Err(no_audio(ru).into());
         }
     };
     if pcm.is_empty() {
-        return Err(no_audio(ru));
+        return Err(no_audio(ru).into());
     }
     let level = audio::rms_dbfs(&pcm);
     if level < MIN_SPEECH_DBFS {
-        return Err(too_quiet(ru, level));
+        return Err(too_quiet(ru, level).into());
     }
 
     // The output probe plays sound, so it runs only after the microphone is
     // closed: the tones can never bleed into the recorded phrase.
     check_output(&system, cancel, ru, progress)?;
     if cancel.load(Ordering::Acquire) {
-        return Err(cancelled(ru));
+        return Err(cancelled(ru).into());
     }
 
     progress(Progress::Step(
         "Recognizing the verification phrase".to_string(),
     ));
-    let chosen = if prefer_local_gigaam {
-        None
-    } else if backend_available(&snapshot.backend) {
-        transcribe(&snapshot.backend, &pcm, language, ru).ok()
-    } else {
-        None
+    if cancel.load(Ordering::Acquire) {
+        return Err(cancelled(ru).into());
+    }
+    if changed_settings(&cfg.read(), &snapshot) {
+        return Err(settings_changed(ru).into());
+    }
+    let chosen = match mode {
+        VerificationMode::Subscription(SubscriptionConsent { offer, .. }) => {
+            let backend = SttBackendCfg::Subscription {
+                id: offer.id.clone(),
+                processor: offer.processor.clone(),
+            };
+            let words = transcribe(&backend, &pcm, language, ru)?;
+            Some((words, VerifiedProvider::Subscription { offer, language }))
+        }
+        _ if !mode.permits_repair(&snapshot) => {
+            if !backend_available(&snapshot.backend) {
+                return Err(mode.recognizer_failed(recognizer_unavailable(&snapshot.backend, ru)));
+            }
+            let words = transcribe(&snapshot.backend, &pcm, language, ru)
+                .map_err(|message| mode.recognizer_failed(message))?;
+            Some((words, VerifiedProvider::KeepCurrent))
+        }
+        _ if backend_available(&snapshot.backend) => {
+            transcribe(&snapshot.backend, &pcm, language, ru)
+                .ok()
+                .map(|words| (words, VerifiedProvider::KeepCurrent))
+        }
+        _ => None,
     };
     if cancel.load(Ordering::Acquire) {
-        return Err(cancelled(ru));
+        return Err(cancelled(ru).into());
     }
-    if let Some(words) = chosen {
-        let verified = verified_or_retry(&words, ru)?;
-        save_verified(
-            cfg,
-            &snapshot,
-            &mic,
-            &system,
-            VerifiedProvider::KeepCurrent,
-            cancel,
-            ru,
-        )?;
-        return Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-        });
+    if let Some((words, provider)) = chosen {
+        let verified = verified_or_retry(&words, ru).map_err(|message| {
+            if snapshot.selected {
+                mode.recognizer_failed(message)
+            } else {
+                message.into()
+            }
+        })?;
+        let backend = save_verified(cfg, &snapshot, &mic, &system, provider, cancel, ru)?;
+        return Ok(VerifiedSpeech::new(verified, pcm, backend));
     }
     if cfg.read().deep_lock || deep_lock::deep_lock_active() {
-        return Err(deep_lock::lifecycle_guard_notice(ru).into());
+        return Err(deep_lock::lifecycle_guard_notice(ru).to_string().into());
     }
     let (busy, lifecycle) = {
         let app = state.lock().unwrap_or_else(|err| err.into_inner());
@@ -195,11 +322,11 @@ fn verify_inner(
     let _lifecycle =
         local_ai::blocking_acquire_lifecycle(&lifecycle).ok_or_else(|| model_install_failed(ru))?;
     if cancel.load(Ordering::Acquire) || changed_settings(&cfg.read(), &snapshot) {
-        return Err(settings_changed(ru));
+        return Err(settings_changed(ru).into());
     }
     if ru {
         let (verified, dir) = repair_russian_speech(cfg, &snapshot, &pcm, ru, progress, cancel)?;
-        save_verified(
+        let backend = save_verified(
             cfg,
             &snapshot,
             &mic,
@@ -208,10 +335,7 @@ fn verify_inner(
             cancel,
             ru,
         )?;
-        return Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-        });
+        return Ok(VerifiedSpeech::new(verified, pcm, backend));
     }
     // Keep Whisper and its process handles only once it recognized the same recording.
     progress(Progress::Step(
@@ -230,14 +354,14 @@ fn verify_inner(
         bearer: String::new(),
         model: local_ai::WHISPER_MODEL_ID.into(),
     };
-    let outcome = (|| {
+    let outcome = (|| -> Result<_, VerificationFailure> {
         if cancel.load(Ordering::Acquire) {
-            return Err(cancelled(ru));
+            return Err(cancelled(ru).into());
         }
         progress(Progress::Step("Recognizing the verification phrase".into()));
         let words = transcribe(&whisper, &pcm, language, ru)?;
         let verified = verified_or_retry(&words, ru)?;
-        save_verified(
+        let backend = save_verified(
             cfg,
             &snapshot,
             &mic,
@@ -246,10 +370,7 @@ fn verify_inner(
             cancel,
             ru,
         )?;
-        Ok(VerifiedSpeech {
-            words: verified,
-            pcm,
-        })
+        Ok(VerifiedSpeech::new(verified, pcm, backend))
     })();
     if outcome.is_err() {
         local_ai::terminate_servers(installed.servers);
@@ -271,18 +392,24 @@ struct Snapshot {
     gigaam_dir: String,
     language: Option<String>,
     backend: SttBackendCfg,
+    selected: bool,
 }
 
 impl Snapshot {
     fn read(cfg: &SharedConfig) -> Self {
         let current = cfg.read();
+        Self::from_config(&current)
+    }
+
+    fn from_config(current: &Config) -> Self {
         Self {
-            mic: current.mic_device.clone(),
-            system: current.system_audio_device.clone(),
+            mic: current.mic_capture_device(),
+            system: current.system_capture_device(),
             provider: current.stt_provider.clone(),
             gigaam_dir: current.stt_gigaam_dir.clone(),
             language: current.stt_language.clone(),
             backend: current.stt_backend(),
+            selected: current.has_selected_stt(),
         }
     }
 }
@@ -290,6 +417,9 @@ impl Snapshot {
 /// Keep a saved device only while it is still enumerated; otherwise fall back
 /// to the default endpoint, which is the device the app would actually open.
 fn working_devices(snapshot: &Snapshot) -> (Option<String>, Option<String>) {
+    if cfg!(target_os = "macos") {
+        return (snapshot.mic.clone(), snapshot.system.clone());
+    }
     let selected = |wanted: &Option<String>, known: &[String]| -> Option<String> {
         wanted
             .clone()
@@ -318,7 +448,7 @@ fn working_devices(snapshot: &Snapshot) -> (Option<String>, Option<String>) {
 /// been closed, so the probe can never bleed into the recorded phrase.
 fn check_output(
     device: &Option<String>,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     ru: bool,
     progress: &dyn Fn(Progress),
 ) -> Result<(), String> {
@@ -340,17 +470,12 @@ fn check_output(
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        // No loopback output probe in these seams. Keep the old cue-plus-level
-        // check so the module still compiles and reports honestly.
-        match audio::play_tone_and_capture(device.clone()) {
-            Ok(samples) if audio::rms_dbfs(&samples) > -60.0 => {}
-            Ok(_) => return Err(output_silent(ru)),
-            Err(error) => {
-                log::warn!("guided speech: output probe could not run: {error}");
-                return Err(output_unavailable(ru));
-            }
+        let outcome = crate::diagnostics::run_mac_system_cue(cancel.clone(), device.clone());
+        let (level, message) = crate::diagnostics::mac_system_cue_message(outcome, ru);
+        if level != 0 {
+            return Err(message);
         }
     }
     if cancel.load(Ordering::Acquire) {
@@ -364,6 +489,7 @@ fn check_output(
 fn backend_available(backend: &SttBackendCfg) -> bool {
     match backend {
         SttBackendCfg::Cloud { api_key, .. } => !api_key.trim().is_empty(),
+        SttBackendCfg::Subscription { .. } => true,
         SttBackendCfg::Whisper { base_url, .. } => !base_url.trim().is_empty(),
         SttBackendCfg::Gigaam { model_dir } => {
             !model_dir.trim().is_empty() && local_ai::gigaam_model_present(Path::new(model_dir))
@@ -585,6 +711,10 @@ enum VerifiedProvider<'a> {
     KeepCurrent,
     GigaAm(&'a str),
     Whisper,
+    Subscription {
+        offer: &'a Speech,
+        language: &'a str,
+    },
 }
 
 /// Persist the working devices and verified recognizer, without
@@ -599,7 +729,7 @@ fn save_verified(
     provider: VerifiedProvider<'_>,
     cancel: &AtomicBool,
     ru: bool,
-) -> Result<(), String> {
+) -> Result<SttBackendCfg, String> {
     let mut current = cfg.write();
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled(ru));
@@ -609,11 +739,11 @@ fn save_verified(
     }
     let mut next = current.clone();
     let mut changed = false;
-    if next.mic_device.as_deref() != mic.as_deref() {
+    if !cfg!(target_os = "macos") && next.mic_device.as_deref() != mic.as_deref() {
         next.mic_device = mic.clone();
         changed = true;
     }
-    if next.system_audio_device.as_deref() != system.as_deref() {
+    if !cfg!(target_os = "macos") && next.system_audio_device.as_deref() != system.as_deref() {
         next.system_audio_device = system.clone();
         changed = true;
     }
@@ -632,10 +762,17 @@ fn save_verified(
             next.stt_whisper_model = local_ai::WHISPER_MODEL_ID.into();
             changed = true;
         }
+        VerifiedProvider::Subscription { offer, language } => {
+            next.stt_provider = "subscription".into();
+            next.subscription_stt_id.clone_from(&offer.id);
+            next.subscription_stt_processor.clone_from(&offer.processor);
+            next.stt_language = Some(language.into());
+            changed = true;
+        }
         VerifiedProvider::KeepCurrent | VerifiedProvider::GigaAm(_) => {}
     }
     if !changed {
-        return Ok(());
+        return Ok(current.stt_backend());
     }
     if current.deep_lock || deep_lock::deep_lock_active() {
         return Err(deep_lock::lifecycle_guard_notice(ru).to_string());
@@ -645,13 +782,13 @@ fn save_verified(
         cannot_save(ru)
     })?;
     *current = next;
-    Ok(())
+    Ok(current.stt_backend())
 }
 
 /// Only the fields this check depends on. Unrelated edits survive the save.
 fn changed_settings(current: &Config, snapshot: &Snapshot) -> bool {
-    current.mic_device != snapshot.mic
-        || current.system_audio_device != snapshot.system
+    current.mic_capture_device() != snapshot.mic
+        || current.system_capture_device() != snapshot.system
         || current.stt_provider != snapshot.provider
         || current.stt_gigaam_dir != snapshot.gigaam_dir
         || current.stt_language != snapshot.language
@@ -679,11 +816,19 @@ fn microphone_busy(ru: bool) -> String {
 }
 
 fn no_audio(ru: bool) -> String {
-    text(
-        ru,
-        "No audio was recorded. Check the selected microphone and Windows access in Settings - Privacy - Microphone.",
-        "Звук не записан. Проверьте выбранный микрофон и разрешение Windows: Параметры - Конфиденциальность - Микрофон.",
-    )
+    if cfg!(target_os = "macos") {
+        text(
+            ru,
+            "No audio was recorded. Check the selected microphone and macOS access in System Settings - Privacy & Security - Microphone.",
+            "Звук не записан. Проверьте выбранный микрофон и разрешение macOS: Системные настройки - Конфиденциальность и безопасность - Микрофон.",
+        )
+    } else {
+        text(
+            ru,
+            "No audio was recorded. Check the selected microphone and Windows access in Settings - Privacy - Microphone.",
+            "Звук не записан. Проверьте выбранный микрофон и разрешение Windows: Параметры - Конфиденциальность - Микрофон.",
+        )
+    }
 }
 
 fn too_quiet(ru: bool, level: f64) -> String {
@@ -700,6 +845,7 @@ fn too_quiet(ru: bool, level: f64) -> String {
     }
 }
 
+#[cfg(windows)]
 fn output_silent(ru: bool) -> String {
     text(
         ru,
@@ -708,6 +854,7 @@ fn output_silent(ru: bool) -> String {
     )
 }
 
+#[cfg(windows)]
 fn output_not_detected(ru: bool) -> String {
     text(
         ru,
@@ -716,6 +863,7 @@ fn output_not_detected(ru: bool) -> String {
     )
 }
 
+#[cfg(windows)]
 fn output_unavailable(ru: bool) -> String {
     text(
         ru,
@@ -738,6 +886,11 @@ fn recognizer_unavailable(backend: &SttBackendCfg, ru: bool) -> String {
             ru,
             "Speech recognition is unavailable. Check the internet connection and the Groq key in Settings - Speech.",
             "Распознавание речи недоступно. Проверьте интернет и ключ Groq в Настройки - Речь.",
+        ),
+        SttBackendCfg::Subscription { .. } => text(
+            ru,
+            "Subscription speech is unavailable. Check your VPNRouter link and confirm the speech processor again in setup.",
+            "Распознавание речи по подписке недоступно. Проверьте ссылку VPNRouter и снова подтвердите обработчика речи в мастере настройки.",
         ),
         SttBackendCfg::Whisper { .. } => text(
             ru,
@@ -797,6 +950,112 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn p100_never_repairs_an_explicitly_configured_recognizer() {
+        let mut cfg = Config {
+            stt_provider: "cloud".into(),
+            groq_api_key: "test-key".into(),
+            subscription_stt_id: "speech-v1".into(),
+            subscription_stt_processor: "Example Speech".into(),
+            ..Config::default()
+        };
+        for provider in ["cloud", "whisper", "gigaam", "subscription"] {
+            cfg.stt_provider = provider.into();
+            cfg.stt_whisper_url.clear();
+            cfg.stt_gigaam_dir.clear();
+            let snapshot = Snapshot::from_config(&cfg);
+            let mode = VerificationMode::Preserve(&snapshot.backend);
+            assert!(mode.matches_snapshot(&snapshot));
+            assert!(!mode.permits_repair(&snapshot));
+        }
+        #[cfg(windows)]
+        assert!(!VerificationMode::Repair.permits_repair(&Snapshot::from_config(&cfg)));
+
+        cfg.stt_provider = "cloud".into();
+        cfg.groq_api_key.clear();
+        let unset = Snapshot::from_config(&cfg);
+        assert_eq!(
+            VerificationMode::Preserve(&unset.backend).permits_repair(&unset),
+            cfg!(windows)
+        );
+    }
+
+    #[test]
+    fn verifies_only_the_recognizer_from_the_prompt() {
+        let mut cfg = Config {
+            stt_provider: "cloud".into(),
+            groq_api_key: String::new(),
+            ..Config::default()
+        };
+        let unset = Snapshot::from_config(&cfg);
+        let offer = Speech {
+            id: "speech-v1".into(),
+            name: "Speech".into(),
+            processor: "Example Speech".into(),
+        };
+        let new_subscription = VerificationMode::Subscription(SubscriptionConsent {
+            offer: &offer,
+            before: &unset.backend,
+            replacing: false,
+        });
+        assert!(new_subscription.matches_snapshot(&unset));
+
+        cfg.groq_api_key = "test-key".into();
+        let configured = Snapshot::from_config(&cfg);
+        assert!(!new_subscription.matches_snapshot(&configured));
+        assert!(changed_settings(&cfg, &unset));
+
+        cfg.stt_provider = "subscription".into();
+        cfg.subscription_stt_id.clone_from(&offer.id);
+        cfg.subscription_stt_processor.clone_from(&offer.processor);
+        let approved = Snapshot::from_config(&cfg);
+        let replacement = VerificationMode::Subscription(SubscriptionConsent {
+            offer: &offer,
+            before: &approved.backend,
+            replacing: true,
+        });
+        assert!(replacement.matches_snapshot(&approved));
+        assert!(!replacement.permits_repair(&approved));
+        assert!(!replacement.matches_snapshot(&unset));
+        cfg.subscription_stt_processor = "Different Speech".into();
+        let changed = Snapshot::from_config(&cfg);
+        assert!(!VerificationMode::Preserve(&approved.backend).matches_snapshot(&changed));
+        assert!(!replacement.matches_snapshot(&changed));
+        assert!(changed_settings(&cfg, &approved));
+    }
+
+    #[test]
+    fn replacement_cannot_save_over_a_newly_selected_recognizer() {
+        let mut cfg = Config {
+            stt_provider: "cloud".into(),
+            groq_api_key: "test-key".into(),
+            ..Config::default()
+        };
+        let previous = Snapshot::from_config(&cfg);
+        cfg.stt_provider = "gigaam".into();
+        let current = cfg.stt_backend();
+        let shared = config::shared_from(cfg);
+        let offer = Speech {
+            id: "speech-v1".into(),
+            name: "Speech".into(),
+            processor: "Example Speech".into(),
+        };
+        let result = save_verified(
+            &shared,
+            &previous,
+            &None,
+            &None,
+            VerifiedProvider::Subscription {
+                offer: &offer,
+                language: "en",
+            },
+            &AtomicBool::new(false),
+            false,
+        );
+        assert_eq!(result, Err(settings_changed(false)));
+        assert_eq!(shared.read().stt_backend(), current);
+    }
 
     #[test]
     fn known_phrase_matches_in_both_languages() {

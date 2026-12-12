@@ -67,6 +67,15 @@ identity и установленные поверх `/Applications/Suflyor.app`,
 code identity; смена подписи или возврат к ad-hoc снова потребует проверки
 разрешений.
 
+### Обновиться из приложения
+
+В версии с поддержкой обновлений откройте **Настройки → Обновления → Проверить
+обновления**. Если для новой стабильной версии есть проверяемый образ для Mac,
+нажмите **Скачать и открыть образ диска**. Суфлёр не закроется сам. Когда будете
+готовы, закончите сеанс, выйдите из Суфлёра и замените приложение в папке
+**Applications** через Finder. Данные профиля находятся вне `.app`. После
+замены проверьте, что macOS сохранила нужные разрешения.
+
 ## English
 
 ### Install and approve the first launch
@@ -102,6 +111,15 @@ add `/Applications/Suflyor.app` manually. After changing a permission, quit
 Suflyor from its menu-bar item and reopen it. Run a short test session and
 confirm non-empty transcription from both microphone and system audio before
 relying on it in a meeting.
+
+### Update from the app
+
+On builds that support updates, go to **Settings → Updates → Check for updates**.
+If the newer stable release has a verifiable Mac disk image, click **Download
+and open disk image**. Suflyor does not quit automatically. When you are ready,
+finish your session, quit Suflyor, and use Finder to replace it in
+**Applications**. The profile data resides outside the `.app`. After
+replacement, check that macOS retained the permissions you use.
 
 The first switch from an ad-hoc build to a stable local signing identity needs
 one new permission approval cycle. Later builds signed by that same identity and

@@ -159,7 +159,6 @@ fn request_messages(
         content: MessageContent::Text(system_prompt),
     }];
 
-    let mut parts: Vec<ContentPart> = Vec::new();
     let mut prompt = String::new();
     if !transcript_lines.is_empty() {
         prompt.push_str("Транскрипт последних реплик (внизу — самые свежие):\n\n");
@@ -182,25 +181,19 @@ fn request_messages(
              нет в транскрипте, ответь на последний вопрос пользователя. Не больше 120 слов.",
         );
     }
-    parts.push(ContentPart::Text { text: prompt });
-
-    if let Some(url) = screenshot_data_url {
-        parts.push(ContentPart::ImageUrl {
-            image_url: ImageUrl { url: url.into() },
-        });
-    }
-
+    let content = if let Some(url) = screenshot_data_url {
+        MessageContent::Parts(vec![
+            ContentPart::Text { text: prompt },
+            ContentPart::ImageUrl {
+                image_url: ImageUrl { url: url.into() },
+            },
+        ])
+    } else {
+        MessageContent::Text(prompt)
+    };
     messages.push(ChatMessage {
         role: "user".into(),
-        content: if parts.len() == 1 {
-            if let ContentPart::Text { text } = &parts[0] {
-                MessageContent::Text(text.clone())
-            } else {
-                MessageContent::Parts(parts)
-            }
-        } else {
-            MessageContent::Parts(parts)
-        },
+        content,
     });
 
     messages

@@ -16,6 +16,22 @@ use std::sync::{Arc, Mutex};
 
 use super::{ComponentHandle, ModelRc, SettingsWindow, SharedString, VecModel};
 
+#[path = "settings_voice/byo.rs"]
+pub(crate) mod byo;
+#[path = "settings_voice/subscription.rs"]
+pub(crate) mod subscription;
+
+fn reject_locked_edit(win: &SettingsWindow, cfg: &overlay_backend::config::Config) -> bool {
+    if !super::tile_copy::subscription_tts::changes_locked(cfg) {
+        return false;
+    }
+    super::settings_controller::populate_tts_voices(win, cfg);
+    win.set_tts_test_status(
+        overlay_backend::deep_lock::lifecycle_guard_notice(cfg.ui_is_ru()).into(),
+    );
+    true
+}
+
 /// Engine chooser label for the Tera option (always marked experimental).
 pub(crate) fn tera_engine_label(ru: bool) -> &'static str {
     if ru {
@@ -103,8 +119,30 @@ pub(crate) fn wire_voice_settings(
     // namespaced reference (`piper:<dir>` / `tera:<style>`); apply live.
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_tts_voice_changed(move |idx| {
-            let engine = overlay_backend::tts::parse_engine(&cfg_c.read().tts_engine);
+            let Some(w) = weak.upgrade() else { return };
+            if reject_locked_edit(&w, &cfg_c.read()) {
+                return;
+            }
+            if byo::selected(&w) {
+                return;
+            }
+            if subscription::is_open() || cfg_c.read().uses_subscription_tts() {
+                if super::tile_copy::subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED {
+                    subscription::select_voice(&w, idx);
+                }
+                return;
+            }
+            let (previous, engine) = {
+                let c = cfg_c.read();
+                let Some(previous) =
+                    super::tile_copy::subscription_tts::SavedSelection::capture(&c)
+                else {
+                    return;
+                };
+                (previous, overlay_backend::tts::parse_engine(&c.tts_engine))
+            };
             let id = match engine {
                 overlay_backend::tts::EngineKind::Piper => {
                     let ru = cfg_c.read().ui_is_ru();
@@ -130,11 +168,18 @@ pub(crate) fn wire_voice_settings(
             };
             {
                 let mut c = cfg_c.write();
-                c.tts_voice = id.clone();
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] tts_voice save failed: {e:#}");
+                if reject_locked_edit(&w, &c) || !previous.is_current(&c) {
                     return;
                 }
+                let mut next = c.clone();
+                next.tts_voice = id.clone();
+                if overlay_backend::config::save(&next).is_err() {
+                    super::settings_controller::populate_tts_voices(&w, &c);
+                    w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
+                    return;
+                }
+                *c = next;
+                w.set_tts_test_status("".into());
             }
             overlay_backend::tts::set_voice(&id);
             diag!("tts_voice -> {id}");
@@ -146,20 +191,53 @@ pub(crate) fn wire_voice_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_tts_engine_changed(move |idx| {
-            let engine_raw = if idx == 1 { "tera" } else { "piper" };
+            let Some(w) = weak.upgrade() else { return };
+            if reject_locked_edit(&w, &cfg_c.read()) {
+                return;
+            }
+            if byo::is_index(idx) {
+                byo::preview(&w, &cfg_c.read());
+                return;
+            }
+            byo::reset();
+            let engine_raw = {
+                let c = cfg_c.read();
+                let engine = subscription::engine_for_index(&w, &c, idx);
+                byo::append_choice(&w, c.ui_is_ru());
+                engine
+            };
+            let Some(engine_raw) = engine_raw else { return };
+            let restored_local;
             {
-                let mut c = cfg_c.write();
-                c.tts_engine = engine_raw.to_string();
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] tts_engine save failed: {e:#}");
+                let mut current = cfg_c.write();
+                if reject_locked_edit(&w, &current) {
                     return;
                 }
+                let mut next = current.clone();
+                restored_local = byo::uses_online_voice(&current).then(|| {
+                    next.restore_local_voice(engine_raw);
+                    (next.tts_voice.clone(), next.tts_rate)
+                });
+                next.subscription_tts_processor.clear();
+                next.tts_engine = engine_raw.to_string();
+                if overlay_backend::config::save(&next).is_err() {
+                    super::settings_controller::populate_tts_voices(&w, &current);
+                    w.set_tts_test_status(tts_unavailable_status(current.ui_is_ru()).into());
+                    return;
+                }
+                *current = next;
+            }
+            if let Some((voice, rate)) = restored_local {
+                super::tile_copy::stop_read_aloud();
+                if !voice.is_empty() {
+                    overlay_backend::tts::set_voice(&voice);
+                }
+                overlay_backend::tts::set_rate(rate);
             }
             overlay_backend::tts::set_engine(engine_raw);
-            if let Some(w) = weak.upgrade() {
-                let c = cfg_c.read();
-                super::settings_controller::populate_tts_voices(&w, &c);
-            }
+            super::settings_controller::populate_tts_voices(&w, &cfg_c.read());
+            w.set_tts_test_status("".into());
+            super::tile_copy::refresh_speak_availability();
             diag!("tts_engine -> {engine_raw}");
         });
     }
@@ -176,7 +254,9 @@ pub(crate) fn wire_voice_settings(
                     return;
                 }
             }
-            overlay_backend::tts::set_rate(rate);
+            if !byo::uses_online_voice(&cfg_c.read()) {
+                overlay_backend::tts::set_rate(rate);
+            }
             diag!("tts_rate -> {rate}");
         });
     }
@@ -185,8 +265,30 @@ pub(crate) fn wire_voice_settings(
     let cfg_test = cfg.clone();
     let weak_test = win.as_weak();
     win.on_tts_test_clicked(move || {
-        let accepted = overlay_backend::tts::speak("Привет! Это проверка озвучки: раз, два, три.");
-        let status = tts_test_status(accepted, cfg_test.read().ui_is_ru());
+        if let Some(w) = weak_test.upgrade() {
+            if byo::test(&w, &cfg_test) || subscription::verify_pending(&w) {
+                return;
+            }
+        }
+        let (ru, is_subscription) = {
+            let c = cfg_test.read();
+            (c.ui_is_ru(), c.uses_subscription_tts())
+        };
+        let accepted = if is_subscription {
+            let weak = weak_test.clone();
+            let generation = subscription::generation();
+            subscription::current_window(&weak, generation).is_some()
+                && super::tile_copy::play_subscription_sample(move |played| {
+                    if let Some(w) = subscription::current_window(&weak, generation) {
+                        w.set_tts_test_status(SharedString::from(tts_test_status(played, ru)));
+                    }
+                })
+        } else if subscription::is_open() || byo::uses_online_voice(&cfg_test.read()) {
+            false
+        } else {
+            overlay_backend::tts::speak("Привет! Это проверка озвучки: раз, два, три.")
+        };
+        let status = tts_test_status(accepted, ru);
         if let Some(w) = weak_test.upgrade() {
             w.set_tts_test_status(SharedString::from(status));
         }
@@ -205,7 +307,12 @@ pub(crate) fn wire_voice_settings(
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if w.get_tts_installing() {
+            if w.get_tts_installing()
+                || subscription::is_open()
+                || byo::selected(&w)
+                || byo::uses_online_voice(&cfg_install.read())
+                || reject_locked_edit(&w, &cfg_install.read())
+            {
                 return; // already running
             }
             w.set_tts_installing(true);
@@ -256,6 +363,15 @@ pub(crate) fn wire_voice_settings(
                         w.set_tts_install_phase(8); // generic failure
                         return;
                     }
+                    if subscription::is_open()
+                        || byo::selected(&w)
+                        || byo::uses_online_voice(&cfg_t.read())
+                        || reject_locked_edit(&w, &cfg_t.read())
+                        || overlay_backend::tts::parse_engine(&cfg_t.read().tts_engine)
+                            != overlay_backend::tts::EngineKind::Piper
+                    {
+                        return;
+                    }
                     // Success — refresh the chooser from the freshly-installed
                     // voices, select the first, and warm the sidecar so 🔊 is
                     // prompt without restarting.
@@ -283,10 +399,17 @@ pub(crate) fn wire_voice_settings(
                         );
                         {
                             let mut c = cfg_t.write();
-                            c.tts_voice = namespaced.clone();
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                diag!("[overlay-host] tts_voice save after install failed: {e:#}");
+                            if reject_locked_edit(&w, &c) || byo::uses_online_voice(&c) {
+                                return;
                             }
+                            let mut next = c.clone();
+                            next.tts_voice = namespaced.clone();
+                            if overlay_backend::config::save(&next).is_err() {
+                                super::settings_controller::populate_tts_voices(&w, &c);
+                                w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
+                                return;
+                            }
+                            *c = next;
                         }
                         overlay_backend::tts::set_voice(&namespaced);
                     }
@@ -309,7 +432,12 @@ pub(crate) fn wire_voice_settings(
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if w.get_tera_installing() {
+            if w.get_tera_installing()
+                || subscription::is_open()
+                || byo::selected(&w)
+                || byo::uses_online_voice(&cfg_install.read())
+                || reject_locked_edit(&w, &cfg_install.read())
+            {
                 return; // already running
             }
             let (generation, cancel) = {
@@ -382,6 +510,13 @@ pub(crate) fn wire_voice_settings(
                             // voice list becomes usable) and warm the sidecar if
                             // Tera is the selected engine.
                             let c = cfg_t.read();
+                            if subscription::is_open()
+                                || byo::selected(&w)
+                                || byo::uses_online_voice(&c)
+                                || reject_locked_edit(&w, &c)
+                            {
+                                return;
+                            }
                             super::settings_controller::populate_tts_voices(&w, &c);
                             overlay_backend::tts::warm();
                         }

@@ -172,14 +172,15 @@ fn compute_mel_spectrogram(
 
     // Compute STFT power spectrogram [freq_bins, n_frames]
     let mut power_spec = Array2::<f32>::zeros((freq_bins, n_frames));
+    let mut fft_buf = vec![Complex::new(0.0f32, 0.0); n_fft];
+    let mut scratch = vec![Complex::new(0.0f32, 0.0); fft.get_inplace_scratch_len()];
 
     for frame_idx in 0..n_frames {
         let start = frame_idx * hop_length;
-        let mut fft_buf: Vec<Complex<f32>> = (0..n_fft)
-            .map(|i| Complex::new(samples[start + i] * window[i], 0.0))
-            .collect();
-
-        fft.process(&mut fft_buf);
+        for (i, slot) in fft_buf.iter_mut().enumerate() {
+            *slot = Complex::new(samples[start + i] * window[i], 0.0);
+        }
+        fft.process_with_scratch(&mut fft_buf, &mut scratch);
 
         for (bin, val) in fft_buf.iter().enumerate().take(freq_bins) {
             power_spec[[bin, frame_idx]] = val.norm_sqr();

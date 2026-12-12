@@ -287,6 +287,10 @@ impl TranscriptPlayer {
         self.play_started.is_some() && self.position_sample() < self.total()
     }
 
+    pub(crate) fn has_queued_audio(&self) -> bool {
+        !self.player.empty()
+    }
+
     /// Replace the source with one starting at sample `from` and reset the cursor.
     /// Caller sets the play/pause state afterwards.
     fn load_from(&mut self, from: usize) {

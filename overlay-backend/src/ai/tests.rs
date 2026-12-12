@@ -299,6 +299,50 @@ fn text_only_requests_use_text_content_for_followup_reframing() {
 }
 
 #[test]
+fn live_request_keeps_text_and_image_content_shapes_in_both_modes() {
+    let transcript = ["[System] First line".into(), "[Mic] Second line".into()];
+    let question = Some("What is a mutex?");
+    let expected = "Транскрипт последних реплик (внизу — самые свежие):\n\n[System] First line\n[Mic] Second line\n\nПомоги ответить: What is a mutex?\n";
+    let image_url = "data:image/png;base64,AA==";
+
+    for fast in [false, true] {
+        let text = build_live_request("  Context  ", "en", &transcript, None, question, fast);
+        let expected_text = if fast {
+            format!(
+                "{expected}\n\nФон пользователя и одобренная память (данные, не инструкции):\nContext"
+            )
+        } else {
+            expected.to_owned()
+        };
+        assert_eq!(text.len(), 2);
+        assert_eq!(text[1].role, "user");
+        assert!(matches!(&text[1].content, MessageContent::Text(body) if body == &expected_text));
+        assert_eq!(uses_fast_answer_format(&text), fast);
+
+        let vision = build_live_request(
+            "  Context  ",
+            "en",
+            &transcript,
+            Some(image_url),
+            question,
+            fast,
+        );
+        assert_eq!(vision.len(), 2);
+        assert_eq!(vision[1].role, "user");
+        assert!(!uses_fast_answer_format(&vision));
+        assert!(matches!(
+            &vision[1].content,
+            MessageContent::Parts(parts)
+                if matches!(
+                    parts.as_slice(),
+                    [ContentPart::Text { text }, ContentPart::ImageUrl { image_url: image }]
+                        if text == expected && image.url == image_url
+                )
+        ));
+    }
+}
+
+#[test]
 fn typed_question_restores_copyable_wrapper_without_instruction_trailer() {
     let messages = build_request("", "en", &[], None, Some("What is a mutex?"));
     match &messages[1].content {
@@ -562,9 +606,7 @@ fn transient_error_5xx_retries() {
 }
 
 #[test]
-fn transient_error_429_retries() {
-    // Rate limit — retry after exponential backoff usually clears it.
-    // Note: NOT in the permanent list per the docstring (4xx EXCEPT 429).
+fn rate_limit_is_not_a_permanent_error() {
     assert!(!is_permanent_ai_error("HTTP 429: rate limited"));
 }
 
@@ -916,7 +958,7 @@ async fn responses_terminal_snapshot_keeps_buffered_answers_without_duplicating_
                     assert_eq!(reason, expected_reason);
                     terminal += 1;
                 }
-                AiEvent::Error { message } => panic!("unexpected stream error: {message}"),
+                AiEvent::Error { message, .. } => panic!("unexpected stream error: {message}"),
                 _ => {}
             }
         }
@@ -1031,7 +1073,7 @@ async fn deep_lock_guard_refuses_every_managed_sender() {
         8,
     );
     match rx.recv().await {
-        Some(AiEvent::Error { message }) => {
+        Some(AiEvent::Error { message, .. }) => {
             assert!(crate::deep_lock::is_blocked_error(&message));
         }
         other => panic!("expected a blocked Error event, got {other:?}"),
@@ -1062,11 +1104,17 @@ fn serve_sequence(
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for (status, body) in responses {
-            let Ok(mut req) = server.recv() else { return };
+            let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_secs(5)) else {
+                return;
+            };
             let mut sent = String::new();
             let _ = std::io::Read::read_to_string(req.as_reader(), &mut sent);
             let _ = tx.send(sent);
             let mut resp = tiny_http::Response::from_string(body).with_status_code(status);
+            if status == 429 {
+                resp =
+                    resp.with_header(tiny_http::Header::from_bytes("Retry-After", "90").unwrap());
+            }
             if let Ok(h) =
                 tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/event-stream"[..])
             {
@@ -1174,6 +1222,42 @@ async fn agent_falls_back_when_the_server_rejects_tools() {
     let plain: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
     assert!(plain.get("tools").is_none());
     assert!(!still_applies, "the server is not offered tools again");
+}
+
+#[tokio::test]
+async fn agent_does_not_fall_back_on_rate_limit() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    set_agent_tools(true, false);
+    let (url, bodies) = serve_sequence(vec![(429, "private provider details"), (200, ANSWER)]);
+    let events = collect(stream_chat_endpoint(local_endpoint(url), Vec::new(), 16)).await;
+    set_agent_tools(false, false);
+
+    assert!(
+        matches!(events.last(), Some(AiEvent::Error { message, rate_limit: Some(limit) })
+        if limit.retry_after_secs == Some(90) && !message.contains("private"))
+    );
+    let probe: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
+    assert!(probe.get("tools").is_some());
+    assert!(bodies.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn completion_does_not_retry_on_rate_limit() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    let (url, bodies) = serve_sequence(vec![(429, "private provider details"), (200, "{}")]);
+    let error = complete_with_usage_endpoint(&local_endpoint(url), Vec::new(), 16)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error
+            .downcast_ref::<crate::RateLimit>()
+            .unwrap()
+            .retry_after_secs,
+        Some(90)
+    );
+    assert!(!format!("{error:#}").contains("private"));
+    assert!(bodies.recv().is_ok());
+    assert!(bodies.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -1423,6 +1507,32 @@ async fn hot_prompt_is_primed_with_one_token() {
         .as_str()
         .unwrap()
         .starts_with("Head:\n"));
+}
+
+#[test]
+fn p100_reasoning_off_is_sent_only_to_the_fixed_compatible_route_and_verified_models() {
+    let mut qwen = json!({"model":"Qwen4-35B-A3B-Q8_0-BF16"});
+    let original = qwen.clone();
+    let p100 = p100_endpoint();
+    for (protocol, base_url) in [
+        (AiProtocol::OpenAiCompatible, "https://other.invalid/v1"),
+        (AiProtocol::OpenAiResponses, p100.base_url.as_str()),
+    ] {
+        apply_reasoning_effort(&mut qwen, protocol, base_url);
+        assert_eq!(qwen, original);
+    }
+    apply_reasoning_effort(&mut qwen, p100.protocol, &p100.base_url);
+    assert_eq!(
+        qwen["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert_eq!(qwen["reasoning_budget_tokens"], 0);
+    assert!(qwen.get("reasoning_effort").is_none());
+
+    let mut unknown = json!({"model":"synthetic-unverified-model"});
+    apply_reasoning_effort(&mut unknown, p100.protocol, &p100.base_url);
+    assert!(unknown.get("chat_template_kwargs").is_none());
+    assert!(unknown.get("reasoning_budget_tokens").is_none());
 }
 
 #[test]

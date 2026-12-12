@@ -1,4 +1,4 @@
-# Phase D3 — build the Slint binary in release mode + report the
+﻿# Phase D3 — build the Slint binary in release mode + report the
 # artifact location + size + timestamp. Optionally produces the NSIS
 # installer when makensis.exe is available.
 #
@@ -101,8 +101,8 @@ Remove-Item -LiteralPath $dmlDst -Force -ErrorAction SilentlyContinue
 Copy-Item -LiteralPath $dmlSource -Destination $dmlDst
 $dmlInfo = Get-Item -LiteralPath $dmlDst
 Write-Host "  DirectML.dll: $([math]::Round($dmlInfo.Length / 1MB, 2)) MB ($($dmlInfo.VersionInfo.FileVersion))" -ForegroundColor Green
-# Keep native diarization and its GPU/CPU DLLs outside the ONNX-bearing processes.
-& (Join-Path $PSScriptRoot "setup-windows-nemotron.ps1") -Destination (Join-Path $crate "target\release\nemotron")
+# Nemotron diarization runtime is downloaded on demand in-app (not bundled in the installer).
+Remove-Item -LiteralPath (Join-Path $crate "target\release\nemotron") -Recurse -Force -ErrorAction SilentlyContinue
 
 $info = Get-Item $exe
 $sizeMb = [math]::Round($info.Length / 1MB, 2)

@@ -58,6 +58,7 @@ typedef struct SystemCaptureController {
   AudioObjectID aggregate;     // private aggregate device
   AudioDeviceIOProcID io_proc; // NULL until the callback is attached
   void *state_ref;             // retained SuflyorSystemCaptureState
+  AudioDeviceID selected_output;
   bool default_output_listener;
   bool tap_format_listener;
 } SystemCaptureController;
@@ -70,6 +71,7 @@ enum {
   SYS_START_IO_PROC = 4,   // callback attach refused
   SYS_START_DEVICE = 5,    // AudioDeviceStart refused (incl. TCC timeout)
   SYS_START_NO_MEMORY = 6,
+  SYS_START_OUTPUT_UNAVAILABLE = 7,
 };
 
 static const AudioObjectPropertyAddress DEFAULT_OUTPUT_ADDRESS = {
@@ -83,6 +85,96 @@ static const AudioObjectPropertyAddress TAP_FORMAT_ADDRESS = {
     kAudioObjectPropertyScopeGlobal,
     kAudioObjectPropertyElementMain,
 };
+
+typedef void (*SystemOutputCallback)(const char *, const char *, void *);
+
+static bool supported_output(AudioDeviceID device) {
+  if (device == kAudioObjectUnknown) {
+    return false;
+  }
+  AudioObjectPropertyAddress address = {kAudioDevicePropertyDeviceIsAlive,
+      kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  UInt32 alive = 0;
+  UInt32 size = sizeof(alive);
+  if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &alive) !=
+          noErr || !alive) {
+    return false;
+  }
+  address.mSelector = kAudioDevicePropertyStreams;
+  address.mScope = kAudioDevicePropertyScopeOutput;
+  return AudioObjectGetPropertyDataSize(device, &address, 0, NULL, &size) ==
+             noErr && size == sizeof(AudioStreamID);
+}
+
+static NSString *output_string(AudioDeviceID device,
+                               AudioObjectPropertySelector selector) {
+  AudioObjectPropertyAddress address = {selector, kAudioObjectPropertyScopeGlobal,
+                                        kAudioObjectPropertyElementMain};
+  CFStringRef value = NULL;
+  UInt32 size = sizeof(value);
+  if (AudioObjectGetPropertyData(device, &address, 0, NULL, &size, &value) !=
+      noErr) {
+    return nil;
+  }
+  return CFBridgingRelease(value);
+}
+
+static bool selectable_uid(NSString *uid) {
+  return uid.length > 0 && ![uid hasPrefix:@"com.ninitux.suflyor."];
+}
+
+bool system_capture_list_outputs(SystemOutputCallback callback, void *context) {
+  @autoreleasepool {
+    const AudioObjectPropertyAddress address = {kAudioHardwarePropertyDevices,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 size = 0;
+    if (!callback || AudioObjectGetPropertyDataSize(kAudioObjectSystemObject,
+        &address, 0, NULL, &size) != noErr || size % sizeof(AudioDeviceID) != 0) {
+      return false;
+    }
+    if (size == 0) {
+      return true;
+    }
+    AudioDeviceID *devices = malloc(size);
+    if (!devices) {
+      return false;
+    }
+    OSStatus status = AudioObjectGetPropertyData(kAudioObjectSystemObject,
+        &address, 0, NULL, &size, devices);
+    if (status == noErr) {
+      for (UInt32 index = 0; index < size / sizeof(*devices); ++index) {
+        AudioDeviceID device = devices[index];
+        if (!supported_output(device)) {
+          continue;
+        }
+        NSString *uid = output_string(device, kAudioDevicePropertyDeviceUID);
+        NSString *name = output_string(device, kAudioObjectPropertyName);
+        if (selectable_uid(uid) && name.length > 0) {
+          callback(uid.UTF8String, name.UTF8String, context);
+        }
+      }
+    }
+    free(devices);
+    return status == noErr;
+  }
+}
+
+static AudioDeviceID resolve_output(NSString *uid) {
+  if (!selectable_uid(uid)) {
+    return kAudioObjectUnknown;
+  }
+  const AudioObjectPropertyAddress address = {kAudioHardwarePropertyTranslateUIDToDevice,
+      kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+  CFStringRef qualifier = (__bridge CFStringRef)uid;
+  AudioDeviceID device = kAudioObjectUnknown;
+  UInt32 size = sizeof(device);
+  if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &address,
+      sizeof(qualifier), &qualifier, &size, &device) != noErr ||
+      !supported_output(device)) {
+    return kAudioObjectUnknown;
+  }
+  return device;
+}
 
 static OSStatus route_changed_listener(
     AudioObjectID object, UInt32 address_count,
@@ -155,9 +247,10 @@ static void system_capture_teardown(SystemCaptureController *c) {
   free(c);
 }
 
-SystemCaptureController *system_capture_start(uint32_t buffer_frames,
-                                              double *out_sample_rate,
-                                              int32_t *out_error) {
+static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
+                                                      const char *uid,
+                                                      double *out_sample_rate,
+                                                      int32_t *out_error) {
   if (out_error) {
     *out_error = SYS_START_OK;
   }
@@ -165,9 +258,24 @@ SystemCaptureController *system_capture_start(uint32_t buffer_frames,
     *out_sample_rate = 0.0;
   }
 
-  // 1) Private, unmuted process tap over all system output.
-  CATapDescription *description =
-      [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+  NSString *output_uid = uid ? [NSString stringWithUTF8String:uid] : nil;
+  AudioDeviceID selected_output = uid ? resolve_output(output_uid) : kAudioObjectUnknown;
+  if (uid && selected_output == kAudioObjectUnknown) {
+    if (out_error) {
+      *out_error = SYS_START_OUTPUT_UNAVAILABLE;
+    }
+    return NULL;
+  }
+  CATapDescription *description = uid
+      ? [[CATapDescription alloc] initExcludingProcesses:@[] andDeviceUID:output_uid withStream:0]
+      : [[CATapDescription alloc] initStereoGlobalTapButExcludeProcesses:@[]];
+  if (!description || (uid && (![description.deviceUID isEqualToString:output_uid] ||
+                               ![description.stream isEqualToNumber:@0]))) {
+    if (out_error) {
+      *out_error = SYS_START_TAP;
+    }
+    return NULL;
+  }
   description.name = @"Suflyor system audio capture";
   description.privateTap = YES;
   description.muteBehavior = CATapUnmuted;
@@ -275,6 +383,7 @@ SystemCaptureController *system_capture_start(uint32_t buffer_frames,
   c->aggregate = aggregate;
   c->io_proc = NULL;
   c->state_ref = (void *)CFBridgingRetain(state);
+  c->selected_output = selected_output;
   c->default_output_listener = false;
   c->tap_format_listener = false;
 
@@ -375,18 +484,26 @@ SystemCaptureController *system_capture_start(uint32_t buffer_frames,
     return NULL;
   }
 
-  status = AudioObjectAddPropertyListener(
-      kAudioObjectSystemObject, &DEFAULT_OUTPUT_ADDRESS,
-      route_changed_listener, (__bridge void *)state);
-  if (status == noErr) {
-    c->default_output_listener = true;
+  if (!uid) {
     status = AudioObjectAddPropertyListener(
-        tap, &TAP_FORMAT_ADDRESS, route_changed_listener,
-        (__bridge void *)state);
+        kAudioObjectSystemObject, &DEFAULT_OUTPUT_ADDRESS,
+        route_changed_listener, (__bridge void *)state);
+    c->default_output_listener = status == noErr;
   }
   if (status == noErr) {
-    c->tap_format_listener = true;
-  } else {
+    status = AudioObjectAddPropertyListener(tap, &TAP_FORMAT_ADDRESS,
+        route_changed_listener, (__bridge void *)state);
+    c->tap_format_listener = status == noErr;
+  }
+
+  if (uid && resolve_output(output_uid) != selected_output) {
+    system_capture_teardown(c);
+    if (out_error) {
+      *out_error = SYS_START_OUTPUT_UNAVAILABLE;
+    }
+    return NULL;
+  }
+  if (status != noErr) {
     system_capture_teardown(c);
     if (out_error) {
       *out_error = SYS_START_DEVICE;
@@ -398,6 +515,15 @@ SystemCaptureController *system_capture_start(uint32_t buffer_frames,
     *out_sample_rate = format.mSampleRate;
   }
   return c;
+}
+
+SystemCaptureController *system_capture_start(uint32_t buffer_frames,
+                                              const char *uid,
+                                              double *out_sample_rate,
+                                              int32_t *out_error) {
+  @autoreleasepool {
+    return start_system_capture(buffer_frames, uid, out_sample_rate, out_error);
+  }
 }
 
 uint32_t system_capture_ring_capacity(const SystemCaptureController *c) {
@@ -440,16 +566,17 @@ uint64_t system_capture_take_dropped(SystemCaptureController *c) {
   return atomic_exchange_explicit(&state->dropped, 0, memory_order_relaxed);
 }
 
-uint32_t system_capture_take_route_change(SystemCaptureController *c) {
+uint32_t system_capture_take_route_change(SystemCaptureController *c,
+                                          bool verify_output) {
   if (!c || c->state_ref == NULL) {
     return 0;
   }
   SuflyorSystemCaptureState *state =
       (__bridge SuflyorSystemCaptureState *)c->state_ref;
-  return atomic_exchange_explicit(&state->route_changed, false,
-                                  memory_order_acq_rel)
-             ? 1
-             : 0;
+  bool changed = atomic_exchange_explicit(&state->route_changed, false,
+                                          memory_order_acq_rel);
+  return changed || (verify_output && c->selected_output != kAudioObjectUnknown &&
+                     !supported_output(c->selected_output));
 }
 
 // Synchronous, NULL-safe teardown — see system_capture_teardown for the

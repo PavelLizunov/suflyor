@@ -42,10 +42,12 @@ use crate::journal::{Journal, JournalEvent};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
+mod stream_frames;
 mod summary_plan;
 mod terms;
 mod trigger_detect;
 
+pub use stream_frames::{StreamFrames, StreamUpdate};
 #[cfg(test)]
 use summary_plan::prompt_fits_context;
 pub use summary_plan::{
@@ -59,8 +61,8 @@ use summary_plan::{
     SUMMARY_PARTIAL_MAX_TOKENS,
 };
 pub use terms::{
-    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line, term_rows,
-    TERM_DEFINITION_MAX_TOKENS,
+    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line,
+    streaming_answer_text, term_rows, TERM_DEFINITION_MAX_TOKENS,
 };
 pub use trigger_detect::{
     build_auto_tile_prompts, build_fast_auto_tile_prompts, detect_trigger,
@@ -1825,7 +1827,7 @@ pub type CostApplyFn = Box<dyn FnOnce(u64) -> f64 + Send>;
 #[allow(clippy::too_many_arguments)]
 pub async fn ask_stream_loop(
     events: Arc<dyn RuntimeEvents>,
-    mut ai_rx: tokio::sync::mpsc::Receiver<ai::AiEvent>,
+    ai_rx: tokio::sync::mpsc::Receiver<ai::AiEvent>,
     model: String,
     purpose: &'static str,
     cost_free: bool,
@@ -1838,7 +1840,12 @@ pub async fn ask_stream_loop(
 ) {
     let mut accumulated = String::new();
     let mut finish = None;
-    while let Some(ev) = ai_rx.recv().await {
+    let mut frames = StreamFrames::new(ai_rx, std::time::Duration::from_millis(50));
+    while let Some(update) = frames.recv().await {
+        let StreamUpdate::Event(ev) = update else {
+            events.repaint_stream();
+            continue;
+        };
         match &ev {
             ai::AiEvent::Delta { text } => {
                 // Atomic store per token — lock-free hot path.
@@ -1857,7 +1864,7 @@ pub async fn ask_stream_loop(
                     .last_ai_ok_ms
                     .store(crate::journal::now_unix_ms() as u64, Ordering::Relaxed);
             }
-            ai::AiEvent::Error { message } => {
+            ai::AiEvent::Error { message, .. } => {
                 if let Some(j) = journal.as_ref() {
                     j.write(&JournalEvent::Error {
                         unix_ms: crate::journal::now_unix_ms(),

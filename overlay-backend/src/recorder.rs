@@ -104,6 +104,33 @@ pub struct SessionRecorder {
     dir: PathBuf,
 }
 
+fn prepare_recording_dir(root: &Path, session_id: &str) -> Result<PathBuf> {
+    let id = Path::new(session_id);
+    anyhow::ensure!(
+        id.file_name() == Some(id.as_os_str()),
+        "invalid recording session id"
+    );
+    crate::paths::storage::create_dir(root, true).context("create recordings root")?;
+    let dir = root.join(id);
+    crate::paths::storage::create_dir(&dir, true).context("create recording session directory")?;
+    Ok(dir)
+}
+
+fn create_recording(
+    path: &Path,
+    spec: hound::WavSpec,
+) -> hound::Result<hound::WavWriter<BufWriter<File>>> {
+    // A session owns fresh files only. Never truncate a previous recording or follow a link.
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    hound::WavWriter::new(BufWriter::new(options.open(path)?), spec)
+}
+
 impl SessionRecorder {
     /// Open a recorder for `session_id` under the per-user recordings root.
     /// First repairs any crash-truncated WAVs from prior sessions, then (after
@@ -123,12 +150,13 @@ impl SessionRecorder {
         max_total_mb: u32,
     ) -> Result<Self> {
         let root = recordings_dir()?;
+        let session_dir = prepare_recording_dir(&root, session_id)?;
         // Best-effort: a fixup failure must not block opening the recorder. The
         // 30s grace skips a prior session still finalising after a rapid restart.
         if let Err(e) = repair_unfinalized_in(&root, std::time::Duration::from_secs(30)) {
             log::warn!("recorder: WAV repair sweep failed (non-fatal): {e:#}");
         }
-        let rec = Self::start_in(root.join(session_id))?;
+        let rec = Self::spawn_writer(session_dir)?;
         // Retention sweeps AFTER the new dir exists, so it's the newest and is
         // always kept. A 30 s grace protects the just-created dir AND any prior
         // session still finalising after a rapid restart. Best-effort — a prune
@@ -164,8 +192,11 @@ impl SessionRecorder {
 
     /// Open a recorder writing into an explicit directory (test seam).
     pub fn start_in(dir: PathBuf) -> Result<Self> {
-        std::fs::create_dir_all(&dir)
-            .with_context(|| format!("create recordings dir {}", dir.display()))?;
+        crate::paths::storage::create_dir(&dir, false).context("create recordings dir")?;
+        Self::spawn_writer(dir)
+    }
+
+    fn spawn_writer(dir: PathBuf) -> Result<Self> {
         let (tx, rx) = sync_channel::<RecMsg>(WRITER_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
         let dir_for_thread = dir.clone();
@@ -294,7 +325,7 @@ impl ChannelWriter {
             return None; // dead channel — never re-create (would truncate prior audio)
         }
         if self.writer.is_none() {
-            match hound::WavWriter::create(dir.join(name), spec) {
+            match create_recording(&dir.join(name), spec) {
                 Ok(w) => self.writer = Some(w),
                 Err(e) => {
                     log::warn!("recorder: cannot create {name}: {e}");
@@ -870,6 +901,48 @@ mod tests {
         assert_eq!(plan_pad(3200, 0, 1200, 3200, 1000), (1000, 11800));
         // Budget exhausted → no padding at all; the whole gap becomes skew.
         assert_eq!(plan_pad(3200, 0, 1200, 3200, 0), (0, 12800));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_recording_leaves_the_parent_and_link_targets_untouched() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let shared = tmp.path().join("shared");
+        let root = shared.join("recordings");
+        let dir = root.join("session");
+        std::fs::create_dir_all(&dir).unwrap();
+        for path in [&shared, &root, &dir] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(prepare_recording_dir(&root, "session").unwrap(), dir);
+        assert_eq!(mode(&shared), 0o755);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&dir), 0o700);
+        let target = shared.join("existing");
+        std::fs::write(&target, b"saved").unwrap();
+        symlink(&target, dir.join("system.wav")).unwrap();
+        {
+            let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
+            recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
+            recorder.feed(&chunk(AudioSource::System, &[1, 2]));
+        }
+        assert_eq!(mode(&dir.join("mic.wav")), 0o600);
+        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        symlink(&shared, root.join("alias")).unwrap();
+        assert!(prepare_recording_dir(&root, "alias").is_err());
+        assert_eq!(mode(&shared), 0o755);
+    }
+
+    #[test]
+    fn recording_session_requires_a_single_filename() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        for id in ["", ".", "..", "../other", "one/two", "dir/"] {
+            assert!(prepare_recording_dir(&root, id).is_err());
+        }
+        assert!(!root.exists());
     }
 
     #[test]

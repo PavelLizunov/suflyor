@@ -136,6 +136,7 @@ export component SettingsWindow inherits Window {
 
     // 10 is "Profile + context", the first entry of the navigation list.
     in-out property <int> active-tab: 10;
+    in property <bool> simple-settings-available: false;
     changed active-tab => {
         content-scroll.viewport-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
@@ -575,7 +576,14 @@ export component SettingsWindow inherits Window {
     callback mic-device-selected(string);
     callback mic-test-clicked();
     // Names stay raw; default is mapped by index, not its translated label.
-    out property <string> audio-default-label: Platform.is-linux ? @tr("System default") : @tr("Windows default");
+    out property <string> audio-default-label: Platform.is-linux || Platform.is-macos ? @tr("System default") : @tr("Windows default");
+    out property <string> macos-mic-missing-label: @tr("Preferred microphone unavailable");
+    out property <string> macos-system-mix-label: @tr("System mix");
+    out property <string> macos-output-missing-label: @tr("Selected output unavailable");
+    in-out property <bool> macos-mic-legacy: false;
+    in-out property <bool> macos-mic-selected: false;
+    in-out property <bool> macos-mic-fallback: false;
+    callback macos-mic-fallback-changed(bool);
     in-out property <[string]> system-devices;
     in-out property <int> system-device-index: 0;
     in-out property <bool> audio-devices-loading: false;
@@ -655,6 +663,9 @@ export component SettingsWindow inherits Window {
     // Cloud recognition model (stt_model): 0=turbo (fast), 1=large-v3 (accurate).
     in-out property <int> stt-cloud-model-index: 0;
     in-out property <string> stt-gigaam-dir-input: "";
+    in-out property <int> stt-gigaam-model-index: 0;
+    in property <int> stt-gigaam-active-index: -1;
+    callback stt-gigaam-model-changed(int);
     in-out property <bool> stt-gigaam-installed: false;
     // The model in use lives outside the managed install; «Check files» covers
     // only the managed copy, so it is off then.
@@ -789,11 +800,25 @@ export component SettingsWindow inherits Window {
     callback open-groq-keys-clicked();
     in-out property <bool> auto-tiles-enabled: true;
     callback auto-tiles-enabled-changed(bool);
+    in property <bool> semantic-settings-available;
+    in-out property <int> semantic-delivery;
+    in-out property <int> semantic-detector;
+    in-out property <int> semantic-tier;
+    in-out property <int> semantic-accelerator;
+    in property <int> semantic-model-state;
+    in property <int> semantic-job-state;
+    in property <int> semantic-download-percent;
+    in property <int> semantic-operation-error;
+    in property <bool> semantic-save-failed;
+    callback semantic-option-selected(int, int);
+    callback semantic-model-install();
+    callback semantic-model-cancel();
+    callback semantic-model-delete();
     in-out property <int> tile-idle-seconds: 30;
     callback tile-idle-seconds-changed(int);
     in-out property <string> tile-idle-seconds-input;
     in property <bool> tile-idle-save-failed: false;
-    property <bool> windows-tile-idle: !Platform.is-macos && !Platform.is-linux;
+    property <bool> native-tile-idle: !Platform.is-linux;
     property <int> tile-idle-input-value: root.tile-idle-seconds-input.to-float();
     property <bool> tile-idle-input-valid: root.tile-idle-seconds-input == "\{root.tile-idle-input-value}"
         && root.tile-idle-input-value >= 0 && root.tile-idle-input-value <= 600;
@@ -934,11 +959,16 @@ export component SettingsWindow inherits Window {
                 // content panes + tab-selected wiring are untouched; only
                 // the visual order + section grouping changes. Labels
                 // reuse the existing emoji+text @tr msgids verbatim.
+                if root.simple-settings-available: Button {
+                    text: root.active-tab == 18 ? @tr("Advanced settings") : @tr("Back to basic settings");
+                    clicked => { root.active-tab = root.active-tab == 18 ? 10 : 18; root.tab-selected(root.active-tab); }
+                }
+                if root.active-tab == 18: Rectangle { vertical-stretch: 1; }
                 // Scrollable nav so the «X Close» button below ALWAYS stays
                 // visible no matter how many items the sidebar holds. The new
                 // «Компоненты» item tipped the fixed list past the window height,
                 // pushing Close off the bottom (design review #2).
-                ScrollView {
+                if root.active-tab != 18: ScrollView {
                     vertical-stretch: 1;
                     VerticalLayout {
                         spacing: 2px;
@@ -1018,7 +1048,7 @@ export component SettingsWindow inherits Window {
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
-                    label: Platform.is-macos ? @tr("Backup") : @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
+                    label: @tr("Updates"); icon: @image-url("../assets/icons/update.svg"); tab-index: 4;
                     active: root.active-tab == 4;
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
@@ -1099,9 +1129,7 @@ export component SettingsWindow inherits Window {
                 padding-bottom: Metrics.space-md;
                 spacing: Metrics.space-md;
                 Text {
-                    text: root.active-tab == 4 && Platform.is-macos
-                        ? @tr("Backup")
-                        : tab-name-for(root.active-tab);
+                    text: tab-name-for(root.active-tab);
                     font-size: Metrics.font-heading;
                     font-weight: 700;
                     color: Theme.text-primary;
@@ -1124,6 +1152,25 @@ export component SettingsWindow inherits Window {
                     alignment: start;
 
                     // Tab content
+                    if root.active-tab == 18: VerticalLayout {
+                        spacing: Metrics.space-md;
+                        Text { text: @tr("Once your answer model and call audio are working, press Ask on the bar (F9 by default). Read aloud is optional."); wrap: word-wrap; color: Theme.text-secondary; }
+                        for row in root.active-rows: VerticalLayout {
+                            if row.jump-tab == 11 || row.jump-tab == 12: SettingsCard {
+                                title: row.name;
+                                Text { text: row.installed ? row.detail : row.hint; wrap: word-wrap; color: Theme.text-secondary; }
+                                Button { text: row.jump-tab == 11 ? @tr("Answer model") : @tr("Speech recognition"); clicked => { root.active-tab = row.jump-tab; root.tab-selected(row.jump-tab); } }
+                            }
+                        }
+                        SettingsCard {
+                            title: @tr("Read aloud");
+                            Text { text: root.tts-engine-index >= 0 && root.tts-engine-index < root.tts-engine-names.length ? root.tts-engine-names[root.tts-engine-index] : @tr("Not verified"); color: Theme.text-secondary; wrap: word-wrap; }
+                            if root.tts-voice-index >= 0 && root.tts-voice-index < root.tts-voice-names.length: Text { text: root.tts-voice-names[root.tts-voice-index]; color: Theme.text-secondary; wrap: word-wrap; }
+                            Button { text: @tr("Voice settings"); clicked => { root.active-tab = 5; root.tab-selected(5); } }
+                        }
+                        Button { text: @tr("Open audio diagnostics"); clicked => { root.active-tab = 13; root.tab-selected(13); } }
+                        Button { text: @tr("Run setup wizard"); clicked => { root.open-wizard-clicked(); } }
+                    }
                     if root.active-tab == 0 : VerticalLayout {
                         spacing: 10px;
                         SettingsCard {
@@ -1486,7 +1533,7 @@ export component SettingsWindow inherits Window {
                                     selected => { root.color-scheme-selected(self.current-index); }
                                 }
                             }
-                            if !Platform.is-macos : SettingsRow {
+                            SettingsRow {
                                 label: @tr("Setup");
                                 HorizontalLayout {
                                     Button {
@@ -1662,12 +1709,14 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 4 : VerticalLayout {
                         spacing: 10px;
-                        if !Platform.is-macos : SettingsCard {
+                        SettingsCard {
                         title: @tr("Updates");
                         Text {
                             text: Platform.is-linux
                                 ? @tr("Check GitHub for a newer release. Open its release page to update the native Linux package. Your configuration and models are retained.")
-                                : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
+                                : Platform.is-macos
+                                    ? @tr("Check for a stable release for this Mac. Suflyor can verify and open the disk image. Install it in Finder when you are ready.")
+                                    : @tr("Check GitHub for a newer release. If one is found you can download + install it in one click (the app restarts).");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -1685,7 +1734,7 @@ export component SettingsWindow inherits Window {
                             }
                             // Shown only when a newer release was found.
                             if root.update-available : Button {
-                                text: Platform.is-linux ? @tr("Open release page") : @tr("Update now");
+                                text: Platform.is-linux ? @tr("Open release page") : Platform.is-macos ? @tr("Download and open disk image") : @tr("Update now");
                                 enabled: !root.update-checking;
                                 clicked => {
                                     root.install-update-clicked();
@@ -1862,22 +1911,16 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 model: root.mic-devices;
                                 current-index <=> root.mic-device-index;
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed);
-                                selected(val) => {
-                                    if Platform.is-macos {
-                                        root.mic-device-selected(val);
-                                    } else {
-                                        root.mic-device-index-selected(root.mic-device-index);
-                                    }
-                                }
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.mic-device-index-selected(root.mic-device-index); }
                             }
-                            if !Platform.is-macos : Button {
+                            Button {
                                 text: root.audio-devices-loading ? @tr("Loading audio devices...") : @tr("Refresh devices");
                                 enabled: !root.audio-devices-loading;
                                 clicked => { root.audio-devices-refresh(); }
                             }
                         }
-                        if !Platform.is-macos : WrapBlock {
+                        WrapBlock {
                             spacing: 6px;
                             if root.audio-devices-failed : Text {
                                 text: @tr("Could not load audio devices. Your saved choices are unchanged. Try Refresh devices.");
@@ -1900,15 +1943,34 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
-                            text: Platform.is-linux ? @tr("Saved device is unavailable. Choose another device or system default.")
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-device-missing : Text {
+                            text: Platform.is-macos && root.macos-mic-fallback
+                                ? @tr("The preferred microphone is unavailable. The next capture will try the system default.")
+                                : Platform.is-linux || Platform.is-macos ? @tr("Saved device is unavailable. Choose another device or system default.")
                                 : @tr("Saved device is unavailable. Choose another device or Windows default.");
                             font-size: Metrics.font-label;
                             color: Theme.warning;
                             wrap: word-wrap;
                         }
-                        if !Platform.is-macos && !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
+                        if !root.audio-devices-loading && !root.audio-devices-failed && root.mic-devices-empty : Text {
                             text: @tr("No microphone devices found.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-legacy && !root.audio-devices-loading : Text {
+                            text: @tr("The old microphone choice used the system default. Select a device to use it directly.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : DarkCheck {
+                            text: @tr("Use the default mic as backup");
+                            checked <=> root.macos-mic-fallback;
+                            toggled(value) => { root.macos-mic-fallback-changed(value); }
+                        }
+                        if Platform.is-macos && root.macos-mic-selected : Text {
+                            text: @tr("If the preferred mic disconnects, a call can switch to the default mic. The next recording or call tries the preferred mic again.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -1916,7 +1978,8 @@ export component SettingsWindow inherits Window {
                         HorizontalLayout {
                             Button {
                                 text: @tr("Test microphone (3s record)");
-                                enabled: Platform.is-macos || (!root.audio-devices-loading && !root.audio-devices-failed && !root.mic-device-missing && !root.mic-devices-empty);
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed && !root.mic-devices-empty
+                                    && (!root.mic-device-missing || (Platform.is-macos && root.macos-mic-fallback));
                                 clicked => { root.mic-test-clicked(); }
                             }
                         }
@@ -1926,6 +1989,28 @@ export component SettingsWindow inherits Window {
                             color: Theme.accent;
                             wrap: word-wrap;
                         }
+                        }
+                        if Platform.is-macos : SettingsCard {
+                            title: @tr("System audio - headphones / speakers");
+                            Text {
+                                text: @tr("Choose what to capture next time. This does not change macOS playback or read-aloud.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("System audio device");
+                                model: root.system-devices;
+                                current-index <=> root.system-device-index;
+                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                                selected(val) => { root.system-device-selected(root.system-device-index); }
+                            }
+                            if !root.audio-devices-loading && !root.audio-devices-failed && root.system-device-missing : Text {
+                                text: @tr("Reconnect the selected output or choose System mix. Capture will not switch automatically.");
+                                font-size: Metrics.font-label;
+                                color: Theme.warning;
+                                wrap: word-wrap;
+                            }
                         }
                         if !Platform.is-macos : SettingsCard {
                             title: @tr("System audio - headphones / speakers");
@@ -2270,7 +2355,124 @@ export component SettingsWindow inherits Window {
                     }
                     if root.active-tab == 7 : VerticalLayout {
                         spacing: 10px;
-                        if root.windows-tile-idle : SettingsCard {
+                        if root.semantic-settings-available : SettingsCard {
+                            title: @tr("Question detection & queue");
+                            Text {
+                                text: @tr("Delivery mode");
+                                color: Theme.text-primary;
+                                font-size: Metrics.font-label;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("Delivery mode");
+                                model: [@tr("Auto-tiles"), @tr("Question queue (1-click)")];
+                                current-index <=> root.semantic-delivery;
+                                selected => { root.semantic-option-selected(0, self.current-index); }
+                            }
+                            Text {
+                                text: @tr("Works with any speech recognition backend. Archive and recording settings are unchanged.");
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: @tr("Question detector");
+                                color: Theme.text-primary;
+                                font-size: Metrics.font-label;
+                            }
+                            SettingsComboBox {
+                                accessible-label: @tr("Question detector");
+                                model: [@tr("Rules (fast, 0 MB)"), @tr("Local T-Decision model")];
+                                current-index <=> root.semantic-detector;
+                                enabled: root.semantic-job-state == 0;
+                                selected => { root.semantic-option-selected(1, self.current-index); }
+                            }
+                            Text {
+                                text: @tr("The detector is used by the question queue. Changes take effect with the next session.");
+                                color: Theme.text-muted;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            if root.semantic-save-failed : Text {
+                                text: @tr("Could not save question detection settings.");
+                                color: Theme.danger;
+                                font-size: Metrics.font-label;
+                                wrap: word-wrap;
+                            }
+                            if root.semantic-detector == 1 : VerticalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: @tr("Model tier");
+                                    color: Theme.text-primary;
+                                    font-size: Metrics.font-label;
+                                }
+                                SettingsComboBox {
+                                    accessible-label: @tr("Model tier");
+                                    model: [@tr("0.8B Q4_K_M (~0.98 GB)"), @tr("2B Q6_K (~2.4 GB)")];
+                                    current-index <=> root.semantic-tier;
+                                    enabled: root.semantic-job-state == 0;
+                                    selected => { root.semantic-option-selected(2, self.current-index); }
+                                }
+                                Text {
+                                    text: @tr("Accelerator");
+                                    color: Theme.text-primary;
+                                    font-size: Metrics.font-label;
+                                }
+                                SettingsComboBox {
+                                    accessible-label: @tr("Accelerator");
+                                    model: [@tr("Auto (GPU when cloud AI)"), @tr("CPU only")];
+                                    current-index <=> root.semantic-accelerator;
+                                    selected => { root.semantic-option-selected(3, self.current-index); }
+                                }
+                                Text {
+                                    text: root.semantic-job-state == 1 ? @tr("Downloading... {}%", root.semantic-download-percent)
+                                        : root.semantic-job-state == 2 ? @tr("Patching metadata...")
+                                        : root.semantic-job-state == 3 ? @tr("Cancelling...")
+                                        : root.semantic-job-state == 4 ? @tr("Deleting model...")
+                                        : root.semantic-model-state == 2 ? @tr("Model installed; install llama-server in Local AI")
+                                        : root.semantic-model-state == 1 ? @tr("Installed")
+                                        : root.semantic-model-state == 3 ? @tr("Model needs verification")
+                                        : @tr("Not installed");
+                                    color: Theme.text-secondary;
+                                    font-size: Metrics.font-label;
+                                    wrap: word-wrap;
+                                }
+                                if root.semantic-job-state == 1 || root.semantic-job-state == 2 : Rectangle {
+                                    height: 4px;
+                                    background: Theme.border;
+                                    border-radius: 2px;
+                                    Rectangle {
+                                        x: 0;
+                                        width: parent.width * root.semantic-download-percent / 100;
+                                        background: Theme.accent;
+                                        border-radius: 2px;
+                                    }
+                                }
+                                if root.semantic-operation-error != 0 : Text {
+                                    text: root.semantic-operation-error == 1 ? @tr("Could not install the question detector model.")
+                                        : @tr("Could not delete the question detector model.");
+                                    color: Theme.danger;
+                                    font-size: Metrics.font-label;
+                                    wrap: word-wrap;
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    if root.semantic-job-state == 0 && (root.semantic-model-state == 0 || root.semantic-model-state == 3) : Button {
+                                        text: @tr("Install model");
+                                        clicked => { root.semantic-model-install(); }
+                                    }
+                                    if root.semantic-job-state == 0 && root.semantic-model-state != 0 : Button {
+                                        text: @tr("Delete");
+                                        clicked => { root.semantic-model-delete(); }
+                                    }
+                                    if root.semantic-job-state > 0 && root.semantic-job-state < 4 : Button {
+                                        text: @tr("Cancel");
+                                        enabled: root.semantic-job-state != 3;
+                                        clicked => { root.semantic-model-cancel(); }
+                                    }
+                                }
+                            }
+                        }
+                        if root.native-tile-idle : SettingsCard {
                             title: @tr("Tile auto-close");
                             Text {
                                 text: @tr("Inactivity (seconds)");
@@ -2797,7 +2999,7 @@ export component SettingsWindow inherits Window {
                                 font-size: Metrics.font-label;
                             }
                         }
-                        if Platform.is-macos && root.ai-provider-index < 0 : Text {
+                        if Platform.is-macos && root.ai-provider-index == -1 : Text {
                             text: @tr("The saved Codex provider is unavailable on macOS. Choose a supported provider.");
                             font-size: Metrics.font-caption;
                             color: Theme.warning;
@@ -4178,9 +4380,10 @@ export component SettingsWindow inherits Window {
                         }
                         SettingsComboBox {
                             model: Platform.is-macos
-                                ? [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM-v3 (Russian)"), @tr("External Whisper (whisper-server)")]
-                                : [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM-v3 (Russian)"), @tr("Local Whisper (whisper.cpp)")];
+                                ? [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("External Whisper (whisper-server)")]
+                                : [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("Local Whisper (whisper.cpp)")];
                             current-index: root.stt-provider-index;
+                            enabled: !root.stt-gigaam-installing;
                             selected => {
                                 // Write the index back so the conditional engine
                                 // fields (GigaAM dir / whisper-server URL) render
@@ -4199,7 +4402,7 @@ export component SettingsWindow inherits Window {
                             wrap: word-wrap;
                         }
                         if root.stt-provider-index == 1 : Text {
-                            text: @tr("Local: runs entirely on this PC, no cloud. Russian only. Requires the GigaAM model folder set below.");
+                            text: @tr("Local: runs entirely on this PC. GigaAM v3 supports Russian; v4 supports Russian and English.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -4215,7 +4418,7 @@ export component SettingsWindow inherits Window {
                         // Recognition language (stt_language) — what the mic is
                         // transcribed as, by default.
                         Text {
-                            text: @tr("Recognition language — Auto detects per phrase (Whisper/Groq). GigaAM is Russian-only.");
+                            text: @tr("Recognition language applies to Whisper and Groq. GigaAM uses the languages supported by the model.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -4243,7 +4446,26 @@ export component SettingsWindow inherits Window {
                                 root.stt-cloud-model-changed(self.current-index);
                             }
                         }
-                        if root.stt-provider-index == 1 : HorizontalLayout {
+                        if root.stt-provider-index == 1 : SettingsComboBox {
+                            accessible-label: @tr("GigaAM model");
+                            model: [
+                                @tr("GigaAM v3 INT8 (214 MiB)"),
+                                @tr("GigaAM v4 INT8 (231 MiB)"),
+                                @tr("GigaAM v4 INT4 (145 MiB)")
+                            ];
+                            current-index: root.stt-gigaam-model-index;
+                            enabled: !root.stt-gigaam-installing;
+                            selected => { root.stt-gigaam-model-changed(self.current-index); }
+                        }
+                        if root.stt-provider-index == 1 && root.stt-gigaam-active-index >= 0 : Text {
+                            text: root.stt-gigaam-active-index == 2 ? @tr("Selected: GigaAM v4 INT4")
+                                : root.stt-gigaam-active-index == 1 ? @tr("Selected: GigaAM v4 INT8")
+                                : @tr("Selected: GigaAM v3 INT8");
+                            font-size: Metrics.font-caption;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 : HorizontalLayout {
                             spacing: 6px;
                             SettingsLineEdit {
                                 placeholder-text: @tr("GigaAM model dir — folder with model.int8.onnx + vocab.txt");
@@ -4252,6 +4474,7 @@ export component SettingsWindow inherits Window {
                             }
                             Button {
                                 text: @tr("Save");
+                                enabled: !root.stt-gigaam-installing;
                                 clicked => {
                                     root.stt-gigaam-dir-save(root.stt-gigaam-dir-input);
                                 }
@@ -4265,12 +4488,12 @@ export component SettingsWindow inherits Window {
                             Text {
                                 text: root.stt-gigaam-installing ? @tr("Downloading and verifying…")
                                     : root.stt-gigaam-install-failed ? @tr("Download or activation failed. Retry when ready.")
-                                    : root.stt-gigaam-installed ? @tr("Installed")
                                     : root.stt-gigaam-install-cancelled ? @tr("Download cancelled. Resume keeps verified files.")
+                                    : root.stt-gigaam-installed ? @tr("Installed")
                                     : @tr("Not installed");
                                 font-size: Metrics.font-label;
                                 color: root.stt-gigaam-install-failed ? Theme.danger
-                                    : root.stt-gigaam-installed ? Theme.success
+                                    : root.stt-gigaam-installed && !root.stt-gigaam-installing && !root.stt-gigaam-install-cancelled ? Theme.success
                                     : Theme.text-secondary;
                             }
                             if root.stt-gigaam-installing : Text {
@@ -4296,9 +4519,11 @@ export component SettingsWindow inherits Window {
                                 // Installed: the same call verifies the files against the
                                 // pinned checksum and restores what is missing or damaged.
                                 Button {
-                                    text: root.stt-gigaam-installed ? @tr("Check files") : @tr("Download / Resume");
+                                    text: !root.stt-gigaam-installed ? @tr("Download / Resume")
+                                        : root.stt-gigaam-model-index == root.stt-gigaam-active-index ? @tr("Check files")
+                                        : @tr("Use this model");
                                     enabled: !root.stt-gigaam-installing
-                                        && !(root.stt-gigaam-installed && root.stt-gigaam-custom);
+                                        && !(root.stt-gigaam-custom && root.stt-gigaam-active-index == root.stt-gigaam-model-index);
                                     clicked => { root.stt-gigaam-install(); }
                                 }
                                 if root.stt-gigaam-installing : Button {
@@ -4307,13 +4532,14 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                         }
-                        if root.stt-provider-index == 1 && Platform.is-linux : Text {
-                            text: @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
+                        if root.stt-provider-index == 1 && (root.stt-gigaam-model-index != 0 || Platform.is-linux) : Text {
+                            text: root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
+                                : @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
                         }
-                        if root.stt-provider-index == 1 && !Platform.is-linux : DarkCheck {
+                        if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0 && !Platform.is-linux : DarkCheck {
                             text: Platform.is-macos
                                 ? @tr("Use Apple Core ML — faster on Apple Silicon")
                                 : @tr("Use GPU (DirectML) — faster on long audio, ~1s warm-up on first use");
@@ -4413,6 +4639,8 @@ export component SettingsWindow inherits Window {
                             height: 32px;
                             Button {
                                 text: @tr("Test STT connection");
+                                enabled: !root.stt-gigaam-installing && (root.stt-provider-index != 1
+                                    || root.stt-gigaam-active-index == root.stt-gigaam-model-index);
                                 clicked => { root.stt-test-clicked(); }
                             }
                         }
@@ -4663,7 +4891,8 @@ export component SettingsWindow inherits Window {
     }
 
     pure function tab-name-for(idx: int) -> string {
-        return idx == 15 ? @tr("Components") :
+        return idx == 18 ? @tr("Basic call settings") :
+               idx == 15 ? @tr("Components") :
                idx == 0 ? @tr("Stealth") :
                idx == 1 ? @tr("Coaching") :
                idx == 2 ? @tr("Hotkeys") :

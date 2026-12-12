@@ -13,7 +13,7 @@ PanelWindow {
   readonly property var sizes: ({
     "ArchiveWindow": [860, 600], "TranscriptWindow": [900, 640], "PaletteWindow": [640, 460],
     "HelpWindow": [680, 600], "WizardWindow": [760, 560], "RecoverOfferWindow": [460, 270],
-    "TextAskWindow": [560, 150]
+    "TextAskWindow": [560, 150], "QuestionsQueueWindow": [650, 590]
   })
   readonly property var size: sizes[win.type] || [600, 400]
   readonly property string viewName: win.type.replace(/Window$/, "") + "View"

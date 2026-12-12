@@ -1467,6 +1467,34 @@ fn pick_whisper_macos() {
     assert!(pick.0.contains("whisper"));
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "hits the live GitHub API (run with --ignored)"]
+fn live_pick_llama_macos_metal() {
+    let assets = github_assets(LLAMA_REPO).unwrap();
+    let pick = pick_llama(&assets, GpuKind::Other).unwrap();
+    assert_eq!(pick.version.as_deref(), Some("Metal"));
+    assert!(pick.build_url.contains("-bin-macos-"));
+    assert!(pick.cudart_url.is_none());
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+#[ignore = "hits the live GitHub API (run with --ignored)"]
+fn live_pick_llama_linux_cpu_and_whisper() {
+    let assets = github_assets(LLAMA_REPO).unwrap();
+    let pick = pick_llama(&assets, GpuKind::None).unwrap();
+    assert!(pick.build_url.contains("-bin-ubuntu-"));
+    assert!(pick.build_url.ends_with("-x64.tar.gz"));
+    assert!(pick.cudart_url.is_none());
+    let whisper = github_assets(WHISPER_REPO).unwrap();
+    assert!(pick_whisper(&whisper, true)
+        .unwrap()
+        .0
+        .ends_with("whisper-bin-ubuntu-x64.tar.gz"));
+}
+
+#[cfg(windows)]
 #[test]
 #[ignore = "hits the live GitHub API (run with --ignored)"]
 fn live_pick_llama_is_blackwell_capable() {
@@ -1616,6 +1644,22 @@ fn apply_download_result_preserves_existing_gigaam_when_not_downloaded() {
     res.stt_gigaam_dir.clear();
     apply_download_result(&mut cfg, &res);
     assert_eq!(cfg.stt_gigaam_dir, "existing-gigaam");
+}
+
+#[test]
+fn installing_answers_leaves_subscription_and_fallback_speech_unchanged() {
+    let mut cfg = crate::config::Config {
+        stt_provider: "subscription".into(),
+        stt_whisper_url: "https://whisper.invalid/v1".into(),
+        stt_whisper_model: "custom".into(),
+        stt_gigaam_dir: "custom-folder".into(),
+        ..Default::default()
+    };
+    apply_result(&mut cfg, &local_result(false, true));
+    assert_eq!(cfg.stt_provider, "subscription");
+    assert_eq!(cfg.stt_whisper_url, "https://whisper.invalid/v1");
+    assert_eq!(cfg.stt_whisper_model, "custom");
+    assert_eq!(cfg.stt_gigaam_dir, "custom-folder");
 }
 
 #[test]

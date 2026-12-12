@@ -18,6 +18,9 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 /// `owner/repo` of the official release channel.
 const REPO: &str = "PavelLizunov/suflyor";
 /// Installer asset filename produced by `scripts/build-slint-release.ps1`.
@@ -51,6 +54,20 @@ struct GhAsset {
     /// GitHub API asset digest, e.g. "sha256:abcd…". Absent on older releases.
     #[serde(default)]
     digest: Option<String>,
+}
+
+async fn fetch_latest_release(client: &reqwest::Client) -> Result<GhRelease> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
+    client
+        .get(url)
+        .send()
+        .await
+        .context("GET releases/latest")?
+        .error_for_status()
+        .context("releases/latest returned an error status")?
+        .json()
+        .await
+        .context("parse releases/latest JSON")
 }
 
 /// Parse a dotted version into `(major, minor, patch, release_rank)`,
@@ -101,22 +118,12 @@ fn pick_installer_url(assets: &[GhAsset]) -> String {
 /// `/releases/latest` only returns non-prerelease releases, so a `-pre`
 /// tagged release is correctly ignored.
 pub async fn check_latest(current_version: &str) -> Result<UpdateInfo> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let client = reqwest::Client::builder()
         .user_agent(concat!("suflyor-updater/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .context("build reqwest client")?;
-    let rel: GhRelease = client
-        .get(&url)
-        .send()
-        .await
-        .context("GET releases/latest")?
-        .error_for_status()
-        .context("releases/latest returned an error status")?
-        .json()
-        .await
-        .context("parse releases/latest JSON")?;
+    let rel = fetch_latest_release(&client).await?;
 
     let latest = rel.tag_name.trim_start_matches('v').to_string();
     let download_url = pick_installer_url(&rel.assets);
@@ -258,10 +265,14 @@ pub async fn download_installer(url: &str) -> Result<PathBuf> {
             "could not fetch the release digest to verify the installer ({e}) — refusing to auto-install; check your connection and retry, or update manually from the releases page"
         ),
     }
-    let dir = std::env::temp_dir().join("suflyor-update");
-    std::fs::create_dir_all(&dir).context("create temp update dir")?;
+    stage_installer(&std::env::temp_dir(), &bytes)
+}
+
+fn stage_installer(temp: &Path, bytes: &[u8]) -> Result<PathBuf> {
+    let dir = temp.join("suflyor-update");
+    crate::paths::storage::create_dir(&dir, true).context("create temp update dir")?;
     let path = dir.join(INSTALLER_ASSET);
-    std::fs::write(&path, &bytes).context("write installer to temp")?;
+    crate::paths::replace_private(&path, bytes).context("write installer to temp")?;
     Ok(path)
 }
 
@@ -281,6 +292,29 @@ pub fn run_installer(path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn installer_staging_is_private_and_does_not_follow_links() -> Result<()> {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("suflyor-update");
+        let other = tmp.path().join("other");
+        std::fs::create_dir(&other)?;
+        symlink(&other, &dir)?;
+        assert!(stage_installer(tmp.path(), b"new").is_err());
+        std::fs::remove_file(&dir)?;
+        std::fs::create_dir(&dir)?;
+        let target = other.join("existing");
+        std::fs::write(&target, b"saved")?;
+        symlink(&target, dir.join(INSTALLER_ASSET))?;
+        let file = stage_installer(tmp.path(), b"new")?;
+        assert_eq!(std::fs::read(&target)?, b"saved");
+        assert_eq!(std::fs::read(&file)?, b"new");
+        assert_eq!(std::fs::metadata(dir)?.permissions().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(file)?.permissions().mode() & 0o777, 0o600);
+        Ok(())
+    }
 
     #[test]
     fn version_compare() {

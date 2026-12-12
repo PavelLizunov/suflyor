@@ -6,6 +6,11 @@ on:
   push:
     branches: [claude/omarchy-plugin]
   workflow_dispatch:
+    inputs:
+      verify_gigaam:
+        description: Download and run both GigaAM v4 models on a pinned speech sample
+        type: boolean
+        default: false
 concurrency:
   group: omarchy-plugin-${{ github.ref }}
   cancel-in-progress: true
@@ -43,6 +48,13 @@ jobs:
           cargo build --no-default-features --features remote-ui
           --manifest-path slint-experiment/Cargo.toml --bin overlay-host
           --message-format short
+      - name: Download, verify and transcribe with INT8 and INT4
+        if: inputs.verify_gigaam
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/slint-experiment/target
+          CARGO_INCREMENTAL: "0"
+          CARGO_BUILD_JOBS: "2"
+        run: python3 .github/scripts/test-gigaam.py
       - name: Smoke suflyord without a shell
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg" HOME="$RUNNER_TEMP/home"
@@ -50,7 +62,7 @@ jobs:
           slint-experiment/target/debug/overlay-host > "$RUNNER_TEMP/smoke/suflyord.log" 2>&1 &
           daemon=$!
           rc=0
-          python3 tools/remote-ui/smoke.py "$XDG_RUNTIME_DIR/suflyor/shell.sock" "$RUNNER_TEMP/smoke/messages.jsonl" || rc=$?
+          python3 tools/remote-ui/smoke.py "$XDG_RUNTIME_DIR/suflyor/shell.sock" "$RUNNER_TEMP/smoke/messages.jsonl" --questions || rc=$?
           kill "$daemon" 2>/dev/null || true
           tail -60 "$RUNNER_TEMP/smoke/suflyord.log"
           exit $rc
@@ -59,3 +71,49 @@ jobs:
         with:
           name: suflyord-smoke
           path: ${{ runner.temp }}/smoke
+
+  package-omarchy:
+    needs: remote-ui
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config zstd \
+            libasound2-dev libfontconfig1-dev libfreetype-dev libxkbcommon-dev \
+            libwayland-dev libudev-dev libdbus-1-dev
+      - name: Install Rust 1.97.1
+        uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            slint-experiment
+            suflyor-teratts
+          key: omarchy-release-registry
+          cache-targets: false
+      - name: Build and verify Omarchy release archive
+        # The Rust cache can restore Sherpa's build-script fingerprint without
+        # its native libraries. Keep this sidecar outside the cached target.
+        env:
+          SUFLYOR_TTS_TARGET_DIR: ${{ runner.temp }}/suflyor-tts-target
+        run: bash scripts/build-omarchy-package.sh slint-experiment/target/release/bundle
+      - name: Read version
+        id: version
+        run: |
+          version="$(awk '/^\[package\]$/{p=1;next} p&&/^\[/{exit} p&&/^version = "/{sub(/^version = "/,"");sub(/".*$/,"");print;exit}' slint-experiment/Cargo.toml)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Upload Omarchy release archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: suflyor-v${{ steps.version.outputs.version }}-omarchy-${{ github.sha }}
+          path: |
+            slint-experiment/target/release/bundle/suflyor-*-omarchy-linux-x86_64.tar.zst
+            slint-experiment/target/release/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14

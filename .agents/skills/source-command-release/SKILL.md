@@ -19,17 +19,20 @@ an RC; a version-only bump does not force Full. Stable releases always require
 `powershell scripts/ci.ps1`. Build/test on Winbrat or required GitHub CI, never
 on the owner's workstation when it is not an authorized test host.
 
-For changed UI, complete `.agents/skills/slint-mcp-ui-audit/SKILL.md`. Build the
-installer with `powershell scripts/build-slint-release.ps1 -Installer`, and
-record its SHA-256, size, embedded version, install smoke, and required runtime
-evidence.
+For changed UI, complete `.agents/skills/slint-mcp-ui-audit/SKILL.md`. Build all three platform packages from the same exact commit SHA:
+- Windows installer (`suflyor-slint-setup.exe`) via `powershell scripts/build-slint-release.ps1 -Installer` or `.github/workflows/package-windows.yml`.
+- macOS Apple Silicon DMG (`Suflyor-<ver>-macos-arm64.dmg`) via `bash slint-experiment/scripts/build-macos-dmg.sh`.
+- Omarchy/Wayland Linux x86_64 archive (`suflyor-<ver>-omarchy-linux-x86_64.tar.zst`) via `bash scripts/build-omarchy-package.sh` or `.github/workflows/omarchy-plugin.yml` (`package-omarchy` job).
+
+Record every asset's SHA-256, byte size, embedded version, `SHA256SUMS.txt`, `BUILD.json`, and required runtime evidence.
 
 ## 2. Publish policy
 
 - **RC prerelease:** standing owner authorization applies. When its selected
   gate and evidence are green, publish the next RC without asking again.
-  Verify the exact tag, prerelease flag, and installer asset; do not mark it
-  Latest.
+  Verify the exact tag, prerelease flag, and all three platform assets
+  (Windows EXE, macOS DMG, Omarchy `.tar.zst`) plus `SHA256SUMS.txt` and
+  `BUILD.json`; do not mark it Latest.
 - **Stable release:** show the evidence and stop until the owner explicitly
   authorizes that stable version with `релизь`. Never infer stable approval
   from RC authorization.

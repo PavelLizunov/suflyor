@@ -1,12 +1,12 @@
-//! Groq Whisper STT client.
+//! Live and one-shot speech-to-text pipelines.
 //!
 //! Consumes AudioChunk from `audio.rs`, runs a tiny per-source VAD/buffer,
-//! and POSTs WAV blobs to Groq's transcription endpoint when an utterance
-//! finishes (silence > VAD_HANG_MS) or when the buffer would otherwise
-//! grow too large.
+//! and submits each utterance to the configured speech recognizer when it
+//! finishes or reaches the buffer limit.
 
 use crate::audio::{AudioChunk, AudioSource, TARGET_SAMPLE_RATE};
 use crate::config::SttBackendCfg;
+use crate::guided_setup::subscription::{Capabilities, Operation, ServiceAccess, ServiceCatalogue};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -18,8 +18,12 @@ const GROQ_STT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions"
 /// Models-list endpoint — used by `test_connection` to validate the
 /// Groq API key without uploading audio.
 const GROQ_MODELS_URL: &str = "https://api.groq.com/openai/v1/models";
+pub(crate) const SUBSCRIPTION_STT_MAX_SECONDS: u64 = 60;
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this platform";
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+mod gigaam_v4;
 
 /// Private cfg-selected shim isolating the Windows/macOS `transcribe-rs` GigaAM
 /// dependency. Other targets keep the same shape but fail explicitly.
@@ -30,8 +34,10 @@ mod gigaam_shim {
     use transcribe_rs::onnx::Quantization;
     use transcribe_rs::{SpeechModel, TranscribeOptions};
 
-    /// In-process GigaAM int8 model handle.
-    pub(super) struct Model(GigaAMModel);
+    pub(super) enum Model {
+        V3(GigaAMModel),
+        V4(super::gigaam_v4::Model),
+    }
 
     pub(super) fn configure_accelerator(use_gpu: bool) {
         #[cfg(windows)]
@@ -78,6 +84,11 @@ mod gigaam_shim {
                 .as_ref()
                 .map_err(|error| anyhow::anyhow!("speech runtime: {error}"))?;
         }
+        if let Some(precision) =
+            crate::local_ai::GigaamV4Precision::installed_precision(Path::new(dir))
+        {
+            return super::gigaam_v4::Model::load(Path::new(dir), precision).map(Model::V4);
+        }
         // CUDA kernels cover the FP32 graph; dynamic-int8 convolutions can
         // otherwise leave the expensive layers on CPU despite a CUDA session.
         let quantization = if cfg!(all(target_os = "linux", feature = "cuda"))
@@ -89,7 +100,7 @@ mod gigaam_shim {
             Quantization::Int8
         };
         match GigaAMModel::load(Path::new(dir), &quantization) {
-            Ok(m) => Ok(Model(m)),
+            Ok(m) => Ok(Model::V3(m)),
             Err(e)
                 if transcribe_rs::get_ort_accelerator()
                     != transcribe_rs::OrtAccelerator::CpuOnly =>
@@ -97,7 +108,7 @@ mod gigaam_shim {
                 log::warn!("GigaAM accelerator load failed ({e}); falling back to CPU");
                 transcribe_rs::set_ort_accelerator(transcribe_rs::OrtAccelerator::CpuOnly);
                 GigaAMModel::load(Path::new(dir), &Quantization::Int8)
-                    .map(Model)
+                    .map(Model::V3)
                     .map_err(|e| anyhow::anyhow!("{e}"))
             }
             Err(e) => Err(anyhow::anyhow!("{e}")),
@@ -107,10 +118,13 @@ mod gigaam_shim {
     impl Model {
         /// One transcription. `samples` is f32 mono 16 kHz in [-1, 1].
         pub(super) fn transcribe_f32(&mut self, samples: &[f32]) -> anyhow::Result<String> {
-            self.0
-                .transcribe(samples, &TranscribeOptions::default())
-                .map(|r| r.text)
-                .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}"))
+            match self {
+                Self::V3(model) => model
+                    .transcribe(samples, &TranscribeOptions::default())
+                    .map(|r| r.text)
+                    .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}")),
+                Self::V4(model) => model.transcribe(samples),
+            }
         }
     }
 }
@@ -148,14 +162,11 @@ pub const GIGAAM_NOT_DOWNLOADED: &str = "GigaAM: model not downloaded";
 /// Public error when the model file is there but the runtime could not load it.
 pub const GIGAAM_LOAD_FAILED: &str = "GigaAM: model failed to load (see log)";
 
-/// Load GigaAM from `dir`. A folder without `model.int8.onnx` fails with
-/// [`GIGAAM_NOT_DOWNLOADED`] before the runtime starts, and a complete managed
-/// model gets its bundled `vocab.txt` back when that file was lost.
+/// Load the local GigaAM package. V3 can restore its bundled vocabulary.
 fn load_gigaam(dir: &str) -> Result<gigaam_shim::Model> {
     if cfg!(any(windows, target_os = "macos", target_os = "linux")) {
         let path = std::path::Path::new(dir);
-        let model_file = std::fs::metadata(path.join("model.int8.onnx"));
-        if dir.trim().is_empty() || !model_file.is_ok_and(|m| m.len() > 0) {
+        if !crate::local_ai::gigaam_model_file_exists(path) {
             anyhow::bail!(GIGAAM_NOT_DOWNLOADED);
         }
         match crate::local_ai::repair_gigaam_vocab(path) {
@@ -213,6 +224,8 @@ async fn test_connection_at(models_url: &str, api_key: String) -> Result<String>
     let status = resp.status();
     if status.is_success() {
         Ok(format!("HTTP {} — key valid", status.as_u16()))
+    } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+        Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
     } else {
         Err(anyhow::anyhow!("HTTP {} — check key", status.as_u16()))
     }
@@ -220,10 +233,15 @@ async fn test_connection_at(models_url: &str, api_key: String) -> Result<String>
 
 /// Backend-aware connection test for the Settings "STT" tab. Cloud → ping Groq
 /// models; local Whisper → ping the whisper-server; GigaAM → verify the model
-/// files actually load. Never logs secrets.
+/// files actually load; subscription → confirm the pinned grant without audio.
+/// Never logs secrets.
 pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> {
     match backend {
         SttBackendCfg::Cloud { api_key, .. } => test_connection(api_key.clone()).await,
+        SttBackendCfg::Subscription { id, processor } => {
+            connect_subscription_stt("", id, processor).await?;
+            Ok("Subscription speech access confirmed".into())
+        }
         SttBackendCfg::Whisper {
             base_url, bearer, ..
         } => {
@@ -253,13 +271,18 @@ pub async fn test_connection_backend(backend: &SttBackendCfg) -> Result<String> 
             // whisper.cpp has no /models route, so a 404/405 here still means the
             // server is UP and reachable (a truly-down server fails at send()).
             // Report that plainly instead of a scary raw 404.
-            if resp.status().is_success() {
-                Ok(format!(
-                    "HTTP {} — whisper-server ready",
-                    resp.status().as_u16()
-                ))
+            let status = resp.status();
+            if status.is_success() {
+                Ok(format!("HTTP {} — whisper-server ready", status.as_u16()))
+            } else if matches!(
+                status,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED
+            ) {
+                Ok("whisper-server reachable (no models route)".to_string())
+            } else if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+                Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"))
             } else {
-                Ok("whisper-server up & ready to transcribe".to_string())
+                anyhow::bail!("Whisper connection check: HTTP {status}");
             }
         }
         SttBackendCfg::Gigaam { model_dir } => {
@@ -339,11 +362,31 @@ const MIN_VOICE_CHUNK_RATIO: f32 = 0.25;
 /// "noise floor + 1 keyboard click" pattern.
 const MIN_MEAN_RMS_FRACTION: f32 = 0.6;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlushReason {
+    #[default]
+    Silence,
+    MaxDuration,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TranscriptEvent {
     pub source: AudioSource,
     pub text: String,
     pub timestamp_ms: u64,
+    pub segment_id: u64,
+    pub flush_reason: FlushReason,
+    pub speech_end_ts_ms: u64,
+}
+
+#[derive(Clone, Copy)]
+struct TranscriptMetadata {
+    source: AudioSource,
+    timestamp_ms: u64,
+    segment_id: u64,
+    flush_reason: FlushReason,
+    speech_end_ts_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -351,10 +394,47 @@ struct GroqResponse {
     text: String,
 }
 
+/// A live utterance has a consumer only for the lifetime of the session.
+/// Closing the input alone is different: the consumer may still be draining.
+struct LiveRequest {
+    slots: Arc<tokio::sync::Semaphore>,
+    tx: mpsc::Sender<TranscriptEvent>,
+    health: Arc<crate::health::HealthSignals>,
+    metadata: TranscriptMetadata,
+    sample_count: usize,
+}
+
+impl LiveRequest {
+    fn submit(self, request: impl std::future::Future<Output = Result<String>> + Send + 'static) {
+        tokio::spawn(async move {
+            // Watch for stop while queued, during HTTP I/O and during backoff.
+            // A native inference already running on the blocking pool finishes
+            // on its own, but its result no longer reaches the next session.
+            tokio::select! {
+                biased;
+                _ = self.tx.closed() => {}
+                () = async {
+                    let Ok(_permit) = self.slots.acquire().await else { return };
+                    if self.tx.is_closed() {
+                        return;
+                    }
+                    let result = request.await;
+                    if !self.tx.is_closed() {
+                        finish_transcript(
+                            result, self.metadata, self.sample_count,
+                            &self.tx, &self.health,
+                        ).await;
+                    }
+                } => {}
+            }
+        });
+    }
+}
+
 /// Spawn the STT pipeline. Returns receiver of TranscriptEvent.
 ///
 /// `backend` selects the transcription engine: cloud Groq, a local
-/// whisper.cpp server, or in-process GigaAM (loaded once here). All the
+/// whisper.cpp server, subscription speech, or in-process GigaAM. All the
 /// VAD buffering + anti-hallucination logic below is backend-independent.
 ///
 /// `whisper_prompt` (optional) biases recognition toward specific terms —
@@ -376,10 +456,14 @@ pub fn spawn(
         return rx;
     }
 
-    // Back-pressure cap on simultaneous in-flight STT tasks. GigaAM still
-    // serialises actual inference through the shared model mutex; the permits
-    // bound queued sample buffers while HTTP backends use them for requests.
-    let stt_semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+    // Limit active calls, not the number of utterances waiting. Do not park
+    // extra blocking workers on GigaAM's single shared model mutex.
+    let concurrency = if matches!(&backend, SttBackendCfg::Gigaam { .. }) {
+        1
+    } else {
+        6
+    };
+    let slots = Arc::new(tokio::sync::Semaphore::new(concurrency));
 
     tokio::spawn(async move {
         // Resolve the one shared GigaAM model OFF the async executor when the
@@ -425,7 +509,7 @@ pub fn spawn(
             .expect("reqwest client");
 
         // Resolve the HTTP target (url, optional bearer, model) once for the
-        // Whisper-style backends. None for GigaAM (handled in-process).
+        // Whisper-style backends only.
         let http_target: Option<(String, Option<String>, String)> = match &backend {
             SttBackendCfg::Cloud { api_key, model } => Some((
                 GROQ_STT_URL.to_string(),
@@ -441,15 +525,21 @@ pub fn spawn(
                 let bearer = (!bearer.trim().is_empty()).then(|| bearer.clone());
                 Some((url, bearer, model.clone()))
             }
-            SttBackendCfg::Gigaam { .. } => None,
+            SttBackendCfg::Gigaam { .. } | SttBackendCfg::Subscription { .. } => None,
         };
 
         // Per-source rolling buffer + silence tracking
         let mut buffers: HashMap<AudioSource, Utterance> = HashMap::new();
+        let mut next_segment_id = 1u64;
         let mut tts_suppressed_sources: HashSet<AudioSource> = HashSet::new();
 
         let mut max_rms_log: HashMap<AudioSource, (f32, u64)> = HashMap::new();
         while let Some(chunk) = audio_rx.recv().await {
+            // Drain remaining input so the upstream recorder can finish
+            // teeing the capture tail, without restarting stopped-session STT.
+            if tx.is_closed() {
+                continue;
+            }
             // Health: bump audio-frame timestamp. Chunks arrive every ~200ms
             // so this is plenty granular for the 15s "degraded" threshold.
             health.last_audio_frame_ms.store(
@@ -496,11 +586,6 @@ pub fn spawn(
             let chunk_duration_ms = (chunk.pcm_i16.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
 
             utt.samples.extend_from_slice(&chunk.pcm_i16);
-            utt.last_ts_ms = chunk.timestamp_ms;
-            if utt.start_ts_ms == 0 {
-                utt.start_ts_ms = chunk.timestamp_ms;
-            }
-
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
             } else {
@@ -508,12 +593,14 @@ pub fn spawn(
                 // chunk. Each channel's first captured chunk is ~t0 and the buffer accumulates
                 // leading silence until voice arrives, so without this the first voiced line on
                 // BOTH channels inherited start≈0 and displayed "00:00" (wrong order + timecodes).
-                // timestamp_ms is stamped at chunk END, so back off one chunk to its start.
+                // timestamp_ms is stamped at chunk END. Zero is a valid onset
+                // for the first block, so only had_voice tracks initialization.
                 if !utt.had_voice {
                     utt.start_ts_ms = chunk.timestamp_ms.saturating_sub(chunk_duration_ms);
                 }
                 utt.silent_run_ms = 0;
                 utt.had_voice = true;
+                utt.speech_end_ts_ms = chunk.timestamp_ms;
             }
 
             let dur_sec = utt.samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
@@ -567,55 +654,55 @@ pub fn spawn(
                 }
                 if to_send.had_voice && dur_sec >= MIN_UTTERANCE_SEC && speech_like && !tts_feedback
                 {
-                    let tx = tx.clone();
                     let src = chunk.source;
                     let sample_count = to_send.samples.len();
-                    let start_ts = to_send.start_ts_ms;
-                    let health_for_task = health.clone();
+                    let metadata = TranscriptMetadata {
+                        source: src,
+                        timestamp_ms: to_send.start_ts_ms,
+                        segment_id: next_segment_id,
+                        flush_reason: if to_send.silent_run_ms >= VAD_HANG_MS {
+                            FlushReason::Silence
+                        } else {
+                            FlushReason::MaxDuration
+                        },
+                        speech_end_ts_ms: to_send.speech_end_ts_ms,
+                    };
+                    next_segment_id = next_segment_id.saturating_add(1);
+                    let job = LiveRequest {
+                        slots: slots.clone(),
+                        tx: tx.clone(),
+                        health: health.clone(),
+                        metadata,
+                        sample_count,
+                    };
 
                     if let Some(model) = &gigaam {
                         // In-process GigaAM — run inference on a blocking thread.
                         let model = model.clone();
                         let samples = to_send.samples;
-                        let sem = stt_semaphore.clone();
                         log::info!(
                             "STT submitting {:?}: {} samples ({:.1}s, gigaam)",
                             src,
                             sample_count,
                             dur_sec
                         );
-                        tokio::spawn(async move {
-                            // Bound queued GigaAM tasks the same way the HTTP path
-                            // is bounded: the model mutex serialises execution, but
-                            // without a permit the queued tasks (each holding up to
-                            // ~800KB of samples) could pile up unbounded if
-                            // inference runs slower than the flush rate.
-                            let _permit = match sem.acquire_owned().await {
-                                Ok(p) => p,
-                                Err(_) => return, // semaphore closed, shutting down
-                            };
-                            let joined = tokio::task::spawn_blocking(move || {
-                                gigaam_transcribe(&model, &samples)
-                            })
-                            .await;
-                            let result = joined
-                                .unwrap_or_else(|e| Err(anyhow::anyhow!("gigaam task join: {e}")));
-                            finish_transcript(
-                                result,
-                                src,
-                                start_ts,
-                                sample_count,
-                                &tx,
-                                &health_for_task,
-                            )
-                            .await;
+                        job.submit(async move {
+                            tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &samples))
+                                .await
+                                .context("gigaam task join")?
+                        });
+                    } else if let SttBackendCfg::Subscription { id, processor } = &backend {
+                        let id = id.clone();
+                        let processor = processor.clone();
+                        job.submit(async move {
+                            transcribe_subscription_once("", &id, &processor, &to_send.samples)
+                                .await
                         });
                     } else if let Some((url, bearer, model)) = http_target.clone() {
                         // Cloud Groq or local whisper-server — HTTP multipart.
                         let client = client.clone();
                         let language = language.clone();
                         let whisper_prompt = whisper_prompt.clone();
-                        let sem = stt_semaphore.clone();
                         log::info!(
                             "STT submitting {:?}: {} samples ({:.1}s, model={})",
                             src,
@@ -623,13 +710,8 @@ pub fn spawn(
                             dur_sec,
                             model
                         );
-                        tokio::spawn(async move {
-                            // Bound concurrent HTTP calls — wait if 6 already in flight.
-                            let _permit = match sem.acquire_owned().await {
-                                Ok(p) => p,
-                                Err(_) => return, // semaphore closed, runtime shutting down
-                            };
-                            let result = transcribe(
+                        job.submit(async move {
+                            transcribe(
                                 &client,
                                 &url,
                                 bearer.as_deref(),
@@ -638,16 +720,7 @@ pub fn spawn(
                                 whisper_prompt.as_deref(),
                                 &model,
                             )
-                            .await;
-                            finish_transcript(
-                                result,
-                                src,
-                                start_ts,
-                                sample_count,
-                                &tx,
-                                &health_for_task,
-                            )
-                            .await;
+                            .await
                         });
                     }
                 }
@@ -663,13 +736,12 @@ pub fn spawn(
 struct Utterance {
     samples: Vec<i16>,
     start_ts_ms: u64,
-    last_ts_ms: u64,
+    speech_end_ts_ms: u64,
     silent_run_ms: u64,
     had_voice: bool,
 }
 
-/// Pre-Whisper noise gate. Returns true if buffer is mostly noise/silence
-/// — caller should skip transcription. Prevents Whisper hallucinations
+/// Pre-Whisper noise gate. Returns true for likely speech. Prevents hallucinations
 /// like "subscribe to my channel" / "продолжение следует" / repetition
 /// loops that fire when the model sees mostly-silent input.
 ///
@@ -680,27 +752,26 @@ pub fn buffer_likely_speech(samples: &[i16]) -> bool {
     if samples.is_empty() {
         return false;
     }
-    // Test 1: overall energy
-    let mean = rms_i16(samples);
+    // Share each 200 ms block's energy between the two checks. The last
+    // partial block contributes its actual sample count to the overall RMS.
+    let blocks = samples.chunks(TARGET_SAMPLE_RATE as usize / 5);
+    let total = blocks.len();
+    let mut voiced = 0usize;
+    let mut energy = 0.0;
+    for block in blocks {
+        let sum = block_energy(block);
+        energy += sum;
+        if rms_from_energy(sum, block.len()) > VAD_RMS_THRESHOLD {
+            voiced += 1;
+        }
+    }
+    let mean = rms_from_energy(energy, samples.len());
     if mean < VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION {
         log::debug!(
             "noise-gate: skip — mean RMS {:.1} < {:.1}",
             mean,
             VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
         );
-        return false;
-    }
-    // Test 2: voice-chunk ratio
-    let chunk = (TARGET_SAMPLE_RATE as usize) / 5; // ~200 ms
-    let mut total = 0usize;
-    let mut voiced = 0usize;
-    for c in samples.chunks(chunk) {
-        total += 1;
-        if rms_i16(c) > VAD_RMS_THRESHOLD {
-            voiced += 1;
-        }
-    }
-    if total == 0 {
         return false;
     }
     let ratio = voiced as f32 / total as f32;
@@ -807,8 +878,20 @@ fn rms_i16(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let sum: f64 = samples.iter().map(|&s| (s as f64).powi(2)).sum();
-    (sum / samples.len() as f64).sqrt() as f32
+    let energy = samples
+        .chunks(TARGET_SAMPLE_RATE as usize / 5)
+        .map(block_energy)
+        .sum();
+    rms_from_energy(energy, samples.len())
+}
+
+// The sum of 3200 squared i16 samples fits exactly in i64 even at full scale.
+fn block_energy(block: &[i16]) -> f64 {
+    block.iter().map(|&s| i64::from(s).pow(2)).sum::<i64>() as f64
+}
+
+fn rms_from_energy(energy: f64, count: usize) -> f32 {
+    (energy / count as f64).sqrt() as f32
 }
 
 /// Process-global single-entry GigaAM cache shared by live sessions and
@@ -844,7 +927,7 @@ pub fn reset_gigaam_cache() {
 }
 
 /// Public one-shot transcription helper for ad-hoc flows (e.g. prep recording).
-/// Provider-aware: cloud Groq, local whisper-server, or in-process GigaAM
+/// Provider-aware: cloud Groq, subscription speech, local whisper-server, or in-process GigaAM
 /// (shared through `GIGAAM_CACHE` with the live pipeline so repeated or
 /// simultaneous calls reuse one memory-bounded model instance).
 pub async fn transcribe_once(
@@ -854,6 +937,9 @@ pub async fn transcribe_once(
     whisper_prompt: Option<&str>,
 ) -> Result<String> {
     match backend {
+        SttBackendCfg::Subscription { id, processor } => {
+            transcribe_subscription_once("", id, processor, pcm).await
+        }
         SttBackendCfg::Cloud { api_key, model } => {
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
@@ -900,6 +986,47 @@ pub async fn transcribe_once(
     }
 }
 
+/// An empty link uses the normal saved/discoverable identity.
+async fn transcribe_subscription_once(
+    link: &str,
+    id: &str,
+    processor: &str,
+    pcm: &[i16],
+) -> Result<String> {
+    anyhow::ensure!(
+        !pcm.is_empty()
+            && pcm.len() as u64 <= SUBSCRIPTION_STT_MAX_SECONDS * u64::from(TARGET_SAMPLE_RATE),
+        "Subscription speech requires a recording of up to 60 seconds"
+    );
+    let access = connect_subscription_stt(link, id, processor).await?;
+    Ok(access.transcribe(pcm).await?)
+}
+
+async fn connect_subscription_stt(link: &str, id: &str, processor: &str) -> Result<ServiceAccess> {
+    anyhow::ensure!(
+        !id.trim().is_empty() && !processor.trim().is_empty(),
+        "Subscription speech has no confirmed processor; choose it again in setup"
+    );
+    let catalogue = ServiceCatalogue::load(link).await?;
+    validate_subscription_stt_grant(catalogue.capabilities(), id, processor)?;
+    Ok(catalogue.connect(Operation::Stt, id).await?)
+}
+
+fn validate_subscription_stt_grant(
+    capabilities: &Capabilities,
+    id: &str,
+    processor: &str,
+) -> Result<()> {
+    anyhow::ensure!(
+        capabilities
+            .stt
+            .iter()
+            .any(|entry| entry.id == id && entry.processor == processor),
+        "The selected subscription speech grant or processor changed; confirm it again in setup"
+    );
+    Ok(())
+}
+
 async fn transcribe(
     client: &reqwest::Client,
     url: &str,
@@ -926,7 +1053,7 @@ async fn transcribe(
             Ok(text) => return Ok(text),
             Err(e) => {
                 let msg = format!("{e:#}");
-                if is_permanent_error(&msg) {
+                if e.is::<crate::RateLimit>() || is_permanent_error(&msg) {
                     return Err(e);
                 }
                 log::warn!("STT attempt {} failed: {msg}", attempt + 1);
@@ -941,8 +1068,8 @@ async fn transcribe(
 /// the STT retry loop to short-circuit auth/quota errors instead of
 /// hammering Groq with 3 attempts.
 ///
-/// Retryable (NOT permanent): network drops, 5xx, 408 timeout, 429 rate-
-/// limit (the next attempt is delayed enough to succeed).
+/// Transport failures, 5xx, and 408 may be retried. Typed rate limits exit
+/// through the separate throttling branch.
 fn is_permanent_error(msg: &str) -> bool {
     // 401 invalid key, 403 IP-blocked, 404 model not found, 413 payload too large
     msg.contains("HTTP 401")
@@ -1011,6 +1138,9 @@ async fn transcribe_once_attempt(
     };
 
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(anyhow::Error::new(rate_limit).context("Speech provider rate-limited"));
+        }
         let status = resp.status();
         // Keep the status (drives is_permanent_error + tells the user 401 vs 5xx)
         // but DROP the response body everywhere: it can carry paths/internals/
@@ -1033,12 +1163,12 @@ async fn transcribe_once_attempt(
 /// emit the `TranscriptEvent`.
 async fn finish_transcript(
     result: Result<String>,
-    src: AudioSource,
-    start_ts_ms: u64,
+    metadata: TranscriptMetadata,
     sample_count: usize,
     tx: &mpsc::Sender<TranscriptEvent>,
     health: &crate::health::HealthSignals,
 ) {
+    let src = metadata.source;
     match result {
         Ok(text) if !text.trim().is_empty() => {
             if is_likely_hallucination(&text) {
@@ -1062,7 +1192,10 @@ async fn finish_transcript(
                     .send(TranscriptEvent {
                         source: src,
                         text,
-                        timestamp_ms: start_ts_ms,
+                        timestamp_ms: metadata.timestamp_ms,
+                        segment_id: metadata.segment_id,
+                        flush_reason: metadata.flush_reason,
+                        speech_end_ts_ms: metadata.speech_end_ts_ms,
                     })
                     .await;
             }
@@ -1264,6 +1397,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn subscription_stt_requires_exact_id_and_processor_in_speech_catalogue() {
+        use crate::guided_setup::subscription::Speech;
+
+        let mut capabilities = Capabilities {
+            answers: vec![],
+            stt: vec![Speech {
+                id: "speech-v1".into(),
+                name: "Speech".into(),
+                processor: "Example Speech".into(),
+            }],
+            tts: vec![],
+        };
+        let check = |capabilities: &Capabilities, id: &str, processor: &str| {
+            validate_subscription_stt_grant(capabilities, id, processor).is_ok()
+        };
+        assert!(check(&capabilities, "speech-v1", "Example Speech"));
+        assert!(!check(&capabilities, "speech-v2", "Example Speech"));
+        assert!(!check(&capabilities, "speech-v1", "example speech"));
+        assert!(!check(&capabilities, "speech-v1", "Example Speech "));
+        capabilities.stt[0].processor = "Replacement Speech".into();
+        assert!(!check(&capabilities, "speech-v1", "Example Speech"));
+        capabilities.tts = std::mem::take(&mut capabilities.stt);
+        assert!(!check(&capabilities, "speech-v1", "Replacement Speech"));
+    }
+
+    #[tokio::test]
+    async fn subscription_stt_rejects_missing_consent_and_oversized_pcm_before_catalogue() {
+        let oversized =
+            vec![0; (SUBSCRIPTION_STT_MAX_SECONDS * u64::from(TARGET_SAMPLE_RATE)) as usize + 1];
+        for pcm in [&[][..], oversized.as_slice()] {
+            let error = transcribe_subscription_once("invalid", "speech-v1", "Example Speech", pcm)
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("up to 60 seconds"));
+        }
+        for (id, processor) in [("", "Example Speech"), ("speech-v1", " ")] {
+            let error = transcribe_subscription_once("invalid", id, processor, &[1])
+                .await
+                .unwrap_err();
+            assert!(error.to_string().contains("no confirmed processor"));
+        }
+    }
+
+    #[test]
     fn live_utterance_flushes_at_per_source_caps_or_four_silent_chunks() {
         assert_eq!(SYSTEM_MAX_UTTERANCE_SEC, 10);
         assert_eq!(DEFAULT_MAX_UTTERANCE_SEC, 10);
@@ -1314,7 +1491,7 @@ mod tests {
         // Transport failures are now generic + retryable (carry no HTTP status).
         assert!(!is_permanent_error("STT network error"));
         assert!(!is_permanent_error("whisper-server unreachable"));
-        // 5xx / 429 remain retryable.
+        // 5xx retry; HTTP 429 is handled by the typed branch.
         assert!(!is_permanent_error("STT HTTP 500 Internal Server Error"));
         assert!(!is_permanent_error("STT HTTP 429 Too Many Requests"));
     }
@@ -1474,6 +1651,84 @@ mod tests {
         assert_eq!(format!("{err:#}"), "Groq API unreachable");
     }
 
+    #[tokio::test]
+    async fn whisper_probe_accepts_missing_models_route_but_not_rate_limit() {
+        for status in [200, 404, 405, 429, 503] {
+            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let backend = SttBackendCfg::Whisper {
+                base_url: format!("http://{}", server.server_addr()),
+                bearer: String::new(),
+                model: "test".into(),
+            };
+            let worker =
+                std::thread::spawn(move || {
+                    let request = server
+                        .recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(request.url(), "/models");
+                    request
+                        .respond(tiny_http::Response::empty(status).with_header(
+                            tiny_http::Header::from_bytes("Retry-After", "90").unwrap(),
+                        ))
+                        .unwrap();
+                });
+            let result = test_connection_backend(&backend).await;
+            worker.join().unwrap();
+            assert_eq!(result.is_ok(), matches!(status, 200 | 404 | 405));
+            if status == 429 {
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error
+                        .downcast_ref::<crate::RateLimit>()
+                        .unwrap()
+                        .retry_after_secs,
+                    Some(90)
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn speech_post_does_not_retry_on_rate_limit() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/audio/transcriptions", server.server_addr());
+        let worker = std::thread::spawn(move || {
+            let mut request = server
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.url(), "/audio/transcriptions");
+            std::io::copy(request.as_reader(), &mut std::io::sink()).unwrap();
+            request
+                .respond(
+                    tiny_http::Response::empty(429)
+                        .with_header(tiny_http::Header::from_bytes("Retry-After", "90").unwrap()),
+                )
+                .unwrap();
+        });
+        let error = transcribe(
+            &reqwest::Client::new(),
+            &url,
+            None,
+            &[0; 320],
+            None,
+            None,
+            "test",
+        )
+        .await
+        .unwrap_err();
+        worker.join().unwrap();
+        assert!(format!("{error:#}").contains("Speech provider rate-limited"));
+        assert_eq!(
+            error
+                .downcast_ref::<crate::RateLimit>()
+                .unwrap()
+                .retry_after_secs,
+            Some(90)
+        );
+    }
+
     // ── build_whisper_prompt ──
 
     #[test]
@@ -1605,6 +1860,49 @@ mod tests {
     }
 
     // ── Anti-hallucination tests ──
+
+    #[test]
+    fn noise_gate_matches_two_pass_reference_at_thresholds_and_partial_blocks() {
+        fn rms(samples: &[i16]) -> f32 {
+            let energy: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
+            (energy / samples.len() as f64).sqrt() as f32
+        }
+        for len in [1, 3199, 3200, 3201, 9601, 12799, 12800, 12801, 160_000] {
+            for amplitude in [
+                i16::MIN,
+                -51,
+                -50,
+                0,
+                29,
+                30,
+                31,
+                49,
+                50,
+                51,
+                60,
+                61,
+                i16::MAX,
+            ] {
+                let mut pcm = vec![amplitude; len];
+                for silent in [0, 1, 3, 4] {
+                    pcm[..len.min(silent * 3200)].fill(0);
+                    let blocks = pcm.chunks(3200);
+                    let total = blocks.len();
+                    let voiced = blocks
+                        .filter(|block| rms(block) > VAD_RMS_THRESHOLD)
+                        .count();
+                    let expected = rms(&pcm) >= VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
+                        && voiced as f32 / total as f32 >= MIN_VOICE_CHUNK_RATIO;
+                    assert_eq!(rms_i16(&pcm), rms(&pcm));
+                    assert_eq!(
+                        buffer_likely_speech(&pcm),
+                        expected,
+                        "{len} {amplitude} {silent}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn noise_gate_rejects_pure_silence() {
