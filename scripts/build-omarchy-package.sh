@@ -37,13 +37,14 @@ stem="suflyor-${version}-omarchy-linux-x86_64"
 export CARGO_INCREMENTAL=0
 export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$root/slint-experiment/target}"
+tts_target="${SUFLYOR_TTS_TARGET_DIR:-$CARGO_TARGET_DIR}"
 
 cargo build --locked --release --no-default-features --features remote-ui \
   --bin overlay-host --manifest-path "$root/slint-experiment/Cargo.toml"
-for sidecar in suflyor-tts suflyor-teratts; do
-  cargo build --locked --release --bin "$sidecar" \
-    --manifest-path "$root/$sidecar/Cargo.toml"
-done
+CARGO_TARGET_DIR="$tts_target" cargo build --locked --release --bin suflyor-tts \
+  --manifest-path "$root/suflyor-tts/Cargo.toml"
+cargo build --locked --release --bin suflyor-teratts \
+  --manifest-path "$root/suflyor-teratts/Cargo.toml"
 
 stage="$(mktemp -d "${TMPDIR:-/tmp}/suflyor-omarchy-pkg.XXXXXX")"
 trap 'rm -rf -- "$stage"' EXIT
@@ -77,8 +78,9 @@ test -s "$pkg/omarchy-plugin/locales/plugin.ru.json"
 test ! -L "$pkg/omarchy-plugin"
 test -z "$(find "$pkg/omarchy-plugin" -type l -print -quit)"
 
+install -m 755 "$CARGO_TARGET_DIR/release/overlay-host" "$tts_target/release/suflyor-tts" \
+  "$CARGO_TARGET_DIR/release/suflyor-teratts" "$pkg/bin/"
 for name in overlay-host suflyor-tts suflyor-teratts; do
-  install -m 755 "$CARGO_TARGET_DIR/release/$name" "$pkg/bin/"
   if ldd "$pkg/bin/$name" | grep -q 'not found'; then
     echo "missing shared library in $name:" >&2
     ldd "$pkg/bin/$name" >&2
