@@ -46,7 +46,15 @@ impl StreamFrames {
                 Err(_) => return Some(self.repaint()),
             }
         };
-        self.pending = matches!(event, AiEvent::Delta { .. });
+        match event {
+            AiEvent::Delta { .. } => self.pending = true,
+            // The first provider id can arrive after text. Start carries
+            // metadata only and must not retire the outstanding repaint.
+            AiEvent::Start { .. } => {}
+            AiEvent::Tool { .. } | AiEvent::Done { .. } | AiEvent::Error { .. } => {
+                self.pending = false;
+            }
+        }
         Some(StreamUpdate::Event(event))
     }
 
@@ -85,6 +93,11 @@ mod tests {
                 assert_eq!(answer, "Answer.");
             }
         }
+        tx.try_send(AiEvent::Start { id: "late".into() }).unwrap();
+        assert!(matches!(
+            frames.recv().await,
+            Some(StreamUpdate::Event(AiEvent::Start { id })) if id == "late"
+        ));
         // Leave the sender open without sending another event. Bring only
         // the next repaint forward to avoid a real minute-long sleep.
         frames.next_frame = Instant::now() + Duration::from_millis(2);
