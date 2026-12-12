@@ -6,7 +6,7 @@ real time and answers technical questions through an LLM, cloud or fully local,
 in small floating windows ("tiles") beside the meeting window.
 
 <!-- latest-release:start -->
-Latest published build: [v0.40.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.40.0).
+Latest published build: [v0.41.0](https://github.com/PavelLizunov/suflyor/releases/tag/v0.41.0).
 <!-- latest-release:end -->
 The link above tracks the latest stable release. For platform-specific
 downloads, see [Install](#install). The `master` branch may contain unreleased
