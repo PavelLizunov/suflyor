@@ -329,6 +329,15 @@ pub struct Config {
     /// Example: "kubernetes etcd terraform postgres". Plus any "?" sentence.
     pub trigger_keywords: String,
 
+    #[serde(default = "default_semantic_detector_mode")]
+    pub semantic_detector_mode: String,
+    #[serde(default = "default_semantic_output_mode")]
+    pub semantic_output_mode: String,
+    #[serde(default = "default_semantic_model_tier")]
+    pub semantic_model_tier: String,
+    #[serde(default = "default_semantic_gpu_mode")]
+    pub semantic_gpu_mode: String,
+
     /// Enable auto-detect of questions/keywords in transcript → spawn tiles.
     pub auto_tiles_enabled: bool,
 
@@ -875,6 +884,10 @@ impl Config {
             tile_monitor_name: None,
             stealth_enabled: false, // OFF by default — easier to debug & not every use case needs stealth
             trigger_keywords: default_trigger_keywords(),
+            semantic_detector_mode: default_semantic_detector_mode(),
+            semantic_output_mode: default_semantic_output_mode(),
+            semantic_model_tier: default_semantic_model_tier(),
+            semantic_gpu_mode: default_semantic_gpu_mode(),
             auto_tiles_enabled: true,
             ui_language: default_ui_language(),
             text_ask_pos: None,
@@ -970,6 +983,22 @@ impl Config {
         {
             self.mic_device.clone()
         }
+    }
+
+    pub fn semantic_uses_local_model(&self) -> bool {
+        self.semantic_detector_mode == "local_model"
+    }
+
+    pub fn semantic_uses_question_queue(&self) -> bool {
+        self.semantic_output_mode == "question_queue"
+    }
+
+    pub fn ai_is_local(&self) -> bool {
+        matches!(self.ai_provider.as_str(), "local" | "mlx")
+    }
+
+    pub fn semantic_resolved_gpu_offload(&self) -> bool {
+        self.semantic_gpu_mode == "auto" && !self.ai_is_local()
     }
 
     pub fn same_local_route(&self, before: &Self) -> bool {
@@ -1556,6 +1585,22 @@ impl Config {
             stealth_on: self.stealth_enabled,
         }
     }
+}
+
+fn default_semantic_detector_mode() -> String {
+    "rules".into()
+}
+
+fn default_semantic_output_mode() -> String {
+    "auto_tiles".into()
+}
+
+fn default_semantic_model_tier() -> String {
+    "0.8b".into()
+}
+
+fn default_semantic_gpu_mode() -> String {
+    "auto".into()
 }
 
 /// Resolved STT backend for a session. Mirrors [`AiEndpoint`]: the config's

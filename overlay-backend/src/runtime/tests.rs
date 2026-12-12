@@ -885,6 +885,7 @@ async fn ask_stream_loop_error_path_does_not_journal_partial_response() {
         .unwrap();
         tx.send(ai::AiEvent::Error {
             message: "stream died: upstream 503".into(),
+            rate_limit: None,
         })
         .await
         .unwrap();

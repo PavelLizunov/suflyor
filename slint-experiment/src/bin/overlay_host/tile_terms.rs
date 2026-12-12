@@ -195,7 +195,7 @@ pub(crate) fn wire_terms(
                         Some(StreamUpdate::Event(ai::AiEvent::Done { .. })) => {
                             break !text.trim().is_empty()
                         }
-                        Some(StreamUpdate::Event(ai::AiEvent::Error { message })) => {
+                        Some(StreamUpdate::Event(ai::AiEvent::Error { message, .. })) => {
                             log::warn!("term definition failed: {message}");
                             break false;
                         }

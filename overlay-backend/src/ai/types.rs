@@ -132,11 +132,24 @@ impl std::fmt::Debug for AiEndpoint {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AiEvent {
-    Start { id: String },
-    Delta { text: String },
-    Tool { name: String, detail: String },
-    Done { reason: String },
-    Error { message: String },
+    Start {
+        id: String,
+    },
+    Delta {
+        text: String,
+    },
+    Tool {
+        name: String,
+        detail: String,
+    },
+    Done {
+        reason: String,
+    },
+    Error {
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rate_limit: Option<crate::RateLimit>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

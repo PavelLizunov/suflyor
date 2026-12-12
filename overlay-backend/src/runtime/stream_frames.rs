@@ -127,6 +127,7 @@ mod tests {
             },
             AiEvent::Error {
                 message: "unavailable".into(),
+                rate_limit: None,
             },
         ] {
             let (tx, rx) = mpsc::channel(3);

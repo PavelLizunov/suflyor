@@ -373,7 +373,7 @@ pub(crate) fn wire_wizard_steps(
                             ),
                             Err(e) => (
                                 4,
-                                super::status_copy::connection_failed(ui_is_ru, &format!("{e:#}")),
+                                super::status_copy::speech_connection_failed(ui_is_ru, &e),
                             ),
                         }
                     }

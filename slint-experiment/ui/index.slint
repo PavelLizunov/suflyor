@@ -21,6 +21,7 @@ import { HelpWindow } from "help.slint";
 import { RecoverOfferWindow } from "recover_offer.slint";
 import { ArchiveWindow, ArchiveRow } from "archive.slint";
 import { TranscriptWindow, TranscriptLine } from "transcript.slint";
+import { QuestionsQueueWindow, QueueQuestionItem, LiveTranscriptRow } from "questions_queue.slint";
 // Re-export the design-token global so the Rust host can reach it
 // (`win.global::<Theme>().set_scheme(n)`) to switch colour schemes live
 // across every window instance — Theme is a PER-WINDOW global, so each
@@ -47,6 +48,7 @@ export {
     RecoverOfferWindow,
     ArchiveWindow, ArchiveRow,
     TranscriptWindow, TranscriptLine,
+    QuestionsQueueWindow, QueueQuestionItem, LiveTranscriptRow,
     Theme,
     Metrics,
     Platform,

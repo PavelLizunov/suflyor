@@ -663,6 +663,10 @@ export component OverlayBarWindow inherits Window {
     // Phase 3a — lights the 🗄 archive chip while the archive window is open
     // (same as settings-open / help-open).
     in-out property <bool> archive-open: false;
+    in property <bool> questions-queue-visible;
+    in property <int> questions-ready-count;
+    private property <string> questions-label: root.questions-ready-count > 0
+        ? @tr("Questions ({})", root.questions-ready-count) : @tr("Questions");
     // Phase E6 v45 — X quit is two-step: first press arms an inline
     // "Quit? Yes/No" confirm (Rust auto-disarms after a few seconds) so a
     // stray click can't kill the app. User: "крестик моментально всё
@@ -742,6 +746,7 @@ export component OverlayBarWindow inherits Window {
     callback open-settings-clicked();
     callback help-clicked();   // 🆘 chip / F1 → open the help window
     callback archive-clicked(); // 🗄 chip / F7 → open the session archive
+    callback questions-queue-clicked();
     callback summary-clicked(); // v0.12.0 — 📝 chip → meeting-summary tile
     callback quit-clicked();   // X pressed → Rust arms the inline confirm
     // V0.8.0 (Поток B) — emergency restart (⟳). Two-step like Quit.
@@ -979,6 +984,12 @@ export component OverlayBarWindow inherits Window {
                 checkable: true;
                 accent: #a78bfa;
                 clicked => { root.archive-clicked(); }
+            }
+            if root.questions-queue-visible : Chip {
+                height: 24px;
+                label: root.questions-label;
+                a11y: root.questions-label;
+                clicked => { root.questions-queue-clicked(); }
             }
             // v0.12.0 — Summary созвона: run the full-session transcript
             // through the AI → structured recap tile (participants / topics /
@@ -1421,6 +1432,12 @@ export component OverlayBarWindow inherits Window {
                     mode: root.deep-lock ? 2 : (root.suppress-tiles ? 1 : 0);
                     mode-selected(mode) => { root.lock-mode-selected(mode); }
                     menu-opened(x, y) => { root.lock-menu-opened(x, y); }
+                }
+                if root.questions-queue-visible : Chip {
+                    height: 24px;
+                    label: root.questions-label;
+                    a11y: root.questions-label;
+                    clicked => { root.questions-queue-clicked(); }
                 }
                 // Spring — absorbs the slack so the status pill stays natural-
                 // width (identical to the full bar) and Expand sits at the right

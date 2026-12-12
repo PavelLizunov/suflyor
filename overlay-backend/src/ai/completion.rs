@@ -229,7 +229,7 @@ async fn complete_with_usage_unlocked(
             Ok(result) => return Ok(result),
             Err(e) => {
                 let msg = format!("{e:#}");
-                if is_permanent_ai_error(&msg) {
+                if e.is::<crate::RateLimit>() || is_permanent_ai_error(&msg) {
                     log::warn!("AI complete permanent failure (no retry): {msg}");
                     return Err(e);
                 }
@@ -327,6 +327,9 @@ pub(crate) async fn complete_once(
         }
     };
     if !resp.status().is_success() {
+        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+            return Err(rate_limit.into());
+        }
         let status = resp.status();
         let body = resp.text().await.unwrap_or_default();
         log::warn!(

@@ -45,6 +45,7 @@ pub struct SlintRuntime {
     /// Rolling transcript window — capped at `TRANSCRIPT_MAX_LINES`
     /// (80) entries. Append-only; oldest evicted on overflow.
     pub transcript: VecDeque<TranscriptLine>,
+    pub transcript_revision: u64,
 
     /// v0.12.0 — FULL session transcript. Unlike the 80-line rolling
     /// window above, this accumulates EVERY line of the active session
@@ -74,6 +75,9 @@ pub struct SlintRuntime {
     /// (or when journal open failed). Cloned cheaply (Arc-backed)
     /// into transcript-forwarder + per-port `*Inputs` snapshots.
     pub journal: Option<Journal>,
+
+    pub semantic_session: Option<overlay_backend::semantic_engine::live::LiveSemanticSession>,
+    pub(crate) semantic_skip_mic: bool,
 
     /// v0.18.6 — the current session's id (the journal-file stem), set at
     /// session start and — like `full_transcript` — deliberately kept across
@@ -193,6 +197,15 @@ pub struct SlintRuntime {
 }
 
 impl SlintRuntime {
+    pub fn update_semantic_mic_gate(&mut self, skip_mic: bool) {
+        if self.semantic_skip_mic != skip_mic {
+            self.semantic_skip_mic = skip_mic;
+            if let Some(semantic) = &self.semantic_session {
+                semantic.invalidate_pending();
+            }
+        }
+    }
+
     pub fn session_request_scope(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_requests
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
@@ -255,6 +268,7 @@ pub const FULL_TRANSCRIPT_MAX_LINES: usize = 20000;
 /// point — every STT line flows through here, so the Summary
 /// accumulator can't drift from the rolling window.
 pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
+    rt.transcript_revision = rt.transcript_revision.wrapping_add(1);
     rt.full_transcript.push_back(line.clone());
     while rt.full_transcript.len() > FULL_TRANSCRIPT_MAX_LINES {
         rt.full_transcript.pop_front();

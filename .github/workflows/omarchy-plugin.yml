@@ -94,7 +94,8 @@ jobs:
           workspaces: |
             slint-experiment
             suflyor-teratts
-          key: omarchy-release
+          key: omarchy-release-registry
+          cache-targets: false
       - name: Build and verify Omarchy release archive
         # The Rust cache can restore Sherpa's build-script fingerprint without
         # its native libraries. Keep this sidecar outside the cached target.

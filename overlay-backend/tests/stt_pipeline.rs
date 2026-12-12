@@ -102,6 +102,19 @@ async fn interleaved_sources_keep_their_pcm_and_voice_onsets_and_reject_a_single
     drop(tx);
     let mut rows = Vec::new();
     while let Some(event) = timeout(WAIT, events.recv()).await.unwrap() {
+        assert_eq!(
+            event.flush_reason,
+            overlay_backend::stt::FlushReason::Silence
+        );
+        assert_eq!(event.speech_end_ts_ms, event.timestamp_ms + 400);
+        assert_eq!(
+            event.segment_id,
+            if event.source == AudioSource::System {
+                1
+            } else {
+                2
+            }
+        );
         rows.push((event.timestamp_ms, event.source, event.text));
     }
     let server = responder.await.unwrap();
@@ -152,6 +165,8 @@ async fn permanent_failure_and_hallucination_do_not_poison_the_next_utterance() 
     let event = timeout(WAIT, events.recv()).await.unwrap().unwrap();
     assert_eq!(event.text, "Ready for the demo");
     assert_eq!(event.timestamp_ms, 2400);
+    assert_eq!(event.segment_id, 3);
+    assert_eq!(event.speech_end_ts_ms, 2800);
     assert!(timeout(WAIT, events.recv()).await.unwrap().is_none());
     assert!(responder.await.unwrap().try_recv().unwrap().is_none());
 }
@@ -207,7 +222,7 @@ async fn a_listening_consumer_still_receives_a_retry_after_audio_input_ends() {
     let (server, tx, mut events) = pipeline();
     let responder = tokio::task::spawn_blocking(move || {
         let (first, original) = receive(&server);
-        first.respond(Response::empty(429)).unwrap();
+        first.respond(Response::empty(503)).unwrap();
         let (second, retried) = receive(&server);
         assert!(original == retried, "retry changed the utterance");
         second

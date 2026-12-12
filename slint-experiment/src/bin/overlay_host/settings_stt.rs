@@ -416,7 +416,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                                 &format!("{e:#}"),
                                 action,
                             ),
-                            Err(e) => super::status_copy::connection_failed(ru, &format!("{e:#}")),
+                            Err(e) => super::status_copy::speech_connection_failed(ru, &e),
                         }
                     }
                     Err(e) => super::status_copy::check_not_started(ru, &e),
