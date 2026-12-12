@@ -49,14 +49,26 @@ case "${1:-}" in
     mounted=false
     echo 'Published DMG, bundle structure and code signature: PASS'
 
-    "$scratch/Suflyor.app/Contents/MacOS/overlay-host" >"$scratch/launch.log" 2>&1 &
+    mkdir -m 700 "$scratch/home"
+    app_log="$scratch/home/Library/Application Support/suflyor/overlay-host.log"
+    HOME="$scratch/home" "$scratch/Suflyor.app/Contents/MacOS/overlay-host" >"$scratch/launch.log" 2>&1 &
     app_pid=$!
     for ((attempt = 0; attempt < 120; attempt++)); do
       if ! kill -0 "$app_pid" 2>/dev/null; then
         echo 'Packaged macOS app exited before the UI event loop.' >&2
         exit 1
       fi
-      if grep -Fq '[overlay-host] auto-enabling sys capture on startup' "$scratch/launch.log"; then
+      logs=("$scratch/launch.log")
+      if [[ -f "$app_log" ]]; then logs+=("$app_log"); fi
+      if grep -Fq 'PANIC:' "${logs[@]}"; then
+        echo 'Packaged macOS app panicked during startup.' >&2
+        exit 1
+      fi
+      if grep -Fq "overlay-host $RC_TAG start" "${logs[@]}" &&
+         grep -Fq '[overlay-host] auto-enabling sys capture on startup' "${logs[@]}"; then
+        sleep 2
+        kill -0 "$app_pid"
+        if grep -Fq 'PANIC:' "${logs[@]}"; then exit 1; fi
         echo 'Packaged macOS app startup: PASS'
         exit 0
       fi
@@ -111,7 +123,7 @@ case "${1:-}" in
     if [[ -f "$scratch/probe.stderr" ]]; then cat "$scratch/probe.stderr"; fi
     echo 'CoreAudio probe timed out; capture remains unverified.' >&2
     if [[ -n "$app_pid" ]] && /usr/bin/sample "$app_pid" 1 10 -file "$scratch/sample.txt" >/dev/null 2>&1; then
-      stack='AudioHardwareCreateProcessTap|AudioHardwareCreateAggregateDevice|AudioDeviceStart|AudioObjectGetPropertyData|system_capture_start|classify_output_probe|TCCAccess[A-Za-z_]*'
+      stack='AudioHardwareCreateProcessTap|AudioHardwareCreateAggregateDevice|AudioDeviceCreateIOProcIDWithBlock|AudioDeviceStart|AudioObjectGetPropertyData|system_capture_start|classify_output_probe|TCCAccess[A-Za-z_]*'
       symbols="$(grep -Eo "$stack" "$scratch/sample.txt" | sort -u || true)"
       if [[ -n "$symbols" ]]; then
         printf 'Probe stack symbols at timeout:\n%s\n' "$symbols"

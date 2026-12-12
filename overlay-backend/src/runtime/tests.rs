@@ -1327,6 +1327,37 @@ fn a_terms_line_being_written_is_not_shown() {
 }
 
 #[test]
+fn streaming_answer_borrows_visible_text_and_done_rechecks_the_last_line() {
+    for (answer, visible) in [
+        ("Ответ. \r\n  __ТЕР", "Ответ."),
+        ("Answer.\n- **TeRmS:** etcd", "Answer."),
+        ("**ТЕРМИНЫ:** etcd", ""),
+        (
+            "Answer.\nTerms: etcd\nMore text.  ",
+            "Answer.\nTerms: etcd\nMore text.  ",
+        ),
+        (
+            "Answer.\nTerms and conditions  ",
+            "Answer.\nTerms and conditions  ",
+        ),
+        (
+            "Answer.\nTerms: payment is due within thirty days after delivery.",
+            "Answer.",
+        ),
+    ] {
+        let owned = answer.to_owned();
+        let shown = streaming_answer_text(&owned);
+        assert_eq!(shown, visible);
+        if !visible.is_empty() {
+            assert!(std::ptr::eq(shown.as_ptr(), owned.as_ptr()));
+        }
+    }
+
+    let prose = "Answer.\nTerms: payment is due within thirty days after delivery.";
+    assert_eq!(split_terms_line(prose), (prose.to_owned(), Vec::new()));
+}
+
+#[test]
 fn term_rows_fit_the_tile_and_keep_the_order() {
     let terms: Vec<String> = [
         "etcd",

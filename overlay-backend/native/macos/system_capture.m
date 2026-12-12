@@ -493,6 +493,7 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
   if (status == noErr) {
     status = AudioObjectAddPropertyListener(tap, &TAP_FORMAT_ADDRESS,
         route_changed_listener, (__bridge void *)state);
+    c->tap_format_listener = status == noErr;
   }
 
   if (uid && resolve_output(output_uid) != selected_output) {
@@ -502,9 +503,7 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
     }
     return NULL;
   }
-  if (status == noErr) {
-    c->tap_format_listener = true;
-  } else {
+  if (status != noErr) {
     system_capture_teardown(c);
     if (out_error) {
       *out_error = SYS_START_DEVICE;

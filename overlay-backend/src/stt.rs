@@ -513,10 +513,6 @@ pub fn spawn(
 
             utt.samples.extend_from_slice(&chunk.pcm_i16);
             utt.last_ts_ms = chunk.timestamp_ms;
-            if utt.start_ts_ms == 0 {
-                utt.start_ts_ms = chunk.timestamp_ms;
-            }
-
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
             } else {
@@ -524,7 +520,8 @@ pub fn spawn(
                 // chunk. Each channel's first captured chunk is ~t0 and the buffer accumulates
                 // leading silence until voice arrives, so without this the first voiced line on
                 // BOTH channels inherited start≈0 and displayed "00:00" (wrong order + timecodes).
-                // timestamp_ms is stamped at chunk END, so back off one chunk to its start.
+                // timestamp_ms is stamped at chunk END. Zero is a valid onset
+                // for the first block, so only had_voice tracks initialization.
                 if !utt.had_voice {
                     utt.start_ts_ms = chunk.timestamp_ms.saturating_sub(chunk_duration_ms);
                 }
@@ -705,8 +702,7 @@ struct Utterance {
     had_voice: bool,
 }
 
-/// Pre-Whisper noise gate. Returns true if buffer is mostly noise/silence
-/// — caller should skip transcription. Prevents Whisper hallucinations
+/// Pre-Whisper noise gate. Returns true for likely speech. Prevents hallucinations
 /// like "subscribe to my channel" / "продолжение следует" / repetition
 /// loops that fire when the model sees mostly-silent input.
 ///
@@ -717,27 +713,26 @@ pub fn buffer_likely_speech(samples: &[i16]) -> bool {
     if samples.is_empty() {
         return false;
     }
-    // Test 1: overall energy
-    let mean = rms_i16(samples);
+    // Share each 200 ms block's energy between the two checks. The last
+    // partial block contributes its actual sample count to the overall RMS.
+    let blocks = samples.chunks(TARGET_SAMPLE_RATE as usize / 5);
+    let total = blocks.len();
+    let mut voiced = 0usize;
+    let mut energy = 0.0;
+    for block in blocks {
+        let sum = block_energy(block);
+        energy += sum;
+        if rms_from_energy(sum, block.len()) > VAD_RMS_THRESHOLD {
+            voiced += 1;
+        }
+    }
+    let mean = rms_from_energy(energy, samples.len());
     if mean < VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION {
         log::debug!(
             "noise-gate: skip — mean RMS {:.1} < {:.1}",
             mean,
             VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
         );
-        return false;
-    }
-    // Test 2: voice-chunk ratio
-    let chunk = (TARGET_SAMPLE_RATE as usize) / 5; // ~200 ms
-    let mut total = 0usize;
-    let mut voiced = 0usize;
-    for c in samples.chunks(chunk) {
-        total += 1;
-        if rms_i16(c) > VAD_RMS_THRESHOLD {
-            voiced += 1;
-        }
-    }
-    if total == 0 {
         return false;
     }
     let ratio = voiced as f32 / total as f32;
@@ -844,8 +839,20 @@ fn rms_i16(samples: &[i16]) -> f32 {
     if samples.is_empty() {
         return 0.0;
     }
-    let sum: f64 = samples.iter().map(|&s| (s as f64).powi(2)).sum();
-    (sum / samples.len() as f64).sqrt() as f32
+    let energy = samples
+        .chunks(TARGET_SAMPLE_RATE as usize / 5)
+        .map(block_energy)
+        .sum();
+    rms_from_energy(energy, samples.len())
+}
+
+// The sum of 3200 squared i16 samples fits exactly in i64 even at full scale.
+fn block_energy(block: &[i16]) -> f64 {
+    block.iter().map(|&s| i64::from(s).pow(2)).sum::<i64>() as f64
+}
+
+fn rms_from_energy(energy: f64, count: usize) -> f32 {
+    (energy / count as f64).sqrt() as f32
 }
 
 /// Process-global single-entry GigaAM cache shared by live sessions and
@@ -1730,6 +1737,49 @@ mod tests {
     }
 
     // ── Anti-hallucination tests ──
+
+    #[test]
+    fn noise_gate_matches_two_pass_reference_at_thresholds_and_partial_blocks() {
+        fn rms(samples: &[i16]) -> f32 {
+            let energy: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
+            (energy / samples.len() as f64).sqrt() as f32
+        }
+        for len in [1, 3199, 3200, 3201, 9601, 12799, 12800, 12801, 160_000] {
+            for amplitude in [
+                i16::MIN,
+                -51,
+                -50,
+                0,
+                29,
+                30,
+                31,
+                49,
+                50,
+                51,
+                60,
+                61,
+                i16::MAX,
+            ] {
+                let mut pcm = vec![amplitude; len];
+                for silent in [0, 1, 3, 4] {
+                    pcm[..len.min(silent * 3200)].fill(0);
+                    let blocks = pcm.chunks(3200);
+                    let total = blocks.len();
+                    let voiced = blocks
+                        .filter(|block| rms(block) > VAD_RMS_THRESHOLD)
+                        .count();
+                    let expected = rms(&pcm) >= VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
+                        && voiced as f32 / total as f32 >= MIN_VOICE_CHUNK_RATIO;
+                    assert_eq!(rms_i16(&pcm), rms(&pcm));
+                    assert_eq!(
+                        buffer_likely_speech(&pcm),
+                        expected,
+                        "{len} {amplitude} {silent}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn noise_gate_rejects_pure_silence() {

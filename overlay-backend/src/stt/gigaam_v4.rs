@@ -1,5 +1,5 @@
 use anyhow::{ensure, Context, Result};
-use ort::{ep::CPU, inputs, session::Session, value::Tensor};
+use ort::{ep::CPU, inputs, session::Session, value::TensorRef};
 use std::path::Path;
 
 use crate::local_ai::GigaamV4Precision;
@@ -38,8 +38,10 @@ impl Model {
         if samples.len() < 320 {
             return Ok(String::new());
         }
-        let waveforms = Tensor::from_array(([1, samples.len()], samples.to_vec()))?;
-        let waveform_lengths = Tensor::from_array(([1], vec![samples.len() as i64]))?;
+        // The synchronous frontend consumes both views before either slice expires.
+        let lengths = [samples.len() as i64];
+        let waveforms = TensorRef::from_array_view(([1, samples.len()], samples))?;
+        let waveform_lengths = TensorRef::from_array_view(([1], &lengths[..]))?;
         let features = self.frontend.run(inputs! {
             "waveforms" => waveforms,
             "waveform_lengths" => waveform_lengths,

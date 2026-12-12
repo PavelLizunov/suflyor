@@ -36,6 +36,12 @@ on:
         description: Run the full stable-release gate (Clippy and all tests)
         type: boolean
         default: false
+      rc_tag:
+        description: Optional published RC to verify with this branch's smoke tests
+        type: string
+      rc_manifest_sha256:
+        description: Expected BUILD.json SHA-256 when checking a published RC
+        type: string
 
 # A newer push to the same ref cancels the in-flight run; the replacement
 # run emits its own gate check for the new HEAD.
@@ -47,6 +53,15 @@ concurrency:
 # rely on Cargo's pre-1.100 build layout. Upgrade the toolchain together with
 # compatible ORT/staging support; retain every existing test/security gate.
 jobs:
+  published-rc:
+    if: github.event_name == 'workflow_dispatch' && (inputs.rc_tag != '' || inputs.rc_manifest_sha256 != '')
+    permissions:
+      contents: read
+    uses: ./.github/workflows/rc-native-smoke.yml
+    with:
+      tag: ${{ inputs.rc_tag }}
+      build_sha256: ${{ inputs.rc_manifest_sha256 }}
+
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -128,13 +143,17 @@ jobs:
         if: needs.changes.outputs.full != 'true'
         run: >-
           cargo test --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host
+          --test audio_settings_guard
           --test codex_copy_guard
+          --test design_guard
           --test i18n_guard
           --test icon_guard
           --test lock_chip_geometry_guard
           --test lock_chip_layout_guard
           --test lock_mode_menu_guard
+          --test lock_mode_menu_interaction
           --test macos_settings_guard
+          --test overlay_bar_geometry
           --test rc3_regression_guard
           --test settings_download_lifecycle
           --test settings_provider_geometry
@@ -230,8 +249,8 @@ jobs:
             overlay-backend
             slint-experiment
 
-      - name: backend unit tests (Linux)
-        run: cargo test --lib --manifest-path overlay-backend/Cargo.toml
+      - name: Backend unit tests, speech pipeline and offline AI checks (Linux)
+        run: cargo test --lib --test stt_pipeline --test ai_eval --manifest-path overlay-backend/Cargo.toml
       - name: slint unit, Linux platform and i18n tests
         run: >-
           cargo test --locked --no-default-features --features ui-mcp
@@ -278,6 +297,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Offline package, Hermes and remote UI regression tests
+        run: |
+          python3 .github/scripts/test_rc_manifest.py
+          python3 -m unittest discover -s integrations/hermes-plugin/tests
+          python3 -m unittest discover -s tools/remote-ui
       - name: docs-only classifier regression test
         run: bash .github/scripts/test-docs-only-detection.sh
       - name: gate logic regression test

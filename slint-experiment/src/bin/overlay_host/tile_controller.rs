@@ -318,10 +318,8 @@ impl RuntimeEvents for PttStreamSink {
                 });
             }
             ai::AiEvent::Delta { text } => {
-                // Accumulate the (cheap) push FIRST, then throttle, then clone the
-                // O(n) body ONLY when we're actually going to render (audit P2).
-                // The 50ms throttle drops ~80% of token deltas; building the full
-                // answer string before the check wasted an O(n) copy on each.
+                // Accumulate every delta, then build the render body only when
+                // the 50ms throttle allows a repaint.
                 {
                     let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
                     st.accumulated.push_str(&text);
@@ -336,12 +334,7 @@ impl RuntimeEvents for PttStreamSink {
                 }
                 let body = {
                     let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    let answer = if ai::uses_fast_answer_format(&st.request_messages) {
-                        overlay_backend::runtime::hide_terms_line_while_streaming(&st.accumulated)
-                    } else {
-                        st.accumulated.clone()
-                    };
-                    format!("{}{answer}", st.prefix)
+                    streaming_tile_body(&st.prefix, &st.accumulated, &st.request_messages)
                 };
                 let weak = self.tile.clone();
                 let _ = slint::invoke_from_event_loop(move || {
@@ -513,6 +506,22 @@ pub(crate) struct OverlayBarBridge {
     pub(crate) last_tile_render: std::sync::Mutex<std::time::Instant>,
     /// Last time a cap event spawned a visible notice tile.
     pub(crate) last_cap_notice: std::sync::Mutex<std::time::Instant>,
+}
+
+fn streaming_tile_body(
+    prefix: &str,
+    accumulated: &str,
+    request_messages: &[ai::ChatMessage],
+) -> String {
+    let shown = if ai::uses_fast_answer_format(request_messages) {
+        overlay_backend::runtime::streaming_answer_text(accumulated)
+    } else {
+        accumulated
+    };
+    let mut body = String::with_capacity(prefix.len() + shown.len());
+    body.push_str(prefix);
+    body.push_str(shown);
+    body
 }
 
 /// The streaming body with a line saying which lookup runs; the next delta
@@ -735,8 +744,8 @@ impl OverlayBarBridge {
             let tile = AUTO_STREAM_TILES.with(|m| m.borrow().get(&label).map(slint::Weak::upgrade));
             match tile {
                 Some(Some(t)) => {
-                    let shown = overlay_backend::runtime::hide_terms_line_while_streaming(&text);
-                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&shown))));
+                    let shown = overlay_backend::runtime::streaming_answer_text(&text);
+                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(shown))));
                 }
                 // Closed by the user: nothing to draw.
                 Some(None) => {}
@@ -859,16 +868,10 @@ impl OverlayBarBridge {
                     };
                     (
                         stream.weak.clone(),
-                        format!(
-                            "{}{}",
-                            stream.prefix,
-                            if ai::uses_fast_answer_format(&stream.request_messages) {
-                                overlay_backend::runtime::hide_terms_line_while_streaming(
-                                    &stream.accumulated,
-                                )
-                            } else {
-                                stream.accumulated.clone()
-                            }
+                        streaming_tile_body(
+                            &stream.prefix,
+                            &stream.accumulated,
+                            &stream.request_messages,
                         ),
                     )
                 };
@@ -1322,6 +1325,27 @@ impl SlintUiBridge for OverlayBarBridge {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn streaming_body_keeps_the_prefix_and_hides_terms_only_in_fast_answers() {
+        let prefix = "Previous turn\n\n";
+        let answer = "Current answer\n\n**Terms:** etcd";
+        let mut messages = vec![ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text("System instructions".into()),
+        }];
+        assert_eq!(
+            streaming_tile_body(prefix, answer, &messages),
+            "Previous turn\n\nCurrent answer\n\n**Terms:** etcd"
+        );
+
+        ai::apply_fast_answer_format(&mut messages);
+        assert_eq!(
+            streaming_tile_body(prefix, answer, &messages),
+            "Previous turn\n\nCurrent answer"
+        );
+        assert_eq!(streaming_tile_body(prefix, "**ТЕР", &messages), prefix);
+    }
 
     #[test]
     fn cap_hit_maps_to_error_notice_tile_with_reason_as_answer() {

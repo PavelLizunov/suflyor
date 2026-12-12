@@ -9,22 +9,62 @@ on:
       - .github/scripts/test-rc-*.ps1
       - .github/scripts/rc_system_audio_smoke.rs
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Published prerelease tag (vX.Y.Z-rc.N)
+        type: string
+        required: true
+      build_sha256:
+        description: SHA-256 of the BUILD.json prepared for that release
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      tag:
+        type: string
+        required: true
+      build_sha256:
+        type: string
+        required: true
 
 permissions:
   contents: read
 
 env:
-  RC_TAG: v0.41.0-rc.2
-  RC_COMMIT: 86aa4abbd5da04a5fa3f5059ee23f6ed187911d5
+  RC_TAG: ${{ inputs.tag }}
   CARGO_INCREMENTAL: '0'
   CARGO_BUILD_JOBS: '2'
+  RUST_TEST_THREADS: '2'
 
 jobs:
+  manifest:
+    if: github.event_name != 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.pin.outputs.commit }}
+      tree: ${{ steps.pin.outputs.tree }}
+      windows: ${{ steps.pin.outputs.windows }}
+      macos: ${{ steps.pin.outputs.macos }}
+      omarchy: ${{ steps.pin.outputs.omarchy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release metadata against the tag and expected manifest
+        id: pin
+        env:
+          BUILD_SHA256: ${{ inputs.build_sha256 }}
+        run: python3 .github/scripts/rc_manifest.py
+
   windows-installer:
+    needs: manifest
     runs-on: windows-latest
     timeout-minutes: 15
     env:
-      RC_INSTALLER_SHA256: 29b4e0eae88927b816949114c58b5be920122ed44c5310d3947abe859946dc73
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_INSTALLER_SHA256: ${{ needs.manifest.outputs.windows }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,10 +74,12 @@ jobs:
         run: ./.github/scripts/test-rc-windows.ps1
 
   macos-package:
+    needs: manifest
     runs-on: macos-26
     timeout-minutes: 10
     env:
-      RC_DMG_SHA256: 2fb8ab15d966490786212710cb31dae7c289a58a570ba5bb0c142921f8d4b665
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_DMG_SHA256: ${{ needs.manifest.outputs.macos }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,9 +87,30 @@ jobs:
       - name: Mount, verify and launch the published macOS package
         run: bash .github/scripts/test-rc-macos.sh package
 
+  omarchy-package:
+    needs: manifest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      RC_COMMIT: ${{ needs.manifest.outputs.commit }}
+      RC_TREE: ${{ needs.manifest.outputs.tree }}
+      RC_ARCHIVE_SHA256: ${{ needs.manifest.outputs.omarchy }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and start the published Omarchy daemon without a compositor
+        run: bash .github/scripts/test-rc-omarchy.sh
+
   macos-audio:
+    needs: manifest
+    # Dedicated audio-development pushes probe the checked-out branch.
+    # Release probes must build the exact verified tag.
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.manifest.result == 'success') }}
     runs-on: macos-26
     timeout-minutes: 35
+    env:
+      RC_COMMIT: ${{ github.event_name == 'push' && github.sha || needs.manifest.outputs.commit }}
     steps:
       - uses: actions/checkout@v4
         with:

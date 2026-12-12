@@ -176,9 +176,11 @@ foreach ($crate in $affectedCrates) {
             }
         }
         $guards = @(
-            'codex_copy_guard', 'i18n_guard', 'icon_guard',
+            'audio_settings_guard', 'codex_copy_guard', 'design_guard',
+            'i18n_guard', 'icon_guard',
             'lock_chip_geometry_guard', 'lock_chip_layout_guard',
-            'lock_mode_menu_guard', 'macos_settings_guard',
+            'lock_mode_menu_guard', 'lock_mode_menu_interaction',
+            'macos_settings_guard', 'overlay_bar_geometry',
             'rc3_regression_guard', 'settings_download_lifecycle',
             'settings_provider_geometry', 'settings_reset_guard',
             'tera_tts_layout_guard', 'tile_player_layout_guard',
