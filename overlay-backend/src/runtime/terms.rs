@@ -8,6 +8,8 @@
 const TERMS_LABELS: [&str; 2] = ["термины", "terms"];
 
 fn matches_terms_label(text: &str, allow_prefix: bool) -> bool {
+    // A closing Markdown delimiter can arrive before the colon.
+    let text = text.trim().trim_end_matches(['*', '_']).trim_end();
     !text.is_empty()
         && TERMS_LABELS.iter().any(|label| {
             let mut expected = label.chars();
@@ -18,24 +20,24 @@ fn matches_terms_label(text: &str, allow_prefix: bool) -> bool {
         })
 }
 
+fn terms_line_start(line: &str) -> &str {
+    line.trim_start().trim_start_matches(['*', '_', '-', ' '])
+}
+
 /// The text of a terms line after its label, or `None` for any other line.
 fn terms_line_rest(line: &str) -> Option<&str> {
-    let line = line.trim().trim_start_matches(['*', '_', '-', ' ']);
-    let colon = line.find(':')?;
-    let label = line[..colon].trim().trim_end_matches(['*', '_']).trim();
-    matches_terms_label(label, false).then(|| line[colon + 1..].trim_start_matches(['*', '_']))
+    let (label, rest) = terms_line_start(line).split_once(':')?;
+    matches_terms_label(label, false).then(|| rest.trim_start_matches(['*', '_']))
 }
 
 /// The visible part of a Fast answer while its last line is still streaming.
 #[must_use]
 pub fn streaming_answer_text(partial: &str) -> &str {
-    let (head, last) = match partial.rfind('\n') {
-        Some(i) => (&partial[..i], &partial[i + 1..]),
-        None => ("", partial),
-    };
-    let start = last.trim_start().trim_start_matches(['*', '_']);
-    // The complete answer decides whether a finished label introduces terms.
-    if matches_terms_label(start, true) || terms_line_rest(last).is_some() {
+    // Match the same last nonblank line as split_terms_line, even when a
+    // separate CRLF arrives before Done. Keep the original bytes for prose.
+    let trimmed = partial.trim_end();
+    let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
+    if matches_terms_label(terms_line_start(last), true) || terms_line_rest(last).is_some() {
         head.trim_end()
     } else {
         partial

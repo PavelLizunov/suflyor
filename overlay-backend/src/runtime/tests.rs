@@ -1327,6 +1327,32 @@ fn a_terms_line_being_written_is_not_shown() {
 }
 
 #[test]
+fn streaming_hides_marked_up_terms_across_deltas_and_trailing_line_breaks() {
+    let body = "A useful answer.";
+    for (prefix, label) in [
+        ("**", "Terms**: etcd, Raft"),
+        ("- __", "Термины__ : etcd, Raft"),
+        ("", "ТЕРМИНЫ: **etcd**, Raft"),
+    ] {
+        let first = format!("{body}\r\n{prefix}");
+        let full = format!("{first}{label}\r\n  \n");
+        for (index, ch) in full.char_indices().skip_while(|(i, _)| *i < first.len()) {
+            let partial = &full[..index + ch.len_utf8()];
+            assert_eq!(streaming_answer_text(partial), body, "{partial:?}");
+        }
+        let (visible, terms) = split_terms_line(&full);
+        assert_eq!(visible, body);
+        assert_eq!(terms, ["etcd", "Raft"]);
+        let continued = format!("{full}Next paragraph.");
+        assert_eq!(streaming_answer_text(&continued), continued);
+        assert_eq!(split_terms_line(&continued), (continued, vec![]));
+    }
+    for plain in ["- **TLS**: transport", "Term: singular", "Terms apply.\n  "] {
+        assert_eq!(streaming_answer_text(plain), plain);
+    }
+}
+
+#[test]
 fn streaming_answer_borrows_visible_text_and_done_rechecks_the_last_line() {
     for (answer, visible) in [
         ("Ответ. \r\n  __ТЕР", "Ответ."),
