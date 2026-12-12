@@ -81,7 +81,7 @@ impl Session {
     // A live recording keeps the same Model for the entire session. Replace
     // a lost child before a new utterance, never replay a failed upload.
     async fn recognize(slot: &mut Option<Self>, dir: &Path, wav: &[u8]) -> Result<String> {
-        if !slot.as_mut().is_some_and(|s| s.alive().is_ok()) {
+        if slot.as_mut().is_none_or(|s| s.alive().is_err()) {
             *slot = None;
             *slot = Some(Self::start(dir).await?);
         }
@@ -295,6 +295,27 @@ mod tests {
         // Simulate a child lost between utterances. The same worker slot
         // must serve the next utterance using a new, verified identity.
         let mut session = Session::start(&dir).await.unwrap();
+        // Simulate an occupied loopback port. A different server returning
+        // success to an anonymous request must receive no key or speech.
+        let other = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        session.url = format!("http://{}/v1", other.server_addr());
+        let observed = thread::spawn(move || {
+            let request = other.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+            assert_eq!(request.method(), &tiny_http::Method::Get);
+            assert_eq!(request.url(), "/v1/models");
+            assert!(!request
+                .headers()
+                .iter()
+                .any(|h| h.field.equiv("Authorization")));
+            request.respond(tiny_http::Response::empty(200)).unwrap();
+            assert!(other
+                .recv_timeout(Duration::from_millis(200))
+                .unwrap()
+                .is_none());
+        });
+        assert!(session.probe().await.is_err());
+        observed.join().unwrap();
+
         let old_id = session.id.clone();
         session.child.kill().unwrap();
         session.child.wait().unwrap();

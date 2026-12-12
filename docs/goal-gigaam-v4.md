@@ -45,7 +45,7 @@ resampled using `ffmpeg -i pipe:0 -ar 16000 -ac 1 -f s16le`.
 | `gigaam-rnnt-ru.s16` | `-v ru -s 156` | Сегодня хорошая погода. |
 
 The test covers each language and the two clips joined with 2,250 silent
-samples. It also covers child exit and a stale model identifier. These
+samples. It also covers a different loopback listener, child exit and a stale model identifier. These
 checks cover routing, lifecycle and decoding. They cannot establish microphone
 quality or accuracy on spontaneous bilingual speech.
 

@@ -407,11 +407,12 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             {
                 return;
             }
-            w.set_stt_test_result(SharedString::from(if ru {
+            let checking = if ru {
                 "Проверка…"
             } else {
                 "Checking…"
-            }));
+            };
+            w.set_stt_test_result(SharedString::from(checking));
             let backend = cfg_c.read().stt_backend();
             let local_model = matches!(
                 backend,
@@ -458,7 +459,11 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
-                        w.set_stt_test_result(SharedString::from(msg));
+                        // Changing the provider or browsing a different model
+                        // clears this field while a check may still be running.
+                        if w.get_stt_test_result().as_str() == checking {
+                            w.set_stt_test_result(SharedString::from(msg));
+                        }
                     }
                 });
             });

@@ -98,6 +98,10 @@ def verify(models):
             assert saved["stt_provider"] == "gigaam"
             assert saved["stt_gigaam_dir"].endswith(folder)
             print(f"Windows Settings activated GigaAM {model}")
+            if model == "v4 RNN-T Q8":
+                mcp.click(control(win, "Test STT connection"))
+                control(win, "The model loaded; recognition is ready")
+                print("Windows Settings confirmed RNN-T speech readiness")
             previous = (model, folder)
     finally:
         host.terminate()
