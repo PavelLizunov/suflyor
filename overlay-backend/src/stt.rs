@@ -367,6 +367,44 @@ struct GroqResponse {
     text: String,
 }
 
+/// A live utterance has a consumer only for the lifetime of the session.
+/// Closing the input alone is different: the consumer may still be draining.
+struct LiveRequest {
+    slots: Arc<tokio::sync::Semaphore>,
+    tx: mpsc::Sender<TranscriptEvent>,
+    health: Arc<crate::health::HealthSignals>,
+    source: AudioSource,
+    start_ts_ms: u64,
+    sample_count: usize,
+}
+
+impl LiveRequest {
+    fn submit(self, request: impl std::future::Future<Output = Result<String>> + Send + 'static) {
+        tokio::spawn(async move {
+            // Watch for stop while queued, during HTTP I/O and during backoff.
+            // A native inference already running on the blocking pool finishes
+            // on its own, but its result no longer reaches the next session.
+            tokio::select! {
+                biased;
+                _ = self.tx.closed() => {}
+                () = async {
+                    let Ok(_permit) = self.slots.acquire().await else { return };
+                    if self.tx.is_closed() {
+                        return;
+                    }
+                    let result = request.await;
+                    if !self.tx.is_closed() {
+                        finish_transcript(
+                            result, self.source, self.start_ts_ms, self.sample_count,
+                            &self.tx, &self.health,
+                        ).await;
+                    }
+                } => {}
+            }
+        });
+    }
+}
+
 /// Spawn the STT pipeline. Returns receiver of TranscriptEvent.
 ///
 /// `backend` selects the transcription engine: cloud Groq, a local
@@ -392,10 +430,14 @@ pub fn spawn(
         return rx;
     }
 
-    // Back-pressure cap on simultaneous in-flight STT tasks. GigaAM still
-    // serialises actual inference through the shared model mutex; the permits
-    // bound queued sample buffers while HTTP backends use them for requests.
-    let stt_semaphore = std::sync::Arc::new(tokio::sync::Semaphore::new(6));
+    // Limit active calls, not the number of utterances waiting. Do not park
+    // extra blocking workers on GigaAM's single shared model mutex.
+    let concurrency = if matches!(&backend, SttBackendCfg::Gigaam { .. }) {
+        1
+    } else {
+        6
+    };
+    let slots = Arc::new(tokio::sync::Semaphore::new(concurrency));
 
     tokio::spawn(async move {
         // Resolve the one shared GigaAM model OFF the async executor when the
@@ -466,6 +508,11 @@ pub fn spawn(
 
         let mut max_rms_log: HashMap<AudioSource, (f32, u64)> = HashMap::new();
         while let Some(chunk) = audio_rx.recv().await {
+            // Drain remaining input so the upstream recorder can finish
+            // teeing the capture tail, without restarting stopped-session STT.
+            if tx.is_closed() {
+                continue;
+            }
             // Health: bump audio-frame timestamp. Chunks arrive every ~200ms
             // so this is plenty granular for the 15s "degraded" threshold.
             health.last_audio_frame_ms.store(
@@ -580,76 +627,44 @@ pub fn spawn(
                 }
                 if to_send.had_voice && dur_sec >= MIN_UTTERANCE_SEC && speech_like && !tts_feedback
                 {
-                    let tx = tx.clone();
                     let src = chunk.source;
                     let sample_count = to_send.samples.len();
-                    let start_ts = to_send.start_ts_ms;
-                    let health_for_task = health.clone();
+                    let job = LiveRequest {
+                        slots: slots.clone(),
+                        tx: tx.clone(),
+                        health: health.clone(),
+                        source: src,
+                        start_ts_ms: to_send.start_ts_ms,
+                        sample_count,
+                    };
 
                     if let Some(model) = &gigaam {
                         // In-process GigaAM — run inference on a blocking thread.
                         let model = model.clone();
                         let samples = to_send.samples;
-                        let sem = stt_semaphore.clone();
                         log::info!(
                             "STT submitting {:?}: {} samples ({:.1}s, gigaam)",
                             src,
                             sample_count,
                             dur_sec
                         );
-                        tokio::spawn(async move {
-                            // Bound queued GigaAM tasks the same way the HTTP path
-                            // is bounded: the model mutex serialises execution, but
-                            // without a permit the queued tasks (each holding up to
-                            // ~800KB of samples) could pile up unbounded if
-                            // inference runs slower than the flush rate.
-                            let _permit = match sem.acquire_owned().await {
-                                Ok(p) => p,
-                                Err(_) => return, // semaphore closed, shutting down
-                            };
-                            let joined = tokio::task::spawn_blocking(move || {
-                                gigaam_transcribe(&model, &samples)
-                            })
-                            .await;
-                            let result = joined
-                                .unwrap_or_else(|e| Err(anyhow::anyhow!("gigaam task join: {e}")));
-                            finish_transcript(
-                                result,
-                                src,
-                                start_ts,
-                                sample_count,
-                                &tx,
-                                &health_for_task,
-                            )
-                            .await;
+                        job.submit(async move {
+                            tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &samples))
+                                .await
+                                .context("gigaam task join")?
                         });
                     } else if let SttBackendCfg::Subscription { id, processor } = &backend {
                         let id = id.clone();
                         let processor = processor.clone();
-                        let sem = stt_semaphore.clone();
-                        tokio::spawn(async move {
-                            let Ok(_permit) = sem.acquire_owned().await else {
-                                return;
-                            };
-                            let result =
-                                transcribe_subscription_once("", &id, &processor, &to_send.samples)
-                                    .await;
-                            finish_transcript(
-                                result,
-                                src,
-                                start_ts,
-                                sample_count,
-                                &tx,
-                                &health_for_task,
-                            )
-                            .await;
+                        job.submit(async move {
+                            transcribe_subscription_once("", &id, &processor, &to_send.samples)
+                                .await
                         });
                     } else if let Some((url, bearer, model)) = http_target.clone() {
                         // Cloud Groq or local whisper-server — HTTP multipart.
                         let client = client.clone();
                         let language = language.clone();
                         let whisper_prompt = whisper_prompt.clone();
-                        let sem = stt_semaphore.clone();
                         log::info!(
                             "STT submitting {:?}: {} samples ({:.1}s, model={})",
                             src,
@@ -657,13 +672,8 @@ pub fn spawn(
                             dur_sec,
                             model
                         );
-                        tokio::spawn(async move {
-                            // Bound concurrent HTTP calls — wait if 6 already in flight.
-                            let _permit = match sem.acquire_owned().await {
-                                Ok(p) => p,
-                                Err(_) => return, // semaphore closed, runtime shutting down
-                            };
-                            let result = transcribe(
+                        job.submit(async move {
+                            transcribe(
                                 &client,
                                 &url,
                                 bearer.as_deref(),
@@ -672,16 +682,7 @@ pub fn spawn(
                                 whisper_prompt.as_deref(),
                                 &model,
                             )
-                            .await;
-                            finish_transcript(
-                                result,
-                                src,
-                                start_ts,
-                                sample_count,
-                                &tx,
-                                &health_for_task,
-                            )
-                            .await;
+                            .await
                         });
                     }
                 }

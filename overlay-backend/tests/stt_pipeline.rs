@@ -156,6 +156,61 @@ async fn permanent_failure_and_hallucination_do_not_poison_the_next_utterance() 
     assert!(responder.await.unwrap().try_recv().unwrap().is_none());
 }
 
+#[tokio::test]
+async fn stopping_live_transcription_cancels_queued_and_in_flight_requests() {
+    let (server, tx, mut events) = pipeline();
+    // Eight complete utterances fill the six HTTP slots and leave two queued.
+    for i in 0..48 {
+        push(&tx, AudioSource::System, i, if i % 6 < 2 { 400 } else { 0 });
+    }
+    drop(tx);
+    let (server, pending) = tokio::task::spawn_blocking(move || {
+        let pending = (0..6).map(|_| receive(&server).0).collect::<Vec<_>>();
+        (server, pending)
+    })
+    .await
+    .unwrap();
+
+    // Closing the transcript receiver is how the session stops listening.
+    // Keep HTTP responses pending. Nothing should need a response or a retry
+    // to release a permit, the queued PCM and all transcript senders.
+    events.close();
+    timeout(WAIT, async {
+        while events.sender_strong_count() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("STT tasks outlived the stopped session");
+    assert!(server.try_recv().unwrap().is_none());
+    drop(pending);
+}
+
+#[tokio::test]
+async fn a_listening_consumer_still_receives_a_retry_after_audio_input_ends() {
+    let (server, tx, mut events) = pipeline();
+    let responder = tokio::task::spawn_blocking(move || {
+        let (first, original) = receive(&server);
+        first.respond(Response::empty(429)).unwrap();
+        let (second, retried) = receive(&server);
+        assert!(original == retried, "retry changed the utterance");
+        second
+            .respond(Response::from_string(r#"{"text":"After retry"}"#))
+            .unwrap();
+        server
+    });
+    for i in 0..6 {
+        push(&tx, AudioSource::Mic, i, if i < 2 { 450 } else { 0 });
+    }
+    drop(tx);
+    let event = timeout(WAIT, events.recv()).await.unwrap().unwrap();
+    assert_eq!(event.source, AudioSource::Mic);
+    assert_eq!(event.timestamp_ms, 0);
+    assert_eq!(event.text, "After retry");
+    assert!(timeout(WAIT, events.recv()).await.unwrap().is_none());
+    assert!(responder.await.unwrap().try_recv().unwrap().is_none());
+}
+
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 #[test]
 fn gigaam_v3_fft_reuse_leaves_no_energy_in_the_next_silent_frame() {
