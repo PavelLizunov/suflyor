@@ -53,9 +53,12 @@ pacat --playback --device="$SUFLYOR_TEST_AUDIO_SINK" --raw --rate=48000 --channe
 pids+=("$!")
 
 export SUFLYOR_TEST_MODEL_ROOT="$scratch/models"
-export SUFLYOR_TEST_SPEECH_WAV="$scratch/speech.wav"
-espeak-ng -v ru -s 135 -w "$scratch/source.wav" 'Проверка связи. Проверка связи.'
-sox "$scratch/source.wav" -r 16000 -b 16 -c 1 "$SUFLYOR_TEST_SPEECH_WAV" norm -3
+# "Внимание, проверка связи." synthesized with the app's Piper Irina medium
+# voice (speed 1), converted to 16 kHz mono s16 PCM and normalized to -3 dB.
+# Use identical input on every runner. eSpeak lost both test words even
+# during direct file transcription, before any PipeWire capture.
+export SUFLYOR_TEST_SPEECH_WAV="$PWD/.github/scripts/fixtures/connection-ru.wav"
+test -r "$SUFLYOR_TEST_SPEECH_WAV"
 
 # A changed Cargo filter must never count an empty test suite as a pass.
 run_ignored() {

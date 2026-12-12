@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 fn required(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name} on the isolated native worker"))
 }
-fn assert_speech(text: &str) {
+fn assert_speech(text: &str, stage: &str) {
     let text = text.to_lowercase();
     assert!(
         text.contains("проверка") && text.contains("связи"),
-        "missing expected words in the speech fixture"
+        "missing expected speech in {stage}"
     );
 }
 
@@ -98,13 +98,14 @@ async fn verify_both_streams(model_dir: String) {
         &stt::transcribe_once(&backend, &samples, Some("ru"), None)
             .await
             .unwrap(),
+        "source WAV",
     );
 
     let (mut captured, capture) = audio::start_capture(Some(source), Some(sink.clone())).unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(128);
     let mut transcripts = stt::spawn(
         rx,
-        backend,
+        backend.clone(),
         Some("ru".into()),
         None,
         Arc::new(health::HealthSignals::default()),
@@ -131,6 +132,7 @@ async fn verify_both_streams(model_dir: String) {
     assert!(player.wait().unwrap().success());
     drop(capture);
     drop(tx);
+    assert_eq!(recording.dropped_chunks(), 0, "recorder lost audio");
     drop(recording);
     assert!(
         counts.iter().all(|n| *n >= 32000),
@@ -143,8 +145,16 @@ async fn verify_both_streams(model_dir: String) {
             .await
             .unwrap()
             .unwrap();
-        assert_speech(&event.text);
-        seen[usize::from(event.source == audio::AudioSource::System)] = true;
+        let system = event.source == audio::AudioSource::System;
+        assert_speech(
+            &event.text,
+            if system {
+                "system stream"
+            } else {
+                "mic stream"
+            },
+        );
+        seen[usize::from(system)] = true;
     }
     assert!(
         seen.iter().all(|v| *v),
@@ -153,12 +163,25 @@ async fn verify_both_streams(model_dir: String) {
     for name in ["mic.wav", "system.wav"] {
         let mut recording =
             hound::WavReader::open(temporary.path().join("speech").join(name)).unwrap();
-        assert!(recording.duration() >= 32000, "short recorded channel");
+        assert_eq!(recording.spec().sample_rate, 16000);
+        assert_eq!(recording.spec().channels, 1);
         assert!(
-            recording
-                .samples::<i16>()
-                .any(|sample| sample.unwrap().unsigned_abs() > 500),
+            recording.duration() >= 32000,
+            "short recorded channel {name}"
+        );
+        let recorded = recording
+            .samples::<i16>()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(
+            recorded.iter().any(|sample| sample.unsigned_abs() > 500),
             "silent recorded channel: {name}"
+        );
+        assert_speech(
+            &stt::transcribe_once(&backend, &recorded, Some("ru"), None)
+                .await
+                .unwrap(),
+            name,
         );
     }
     stt::reset_gigaam_cache();

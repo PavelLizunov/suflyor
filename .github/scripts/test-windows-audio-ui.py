@@ -22,7 +22,8 @@ def main():
     )
     test, = [entry["executable"] for entry in map(json.loads, build.stdout.splitlines())
              if entry.get("executable") and entry["target"]["name"] == "overlay-host"]
-    subprocess.run(["powershell.exe", "-NoProfile", "-File", "scripts/stage-directml.ps1",
+    # Use the same PowerShell edition and module path as the Actions runner.
+    subprocess.run(["pwsh.exe", "-NoProfile", "-File", "scripts/stage-directml.ps1",
                     "-CrateDir", "slint-experiment", "-Required"], check=True)
     for lang in ("en", "ru"):
         exercise(test, env, lang, fail_save=False)
