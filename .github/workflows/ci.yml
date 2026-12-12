@@ -175,10 +175,10 @@ jobs:
         run: cargo check --locked --manifest-path slint-experiment/Cargo.toml --bin overlay-host --features ui-mcp
 
       - name: Interactive Windows audio settings in two languages
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         run: python .github/scripts/test-windows-audio-ui.py
       - name: Check Windows downloads against the current public releases
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         run: |
           cargo test --manifest-path overlay-backend/Cargo.toml --lib live_pick_llama_is_blackwell_capable -- --ignored |
             Tee-Object -Variable result
@@ -279,7 +279,7 @@ jobs:
             --manifest-path slint-experiment/Cargo.toml --lib remote_ui
 
       - name: Exercise the subscription client against a synthetic loopback service
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         shell: bash
         run: |
           cargo test --manifest-path overlay-backend/Cargo.toml --lib --features setup-ui-test \
@@ -290,13 +290,13 @@ jobs:
           "$test_bin"
           python3 .github/scripts/test-subscription-client.py "$test_bin"
       - name: Exercise isolated PipeWire, both capture paths, recordings and a Wayland clipboard
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         run: |
           sudo apt-get install -y --no-install-recommends dbus-daemon pipewire pipewire-pulse wireplumber \
             pulseaudio-utils sway wl-clipboard
           dbus-run-session -- bash .github/scripts/test-linux-desktop.sh
       - name: Check Linux downloads against the current public releases
-        if: github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         shell: bash
         run: |
           cargo test --manifest-path overlay-backend/Cargo.toml --lib live_pick_llama_linux_cpu_and_whisper -- --ignored |

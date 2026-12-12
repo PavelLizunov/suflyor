@@ -159,17 +159,33 @@ async fn permanent_failure_and_hallucination_do_not_poison_the_next_utterance() 
 #[tokio::test]
 async fn stopping_live_transcription_cancels_queued_and_in_flight_requests() {
     let (server, tx, mut events) = pipeline();
-    // Eight complete utterances fill the six HTTP slots and leave two queued.
-    for i in 0..48 {
-        push(&tx, AudioSource::System, i, if i % 6 < 2 { 400 } else { 0 });
+    let server = std::sync::Arc::new(server);
+    let mut pending = Vec::new();
+    // Fill each HTTP slot before opening the next. A simultaneous burst can
+    // strand connections in tiny_http's four-worker queue while all four
+    // workers wait for the responses we intentionally withhold.
+    for start in (0..48).step_by(6) {
+        for i in start..start + 6 {
+            push(&tx, AudioSource::System, i, if i % 6 < 2 { 400 } else { 0 });
+        }
+        if pending.len() < 6 {
+            let server = server.clone();
+            let request = tokio::task::spawn_blocking(move || receive(&server).0)
+                .await
+                .unwrap();
+            pending.push(request);
+        }
     }
-    drop(tx);
-    let (server, pending) = tokio::task::spawn_blocking(move || {
-        let pending = (0..6).map(|_| receive(&server).0).collect::<Vec<_>>();
-        (server, pending)
+    // One sender belongs to the open pipeline, one to each live utterance.
+    // Check that the final two are actually queued before closing the session.
+    timeout(WAIT, async {
+        while events.sender_strong_count() < 1 + 8 {
+            tokio::task::yield_now().await;
+        }
     })
     .await
-    .unwrap();
+    .expect("two extra utterances were not queued");
+    drop(tx);
 
     // Closing the transcript receiver is how the session stops listening.
     // Keep HTTP responses pending. Nothing should need a response or a retry
