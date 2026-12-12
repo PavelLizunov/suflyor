@@ -5326,7 +5326,7 @@ dependencies = [
 
 [[package]]
 name = "slint-replay"
-version = "0.41.0-rc.5"
+version = "0.41.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
