@@ -307,9 +307,7 @@ impl MicRoute {
         let uid = fallback_uid
             .or_else(|| device.and_then(|device| device.strip_prefix(MACOS_MIC_UID_PREFIX)));
         let preferred = match uid {
-            Some(uid) if uid.is_empty() => {
-                return Err(start_error_message(MIC_START_SELECTED_BINDING))
-            }
+            Some("") => return Err(start_error_message(MIC_START_SELECTED_BINDING)),
             Some(uid) => Some(
                 CString::new(uid).map_err(|_| start_error_message(MIC_START_SELECTED_BINDING))?,
             ),

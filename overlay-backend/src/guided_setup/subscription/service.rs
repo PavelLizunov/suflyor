@@ -600,7 +600,7 @@ fn validate_wav(body: &[u8]) -> Result<(), ServiceError> {
     let data_bytes = (body.len() - WAV_HEADER_BYTES) as u32;
     let rate = u32::from_le_bytes(body[24..28].try_into().map_err(|_| invalid)?);
     if !(MIN_TTS_RATE..=MAX_TTS_RATE).contains(&rate)
-        || data_bytes % 2 != 0
+        || !data_bytes.is_multiple_of(2)
         || data_bytes / 2 > rate * MAX_TTS_SECONDS
         || body[..WAV_HEADER_BYTES] != wav_header(rate, data_bytes)
     {

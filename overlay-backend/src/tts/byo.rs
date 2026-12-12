@@ -165,7 +165,7 @@ fn is_pcm_content_type(value: &str) -> bool {
 fn complete_wav(wav: &mut [u8]) -> Result<()> {
     let pcm_bytes = wav.len().saturating_sub(WAV_HEADER_BYTES);
     ensure!(
-        (2..=MAX_PCM_BYTES).contains(&pcm_bytes) && pcm_bytes % 2 == 0,
+        (2..=MAX_PCM_BYTES).contains(&pcm_bytes) && pcm_bytes.is_multiple_of(2),
         "OpenAI voice returned invalid PCM audio"
     );
     let data_bytes = u32::try_from(pcm_bytes)?;
