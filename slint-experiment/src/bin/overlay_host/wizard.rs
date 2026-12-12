@@ -781,13 +781,9 @@ pub(crate) fn open_wizard(
         });
     }
     {
-        // Same install job, progress and Cancel as the STT tab: open it for the
-        // progress, then start only when no GigaAM model is present. The job
-        // switches the saved provider after a verified install, never before.
         let weak = win.as_weak();
         let ow = overlay_weak.clone();
         let settings = settings_ref.clone();
-        let cfg_c = cfg.clone();
         win.on_install_gigaam_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
             w.invoke_cancelled();
@@ -797,10 +793,7 @@ pub(crate) fn open_wizard(
             if let Some(w) = settings.borrow().as_ref() {
                 w.set_active_tab(12);
                 w.invoke_tab_selected(12);
-                if super::settings_stt::installed_gigaam_dir(&cfg_c.read().stt_gigaam_dir).is_none()
-                {
-                    w.invoke_stt_gigaam_install();
-                }
+                w.set_stt_provider_index(1);
             }
         });
     }

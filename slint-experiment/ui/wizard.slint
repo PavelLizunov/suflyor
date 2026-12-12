@@ -527,7 +527,7 @@ export component WizardWindow inherits Window {
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Test STT"); clicked => { root.stt-test-clicked(); } }
                                 Button { min-width: 0px; preferred-width: 0px; horizontal-stretch: 1; text: @tr("Set up speech"); clicked => { root.open-setup-settings(12); } }
                             }
-                            if root.gigaam-offer : Button { text: @tr("Install local Russian speech (GigaAM, 214 MiB)"); clicked => { root.install-gigaam-clicked(); } }
+                            if root.gigaam-offer : Button { text: @tr("Choose a local GigaAM model"); clicked => { root.install-gigaam-clicked(); } }
                             HorizontalLayout {
                                 spacing: 6px;
                                 Text { text: root.level-text(root.stt-level); color: root.level-color(root.stt-level); font-weight: 700; vertical-alignment: top; }

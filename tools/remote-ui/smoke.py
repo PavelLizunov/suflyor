@@ -81,6 +81,17 @@ def main():
     st = windows[settings()]["props"]
     print("settings:", settings(), "tab", st.get("active-tab"), "props", len(st))
 
+    # Exercise the real Settings callback across the socket, including
+    # returning to v3. Browsing alone must not activate or download anything.
+    previous = st.get("stt-gigaam-active-index", -1)
+    for model in (1, 2, 0):
+        send({"t": "call", "win": settings(), "name": "stt-gigaam-model-changed",
+              "args": [model], "id": model + 2})
+        if not pump(5, lambda: st.get("stt-gigaam-model-index") == model):
+            raise SystemExit(f"GigaAM model picker did not select {model}")
+        if st.get("stt-gigaam-active-index", -1) != previous or st.get("stt-gigaam-installing"):
+            raise SystemExit("Browsing the GigaAM picker changed the saved route")
+    print("GigaAM picker: INT8, INT4, v3, no automatic activation")
     print("windows:", sorted({w["type"] for w in windows.values()}))
     if globals_.get("Suflyor.locale") not in ("ru", "en"):
         raise SystemExit(f"no interface language from suflyord: {globals_.get('Suflyor.locale')!r}")

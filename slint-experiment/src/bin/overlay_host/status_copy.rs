@@ -23,10 +23,7 @@ fn short_model_name(full: &str) -> String {
 pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String {
     let (stt, _stt_local): (String, bool) = match c.stt_provider.as_str() {
         // Show the platform accelerator so the bar reflects accelerated vs CPU.
-        "gigaam" => (
-            format!("GigaAM {}", gigaam_accelerator_name(c.stt_gigaam_gpu)),
-            true,
-        ),
+        "gigaam" => (gigaam_stack_name(c), true),
         "whisper" => ("Whisper".to_string(), true),
         "subscription" => (
             if c.ui_is_ru() {
@@ -135,7 +132,17 @@ pub(super) fn memory_size_label(bytes: Option<u64>) -> String {
     }
 }
 
-pub(super) fn gigaam_accelerator_name(enabled: bool) -> &'static str {
+pub(super) fn gigaam_stack_name(c: &config::Config) -> String {
+    use overlay_backend::local_ai::GigaamV4Precision;
+    let path = std::path::Path::new(c.stt_gigaam_dir.trim());
+    match GigaamV4Precision::installed_precision(path) {
+        Some(GigaamV4Precision::Int8) => "GigaAM v4 INT8 CPU".into(),
+        Some(GigaamV4Precision::Int4) => "GigaAM v4 INT4 CPU".into(),
+        None => format!("GigaAM {}", gigaam_accelerator_name(c.stt_gigaam_gpu)),
+    }
+}
+
+fn gigaam_accelerator_name(enabled: bool) -> &'static str {
     if !enabled || cfg!(target_os = "linux") {
         "CPU"
     } else if cfg!(target_os = "macos") {

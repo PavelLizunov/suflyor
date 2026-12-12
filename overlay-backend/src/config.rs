@@ -297,10 +297,13 @@ pub struct Config {
     pub subscription_stt_id: String,
     #[serde(default)]
     pub subscription_stt_processor: String,
-    /// Directory holding the local GigaAM model (`model.int8.onnx` + `vocab.txt`).
+    /// Directory holding the selected local GigaAM ONNX package.
     /// Defaults to the same `~/suflyor-local-ai/gigaam-v3` path the installer uses.
     #[serde(default = "default_stt_gigaam_dir")]
     pub stt_gigaam_dir: String,
+    /// Last custom v3 folder on this machine while a v4 package is selected.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub stt_gigaam_v3_custom_dir: String,
     /// Run GigaAM through DirectML on Windows or Core ML on macOS. DirectML is
     /// the Windows default; Core ML is macOS opt-in because short utterances
     /// measured slower with substantially higher RSS. Both fall back to CPU
@@ -864,6 +867,7 @@ impl Config {
             subscription_stt_id: String::new(),
             subscription_stt_processor: String::new(),
             stt_gigaam_dir: default_stt_gigaam_dir(),
+            stt_gigaam_v3_custom_dir: String::new(),
             stt_gigaam_gpu: default_stt_gigaam_gpu(),
             stt_whisper_url: default_stt_whisper_url(),
             stt_whisper_bearer: String::new(),
@@ -1569,7 +1573,7 @@ pub enum SttBackendCfg {
         bearer: String,
         model: String,
     },
-    /// Local in-process GigaAM-v3 (ONNX). `model_dir` holds `model.int8.onnx` + `vocab.txt`.
+    /// Local in-process GigaAM (ONNX). The package directory selects the model.
     Gigaam { model_dir: String },
 }
 
@@ -2095,8 +2099,7 @@ fn migrate_macos_gigaam_cpu_default(cfg: &mut Config) -> bool {
 /// the check and the session load the folder the person sees.
 fn repair_gigaam_dir(cfg: &mut Config, managed_complete: Option<&std::path::Path>) -> bool {
     let saved = std::path::Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = !cfg.stt_gigaam_dir.trim().is_empty()
-        && std::fs::metadata(saved.join("model.int8.onnx")).is_ok_and(|m| m.len() > 0);
+    let saved_has_model = crate::local_ai::gigaam_model_file_exists(saved);
     match managed_complete {
         Some(managed) if cfg.stt_provider == "gigaam" && !saved_has_model => {
             cfg.stt_gigaam_dir = managed.to_string_lossy().into_owned();
@@ -2216,6 +2219,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
         fields.remove("deep_lock");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
+        fields.remove("stt_gigaam_v3_custom_dir");
         if cfg
             .mic_device
             .as_deref()
@@ -2249,6 +2253,8 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
     cfg.macos_system_output_uid
         .clone_from(&local.macos_system_output_uid);
+    cfg.stt_gigaam_v3_custom_dir
+        .clone_from(&local.stt_gigaam_v3_custom_dir);
     save(&cfg).context("persist imported config")?;
     Ok(cfg)
 }

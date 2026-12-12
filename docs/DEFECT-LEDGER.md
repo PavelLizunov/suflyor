@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-147 Cancelling a first local STT download can strand a cloud user   Severity: P1   Status: Candidate
+
+On `db2a9ae16`, selecting GigaAM in Settings persists the provider before any
+model exists. Cancelling the first download can leave the next session with
+no usable recognizer. Defer switching until installation or a valid folder
+save succeeds. Keep the connection test tied to the selected, active model.
+
 ### D-146 macOS update page kept the old Backup heading   Severity: P3   Status: Candidate
 
 On `f08674935`, Mac mini Slint MCP screenshots in English and Russian showed

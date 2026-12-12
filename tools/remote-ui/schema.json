@@ -3615,6 +3615,19 @@
             "prim": "void"
           }
         },
+        "stt-gigaam-model-changed": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "stt-language-changed": {
           "args": [
             {
@@ -5806,6 +5819,13 @@
             "prim": "int"
           }
         },
+        "stt-gigaam-active-index": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
         "stt-gigaam-custom": {
           "default": false,
           "dir": "in-out",
@@ -5874,6 +5894,13 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "stt-gigaam-model-index": {
+          "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "stt-language-index": {

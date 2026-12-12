@@ -1,3 +1,5 @@
+param([string]$LocalInstaller)
+
 $ErrorActionPreference = 'Stop'
 
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
@@ -32,8 +34,12 @@ foreach ($path in @($installDir, $entry, $data, $legacy, $models, $startMenu, $d
     if (Test-Path -LiteralPath $path) { throw 'The runner already has Suflyor state.' }
 }
 
-$url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:RC_TAG/suflyor-slint-setup.exe"
-Invoke-WebRequest -Uri $url -OutFile $installer -TimeoutSec 180
+if ($LocalInstaller) {
+    Copy-Item -LiteralPath $LocalInstaller -Destination $installer
+} else {
+    $url = "$env:GITHUB_SERVER_URL/$env:GITHUB_REPOSITORY/releases/download/$env:RC_TAG/suflyor-slint-setup.exe"
+    Invoke-WebRequest -Uri $url -OutFile $installer -TimeoutSec 180
+}
 if ((Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash -ne $env:RC_INSTALLER_SHA256) {
     throw 'Windows installer SHA-256 mismatch.'
 }
