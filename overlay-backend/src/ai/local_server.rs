@@ -9,8 +9,9 @@
 //! prompt to any other request, so during a session the prompt is read again
 //! in the background once the other request is done ("primed").
 
-use super::control::{apply_local_no_think, http_client};
+use super::control::{apply_local_policy, http_client};
 use super::types::{AiEndpoint, AiProtocol, ChatMessage, MessageContent};
+use crate::local_ai::catalog::RequestMode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -359,7 +360,7 @@ pub async fn prime_hot_prompt() {
         "max_tokens": 1,
         "stream": false,
     });
-    apply_local_no_think(&mut body, false);
+    apply_local_policy(&mut body, &endpoint, RequestMode::FastLive);
     if kind == ServerKind::Strata {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("strata_prefix".into(), json!({ "message": 1, "chars": 1 }));

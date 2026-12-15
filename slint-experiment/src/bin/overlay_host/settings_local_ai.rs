@@ -1594,25 +1594,40 @@ pub(crate) fn wire_local_ai(
                 else {
                     return;
                 };
-                let res = overlay_backend::local_ai::update_llama_engine(&root, &cancel, &on);
+                let choice = {
+                    let c = cfg_t.read();
+                    overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                        &c.ai_local_model,
+                        c.ai_local_quality,
+                        &c.ai_local_custom_gguf,
+                        overlay_backend::local_ai::LocalContextPreset::from_config(
+                            &c.ai_local_context,
+                        ),
+                    )
+                };
+                let update_res = overlay_backend::local_ai::update_llama_engine_with_choice(
+                    &root,
+                    choice.clone(),
+                    &cancel,
+                    &on,
+                );
+                let res = update_res.map(|(outcome, started)| {
+                    if !started.is_empty() {
+                        let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
+                        s.local_ai_servers
+                            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                        s.local_ai_servers.extend(started);
+                    }
+                    outcome
+                });
                 overlay_backend::local_ai::mark_engine_update_checked(&root);
-                // A real swap stopped :8080 — relaunch with the preferred model so
-                // local AI stays up on the new engine.
+                // Ensure the preferred model is serving on the new engine (if
+                // update already confirmed it on :8080, ensure_llama_serving is
+                // a fast no-op).
                 let restarted_model = if matches!(
                     res.as_ref(),
                     Ok(overlay_backend::local_ai::EngineUpdate::Updated { .. })
                 ) {
-                    let choice = {
-                        let c = cfg_t.read();
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    };
                     let (outcome, started) =
                         overlay_backend::local_ai::ensure_llama_serving(&root, choice);
                     let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
@@ -2940,7 +2955,12 @@ pub(crate) fn wire_strata(
                 let mut c = cfg_c.write();
                 let leaving =
                     overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url);
-                c.ai_local_model = server.pick_model(&c.ai_local_model);
+                let picked = server.pick_model(&c.ai_local_model);
+                if c.ai_local_model != picked || c.ai_local_base_url != server.base_url {
+                    c.ai_local_recipe = None;
+                    c.ai_local_thinking_override = None;
+                }
+                c.ai_local_model = picked;
                 leaving
             };
             // The URL save stores both, stops a running Strata, and reloads

@@ -1298,14 +1298,7 @@ pub(crate) fn wire_ai_settings(
                 vision_available,
             ) = {
                 let mut c = cfg_c.write();
-                c.ai_local_base_url = base_url.clone();
-                let managed = overlay_backend::local_ai::is_managed_llama_endpoint(&base_url);
-                if managed {
-                    overlay_backend::local_ai::repair_managed_model_state(&mut c, &root);
-                    if c.ai_provider == "local" && c.deep_lock {
-                        c.suppress_tiles = true;
-                    }
-                }
+                let managed = apply_local_base_url_change(&mut c, &base_url, &root);
                 if let Err(e) = overlay_backend::config::save(&c) {
                     eprintln!("[overlay-host] ai_local_base_url save failed: {e:#}");
                     return;
@@ -1363,7 +1356,7 @@ pub(crate) fn wire_ai_settings(
             }
             let base_url = {
                 let mut c = cfg_c.write();
-                c.ai_local_model = m.clone();
+                apply_local_model_selection(&mut c, &m);
                 if let Err(e) = overlay_backend::config::save(&c) {
                     eprintln!("[overlay-host] ai_local_model save failed: {e:#}");
                     return;
@@ -1736,9 +1729,43 @@ mod tests {
     }
 }
 
+/// Apply a direct local base-URL edit, clearing any previously attached catalog
+/// recipe/thinking override whenever the endpoint URL or repaired model changes.
+fn apply_local_base_url_change(
+    c: &mut overlay_backend::config::Config,
+    base_url: &str,
+    root: &std::path::Path,
+) -> bool {
+    let prev_url = c.ai_local_base_url.clone();
+    let prev_model = c.ai_local_model.clone();
+    c.ai_local_base_url = base_url.to_string();
+    let managed = overlay_backend::local_ai::is_managed_llama_endpoint(base_url);
+    if managed {
+        overlay_backend::local_ai::repair_managed_model_state(c, root);
+        if c.ai_provider == "local" && c.deep_lock {
+            c.suppress_tiles = true;
+        }
+    }
+    if c.ai_local_base_url != prev_url || c.ai_local_model != prev_model {
+        c.ai_local_recipe = None;
+        c.ai_local_thinking_override = None;
+    }
+    managed
+}
+
+/// Apply a direct local model selection, clearing any previously attached
+/// catalog recipe/thinking override whenever the model id changes.
+fn apply_local_model_selection(c: &mut overlay_backend::config::Config, model: &str) {
+    if c.ai_local_model != model {
+        c.ai_local_recipe = None;
+        c.ai_local_thinking_override = None;
+    }
+    c.ai_local_model = model.to_string();
+}
+
 #[cfg(test)]
 mod model_picker_tests {
-    use super::model_list_index;
+    use super::{apply_local_base_url_change, apply_local_model_selection, model_list_index};
     #[test]
     fn late_replies_cannot_replace_another_model_list_or_changed_credentials() {
         use super::{ModelTarget, Ordering};
@@ -1767,5 +1794,45 @@ mod model_picker_tests {
         assert_eq!(model_list_index(&ids, "manual-id"), -1);
         assert_eq!(model_list_index(&ids, "second"), 1);
         assert_eq!(model_list_index(&[], "first"), -1);
+    }
+
+    #[test]
+    fn changing_local_url_or_model_clears_stale_catalog_recipe_and_thinking_override() {
+        use overlay_backend::config::Config;
+        use overlay_backend::local_ai::catalog::ThinkingOverride;
+
+        let root = std::path::Path::new(".");
+        let mut c = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:8091/v1".into(),
+            ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+            ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+            ai_local_thinking_override: Some(ThinkingOverride::On),
+            ..Config::default()
+        };
+
+        // Saving the identical URL keeps the recipe.
+        apply_local_base_url_change(&mut c, "http://127.0.0.1:8091/v1", root);
+        assert_eq!(
+            c.ai_local_recipe.as_deref(),
+            Some("basalt-swift-qwen4-35b-a3b")
+        );
+        assert_eq!(c.ai_local_thinking_override, Some(ThinkingOverride::On));
+
+        // Changing the URL — even while the model name stays identical — MUST
+        // clear the old recipe and thinking override.
+        apply_local_base_url_change(&mut c, "http://127.0.0.1:11434/v1", root);
+        assert_eq!(c.ai_local_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(c.ai_local_model, "Swift-Qwen4-35B-A3B");
+        assert!(c.ai_local_recipe.is_none());
+        assert!(c.ai_local_thinking_override.is_none());
+
+        // Changing the selected model on the same URL also clears them.
+        c.ai_local_recipe = Some("basalt-swift-qwen4-35b-a3b".into());
+        c.ai_local_thinking_override = Some(ThinkingOverride::Auto);
+        apply_local_model_selection(&mut c, "Qwen4-35B-A3B");
+        assert_eq!(c.ai_local_model, "Qwen4-35B-A3B");
+        assert!(c.ai_local_recipe.is_none());
+        assert!(c.ai_local_thinking_override.is_none());
     }
 }

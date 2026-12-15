@@ -35,6 +35,7 @@ pub fn apply_llama_choice(
     root: &Path,
     choice: &ManagedLlamaChoice,
 ) {
+    let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
     cfg.ai_local_quality = false;
     cfg.ai_local_prep_model.clear();
@@ -44,13 +45,20 @@ pub fn apply_llama_choice(
     ) {
         cfg.ai_local_custom_gguf = path.to_string_lossy().into_owned();
         cfg.ai_local_model = alias;
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
         cfg.ai_local_vision = false;
         if vision_routes_to_managed_llama(cfg) {
             cfg.vision_provider = "off".to_string();
         }
     } else {
         cfg.ai_local_custom_gguf.clear();
-        cfg.ai_local_model = choice.model.file_name().to_string();
+        let next_model = choice.model.file_name().to_string();
+        if url_changed || cfg.ai_local_model != next_model {
+            cfg.ai_local_recipe = None;
+            cfg.ai_local_thinking_override = None;
+        }
+        cfg.ai_local_model = next_model;
         cfg.ai_local_quality = choice.model.is_quality();
         let vision_capable = managed_model_vision_capable(root, choice.model);
         cfg.ai_local_vision &= vision_capable;
@@ -190,6 +198,10 @@ pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) 
         return changed;
     }
     cfg.ai_local_custom_gguf.clear();
+    if custom_was_set {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
     custom_was_set
         | repair_managed_model_state_for_model(cfg, root, effective_managed_model(root, requested))
@@ -210,6 +222,10 @@ pub fn repair_managed_model_state_after_verification(
         return changed;
     }
     cfg.ai_local_custom_gguf.clear();
+    if custom_was_set {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
     custom_was_set
         | repair_managed_model_state_for_model(
@@ -265,6 +281,8 @@ pub(super) fn repair_valid_custom_model_state(
         || cfg.ai_local_model != alias
         || !cfg.ai_local_prep_model.is_empty()
         || cfg.ai_local_vision
+        || cfg.ai_local_recipe.is_some()
+        || cfg.ai_local_thinking_override.is_some()
         || (vision_routes_to_managed_llama(cfg) && cfg.vision_provider != "off");
     let choice = ManagedLlamaChoice::for_custom(
         path,
@@ -288,12 +306,16 @@ pub(super) fn repair_managed_model_state_for_model(
     } else {
         cfg.vision_provider.clone()
     };
-    let changed = cfg.ai_local_base_url != LLAMA_BASE_URL
-        || cfg.ai_local_quality != quality
+    let route_or_model_changed = cfg.ai_local_base_url != LLAMA_BASE_URL
         || cfg.ai_local_model != model_name
+        || cfg.ai_local_quality != quality;
+    let clear_catalog = route_or_model_changed
+        && (cfg.ai_local_recipe.is_some() || cfg.ai_local_thinking_override.is_some());
+    let changed = route_or_model_changed
         || !cfg.ai_local_prep_model.is_empty()
         || cfg.ai_local_vision != local_vision
-        || cfg.vision_provider != vision_provider;
+        || cfg.vision_provider != vision_provider
+        || clear_catalog;
     // The managed server is launched on 127.0.0.1. Canonicalise legacy
     // localhost/[::1] spellings so persisted requests use the same listener.
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
@@ -302,6 +324,10 @@ pub(super) fn repair_managed_model_state_for_model(
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_vision = local_vision;
     cfg.vision_provider = vision_provider;
+    if route_or_model_changed {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     changed
 }
 
@@ -479,45 +505,56 @@ pub(super) fn parse_build_tag(tag: &str) -> Option<u32> {
     tag.trim().trim_start_matches('b').parse::<u32>().ok()
 }
 
-/// Record which llama.cpp build is installed (the `bNNNN` tag, e.g. `b9626`).
-/// Best-effort: a write failure just leaves the gate conservative (12B vision
-/// stays off until the next successful install/update). Trims to keep the stamp
-/// a clean single token regardless of what the GitHub API returned.
-pub(super) fn write_build_stamp(llama_dir: &Path, tag: &str) {
+/// Record which llama.cpp build is installed (the `bNNNN` tag, e.g. `b9626`),
+/// returning any write error so transactional engine updates can roll back.
+pub(super) fn write_build_stamp_checked(llama_dir: &Path, tag: &str) -> anyhow::Result<()> {
     let tag = tag.trim();
-    if !tag.is_empty() {
-        let _ = std::fs::write(llama_dir.join(".llama-build"), tag);
-    }
+    anyhow::ensure!(!tag.is_empty(), "cannot write empty .llama-build stamp");
+    std::fs::write(llama_dir.join(".llama-build"), tag)
+        .map_err(|e| anyhow::anyhow!("write .llama-build stamp: {e}"))
 }
 
-/// True if the installed llama.cpp is new enough to load the 12B's "gemma4uv"
-/// projector (build >= [`GEMMA4UV_MIN_BUILD`]). A missing/old stamp → false.
-pub(super) fn llama_build_supports_gemma4uv(llama_dir: &Path) -> bool {
-    installed_llama_build(llama_dir).is_some_and(|b| b >= GEMMA4UV_MIN_BUILD)
+/// Record which llama.cpp build is installed (best-effort for first install).
+pub(super) fn write_build_stamp(llama_dir: &Path, tag: &str) {
+    let _ = write_build_stamp_checked(llama_dir, tag);
+}
+
+/// True if `build` is new enough to load the 12B's "gemma4uv" projector.
+pub(super) fn build_supports_gemma4uv(build: Option<u32>) -> bool {
+    build.is_some_and(|b| b >= GEMMA4UV_MIN_BUILD)
+}
+
+/// True if `build` is new enough to load the 26B profile and its projector.
+pub(super) fn build_supports_26b(build: Option<u32>) -> bool {
+    build.is_some_and(|b| b >= GEMMA26_MIN_BUILD)
 }
 
 pub(super) fn llama_build_supports_26b(llama_dir: &Path) -> bool {
-    installed_llama_build(llama_dir).is_some_and(|build| build >= GEMMA26_MIN_BUILD)
+    build_supports_26b(installed_llama_build(llama_dir))
 }
 
-/// The matching vision projector to attach for `gguf`, if present and loadable.
-pub(super) fn mmproj_for_model(llama_dir: &Path, gguf: &Path) -> Option<PathBuf> {
+/// The matching vision projector to attach for `gguf`, evaluated against
+/// `build_override` (used for candidate engine verification) or the installed
+/// `.llama-build` stamp when `None`.
+pub(super) fn mmproj_for_model_with_build(
+    llama_dir: &Path,
+    gguf: &Path,
+    build_override: Option<u32>,
+) -> Option<PathBuf> {
     let name = gguf.file_name().and_then(|n| n.to_str())?;
+    let build = build_override.or_else(|| installed_llama_build(llama_dir));
     let (file, size, supported) = match name {
-        GEMMA_FILE => (
-            MMPROJ_FILE,
-            MMPROJ_SIZE,
-            llama_build_supports_gemma4uv(llama_dir),
-        ),
-        GEMMA26_FILE => (
-            MMPROJ26_FILE,
-            MMPROJ26_SIZE,
-            llama_build_supports_26b(llama_dir),
-        ),
+        GEMMA_FILE => (MMPROJ_FILE, MMPROJ_SIZE, build_supports_gemma4uv(build)),
+        GEMMA26_FILE => (MMPROJ26_FILE, MMPROJ26_SIZE, build_supports_26b(build)),
         _ => return None,
     };
     let proj = llama_dir.join(file);
     (supported && file_len(&proj) == size).then_some(proj)
+}
+
+/// The matching vision projector to attach for `gguf`, if present and loadable.
+pub(super) fn mmproj_for_model(llama_dir: &Path, gguf: &Path) -> Option<PathBuf> {
+    mmproj_for_model_with_build(llama_dir, gguf, None)
 }
 
 /// Whether the effective managed profile can accept screenshots on the server

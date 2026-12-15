@@ -895,6 +895,7 @@ pub(crate) fn fire_regenerate(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // BLOCKING — off the event loop, and ONLY on the ≥2-user-turn branch.
         let fast = fast && ai::uses_fast_answer_format(&messages);
         let mut send_messages = if messages.iter().filter(|m| m.role == "user").count() >= 2 {
@@ -974,6 +975,7 @@ pub(crate) fn fire_regenerate(
                         model: model.clone(),
                         reasoning_effort,
                         is_local,
+                        local_policy,
                     },
                     send_messages,
                     max_tokens,

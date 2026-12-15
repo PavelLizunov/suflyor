@@ -210,6 +210,8 @@ fn apply_endpoint(c: &mut Config, endpoint: ai::AiEndpoint) {
         if c.ai_local_base_url != endpoint.base_url || c.ai_local_model != endpoint.model {
             c.ai_local_prep_model.clear();
             c.ai_local_vision = false;
+            c.ai_local_recipe = None;
+            c.ai_local_thinking_override = None;
         }
         c.ai_provider = "local".into();
         c.ai_local_base_url = endpoint.base_url;
@@ -498,6 +500,7 @@ fn submit(
         protocol: ai::AiProtocol::OpenAiCompatible,
         reasoning_effort: None,
         is_local: w.get_model_source_page() == 1,
+        local_policy: None,
     };
     let request = ServerRequest::new(before, endpoint, apply);
     w.set_server_busy(true);
@@ -585,6 +588,10 @@ mod tests {
             ai_local_prep_model: "old-prep".into(),
             ai_local_bearer: "old-key".into(),
             ai_local_vision: true,
+            ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+            ai_local_thinking_override: Some(
+                overlay_backend::local_ai::catalog::ThinkingOverride::Auto,
+            ),
             vision_provider: "same".into(),
             stt_provider: "gigaam".into(),
             ..Config::default()
@@ -596,12 +603,15 @@ mod tests {
             protocol: ai::AiProtocol::OpenAiCompatible,
             reasoning_effort: None,
             is_local: true,
+            local_policy: None,
         };
         apply_endpoint(&mut c, endpoint.clone());
         assert_eq!(c.ai_provider, "local");
         assert_eq!(c.ai_local_base_url, endpoint.base_url);
         assert_eq!(c.ai_local_model, "manual-alias");
         assert!(c.ai_local_bearer.is_empty() && c.ai_local_prep_model.is_empty());
+        assert!(c.ai_local_recipe.is_none());
+        assert!(c.ai_local_thinking_override.is_none());
         assert_eq!(c.vision_provider, "off");
         assert_eq!(c.stt_provider, "gigaam");
         assert_eq!(c.ai_base_url, "https://bridge.invalid/v1");

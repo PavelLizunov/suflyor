@@ -2634,3 +2634,38 @@ fn verified_keyless_bridge_and_inherited_credentials_are_address_scoped() {
     c.vision_bearer = "vision-only".into();
     assert_eq!(c.vision_endpoint().unwrap().bearer, "vision-only");
 }
+
+#[test]
+fn legacy_json_deserializes_with_default_local_recipe_and_thinking_override() {
+    let legacy_json = r#"{
+        "ai_provider": "local",
+        "ai_local_base_url": "http://127.0.0.1:8080/v1",
+        "ai_local_model": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+        "ai_local_thinking": true
+    }"#;
+    let cfg: Config = serde_json::from_str(legacy_json).expect("legacy config must parse");
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+    assert!(cfg.ai_local_thinking);
+}
+
+#[test]
+fn server_settings_merge_transfers_local_recipe_and_thinking_override() {
+    let current = Config::defaults();
+    let imported = Config {
+        ai_provider: "local".into(),
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..Config::defaults()
+    };
+    let merged = merge_server_settings(&current, imported);
+    assert_eq!(
+        merged.ai_local_recipe.as_deref(),
+        Some("basalt-swift-qwen4-35b-a3b")
+    );
+    assert_eq!(
+        merged.ai_local_thinking_override,
+        Some(crate::local_ai::catalog::ThinkingOverride::Auto)
+    );
+}

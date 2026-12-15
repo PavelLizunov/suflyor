@@ -1,14 +1,28 @@
 use super::control::{
-    apply_local_no_think, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
+    apply_reasoning_effort, http_client, resolve_managed_mlx_endpoint, transport_failure_kind,
+    PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
 use super::provider;
 use super::stream::codex_failure_message;
 use super::tps::record_tps;
 use super::types::{AiEndpoint, AiProtocol, ChatMessage};
+use crate::local_ai::catalog::RequestMode;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
+
+fn raw_endpoint(base_url: &str, bearer: &str, model: &str, is_local: bool) -> AiEndpoint {
+    AiEndpoint {
+        protocol: AiProtocol::OpenAiCompatible,
+        base_url: base_url.to_string(),
+        bearer: bearer.to_string(),
+        model: model.to_string(),
+        reasoning_effort: None,
+        is_local,
+        local_policy: None,
+    }
+}
 
 pub async fn complete_with_usage(
     base_url: &str,
@@ -17,16 +31,8 @@ pub async fn complete_with_usage(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<(String, TokenUsage)> {
-    complete_with_usage_inner(
-        AiProtocol::OpenAiCompatible,
-        base_url,
-        bearer,
-        model,
-        messages,
-        max_tokens,
-        false,
-    )
-    .await
+    let endpoint = raw_endpoint(base_url, bearer, model, false);
+    complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Deep).await
 }
 
 pub async fn complete_with_usage_endpoint(
@@ -75,16 +81,7 @@ pub async fn complete_with_usage_endpoint(
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
     check_deep_lock(&endpoint.base_url)?;
     super::local_server::local_request_kind(&endpoint).await;
-    complete_with_usage_inner(
-        endpoint.protocol,
-        &endpoint.base_url,
-        &endpoint.bearer,
-        &endpoint.model,
-        messages,
-        max_tokens,
-        false,
-    )
-    .await
+    complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Deep).await
 }
 
 pub async fn complete(
@@ -94,17 +91,12 @@ pub async fn complete(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<String> {
-    complete_with_usage_inner(
-        AiProtocol::OpenAiCompatible,
-        base_url,
-        bearer,
-        model,
-        messages,
-        max_tokens,
-        true,
-    )
-    .await
-    .map(|(text, _)| text)
+    let is_local = crate::local_ai::is_managed_llama_endpoint(base_url)
+        || crate::local_ai::is_managed_strata_endpoint(base_url);
+    let endpoint = raw_endpoint(base_url, bearer, model, is_local);
+    complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Structured)
+        .await
+        .map(|(text, _)| text)
 }
 
 pub async fn complete_endpoint(
@@ -123,17 +115,9 @@ pub async fn complete_endpoint(
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
     check_deep_lock(&endpoint.base_url)?;
     super::local_server::local_request_kind(&endpoint).await;
-    complete_with_usage_inner(
-        endpoint.protocol,
-        &endpoint.base_url,
-        &endpoint.bearer,
-        &endpoint.model,
-        messages,
-        max_tokens,
-        true,
-    )
-    .await
-    .map(|(text, _)| text)
+    complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Structured)
+        .await
+        .map(|(text, _)| text)
 }
 
 /// Complete under the two permits already held by `ManagedPrepSession`.
@@ -144,43 +128,24 @@ pub(crate) async fn complete_exclusive(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> Result<String> {
-    complete_with_usage_unlocked(
-        AiProtocol::OpenAiCompatible,
-        base_url,
-        bearer,
-        model,
-        messages,
-        max_tokens,
-        true,
-    )
-    .await
-    .map(|(text, _)| text)
+    let endpoint = raw_endpoint(base_url, bearer, model, true);
+    complete_with_usage_unlocked(&endpoint, messages, max_tokens, RequestMode::Structured)
+        .await
+        .map(|(text, _)| text)
 }
 
 pub(crate) async fn complete_with_usage_inner(
-    protocol: AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
-    force_no_think: bool,
+    mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
-    check_deep_lock(base_url)?;
+    check_deep_lock(&endpoint.base_url)?;
     // Keep the permit through retries, as in v0.38.0.
     let _permit = super::queue::acquire()
         .await
         .map_err(|_| anyhow!("AI request replaced by a newer one"))?;
-    complete_with_usage_unlocked(
-        protocol,
-        base_url,
-        bearer,
-        model,
-        messages,
-        max_tokens,
-        force_no_think,
-    )
-    .await
+    complete_with_usage_unlocked(endpoint, messages, max_tokens, mode).await
 }
 
 fn check_deep_lock(base_url: &str) -> Result<()> {
@@ -191,41 +156,20 @@ fn check_deep_lock(base_url: &str) -> Result<()> {
 }
 
 async fn complete_with_usage_unlocked(
-    protocol: AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
-    force_no_think: bool,
+    mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
     const MAX_ATTEMPTS: usize = 3;
     let mut last_err = None;
 
     for attempt in 1..=MAX_ATTEMPTS {
-        check_deep_lock(base_url)?;
-        let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(AiEndpoint {
-            protocol,
-            base_url: base_url.to_string(),
-            bearer: bearer.to_string(),
-            model: model.to_string(),
-            reasoning_effort: None,
-            is_local: false,
-        })
-        .await?;
-
         check_deep_lock(&endpoint.base_url)?;
-        match complete_once(
-            endpoint.protocol,
-            &endpoint.base_url,
-            &endpoint.bearer,
-            &endpoint.model,
-            messages.clone(),
-            max_tokens,
-            force_no_think,
-        )
-        .await
-        {
+        let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
+
+        check_deep_lock(&resolved.base_url)?;
+        match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
             Ok(result) => return Ok(result),
             Err(e) => {
                 let msg = format!("{e:#}");
@@ -269,14 +213,15 @@ pub fn is_permanent_ai_error(msg: &str) -> bool {
 }
 
 pub(crate) async fn complete_once(
-    protocol: AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
-    force_no_think: bool,
+    mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
+    let protocol = endpoint.protocol;
+    let base_url = &endpoint.base_url;
+    let bearer = &endpoint.bearer;
+    let model = &endpoint.model;
     let t0 = std::time::Instant::now();
     if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), base_url) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
@@ -294,7 +239,7 @@ pub(crate) async fn complete_once(
     apply_reasoning_effort(&mut body, protocol, base_url);
     if protocol == AiProtocol::OpenAiCompatible {
         apply_prompt_cache(&mut body);
-        apply_local_no_think(&mut body, force_no_think);
+        apply_local_policy(&mut body, endpoint, mode);
         apply_managed_gemma_sampler(&mut body, base_url, model);
         if let Some(kind) = super::local_server::known_kind(base_url) {
             super::local_server::apply_kind_hints(&mut body, kind);

@@ -1260,20 +1260,46 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 else {
                     return;
                 };
+                let update_choice = {
+                    let c = cfg_w.read();
+                    overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                        &c.ai_local_model,
+                        c.ai_local_quality,
+                        &c.ai_local_custom_gguf,
+                        overlay_backend::local_ai::LocalContextPreset::from_config(
+                            &c.ai_local_context,
+                        ),
+                    )
+                };
                 let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                match overlay_backend::local_ai::update_llama_engine(&root, &no_cancel, &|p| {
-                    if let overlay_backend::local_ai::Progress::Step(s) = p {
-                        diag!("engine auto-update: {s}");
-                    }
-                }) {
-                    Ok(overlay_backend::local_ai::EngineUpdate::Updated { from, to }) => {
-                        diag!("llama.cpp auto-updated {from:?} -> b{to}");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::UpToDate { build }) => {
-                        diag!("llama.cpp already current (b{build})");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::Skipped { reason }) => {
-                        diag!("llama.cpp engine update skipped: {reason}");
+                match overlay_backend::local_ai::update_llama_engine_with_choice(
+                    &root,
+                    update_choice,
+                    &no_cancel,
+                    &|p| {
+                        if let overlay_backend::local_ai::Progress::Step(s) = p {
+                            diag!("engine auto-update: {s}");
+                        }
+                    },
+                ) {
+                    Ok((outcome, started)) => {
+                        if !started.is_empty() {
+                            let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
+                            s.local_ai_servers
+                                .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                            s.local_ai_servers.extend(started);
+                        }
+                        match outcome {
+                            overlay_backend::local_ai::EngineUpdate::Updated { from, to } => {
+                                diag!("llama.cpp auto-updated {from:?} -> b{to}");
+                            }
+                            overlay_backend::local_ai::EngineUpdate::UpToDate { build } => {
+                                diag!("llama.cpp already current (b{build})");
+                            }
+                            overlay_backend::local_ai::EngineUpdate::Skipped { reason } => {
+                                diag!("llama.cpp engine update skipped: {reason}");
+                            }
+                        }
                     }
                     Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                 }

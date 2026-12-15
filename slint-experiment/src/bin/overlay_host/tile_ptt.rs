@@ -377,6 +377,7 @@ pub(crate) fn fire_ptt_ask(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // Reflect the recognised question in the tile chrome.
         {
             let q = question.clone();
@@ -479,6 +480,7 @@ pub(crate) fn fire_ptt_ask(
                 model: model.clone(),
                 reasoning_effort,
                 is_local,
+                local_policy,
             },
             messages,
             AI_STREAM_MAX_TOKENS,

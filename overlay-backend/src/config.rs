@@ -156,6 +156,15 @@ pub struct Config {
     /// model to think. Only affects the LOCAL provider.
     #[serde(default)]
     pub ai_local_thinking: bool,
+    /// Selected catalog recipe ID for the local provider (e.g.
+    /// `"basalt-swift-qwen4-35b-a3b"`). Absent in legacy configs.
+    #[serde(default)]
+    pub ai_local_recipe: Option<String>,
+    /// Explicit local reasoning override (`auto`, `off`, `on`). Absent in legacy
+    /// configs, preserving historical `ai_local_thinking` semantics until a
+    /// catalog recipe or override is chosen.
+    #[serde(default)]
+    pub ai_local_thinking_override: Option<crate::local_ai::catalog::ThinkingOverride>,
     /// The local model may call read-only tools while it answers: the
     /// knowledge base and personal memory, and the web when `ai_web_search`
     /// is on (ADR-003). On by default: these tools never leave the PC.
@@ -844,6 +853,8 @@ impl Config {
             ai_local_prep_model: String::new(),
             ai_local_vision: false,
             ai_local_thinking: false,
+            ai_local_recipe: None,
+            ai_local_thinking_override: None,
             ai_agent_tools: true,
             ai_web_search: false,
             ai_strata_dir: String::new(),
@@ -1147,6 +1158,23 @@ impl Config {
     /// model), `"p100"` the verified gateway fields, and `"subscription"`
     /// a catalogue alias for live text only. Unknown providers keep using
     /// the legacy bridge fields.
+    fn resolve_local_policy(
+        &self,
+        model: &str,
+        recipe_id: Option<&str>,
+    ) -> crate::local_ai::catalog::LocalRequestPolicy {
+        if let Some(catalog) = crate::local_ai::catalog::embedded_catalog() {
+            catalog.local_request_policy(
+                recipe_id,
+                self.ai_local_thinking_override,
+                self.ai_local_thinking,
+                model,
+            )
+        } else {
+            crate::local_ai::catalog::LocalRequestPolicy::legacy(self.ai_local_thinking)
+        }
+    }
+
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -1163,14 +1191,26 @@ impl Config {
                     model: self.ai_mlx_model.clone(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 }
             }
             "local" => {
+                let distinct_prep = prep
+                    && !self.ai_local_prep_model.trim().is_empty()
+                    && self.ai_local_prep_model != self.ai_local_model;
                 let model = if prep && !self.ai_local_prep_model.trim().is_empty() {
                     self.ai_local_prep_model.clone()
                 } else {
                     self.ai_local_model.clone()
                 };
+                let recipe_id = if distinct_prep {
+                    None
+                } else {
+                    self.ai_local_recipe.as_deref()
+                };
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
                 AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url: self.ai_local_base_url.clone(),
@@ -1178,6 +1218,7 @@ impl Config {
                     model,
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy,
                 }
             }
             P100_PROVIDER => AiEndpoint {
@@ -1189,6 +1230,7 @@ impl Config {
                 // An ordinary remote OpenAI-compatible endpoint: metered,
                 // bearer-gated, and never mistaken for local inference.
                 is_local: false,
+                local_policy: None,
             },
             "subscription" => AiEndpoint {
                 protocol: AiProtocol::SubscriptionAnswers,
@@ -1201,6 +1243,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "openai" => AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
@@ -1209,6 +1252,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "anthropic" => AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1217,6 +1261,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "codex" if cfg!(any(windows, target_os = "linux")) => AiEndpoint {
                 protocol: AiProtocol::CodexSubscription,
@@ -1226,6 +1271,7 @@ impl Config {
                 reasoning_effort: (!self.codex_reasoning_effort.trim().is_empty())
                     .then(|| self.codex_reasoning_effort.clone()),
                 is_local: false,
+                local_policy: None,
             },
             // The subscription adapter supports native Windows and Linux.
             // Keep unsupported platforms fail-closed rather than silently
@@ -1237,6 +1283,7 @@ impl Config {
                 model: String::new(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             _ => AiEndpoint {
                 protocol: AiProtocol::OpenAiCompatible,
@@ -1249,6 +1296,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
         }
     }
@@ -1282,6 +1330,7 @@ impl Config {
                 model: self.prep_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }
         }
     }
@@ -1370,6 +1419,7 @@ impl Config {
                 model: pick(&self.vision_model, DEFAULT_VISION_MODEL),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "mlx" => {
                 let selected = crate::mlx_install::catalog_model(&self.vision_mlx_model)
@@ -1386,21 +1436,35 @@ impl Config {
                     model: selected.id.to_string(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 })
             }
-            "local" => Some(AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: pick(&self.vision_local_base_url, &self.ai_local_base_url),
-                bearer: inherited_endpoint_bearer(
-                    &self.vision_local_bearer,
-                    &self.vision_local_base_url,
-                    &self.ai_local_bearer,
-                    &self.ai_local_base_url,
-                ),
-                model: pick(&self.vision_local_model, &self.ai_local_model),
-                reasoning_effort: None,
-                is_local: true,
-            }),
+            "local" => {
+                let base_url = pick(&self.vision_local_base_url, &self.ai_local_base_url);
+                let model = pick(&self.vision_local_model, &self.ai_local_model);
+                let inherits_text =
+                    base_url == self.ai_local_base_url && model == self.ai_local_model;
+                let recipe_id = inherits_text
+                    .then_some(self.ai_local_recipe.as_deref())
+                    .flatten();
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                Some(AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: inherited_endpoint_bearer(
+                        &self.vision_local_bearer,
+                        &self.vision_local_base_url,
+                        &self.ai_local_bearer,
+                        &self.ai_local_base_url,
+                    ),
+                    model,
+                    reasoning_effort: None,
+                    is_local: true,
+                    local_policy,
+                })
+            }
             "openai" => Some(AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
                 base_url: self.openai_base_url.clone(),
@@ -1408,6 +1472,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "anthropic" => Some(AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1416,6 +1481,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "codex"
                 if cfg!(any(windows, target_os = "linux"))
@@ -1428,6 +1494,7 @@ impl Config {
                     model: self.codex_vision_model.clone(),
                     reasoning_effort: None,
                     is_local: false,
+                    local_policy: None,
                 })
             }
             _ => None, // "off" (or unknown) → feature disabled
@@ -2377,6 +2444,8 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_local_prep_model = imported.ai_local_prep_model;
     next.ai_local_vision = imported.ai_local_vision;
     next.ai_local_thinking = imported.ai_local_thinking;
+    next.ai_local_recipe = imported.ai_local_recipe;
+    next.ai_local_thinking_override = imported.ai_local_thinking_override;
     next.ai_fast_answers = imported.ai_fast_answers;
     next.ai_agent_tools = imported.ai_agent_tools;
     next.ai_web_search = imported.ai_web_search;

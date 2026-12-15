@@ -133,6 +133,30 @@ pub(crate) fn apply_local_no_think(body: &mut Value, force: bool) {
     }
 }
 
+/// Apply the endpoint's local reasoning policy for `mode`.
+///
+/// Cloud, P100, and non-OpenAI-compatible routes are untouched. When an
+/// explicit `endpoint.local_policy` snapshot is attached, it is authoritative
+/// and global `LOCAL_NO_THINK` is never consulted (so a Swift recipe with
+/// `ThinkingOverride::Auto` keeps short reasoning even if the legacy toggle is
+/// off). Unattached local endpoints fall back to legacy `LOCAL_NO_THINK`.
+pub(crate) fn apply_local_policy(
+    body: &mut Value,
+    endpoint: &AiEndpoint,
+    mode: crate::local_ai::catalog::RequestMode,
+) {
+    if !endpoint.is_local || endpoint.protocol != AiProtocol::OpenAiCompatible {
+        return;
+    }
+    if let Some(policy) = endpoint.local_policy.as_ref() {
+        crate::local_ai::catalog::apply_local_thinking_policy(body, policy, mode);
+        return;
+    }
+    let legacy_thinking = !LOCAL_NO_THINK.load(Ordering::Relaxed);
+    let fallback = crate::local_ai::catalog::LocalRequestPolicy::legacy(legacy_thinking);
+    crate::local_ai::catalog::apply_local_thinking_policy(body, &fallback, mode);
+}
+
 pub(crate) fn apply_managed_gemma_sampler(body: &mut Value, base_url: &str, model: &str) {
     if !crate::local_ai::is_managed_llama_endpoint(base_url)
         || !model.to_ascii_lowercase().contains("gemma")

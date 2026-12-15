@@ -2318,10 +2318,15 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
+    let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
     cfg.ai_local_model = model_id.to_string();
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_quality = false;
+    if route_changed {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     // Preserve an explicitly enabled encoder; merely downloading it never
     // declares image capability or changes the screenshot route.
     cfg.ai_local_vision &= strata_vision_available(&super::default_root());

@@ -14,6 +14,7 @@ fn managed_mlx_intent_is_exact_and_does_not_capture_external_local_servers() {
         model: crate::mlx_install::DEFAULT_TEXT_MODEL.into(),
         reasoning_effort: None,
         is_local: true,
+        local_policy: None,
     };
     assert!(is_managed_mlx_endpoint(&managed));
 
@@ -439,6 +440,7 @@ fn gpt_5_2_pricing_and_endpoint_debug_are_safe() {
         model: "gpt-5.2".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     };
     let debug = format!("{endpoint:?}");
     assert!(!debug.contains("private.example"));
@@ -452,6 +454,7 @@ fn gpt_5_2_pricing_and_endpoint_debug_are_safe() {
         model: "gpt-safe".into(),
         reasoning_effort: Some("high".into()),
         is_local: false,
+        local_policy: None,
     };
     assert!(!codex.requires_bearer());
     assert!(codex.is_unmetered());
@@ -477,6 +480,7 @@ fn p100_endpoint() -> AiEndpoint {
         model: "qwen-p100".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     }
 }
 
@@ -511,6 +515,7 @@ fn ordinary_cloud_keeps_the_existing_price_and_is_not_unmetered() {
         model: "qwen-p100".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     };
     assert!(cloud.requires_bearer());
     assert!(!cloud.is_unmetered_remote());
@@ -787,6 +792,7 @@ async fn direct_openai_uses_responses_contract() {
         model: "gpt-test".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     };
     let (text, usage) = complete_with_usage_endpoint(
         &endpoint,
@@ -824,6 +830,7 @@ async fn direct_anthropic_uses_messages_contract_and_headers() {
         model: "claude-test".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     };
     let (text, usage) = complete_with_usage_endpoint(
         &endpoint,
@@ -903,6 +910,7 @@ async fn native_streams_emit_delta_and_terminal_event() {
                     model: "model".into(),
                     reasoning_effort: None,
                     is_local: false,
+                    local_policy: None,
                 },
                 vec![ChatMessage {
                     role: "user".into(),
@@ -944,6 +952,7 @@ async fn responses_terminal_snapshot_keeps_buffered_answers_without_duplicating_
                 model: "model".into(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             Vec::new(),
             32,
@@ -1134,6 +1143,7 @@ fn local_endpoint(base_url: String) -> AiEndpoint {
         model: "local-model".into(),
         reasoning_effort: None,
         is_local: true,
+        local_policy: None,
     }
 }
 
@@ -1582,4 +1592,138 @@ fn reasoning_effort_goes_only_to_the_configured_profile() {
         "other endpoints and protocols are untouched"
     );
     set_reasoning_efforts(Vec::new());
+}
+
+#[tokio::test]
+async fn fast_web_tools_keep_limits_with_swift() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    set_local_no_think(true);
+    set_agent_tools(true, true);
+    let (url, bodies) = serve_sequence(vec![(200, ANSWER)]);
+    let cfg = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: url,
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_thinking: false,
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..crate::config::Config::default()
+    };
+    let endpoint = cfg.ai_endpoint(false);
+    let events = collect(stream_live_chat_endpoint(
+        endpoint,
+        vec![ChatMessage {
+            role: "user".into(),
+            content: MessageContent::Text("latest rust release?".into()),
+        }],
+        2048,
+        true,
+    ))
+    .await;
+    set_agent_tools(false, false);
+    set_local_no_think(false);
+
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, AiEvent::Delta { text } if text == "answer")));
+    let sent: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
+    assert_eq!(sent["max_tokens"], super::prompt::FAST_ANSWER_MAX_TOKENS);
+    assert_eq!(sent["chat_template_kwargs"]["enable_thinking"], json!(true));
+    assert_eq!(sent["reasoning_effort"], json!("low"));
+    let tool_names: Vec<&str> = sent["tools"]
+        .as_array()
+        .expect("fast web tools should be offered")
+        .iter()
+        .filter_map(|t| t["function"]["name"].as_str())
+        .collect();
+    assert!(tool_names.contains(&"web_search"));
+    assert!(tool_names.contains(&"open_url"));
+    assert!(
+        !tool_names.contains(&"kb_search"),
+        "fast mode must keep web-only tool filter even when Swift allows short thinking"
+    );
+}
+
+#[tokio::test]
+async fn structured_requests_always_disable_thinking() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    let (url, captured) = serve_one_capture(
+        r#"{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"#,
+        "application/json",
+    );
+    let cfg = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: url,
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_thinking: true,
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::On),
+        ..crate::config::Config::default()
+    };
+    let endpoint = cfg.ai_endpoint(false);
+    let reply = complete_endpoint(
+        &endpoint,
+        vec![ChatMessage {
+            role: "user".into(),
+            content: MessageContent::Text("return json".into()),
+        }],
+        128,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply, r#"{"ok":true}"#);
+    let sent: Value = serde_json::from_str(&captured.recv().unwrap().body).unwrap();
+    assert_eq!(
+        sent["chat_template_kwargs"]["enable_thinking"],
+        json!(false)
+    );
+    assert_eq!(sent["reasoning_effort"], json!("none"));
+}
+
+#[tokio::test]
+async fn cloud_and_p100_requests_ignore_local_recipe() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
+    set_local_no_think(true);
+    let (url, bodies) = serve_sequence(vec![(200, ANSWER)]);
+    let cloud_cfg = crate::config::Config {
+        ai_provider: "cloud".into(),
+        ai_base_url: url,
+        ai_bearer: "cloud-secret".into(),
+        ai_model: "claude-sonnet".into(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..crate::config::Config::default()
+    };
+    let cloud_ep = cloud_cfg.ai_endpoint(false);
+    assert!(cloud_ep.local_policy.is_none());
+    collect(stream_live_chat_endpoint(
+        cloud_ep,
+        vec![ChatMessage {
+            role: "user".into(),
+            content: MessageContent::Text("hi".into()),
+        }],
+        128,
+        true,
+    ))
+    .await;
+    set_local_no_think(false);
+
+    let sent: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
+    assert!(
+        sent.get("chat_template_kwargs").is_none(),
+        "cloud requests must never inherit local recipe or local no-think settings"
+    );
+    assert!(sent.get("reasoning_effort").is_none());
+
+    let p100_cfg = crate::config::Config {
+        ai_provider: crate::config::P100_PROVIDER.into(),
+        ai_p100_base_url: crate::config::P100_RELEASE_BASE_URL.into(),
+        ai_p100_model: "Qwen4-35B-A3B-Q8_0-BF16".into(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..crate::config::Config::default()
+    };
+    let p100_ep = p100_cfg.ai_endpoint(false);
+    assert!(p100_ep.local_policy.is_none());
+    assert!(!p100_ep.is_local);
 }

@@ -68,6 +68,7 @@ fn prime_live_prompt(cfg: &SharedConfig) {
             model: ep.model,
             reasoning_effort: ep.reasoning_effort,
             is_local: true,
+            local_policy: ep.local_policy,
         };
         let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
             &backend_runtime::Trigger::Question(String::new()),
@@ -145,7 +146,7 @@ async fn stream_auto_tile_answer(
                 ask.no_think,
             )
         } else {
-            ai::stream_chat_endpoint_plain(
+            ai::stream_live_chat_endpoint_plain(
                 endpoint.clone(),
                 ask.messages.clone(),
                 ask.max_tokens,
@@ -1267,6 +1268,7 @@ async fn maybe_spawn_auto_tile(
         bearer,
         model,
         reasoning_effort,
+        local_policy,
         response_language,
         meeting_context,
         cap_usd,
@@ -1293,6 +1295,7 @@ async fn maybe_spawn_auto_tile(
             ep.bearer,
             ep.model,
             ep.reasoning_effort,
+            ep.local_policy,
             c.response_language.clone(),
             c.meeting_context.clone(),
             c.max_session_cost_usd,
@@ -1570,6 +1573,7 @@ async fn maybe_spawn_auto_tile(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let max_tokens = if fast {
         AUTO_TILE_MAX_TOKENS_FAST
@@ -2860,6 +2864,7 @@ data: [DONE]\n\n";
             model: "local-model".into(),
             reasoning_effort: None,
             is_local: true,
+            local_policy: None,
         }
     }
 

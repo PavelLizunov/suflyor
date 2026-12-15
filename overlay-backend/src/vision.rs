@@ -235,6 +235,7 @@ pub async fn test_connection(base_url: String, bearer: String, model: String) ->
         model,
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     })
     .await
 }
