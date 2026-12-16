@@ -405,6 +405,9 @@
   "types": {
     "ArchiveRow": {
       "struct": {
+        "has-archived-audio": {
+          "prim": "bool"
+        },
         "has-data": {
           "prim": "bool"
         },
@@ -2798,6 +2801,12 @@
             "prim": "void"
           }
         },
+        "basalt-quarantine-clear": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "builtin-model-use": {
           "args": [
             {
@@ -3768,8 +3777,27 @@
             "prim": "void"
           }
         },
+        "profile-clear-trash": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "profile-delete": {
           "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "profile-purge": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
           "ret": {
             "prim": "void"
           }
@@ -4780,6 +4808,13 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "basalt-quarantine-size": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "call-draft-busy": {
@@ -6056,6 +6091,13 @@
             "array": {
               "prim": "string"
             }
+          }
+        },
+        "profile-trash-confirm": {
+          "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
           }
         },
         "quality-downloading": {
@@ -7873,6 +7915,13 @@
           }
         },
         "all-selected": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "audio-archived": {
           "default": false,
           "dir": "in-out",
           "type": {

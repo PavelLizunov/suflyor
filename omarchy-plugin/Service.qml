@@ -117,9 +117,13 @@ Item {
     location: "file://" + (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/suflyor/omarchy-layout.ini"
     property int mode: 0
     property string monitor: ""
+    property bool autoCloseDocked: false
   }
   readonly property int stripMode: layoutPrefs.mode
-  readonly property var stripScreen: Quickshell.screens.find(s => s.name === layoutPrefs.monitor) || null
+  readonly property bool stripAutoClose: layoutPrefs.autoCloseDocked
+  readonly property var stripScreen: !layoutPrefs.mode ? null
+    : (Quickshell.screens.find(s => s.name === layoutPrefs.monitor) || root.focusedScreen())
+  readonly property string stripMonitorName: stripScreen ? String(stripScreen.name || "") : ""
   readonly property int stripWidth: !stripScreen || !stripMode ? 0 : stripMode === 1
     ? Math.round(stripScreen.width - stripScreen.height * 1.6) : Math.min(320, Math.floor(stripScreen.width / 3))
   readonly property bool docked: root.running && root.stripWidth >= 128
@@ -132,6 +136,18 @@ Item {
     layoutPrefs.mode = mode
     layoutPrefs.sync()
     root.expandedTile = ""
+    return true
+  }
+  function setStripAutoClose(enabled) {
+    layoutPrefs.autoCloseDocked = !!enabled
+    layoutPrefs.sync()
+  }
+  function moveStripToFocusedMonitor() {
+    if (!layoutPrefs.mode) return false
+    const screen = root.focusedScreen()
+    if (!screen || (layoutPrefs.mode === 1 && Math.round(screen.width - screen.height * 1.6) < 128)) return false
+    layoutPrefs.monitor = screen.name
+    layoutPrefs.sync()
     return true
   }
   ReadingStrip { service: root }

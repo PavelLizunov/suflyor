@@ -2740,6 +2740,10 @@ fn p100_vision_is_a_separate_explicit_scoped_route() {
     assert!(cfg.vision_endpoint().is_none());
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "image-model", "test-token");
     cfg.ai_provider = "local".into();
+    if cfg!(target_os = "macos") {
+        assert!(cfg.vision_endpoint().is_none());
+        return;
+    }
     let ep = cfg.vision_endpoint().unwrap();
     assert!(ep.is_unmetered_remote());
     assert_eq!(ep.model, "image-model");
@@ -2749,6 +2753,19 @@ fn p100_vision_is_a_separate_explicit_scoped_route() {
     cfg.ai_p100_bearer_url = "https://example.invalid".into();
     cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
     assert!(cfg.vision_endpoint().is_none());
+}
+
+#[test]
+fn portable_export_omits_deleted_profiles() {
+    let mut c = Config::defaults();
+    c.add_profile("SecretTrash");
+    c.save_active_context("Private notes");
+    c.delete_active_profile();
+    let bytes = portable_config_bytes(&c).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("deleted_profiles"));
+    assert!(!text.contains("SecretTrash"));
+    assert!(!text.contains("Private notes"));
 }
 
 #[test]
@@ -2769,4 +2786,31 @@ fn deleted_profile_survives_reload_without_resurrecting_its_context() {
     assert!(loaded.deleted_profiles.is_empty());
     loaded.select_profile(0);
     assert_eq!(loaded.meeting_context, "New");
+}
+
+#[test]
+fn purge_and_clear_deleted_profiles_only_remove_trash_entries() {
+    let mut c = Config::defaults();
+    c.add_profile("Keep");
+    c.save_active_context("Live context");
+    c.add_profile("TrashA");
+    c.save_active_context("Old A");
+    c.delete_active_profile();
+    c.add_profile("TrashB");
+    c.save_active_context("Old B");
+    c.delete_active_profile();
+    assert_eq!(c.deleted_profiles.len(), 2);
+    assert_eq!(c.deleted_profiles[0].name, "TrashB");
+    assert_eq!(c.deleted_profiles[1].name, "TrashA");
+
+    assert!(!c.purge_deleted_profile(5));
+    assert!(c.purge_deleted_profile(0));
+    assert_eq!(c.deleted_profiles.len(), 1);
+    assert_eq!(c.deleted_profiles[0].name, "TrashA");
+
+    assert_eq!(c.clear_deleted_profiles(), 1);
+    assert!(c.deleted_profiles.is_empty());
+    assert_eq!(c.clear_deleted_profiles(), 0);
+    assert_eq!(c.active_profile.as_deref(), Some("Keep"));
+    assert_eq!(c.meeting_context, "Live context");
 }

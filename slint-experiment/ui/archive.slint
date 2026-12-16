@@ -27,6 +27,7 @@ export struct ArchiveRow {
     subtitle: string,  // session: localized "Transcript: 12 · AI: 3 · model" (+status); hit: the matched snippet
     meta: string,      // session: cost (e.g. "$0.024"); hit: localized hit kind (question / answer / line)
     has-recordings: bool, // v0.14.0 — recordings/<id>/ exists → show "↻ Summary"
+    has-archived-audio: bool, // compressed copy in archived-recordings/<id>/
     name: string,      // v0.22.0 — the raw editable session name ("" if unnamed) — pre-fills the inline rename field
     has-data: bool,    // F4 — has a saved transcript OR recording → "↻ Summary" is actionable
     has-summary: bool, // a conspect sidecar exists → row offers "Просмотреть", else "Сформировать"
@@ -411,7 +412,7 @@ export component ArchiveWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
                                         // Playback and transcript are separate archive actions.
-                                        RowIcon {
+                                        if row.has-recordings : RowIcon {
                                             icon: @image-url("../assets/icons/play.svg");
                                             a11y: @tr("Play recording");
                                             clicked => { root.play-recording-requested(i); }

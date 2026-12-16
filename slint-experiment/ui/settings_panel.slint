@@ -486,11 +486,13 @@ export component SettingsWindow inherits Window {
     callback builtin-model-use(int);
     in-out property <[CatalogueRow]> catalogue-rows: [];
     in-out property <string> catalogue-note;
+    in-out property <string> basalt-quarantine-size: "";
     in-out property <int> unavailable-model-count;
     in-out property <bool> show-unavailable-models;
     callback catalogue-state-changed();
     callback catalogue-refresh();
     callback catalogue-row-use(int);
+    callback basalt-quarantine-clear();
     callback now-refresh-requested();
     in-out property <bool> llama-installed: false;
     in-out property <bool> local-more-open: false;
@@ -801,10 +803,14 @@ export component SettingsWindow inherits Window {
     in-out property <int> profile-template-index: 0;
     in-out property <[string]> deleted-profiles;
     in-out property <int> restore-profile-index: 0;
+    // 0 = none, 1 = confirm deleting selected trash entry, 2 = confirm emptying trash.
+    in-out property <int> profile-trash-confirm: 0;
     in-out property <string> saved-profile-context;
     private property <bool> profile-dirty: root.meeting-context-input != root.saved-profile-context;
     private property <bool> profile-ready: !root.context-processing && !root.context-dictating && !root.profile-dirty;
     callback profile-restore(int);
+    callback profile-purge(int);
+    callback profile-clear-trash();
     // Phase F — Coaching + Auto-tiles controls (were dead/cosmetic: no binding).
     in-out property <bool> coaching-debrief: false;
     callback coaching-debrief-changed(bool);
@@ -2672,20 +2678,65 @@ export component SettingsWindow inherits Window {
                                 clicked => { root.profile-add(root.profile-name-input); }
                             }
                         }
-                        if root.deleted-profiles.length > 0 : HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            Text { text: @tr("Trash"); color: Theme.text-muted; vertical-alignment: center; }
-                            SettingsComboBox {
-                                min-width: 0px;
-                                horizontal-stretch: 1;
-                                accessible-label: @tr("Trash");
-                                model: root.deleted-profiles;
-                                current-index <=> root.restore-profile-index;
+                        if root.deleted-profiles.length > 0 : VerticalLayout {
+                            spacing: Metrics.space-xs;
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Text { text: @tr("Trash"); color: Theme.text-muted; vertical-alignment: center; }
+                                SettingsComboBox {
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                    accessible-label: @tr("Trash");
+                                    model: root.deleted-profiles;
+                                    current-index <=> root.restore-profile-index;
+                                    selected => { root.profile-trash-confirm = 0; }
+                                }
+                                Button {
+                                    text: @tr("Restore");
+                                    enabled: root.profile-ready;
+                                    clicked => {
+                                        root.profile-trash-confirm = 0;
+                                        root.profile-restore(root.restore-profile-index);
+                                    }
+                                }
+                                Button {
+                                    text: @tr("Delete permanently");
+                                    enabled: root.profile-ready;
+                                    clicked => { root.profile-trash-confirm = 1; }
+                                }
+                                if root.deleted-profiles.length > 1 : Button {
+                                    text: @tr("Empty trash");
+                                    enabled: root.profile-ready;
+                                    clicked => { root.profile-trash-confirm = 2; }
+                                }
                             }
-                            Button {
-                                text: @tr("Restore");
-                                enabled: root.profile-ready;
-                                clicked => { root.profile-restore(root.restore-profile-index); }
+                            if root.profile-trash-confirm != 0 : HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: root.profile-trash-confirm == 2
+                                        ? @tr("Empty profile trash permanently? This cannot be undone.")
+                                        : @tr("Delete this profile from trash permanently? This cannot be undone.");
+                                    color: Theme.warning;
+                                    font-size: Metrics.font-caption;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: @tr("Cancel");
+                                    clicked => { root.profile-trash-confirm = 0; }
+                                }
+                                Button {
+                                    text: @tr("Confirm delete");
+                                    enabled: root.profile-ready;
+                                    clicked => {
+                                        if root.profile-trash-confirm == 2 {
+                                            root.profile-clear-trash();
+                                        } else {
+                                            root.profile-purge(root.restore-profile-index);
+                                        }
+                                    }
+                                }
                             }
                         }
                         if root.profile-dirty : HorizontalLayout {
@@ -2873,6 +2924,22 @@ export component SettingsWindow inherits Window {
                                 clicked => { root.open-model-search(root.model-search); }
                             }
                             if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
+                            if root.basalt-quarantine-size != "" : HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: @tr("Rejected Basalt downloads take {}.", root.basalt-quarantine-size);
+                                    font-size: Metrics.font-caption;
+                                    color: Theme.warning;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                Button {
+                                    text: @tr("Delete rejected downloads");
+                                    enabled: !root.builtin-busy && !root.strata-busy;
+                                    clicked => { root.basalt-quarantine-clear(); }
+                                }
+                            }
                             if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             if root.catalogue-rows.length == 0 && !root.found-models-searching : Text { text: @tr("No models match this filter."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             for m[i] in root.catalogue-rows : WrapBlock {

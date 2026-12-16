@@ -1907,6 +1907,7 @@ pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config
         .collect();
     win.set_deleted_profiles(ModelRc::new(VecModel::from(deleted)));
     win.set_restore_profile_index(0);
+    win.set_profile_trash_confirm(0);
     // Default to the first profile (0) when profiles exist but none is marked
     // active (e.g. after deleting the active one): otherwise the ComboBox bound
     // to -1 shows blank AND Rename/Delete stay disabled though selectable
@@ -2136,6 +2137,7 @@ pub(crate) fn populate_token_status(
         win.set_server_status("".into());
     }
     win.set_call_draft_status("".into());
+    win.set_profile_trash_confirm(0);
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);

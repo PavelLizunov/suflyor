@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ArchiveRow {
+    pub has_archived_audio: bool,
     pub has_data: bool,
     pub has_debrief: bool,
     pub has_recordings: bool,
@@ -27,6 +28,10 @@ pub struct ArchiveRow {
 impl RemoteValue for ArchiveRow {
     fn to_json(&self) -> Value {
         let mut m = serde_json::Map::new();
+        m.insert(
+            "has-archived-audio".into(),
+            self.has_archived_audio.to_json(),
+        );
         m.insert("has-data".into(), self.has_data.to_json());
         m.insert("has-debrief".into(), self.has_debrief.to_json());
         m.insert("has-recordings".into(), self.has_recordings.to_json());
@@ -41,6 +46,10 @@ impl RemoteValue for ArchiveRow {
     fn from_json(v: &Value) -> Option<Self> {
         let o = v.as_object()?;
         Some(Self {
+            has_archived_audio: o
+                .get("has-archived-audio")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
             has_data: o
                 .get("has-data")
                 .and_then(<bool>::from_json)
@@ -4648,6 +4657,7 @@ struct SettingsWindowProps {
     audio_save_state: i32,
     auto_tiles_enabled: bool,
     backup_has_secrets: bool,
+    basalt_quarantine_size: slint::SharedString,
     call_draft_busy: bool,
     call_draft_context: slint::SharedString,
     call_draft_name: slint::SharedString,
@@ -4828,6 +4838,7 @@ struct SettingsWindowProps {
     profile_names: slint::ModelRc<slint::SharedString>,
     profile_template_index: i32,
     profile_templates: slint::ModelRc<slint::SharedString>,
+    profile_trash_confirm: i32,
     quality_downloading: bool,
     quality_model_present: bool,
     quality_progress: f32,
@@ -5038,6 +5049,8 @@ impl Default for SettingsWindowProps {
             audio_save_state: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             auto_tiles_enabled: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
             backup_has_secrets: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            basalt_quarantine_size: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
             call_draft_busy: Default::default(),
             call_draft_context: Default::default(),
             call_draft_name: Default::default(),
@@ -5318,6 +5331,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             profile_template_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             profile_templates: Default::default(),
+            profile_trash_confirm: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             quality_downloading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             quality_model_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             quality_progress: <f32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -5519,6 +5533,7 @@ struct SettingsWindowCallbacks {
     audio_devices_refresh: Handler<dyn FnMut() -> ()>,
     auto_tiles_enabled_changed: Handler<dyn FnMut(bool) -> ()>,
     backup_status_requested: Handler<dyn FnMut() -> ()>,
+    basalt_quarantine_clear: Handler<dyn FnMut() -> ()>,
     builtin_model_use: Handler<dyn FnMut(i32) -> ()>,
     cancel_local_ai_clicked: Handler<dyn FnMut() -> ()>,
     cancel_model_speed: Handler<dyn FnMut() -> ()>,
@@ -5625,7 +5640,9 @@ struct SettingsWindowCallbacks {
     openai_model_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     openai_reasoning_changed: Handler<dyn FnMut(i32) -> ()>,
     profile_add: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    profile_clear_trash: Handler<dyn FnMut() -> ()>,
     profile_delete: Handler<dyn FnMut() -> ()>,
+    profile_purge: Handler<dyn FnMut(i32) -> ()>,
     profile_rename: Handler<dyn FnMut(slint::SharedString) -> ()>,
     profile_restore: Handler<dyn FnMut(i32) -> ()>,
     profile_selected: Handler<dyn FnMut(i32) -> ()>,
@@ -6111,6 +6128,15 @@ impl SettingsWindow {
     }
     pub fn get_backup_has_secrets(&self) -> bool {
         self.0.props.borrow().backup_has_secrets.clone()
+    }
+    pub fn set_basalt_quarantine_size(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("basalt-quarantine-size", value.to_json());
+        self.0.props.borrow_mut().basalt_quarantine_size = value;
+    }
+    pub fn get_basalt_quarantine_size(&self) -> slint::SharedString {
+        self.0.props.borrow().basalt_quarantine_size.clone()
     }
     pub fn set_call_draft_busy(&self, value: bool) {
         self.0.base.send_prop("call-draft-busy", value.to_json());
@@ -7495,6 +7521,15 @@ impl SettingsWindow {
     }
     pub fn get_profile_templates(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().profile_templates.clone()
+    }
+    pub fn set_profile_trash_confirm(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("profile-trash-confirm", value.to_json());
+        self.0.props.borrow_mut().profile_trash_confirm = value;
+    }
+    pub fn get_profile_trash_confirm(&self) -> i32 {
+        self.0.props.borrow().profile_trash_confirm.clone()
     }
     pub fn set_quality_downloading(&self, value: bool) {
         self.0
@@ -8918,6 +8953,18 @@ impl SettingsWindow {
         self.0.base.send_invoke("backup-status-requested", vec![]);
         Default::default()
     }
+    pub fn on_basalt_quarantine_clear(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().basalt_quarantine_clear = Handler(Some(f));
+    }
+    pub fn invoke_basalt_quarantine_clear(&self) -> () {
+        let handler = self.0.callbacks.borrow().basalt_quarantine_clear.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("basalt-quarantine-clear", vec![]);
+        Default::default()
+    }
     pub fn on_builtin_model_use(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().builtin_model_use = Handler(Some(f));
@@ -10322,6 +10369,18 @@ impl SettingsWindow {
         self.0.base.send_invoke("profile-add", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_profile_clear_trash(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().profile_clear_trash = Handler(Some(f));
+    }
+    pub fn invoke_profile_clear_trash(&self) -> () {
+        let handler = self.0.callbacks.borrow().profile_clear_trash.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("profile-clear-trash", vec![]);
+        Default::default()
+    }
     pub fn on_profile_delete(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().profile_delete = Handler(Some(f));
@@ -10332,6 +10391,20 @@ impl SettingsWindow {
             return handler.call(|f| f()).unwrap_or_default();
         }
         self.0.base.send_invoke("profile-delete", vec![]);
+        Default::default()
+    }
+    pub fn on_profile_purge(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().profile_purge = Handler(Some(f));
+    }
+    pub fn invoke_profile_purge(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().profile_purge.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("profile-purge", vec![arg0.to_json()]);
         Default::default()
     }
     pub fn on_profile_rename(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
@@ -11299,6 +11372,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("audio-save-state".into(), p.audio_save_state.to_json());
         m.insert("auto-tiles-enabled".into(), p.auto_tiles_enabled.to_json());
         m.insert("backup-has-secrets".into(), p.backup_has_secrets.to_json());
+        m.insert(
+            "basalt-quarantine-size".into(),
+            p.basalt_quarantine_size.to_json(),
+        );
         m.insert("call-draft-busy".into(), p.call_draft_busy.to_json());
         m.insert("call-draft-context".into(), p.call_draft_context.to_json());
         m.insert("call-draft-name".into(), p.call_draft_name.to_json());
@@ -11665,6 +11742,10 @@ impl RemoteObject for SettingsWindowInner {
             p.profile_template_index.to_json(),
         );
         m.insert("profile-templates".into(), p.profile_templates.to_json());
+        m.insert(
+            "profile-trash-confirm".into(),
+            p.profile_trash_confirm.to_json(),
+        );
         m.insert(
             "quality-downloading".into(),
             p.quality_downloading.to_json(),
@@ -12139,6 +12220,10 @@ impl RemoteObject for SettingsWindowInner {
             }
             "backup-has-secrets" => {
                 p.backup_has_secrets = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "basalt-quarantine-size" => {
+                p.basalt_quarantine_size =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "call-draft-busy" => p.call_draft_busy = <bool>::from_json(value).ok_or("bad value")?,
             "call-draft-context" => {
@@ -12668,6 +12753,9 @@ impl RemoteObject for SettingsWindowInner {
             "profile-templates" => {
                 p.profile_templates =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
+            "profile-trash-confirm" => {
+                p.profile_trash_confirm = <i32>::from_json(value).ok_or("bad value")?
             }
             "quality-downloading" => {
                 p.quality_downloading = <bool>::from_json(value).ok_or("bad value")?
@@ -13281,6 +13369,13 @@ impl RemoteObject for SettingsWindowInner {
             }
             "backup-status-requested" => {
                 let handler = self.callbacks.borrow().backup_status_requested.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "basalt-quarantine-clear" => {
+                let handler = self.callbacks.borrow().basalt_quarantine_clear.clone();
                 Ok(handler
                     .call(|f| f())
                     .map(|v| v.to_json())
@@ -14165,10 +14260,26 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "profile-clear-trash" => {
+                let handler = self.callbacks.borrow().profile_clear_trash.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "profile-delete" => {
                 let handler = self.callbacks.borrow().profile_delete.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "profile-purge" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().profile_purge.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -16224,6 +16335,7 @@ impl slint::ComponentHandle for TileWindow {
 struct TranscriptWindowProps {
     active_line: i32,
     all_selected: bool,
+    audio_archived: bool,
     by_voice: bool,
     can_diarize: bool,
     capture_line_index: i32,
@@ -16265,6 +16377,7 @@ impl Default for TranscriptWindowProps {
         Self {
             active_line: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             all_selected: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            audio_archived: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             by_voice: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             can_diarize: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             capture_line_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
@@ -16374,6 +16487,13 @@ impl TranscriptWindow {
     }
     pub fn get_all_selected(&self) -> bool {
         self.0.props.borrow().all_selected.clone()
+    }
+    pub fn set_audio_archived(&self, value: bool) {
+        self.0.base.send_prop("audio-archived", value.to_json());
+        self.0.props.borrow_mut().audio_archived = value;
+    }
+    pub fn get_audio_archived(&self) -> bool {
+        self.0.props.borrow().audio_archived.clone()
     }
     pub fn set_by_voice(&self, value: bool) {
         self.0.base.send_prop("by-voice", value.to_json());
@@ -16973,6 +17093,7 @@ impl RemoteObject for TranscriptWindowInner {
         let mut m = serde_json::Map::new();
         m.insert("active-line".into(), p.active_line.to_json());
         m.insert("all-selected".into(), p.all_selected.to_json());
+        m.insert("audio-archived".into(), p.audio_archived.to_json());
         m.insert("by-voice".into(), p.by_voice.to_json());
         m.insert("can-diarize".into(), p.can_diarize.to_json());
         m.insert("capture-line-index".into(), p.capture_line_index.to_json());
@@ -17021,6 +17142,7 @@ impl RemoteObject for TranscriptWindowInner {
         match name {
             "active-line" => p.active_line = <i32>::from_json(value).ok_or("bad value")?,
             "all-selected" => p.all_selected = <bool>::from_json(value).ok_or("bad value")?,
+            "audio-archived" => p.audio_archived = <bool>::from_json(value).ok_or("bad value")?,
             "by-voice" => p.by_voice = <bool>::from_json(value).ok_or("bad value")?,
             "can-diarize" => p.can_diarize = <bool>::from_json(value).ok_or("bad value")?,
             "capture-line-index" => {

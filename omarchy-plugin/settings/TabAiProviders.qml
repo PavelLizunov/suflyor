@@ -129,6 +129,7 @@ Column {
   }
 
   ServerConnection {
+    id: serverConnection
     width: Math.max(0, root.width - root.padding * 2)
     view: root
   }
@@ -211,6 +212,21 @@ Column {
         onClicked: root.call("open-model-search", [root.query])
       }
       C.StatusLine { text: root.p("catalogue-note", ""); tone: "muted" }
+      C.SettingsFieldRow {
+        visible: root.p("basalt-quarantine-size", "") !== ""
+        C.SettingsCaption {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          text: root.tr("Rejected Basalt downloads take {}.", [root.p("basalt-quarantine-size", "")])
+          color: Commons.Color.urgent
+        }
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Delete rejected downloads")
+          enabled: root.idle
+          onClicked: root.call("basalt-quarantine-clear")
+        }
+      }
       C.SettingsCaption { visible: root.searching; text: root.tr("Looking for models on this PC…") }
       C.SettingsCaption {
         visible: !root.searching && root.catalogueRows.length === 0
@@ -304,42 +320,12 @@ Column {
       visible: root.provider === 0
       C.SectionTitle { text: root.tr("Cloud bridge") }
       C.SettingsCaption { text: root.tr("Bearer token:") + " " + root.p("ai-bearer-status", ""); font.pixelSize: Style.font.bodySmall }
-      SavedField {
-        propertyName: "ai-bearer-input"
-        callbackName: "ai-bearer-save"
-        placeholder: root.tr("paste new bearer token then Save")
-        secret: true
-        clearAfterSave: true
-      }
-      C.SettingsCaption { text: root.tr("Base URL (Claude bridge endpoint):"); font.pixelSize: Style.font.bodySmall }
-      SavedField {
-        propertyName: "ai-base-url-input"
-        callbackName: "ai-base-url-save"
-        placeholder: root.tr("http://your.bridge.host:PORT/v1")
-      }
-      C.SettingsCaption { text: root.tr("AI model (Claude full ID):"); font.pixelSize: Style.font.bodySmall }
-      C.SettingsFieldRow {
-        C.SettingsComboBox {
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
-          model: root.p("ai-models", [])
-          currentIndex: root.p("ai-model-index", 0)
-          onSelected: function(index) { root.choose("ai-model-index", index, "ai-model-selected", model[index]) }
-        }
-        C.SettingsButton {
-          compact: true
-          iconName: "refresh"
-          text: root.tr("refresh")
-          onClicked: root.call("ai-models-refresh")
-        }
-      }
-      C.SettingsCaption {
-        visible: root.p("ai-models", []).length === 0
-        text: root.tr("No models found — check the bridge URL/token, then press refresh.")
+      C.SettingsButton {
+        text: root.tr("OpenAI-compatible bridge")
+        enabled: root.idle && !root.p("server-busy", false)
+        onClicked: serverConnection.open(2)
       }
       Reasoning { propertyName: "ai-reasoning-index"; callbackName: "ai-reasoning-changed" }
-      C.SettingsButton { iconName: "diag"; text: root.tr("Test AI bridge connection"); onClicked: root.call("ai-bridge-test-clicked") }
-      C.StatusLine { text: root.p("ai-bridge-test-result", ""); tone: "accent" }
       C.DarkCheck {
         text: root.tr("Prompt-caching (experimental — needs bridge support)")
         checked: root.p("ai-prompt-cache", false)
@@ -520,16 +506,6 @@ Column {
           C.SettingsButton { text: root.tr("Strata folder…"); enabled: root.idle; onClicked: root.call("strata-find-folder-clicked") }
           C.SettingsButton { visible: root.llamaInstalled; text: root.tr(".gguf file…"); enabled: root.idle; onClicked: root.call("choose-custom-gguf-clicked") }
         }
-        C.SettingsButtonsRow {
-          C.SettingsButton {
-            text: root.tr("Connect by address…")
-            enabled: root.idle
-            onClicked: {
-              root.set("local-connect-auto", false)
-              root.set("local-connect-open", !root.p("local-connect-open", false))
-            }
-          }
-        }
         C.WrapBlock {
           visible: root.p("strata-update-supported", false)
           C.SettingsCaption { text: root.tr("Installed Strata engine: {}", [root.p("strata-engine-version", "")]) }
@@ -540,39 +516,6 @@ Column {
             C.SettingsButton { visible: root.p("strata-update-job", 0) !== 0; text: root.tr("Cancel"); onClicked: root.call("cancel-local-ai-clicked") }
           }
           C.StatusLine { text: root.p("strata-update-status", "") }
-        }
-        C.WrapBlock {
-          visible: root.p("local-connect-open", false)
-          C.SettingsLineEdit {
-            text: root.p("ai-local-base-url-input", "")
-            placeholderText: root.tr("local URL — http://127.0.0.1:11434/v1 (Ollama)")
-            onTextEdited: root.set("ai-local-base-url-input", text)
-          }
-          C.SettingsLineEdit {
-            text: root.p("ai-local-bearer-input", "")
-            placeholderText: root.tr("local server bearer token (optional)")
-            password: true
-            onTextEdited: root.set("ai-local-bearer-input", text)
-          }
-          C.SettingsButton {
-            text: root.tr("Clear saved token")
-            onClicked: { root.call("ai-local-bearer-save", [""]); root.set("ai-local-bearer-input", "") }
-          }
-          C.SettingsComboBox {
-            model: root.p("ai-local-models", [])
-            currentIndex: root.p("ai-local-model-index", 0)
-            onSelected: function(index) { root.choose("ai-local-model-index", index, "ai-local-model-selected", model[index]) }
-          }
-          C.SettingsButton {
-            text: root.tr("Connect")
-            enabled: root.idle
-            onClicked: {
-              var token = root.p("ai-local-bearer-input", "")
-              if (token !== "") { root.call("ai-local-bearer-save", [token]); root.set("ai-local-bearer-input", "") }
-              root.call("ai-local-base-url-save", [root.p("ai-local-base-url-input", "")])
-              root.call("ai-local-test-clicked")
-            }
-          }
         }
         C.SettingsButton { text: root.tr("Inkling 2 Mini model and licence"); onClicked: root.call("strata-license-clicked") }
       }

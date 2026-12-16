@@ -23,7 +23,7 @@ Item {
     root.call("open-setup-settings", [tab])
   }
   Accessible.name: root.tr("Setup wizard")
-  readonly property bool guided: step === 0 && !manualMode && p("automatic-available", false)
+  readonly property bool guided: step === 0 && (!manualMode || p("p100-mode", false)) && p("automatic-available", false)
   readonly property int step: p("step", 0)
   onStepChanged: if (cardViewport && cardViewport.contentItem) cardViewport.contentItem.contentY = 0
   readonly property var checks: [

@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import Quickshell
 import qs.Commons
 import "controls" as C
 
@@ -40,7 +41,7 @@ Column {
       label: root.service ? root.service.tr("Right sidebar", []) : ""
       C.SettingsComboBox {
         Accessible.name: root.service ? root.service.tr("Right sidebar", []) : ""
-        model: root.service ? [root.service.tr("Floating tiles", []), root.service.tr("Leave a 16:10 desktop", []), root.service.tr("Wide sidebar", [])] : []
+        model: root.service ? [root.service.tr("Floating tiles", []), root.service.tr("Leave a 16:10 desktop", []), root.service.tr("Wide sidebar (320 px, recommended)", [])] : []
         currentIndex: root.service ? root.service.stripMode : 0
         onSelected: function(index) { hint.failed = !root.service.setStrip(index) }
       }
@@ -51,7 +52,26 @@ Column {
       width: parent.width
       text: root.service ? root.service.tr(failed || (root.service.stripMode && !root.service.docked)
         ? "Not enough room on this screen. Try the wide sidebar."
-        : "The sidebar reserves space for answers on this monitor. Expand a reply for all actions.", []) : ""
+        : "The sidebar reserves space for answers on this monitor. Wide sidebar (320 px) is recommended for reading. Expand a reply for all actions.", []) : ""
+    }
+    C.SettingsRow {
+      visible: !!root.service && root.service.stripMode > 0 && Quickshell.screens.length > 1
+      label: root.service ? root.service.tr("Sidebar monitor: {}", [root.service.stripMonitorName]) : ""
+      C.SettingsButton {
+        text: root.service ? root.service.tr("Move sidebar to this monitor", []) : ""
+        onClicked: if (root.service) hint.failed = !root.service.moveStripToFocusedMonitor()
+      }
+    }
+    C.DarkCheck {
+      visible: !!root.service && root.service.stripMode > 0
+      text: root.service ? root.service.tr("Auto-close inactive answers in sidebar", []) : ""
+      checked: root.service ? root.service.stripAutoClose : false
+      onToggled: function(checked) { if (root.service) root.service.setStripAutoClose(checked) }
+    }
+    C.SettingsCaption {
+      visible: !!root.service && root.service.stripMode > 0
+      width: parent.width
+      text: root.service ? root.service.tr("When off, answers stay in the sidebar until you close them. When on, the tile auto-close timer applies to the sidebar too.", []) : ""
     }
     C.SettingsRow {
       visible: root.monitors.length > 1

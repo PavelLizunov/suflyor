@@ -67,9 +67,9 @@ impl Selection {
         w.set_storage_count(n as i32);
     }
 }
-pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, active: Option<String>, ru: bool) {
+pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintRuntime, ru: bool) {
     let selection = Rc::new(RefCell::new(Selection::default()));
-    let (weak, list, live) = (win.as_weak(), selection.clone(), active.clone());
+    let (weak, list, rt_sel) = (win.as_weak(), selection.clone(), slint_rt.clone());
     win.on_storage_select(move |index| {
         let Some(w) = weak.upgrade() else { return };
         if w.get_storage_busy() {
@@ -83,6 +83,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, active: Option<String>
             s.chosen.clear();
             s.sizes.clear();
             if w.get_storage_open() {
+                let live = current_active_session_id(&rt_sel);
                 // -1 clears selection. -2 chooses the first (newest) N distinct sessions.
                 let limit = if index == -2 && w.get_query().trim().is_empty() {
                     w.get_storage_limit().trim().parse::<usize>().unwrap_or(0)
@@ -159,13 +160,30 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, active: Option<String>
             );
             return;
         };
+        let Some(diar_guard) = try_acquire_busy(&super::super::transcript::DIAR_BUSY) else {
+            drop(guard);
+            w.set_notice(
+                if ru {
+                    "Дождитесь завершения определения говорящих."
+                } else {
+                    "Wait for speaker detection to finish."
+                }
+                .into(),
+            );
+            return;
+        };
+        if action != 1 {
+            // Stop any open transcript player before moving or removing live WAVs.
+            transcript_player::reset();
+        }
         w.set_storage_busy(true);
-        let (weak, store, active) = (w.as_weak(), store.clone(), active.clone());
+        let (weak, store, rt_work) = (w.as_weak(), store.clone(), slint_rt.clone());
         std::thread::spawn(move || {
             let _guard = guard;
-            let (mut done, mut failed, mut saved) = (0usize, 0usize, 0u64);
+            let _diar_guard = diar_guard;
+            let (mut done, mut failed, mut saved, mut added) = (0usize, 0usize, 0u64, 0u64);
             for id in ids {
-                if active.as_deref() == Some(&id) {
+                if current_active_session_id(&rt_work).as_deref() == Some(&id) {
                     failed += 1;
                     continue;
                 }
@@ -188,7 +206,10 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, active: Option<String>
                     failed += 1;
                 }
                 if let Ok(after) = audio::inspect(&id) {
-                    saved += (before.raw + before.packed).saturating_sub(after.raw + after.packed);
+                    let prev_bytes = before.raw + before.packed;
+                    let next_bytes = after.raw + after.packed;
+                    saved += prev_bytes.saturating_sub(next_bytes);
+                    added += next_bytes.saturating_sub(prev_bytes);
                 }
             }
             let total = lock_store(&store)
@@ -203,15 +224,22 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, active: Option<String>
                         w.set_summary(format!("{n}").into());
                     }
                     w.invoke_query_changed(w.get_query());
-                    let mb = saved as f64 / 1e6;
-                    w.set_notice(
+                    let msg = if action == 1 {
+                        let mb = added as f64 / 1e6;
+                        if ru {
+                            format!("Восстановлено {done}, ошибок {failed}. Дополнительно занято {mb:.1} МБ.")
+                        } else {
+                            format!("{done} restored, {failed} failed. Added {mb:.1} MB.")
+                        }
+                    } else {
+                        let mb = saved as f64 / 1e6;
                         if ru {
                             format!("Обработано {done}, ошибок {failed}. Освобождено {mb:.1} МБ.")
                         } else {
                             format!("{done} completed, {failed} failed. Freed {mb:.1} MB.")
                         }
-                        .into(),
-                    );
+                    };
+                    w.set_notice(msg.into());
                 }
             });
         });

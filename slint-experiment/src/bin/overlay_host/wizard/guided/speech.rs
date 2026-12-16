@@ -191,7 +191,7 @@ impl VerificationMode<'_> {
     }
 
     fn permits_repair(self, snapshot: &Snapshot) -> bool {
-        cfg!(windows)
+        cfg!(any(windows, target_os = "linux"))
             && match self {
                 #[cfg(any(windows, target_os = "linux"))]
                 Self::Repair => !matches!(&snapshot.backend, SttBackendCfg::Subscription { .. }),
@@ -985,8 +985,10 @@ mod tests {
         let unset = Snapshot::from_config(&cfg);
         assert_eq!(
             VerificationMode::Preserve(&unset.backend).permits_repair(&unset),
-            cfg!(windows)
+            cfg!(any(windows, target_os = "linux"))
         );
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(VerificationMode::Repair.permits_repair(&unset));
     }
 
     #[test]

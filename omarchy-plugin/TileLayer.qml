@@ -23,7 +23,9 @@ PanelWindow {
   readonly property bool parked: typeof g.x === "number" && (g.x < -10000 || g.y < -10000)
   readonly property bool expanded: !!service && (service.expandedTile === win.winId
     || win.prop("voice-recording", false) || win.prop("capture-pending", false))
-  readonly property bool shown: (!service || !service.docked || expanded) && win.visible && !parked && !!service && service.captureReady && !(service.client.concealed || service.client.nativeDialogOpen)
+  readonly property bool activeVisible: win.visible && !parked && !!service && service.captureReady && !(service.client.concealed || service.client.nativeDialogOpen)
+  readonly property bool shown: (!service || !service.docked || expanded) && activeVisible
+  readonly property bool dockedAutoClose: !!service && service.docked && service.stripAutoClose && activeVisible
   readonly property bool placed: typeof g.x === "number" && typeof g.y === "number" && !parked
   // suflyord places tiles in Hyprland's global layout coordinates: the tile goes on the
   // screen that holds its centre, its margins are relative to that screen.
@@ -39,7 +41,7 @@ PanelWindow {
 
   readonly property var barWin: service ? service.client.first("OverlayBarWindow") : null
   readonly property int idleSeconds: barWin ? Math.max(0, Math.min(600, barWin.prop("tile-idle-seconds", 30))) : 30
-  readonly property bool idleAllowed: shown && idleSeconds > 0 && !tileView.idleHeld
+  readonly property bool idleAllowed: (shown || dockedAutoClose) && idleSeconds > 0 && !tileView.idleHeld
     && !win.prop("followup-busy", false) && !win.prop("term-busy", false)
     && !win.prop("voice-recording", false) && !win.prop("speak-active", false)
     && !win.prop("speak-loading", false) && !win.prop("pinned", false)

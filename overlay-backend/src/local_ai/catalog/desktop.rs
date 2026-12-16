@@ -41,6 +41,21 @@ pub fn selected(cfg: &Config) -> bool {
             })
 }
 
+/// True only when Suflyor itself launched and currently owns the managed server
+/// listening at `base_url`. A foreign external server on the same port returns false.
+#[must_use]
+pub fn owns_endpoint(base_url: &str) -> bool {
+    let Ok(target) = crate::ai::normalize_compatible_base_url(base_url) else {
+        return false;
+    };
+    manager()
+        .active_snapshot()
+        .filter(|s| s.is_owned)
+        .and_then(|s| s.base_url)
+        .and_then(|owned| crate::ai::normalize_compatible_base_url(&owned).ok())
+        .is_some_and(|owned| owned == target)
+}
+
 pub fn stop_locked() {
     let mgr = manager();
     mgr.cancel_pending();

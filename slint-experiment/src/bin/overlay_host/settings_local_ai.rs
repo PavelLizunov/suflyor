@@ -2183,10 +2183,12 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         let _done = source_done;
         let servers: Vec<_> = overlay_backend::local_ai::find_running_servers()
             .into_iter()
-            // Suflyor's own Strata already has its row in the Strata panel.
+            // Suflyor's own managed engines already have their rows in the catalogue.
+            // A foreign external server on the same port remains discoverable.
             .filter(|s| {
                 !(overlay_backend::local_ai::strata_running()
                     && overlay_backend::local_ai::is_managed_strata_endpoint(&s.base_url))
+                    && !overlay_backend::local_ai::catalog::desktop::owns_endpoint(&s.base_url)
             })
             .collect();
         let _ = slint::invoke_from_event_loop(move || {
@@ -2203,6 +2205,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
                         && !overlay_backend::local_ai::is_managed_strata_endpoint(
                             &c.ai_local_base_url,
                         )
+                        && !overlay_backend::local_ai::catalog::desktop::selected(&c)
                         && !listed_servers()
                             .iter()
                             .any(|s| s.is_current(&c.ai_local_base_url, &c.ai_local_model)),
@@ -2230,7 +2233,8 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
                 (
                     c.ai_provider.clone(),
                     c.ai_endpoint(false),
-                    overlay_backend::local_ai::is_managed_llama_config(&c),
+                    overlay_backend::local_ai::is_managed_llama_config(&c)
+                        || overlay_backend::local_ai::catalog::desktop::selected(&c),
                 )
             })
     };
@@ -2300,6 +2304,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
             log::warn!("Catalog update unavailable, keeping the last verified list");
         }
         let engines = catalogue::discover(&root, &library);
+        let quarantined = ai::catalog::basalt_setup::quarantined_bytes(&root);
         let mut disk = ai::scan_model_directory(&library, &root);
         if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
             if !disk.ggufs.contains(&file) {
@@ -2330,7 +2335,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
                 *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = first;
             }
             let c = shared.read();
-            catalogue::set_disk(&w, &c, disk, engines);
+            catalogue::set_disk(&w, &c, disk, engines, quarantined);
             show_found_models(&w, &c);
         });
     });

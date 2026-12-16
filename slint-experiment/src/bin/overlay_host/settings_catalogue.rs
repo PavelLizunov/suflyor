@@ -43,6 +43,7 @@ struct Inventory {
     applied_server: Option<ServerList>,
     installing: Option<(PathBuf, StrataVariant)>,
     activating: Option<FoundStrata>,
+    quarantined_bytes: u64,
 }
 
 struct ServerList {
@@ -162,12 +163,29 @@ pub(super) fn set_disk(
     cfg: &Config,
     disk: DiskModels,
     engines: Vec<EngineRow>,
+    quarantined_bytes: u64,
 ) {
     INVENTORY.with_borrow_mut(|i| {
         i.disk = disk;
         i.engines = engines;
+        i.quarantined_bytes = quarantined_bytes;
     });
     render(win, cfg);
+}
+
+fn format_quarantine_size(bytes: u64, ru: bool) -> String {
+    if bytes == 0 {
+        return String::new();
+    }
+    if bytes >= 100_000_000 {
+        format!("{:.1} {}", bytes as f64 / 1e9, if ru { "ГБ" } else { "GB" })
+    } else {
+        format!(
+            "{:.1} {}",
+            (bytes as f64 / 1e6).max(0.1),
+            if ru { "МБ" } else { "MB" }
+        )
+    }
 }
 
 pub(super) fn set_upstream(win: &SettingsWindow, cfg: &Config, value: StrataCatalogue) {
@@ -226,7 +244,8 @@ fn selected_server(cfg: &Config) -> Option<(String, bool, &str)> {
     let (base, cloud, model) = match cfg.ai_provider.as_str() {
         "local"
             if !local_ai::is_managed_llama_config(cfg)
-                && !local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url) =>
+                && !local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
+                && !local_ai::catalog::desktop::selected(cfg) =>
         {
             (&cfg.ai_local_base_url, false, &cfg.ai_local_model)
         }
@@ -683,12 +702,13 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let is_local = cfg.ai_provider == "local";
     let managed = is_local && local_ai::is_managed_llama_config(cfg);
     let mut rows = Vec::new();
-    let catalog_busy = INVENTORY.with_borrow(|i| {
+    let (catalog_busy, quarantined_bytes) = INVENTORY.with_borrow(|i| {
         for item in &i.engines {
             rows.push(item.row(cfg, i.job.as_ref()))
         }
-        i.job.is_some()
+        (i.job.is_some(), i.quarantined_bytes)
     });
+    w.set_basalt_quarantine_size(format_quarantine_size(quarantined_bytes, ru).into());
     if !w.get_llama_installed() || (w.get_local_ai_installing() && !catalog_busy) {
         let mut row = Row::new(
             tr(
@@ -971,7 +991,7 @@ pub(super) fn wire(
     state: &slint_replay::app_state::SharedState,
     overlay: &slint::Weak<super::OverlayBarWindow>,
 ) {
-    let state = state.clone();
+    let row_state = state.clone();
     let overlay = overlay.clone();
     let weak = w.as_weak();
     let shared = cfg.clone();
@@ -1011,7 +1031,7 @@ pub(super) fn wire(
         }
         match action {
             Action::None => {}
-            Action::Catalog(pick) => start_job(&w, &shared, &state, &overlay, pick),
+            Action::Catalog(pick) => start_job(&w, &shared, &row_state, &overlay, pick),
             Action::Engine => w.invoke_install_local_ai_clicked(),
             Action::Bootstrap => w.invoke_strata_install_clicked(),
             Action::Vision => w.invoke_download_vision12b_clicked(),
@@ -1064,6 +1084,77 @@ pub(super) fn wire(
             }
         }
     });
+    let weak = w.as_weak();
+    let shared = cfg.clone();
+    let state = state.clone();
+    w.on_basalt_quarantine_clear(move || {
+        let Some(w) = weak.upgrade() else { return };
+        if w.get_strata_busy()
+            || w.get_local_ai_installing()
+            || w.get_quality_downloading()
+            || w.get_model_switching()
+        {
+            return;
+        }
+        let busy = state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .local_ai_busy
+            .clone();
+        let Some(guard) = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy) else {
+            return;
+        };
+        let ru = shared.read().ui_is_ru();
+        w.set_local_choice_status(
+            if ru {
+                "Удаляем повреждённые загрузки Basalt…"
+            } else {
+                "Removing rejected Basalt downloads…"
+            }
+            .into(),
+        );
+        let weak = weak.clone();
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            let root = local_ai::default_root();
+            let result = catalog::basalt_setup::clear_quarantine(&root);
+            let remaining = catalog::basalt_setup::quarantined_bytes(&root);
+            let _ = slint::invoke_from_event_loop(move || {
+                drop(guard);
+                INVENTORY.with_borrow_mut(|i| i.quarantined_bytes = remaining);
+                if let Some(w) = weak.upgrade() {
+                    let c = shared.read();
+                    let ru = c.ui_is_ru();
+                    let msg = match result {
+                        Ok(0) => {
+                            if ru {
+                                "Повреждённых загрузок Basalt не найдено.".to_string()
+                            } else {
+                                "No rejected Basalt downloads found.".to_string()
+                            }
+                        }
+                        Ok(freed) => {
+                            let label = format_quarantine_size(freed, ru);
+                            if ru {
+                                format!("Освобождено {label} из отклонённых загрузок Basalt.")
+                            } else {
+                                format!("Freed {label} from rejected Basalt downloads.")
+                            }
+                        }
+                        Err(_) => {
+                            if ru {
+                                "Не удалось удалить отклонённые загрузки Basalt.".to_string()
+                            } else {
+                                "Could not remove rejected Basalt downloads.".to_string()
+                            }
+                        }
+                    };
+                    w.set_local_choice_status(msg.into());
+                    render(&w, &c);
+                }
+            });
+        });
+    });
 }
 
 #[cfg(test)]
@@ -1114,6 +1205,25 @@ mod server_catalogue_tests {
         let verified = displayed(&inventory);
         assert_eq!(verified.len(), 1);
         assert!(verified[0].2 && !verified[0].1.contains("Saved model"));
+    }
+
+    #[test]
+    fn managed_basalt_does_not_duplicate_as_external_server_while_foreign_server_stays_listed() {
+        let managed = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:8092/v1".into(),
+            ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+            ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+            ui_language: "en".into(),
+            ..Config::defaults()
+        };
+        assert!(selected_server(&managed).is_none());
+
+        let foreign = Config {
+            ai_local_recipe: None,
+            ..managed
+        };
+        assert!(selected_server(&foreign).is_some());
     }
 }
 

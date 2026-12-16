@@ -795,6 +795,23 @@ impl Config {
         true
     }
 
+    /// Permanently remove one profile from the trash.
+    pub fn purge_deleted_profile(&mut self, index: usize) -> bool {
+        if index < self.deleted_profiles.len() {
+            self.deleted_profiles.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Permanently remove every profile from the trash. Returns how many were removed.
+    pub fn clear_deleted_profiles(&mut self) -> usize {
+        let count = self.deleted_profiles.len();
+        self.deleted_profiles.clear();
+        count
+    }
+
     /// Persist edited context into the live `meeting_context` AND, if a profile
     /// is active, into that profile so the picker and the live field never drift.
     pub fn save_active_context(&mut self, text: &str) {
@@ -1480,7 +1497,10 @@ impl Config {
             }
         };
         match self.vision_provider.as_str() {
-            P100_PROVIDER => self.p100_vision_endpoint(),
+            // macOS settings have no P100 vision selector; fail closed rather
+            // than routing F8 silently after a portable config import.
+            P100_PROVIDER if !cfg!(target_os = "macos") => self.p100_vision_endpoint(),
+            P100_PROVIDER => None,
             "same" if !self.same_text_model_accepts_images_declared() => None,
             "same" => Some(self.ai_endpoint(false)),
             "cloud" => Some(AiEndpoint {
@@ -2407,6 +2427,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("deleted_profiles");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
         fields.remove("stt_gigaam_v3_custom_dir");

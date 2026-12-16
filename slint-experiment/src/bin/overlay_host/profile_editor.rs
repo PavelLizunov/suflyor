@@ -67,6 +67,8 @@ enum Edit {
     Rename(SharedString),
     Delete,
     Restore(i32),
+    Purge(i32),
+    ClearTrash,
 }
 
 fn apply(w: &SettingsWindow, shared: &config::SharedConfig, edit: Edit) {
@@ -118,8 +120,22 @@ fn apply(w: &SettingsWindow, shared: &config::SharedConfig, edit: Edit) {
             next.delete_active_profile();
             Some(tr("Moved to trash", "Профиль в корзине"))
         }
-        Edit::Restore(i) if next.restore_profile(i as usize) => {
+        Edit::Restore(i)
+            if usize::try_from(i)
+                .ok()
+                .is_some_and(|idx| next.restore_profile(idx)) =>
+        {
             Some(tr("Profile restored", "Профиль восстановлен"))
+        }
+        Edit::Purge(i)
+            if usize::try_from(i)
+                .ok()
+                .is_some_and(|idx| next.purge_deleted_profile(idx)) =>
+        {
+            Some(tr("Deleted from trash", "Профиль удалён из корзины"))
+        }
+        Edit::ClearTrash if next.clear_deleted_profiles() > 0 => {
+            Some(tr("Trash emptied", "Корзина очищена"))
         }
         _ => return,
     };
@@ -179,4 +195,8 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
     win.on_profile_delete(move || delete(Edit::Delete));
     let restore = handler();
     win.on_profile_restore(move |i| restore(Edit::Restore(i)));
+    let purge = handler();
+    win.on_profile_purge(move |i| purge(Edit::Purge(i)));
+    let clear_trash = handler();
+    win.on_profile_clear_trash(move || clear_trash(Edit::ClearTrash));
 }

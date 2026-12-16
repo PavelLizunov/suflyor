@@ -3009,3 +3009,27 @@ msgstr "Удалить сессии"
 
 msgid "Processing recordings…"
 msgstr "Обработка записей…"
+
+msgid "Audio is compressed in the archive. Restore it in Session archive to play."
+msgstr "Звук сжат в архиве. Чтобы прослушать, восстановите его в Архиве сессий."
+
+msgid "Rejected Basalt downloads take {}."
+msgstr "Отклонённые загрузки Basalt занимают {}."
+
+msgid "Delete rejected downloads"
+msgstr "Удалить отклонённые загрузки"
+
+msgid "Delete permanently"
+msgstr "Удалить навсегда"
+
+msgid "Empty trash"
+msgstr "Очистить корзину"
+
+msgid "Empty profile trash permanently? This cannot be undone."
+msgstr "Очистить корзину профилей навсегда? Это действие нельзя отменить."
+
+msgid "Delete this profile from trash permanently? This cannot be undone."
+msgstr "Удалить этот профиль из корзины навсегда? Это действие нельзя отменить."
+
+msgid "Confirm delete"
+msgstr "Подтвердить удаление"
