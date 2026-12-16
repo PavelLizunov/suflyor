@@ -314,6 +314,9 @@ pub(crate) fn open_settings(
         let cfg_tab = cfg.clone();
         win.on_tab_selected(move |idx| {
             let Some(w) = weak.upgrade() else { return };
+            if idx != 11 {
+                w.set_basalt_quarantine_pending(false);
+            }
             if super::tile_copy::subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED
                 && idx != super::settings_voice::subscription::TAB
                 && (super::settings_voice::subscription::is_open()
@@ -1457,6 +1460,7 @@ pub(crate) fn open_settings(
         super::settings_voice::subscription::reset();
         super::settings_voice::byo::reset();
         if let Some(w) = weak_close.upgrade() {
+            w.set_basalt_quarantine_pending(false);
             #[cfg(not(target_os = "macos"))]
             super::settings_ai::reset_server_form(&w);
             let _ = w.hide();
@@ -2136,6 +2140,7 @@ pub(crate) fn populate_token_status(
         super::settings_ai::reset_server_form(win);
         win.set_server_status("".into());
     }
+    win.set_basalt_quarantine_pending(false);
     win.set_call_draft_status("".into());
     win.set_profile_trash_confirm(0);
     settings_mlx::populate(win);

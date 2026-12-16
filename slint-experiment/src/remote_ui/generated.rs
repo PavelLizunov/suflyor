@@ -4657,6 +4657,7 @@ struct SettingsWindowProps {
     audio_save_state: i32,
     auto_tiles_enabled: bool,
     backup_has_secrets: bool,
+    basalt_quarantine_pending: bool,
     basalt_quarantine_size: slint::SharedString,
     call_draft_busy: bool,
     call_draft_context: slint::SharedString,
@@ -5049,6 +5050,7 @@ impl Default for SettingsWindowProps {
             audio_save_state: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             auto_tiles_enabled: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
             backup_has_secrets: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            basalt_quarantine_pending: Default::default(),
             basalt_quarantine_size: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             call_draft_busy: Default::default(),
@@ -5534,6 +5536,7 @@ struct SettingsWindowCallbacks {
     auto_tiles_enabled_changed: Handler<dyn FnMut(bool) -> ()>,
     backup_status_requested: Handler<dyn FnMut() -> ()>,
     basalt_quarantine_clear: Handler<dyn FnMut() -> ()>,
+    basalt_quarantine_confirm: Handler<dyn FnMut(bool) -> ()>,
     builtin_model_use: Handler<dyn FnMut(i32) -> ()>,
     cancel_local_ai_clicked: Handler<dyn FnMut() -> ()>,
     cancel_model_speed: Handler<dyn FnMut() -> ()>,
@@ -6128,6 +6131,15 @@ impl SettingsWindow {
     }
     pub fn get_backup_has_secrets(&self) -> bool {
         self.0.props.borrow().backup_has_secrets.clone()
+    }
+    pub fn set_basalt_quarantine_pending(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("basalt-quarantine-pending", value.to_json());
+        self.0.props.borrow_mut().basalt_quarantine_pending = value;
+    }
+    pub fn get_basalt_quarantine_pending(&self) -> bool {
+        self.0.props.borrow().basalt_quarantine_pending.clone()
     }
     pub fn set_basalt_quarantine_size(&self, value: slint::SharedString) {
         self.0
@@ -8965,6 +8977,20 @@ impl SettingsWindow {
         self.0.base.send_invoke("basalt-quarantine-clear", vec![]);
         Default::default()
     }
+    pub fn on_basalt_quarantine_confirm(&self, f: impl FnMut(bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().basalt_quarantine_confirm = Handler(Some(f));
+    }
+    pub fn invoke_basalt_quarantine_confirm(&self, arg0: bool) -> () {
+        let handler = self.0.callbacks.borrow().basalt_quarantine_confirm.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("basalt-quarantine-confirm", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_builtin_model_use(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().builtin_model_use = Handler(Some(f));
@@ -11373,6 +11399,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("auto-tiles-enabled".into(), p.auto_tiles_enabled.to_json());
         m.insert("backup-has-secrets".into(), p.backup_has_secrets.to_json());
         m.insert(
+            "basalt-quarantine-pending".into(),
+            p.basalt_quarantine_pending.to_json(),
+        );
+        m.insert(
             "basalt-quarantine-size".into(),
             p.basalt_quarantine_size.to_json(),
         );
@@ -12220,6 +12250,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "backup-has-secrets" => {
                 p.backup_has_secrets = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "basalt-quarantine-pending" => {
+                p.basalt_quarantine_pending = <bool>::from_json(value).ok_or("bad value")?
             }
             "basalt-quarantine-size" => {
                 p.basalt_quarantine_size =
@@ -13378,6 +13411,15 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().basalt_quarantine_clear.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "basalt-quarantine-confirm" => {
+                let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().basalt_quarantine_confirm.clone();
+                Ok(handler
+                    .call(|f| f(a0))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

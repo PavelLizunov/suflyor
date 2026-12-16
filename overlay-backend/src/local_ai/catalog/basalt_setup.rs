@@ -291,76 +291,71 @@ pub(super) fn quarantine(root: &Path, recipe: &ModelRecipe) -> Result<()> {
     Ok(())
 }
 
-fn dir_bytes_no_symlinks(dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return 0;
+/// Exact candidates shown in the confirmation prompt. Never recursively
+/// delete a folder in a model directory that may also contain user imports.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Quarantine(Vec<(PathBuf, u64, std::time::SystemTime)>);
+
+impl Quarantine {
+    pub fn bytes(&self) -> u64 {
+        self.0
+            .iter()
+            .fold(0u64, |sum, (_, size, _)| sum.saturating_add(*size))
+    }
+
+    pub fn clear(&self, root: &Path) -> Result<u64> {
+        if self != &quarantine_snapshot(root) {
+            bail!("rejected downloads changed since review");
+        }
+        let mut freed = 0u64;
+        for (file, size, modified) in &self.0 {
+            let meta = fs::symlink_metadata(file)?;
+            if !meta.is_file() || meta.len() != *size || meta.modified()? != *modified {
+                bail!("rejected download changed since review");
+            }
+            fs::remove_file(file)?;
+            freed = freed.saturating_add(*size);
+            if let Some(dir) = file.parent() {
+                // Nonempty directories belong to the user.
+                let _ = fs::remove_dir(dir);
+            }
+        }
+        Ok(freed)
+    }
+}
+
+pub fn quarantine_snapshot(root: &Path) -> Quarantine {
+    let basalt = root.join("basalt");
+    let models = basalt.join("models");
+    if ![&basalt, &models]
+        .iter()
+        .all(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+    {
+        return Quarantine::default();
+    }
+    let Ok(entries) = fs::read_dir(models) else {
+        return Quarantine::default();
     };
-    let mut total = 0u64;
+    let mut files = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if meta.file_type().is_symlink() {
+        if !entry.file_name().to_string_lossy().starts_with("rejected-")
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
             continue;
         }
+        // quarantine() creates exactly one file with this fixed name.
+        let file = entry.path().join("damaged.pack");
+        let Ok(meta) = fs::symlink_metadata(&file) else {
+            continue;
+        };
         if meta.is_file() {
-            total = total.saturating_add(meta.len());
-        } else if meta.is_dir() {
-            total = total.saturating_add(dir_bytes_no_symlinks(&path));
+            if let Ok(stamp) = meta.modified() {
+                files.push((file, meta.len(), stamp));
+            }
         }
     }
-    total
-}
-
-fn quarantined_dirs(root: &Path) -> Vec<PathBuf> {
-    let models_dir = root.join("basalt/models");
-    let Ok(entries) = fs::read_dir(&models_dir) else {
-        return Vec::new();
-    };
-    let mut dirs = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if !name.starts_with("rejected-") {
-            continue;
-        }
-        let Ok(meta) = fs::symlink_metadata(&path) else {
-            continue;
-        };
-        if !meta.file_type().is_symlink() && meta.is_dir() {
-            dirs.push(path);
-        }
-    }
-    dirs.sort();
-    dirs
-}
-
-/// Total bytes held by quarantined `rejected-*` Basalt download folders under `root/basalt/models`.
-pub fn quarantined_bytes(root: &Path) -> u64 {
-    quarantined_dirs(root)
-        .into_iter()
-        .map(|dir| dir_bytes_no_symlinks(&dir))
-        .fold(0u64, u64::saturating_add)
-}
-
-/// Remove only `rejected-*` quarantine directories under `root/basalt/models`.
-/// Never deletes valid `.basalt` packs, `.basalt.part` downloads, or imported user packs.
-pub fn clear_quarantine(root: &Path) -> Result<u64> {
-    let mut freed = 0u64;
-    for dir in quarantined_dirs(root) {
-        let bytes = dir_bytes_no_symlinks(&dir);
-        fs::remove_dir_all(&dir).with_context(|| {
-            format!(
-                "failed to remove quarantined Basalt folder {}",
-                dir.display()
-            )
-        })?;
-        freed = freed.saturating_add(bytes);
-    }
-    Ok(freed)
+    files.sort();
+    Quarantine(files)
 }
 
 /// Download only. Never switch providers or stop a running engine here.
@@ -452,12 +447,24 @@ mod tests {
         fs::write(r1.join("damaged.pack"), vec![9u8; 100]).unwrap();
         fs::write(r2.join("damaged.pack"), vec![8u8; 250]).unwrap();
 
-        assert_eq!(quarantined_bytes(tmp.path()), 350);
-        let freed = clear_quarantine(tmp.path()).unwrap();
+        assert_eq!(quarantine_snapshot(tmp.path()).bytes(), 350);
+        let snapshot = quarantine_snapshot(tmp.path());
+        fs::write(r1.join("damaged.pack"), [0; 110]).unwrap();
+        assert!(snapshot.clear(tmp.path()).is_err());
+        assert!(r2.join("damaged.pack").exists());
+        fs::write(r1.join("damaged.pack"), [0; 100]).unwrap();
+        fs::write(r2.join("personal.basalt"), b"keep").unwrap();
+        let other = models.join("rejected-import");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("notes"), b"keep").unwrap();
+        let reviewed = quarantine_snapshot(tmp.path());
+        assert_eq!(reviewed.bytes(), 350);
+        let freed = reviewed.clear(tmp.path()).unwrap();
         assert_eq!(freed, 350);
-        assert_eq!(quarantined_bytes(tmp.path()), 0);
+        assert_eq!(quarantine_snapshot(tmp.path()).bytes(), 0);
         assert!(!r1.exists());
-        assert!(!r2.exists());
+        assert!(r2.join("personal.basalt").exists());
+        assert!(other.join("notes").exists());
         assert!(live.is_file());
         assert!(partial.is_file());
         assert!(other_dir.join("note.txt").is_file());

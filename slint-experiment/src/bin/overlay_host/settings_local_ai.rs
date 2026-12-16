@@ -2304,7 +2304,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
             log::warn!("Catalog update unavailable, keeping the last verified list");
         }
         let engines = catalogue::discover(&root, &library);
-        let quarantined = ai::catalog::basalt_setup::quarantined_bytes(&root);
+        let quarantined = ai::catalog::basalt_setup::quarantine_snapshot(&root);
         let mut disk = ai::scan_model_directory(&library, &root);
         if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
             if !disk.ggufs.contains(&file) {

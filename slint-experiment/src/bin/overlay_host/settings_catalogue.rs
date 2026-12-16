@@ -43,7 +43,7 @@ struct Inventory {
     applied_server: Option<ServerList>,
     installing: Option<(PathBuf, StrataVariant)>,
     activating: Option<FoundStrata>,
-    quarantined_bytes: u64,
+    quarantine: catalog::basalt_setup::Quarantine,
 }
 
 struct ServerList {
@@ -163,12 +163,15 @@ pub(super) fn set_disk(
     cfg: &Config,
     disk: DiskModels,
     engines: Vec<EngineRow>,
-    quarantined_bytes: u64,
+    quarantine: catalog::basalt_setup::Quarantine,
 ) {
     INVENTORY.with_borrow_mut(|i| {
         i.disk = disk;
         i.engines = engines;
-        i.quarantined_bytes = quarantined_bytes;
+        if i.quarantine != quarantine {
+            win.set_basalt_quarantine_pending(false);
+        }
+        i.quarantine = quarantine;
     });
     render(win, cfg);
 }
@@ -706,7 +709,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         for item in &i.engines {
             rows.push(item.row(cfg, i.job.as_ref()))
         }
-        (i.job.is_some(), i.quarantined_bytes)
+        (i.job.is_some(), i.quarantine.bytes())
     });
     w.set_basalt_quarantine_size(format_quarantine_size(quarantined_bytes, ru).into());
     if !w.get_llama_installed() || (w.get_local_ai_installing() && !catalog_busy) {
@@ -1087,8 +1090,20 @@ pub(super) fn wire(
     let weak = w.as_weak();
     let shared = cfg.clone();
     let state = state.clone();
+    let prompt = w.as_weak();
     w.on_basalt_quarantine_clear(move || {
+        if let Some(w) = prompt.upgrade() {
+            w.set_basalt_quarantine_pending(!w.get_basalt_quarantine_size().is_empty());
+        }
+    });
+    w.on_basalt_quarantine_confirm(move |confirmed| {
         let Some(w) = weak.upgrade() else { return };
+        let pending = w.get_basalt_quarantine_pending();
+        w.set_basalt_quarantine_pending(false);
+        if !confirmed || !pending {
+            return;
+        }
+        let reviewed = INVENTORY.with_borrow(|i| i.quarantine.clone());
         if w.get_strata_busy()
             || w.get_local_ai_installing()
             || w.get_quality_downloading()
@@ -1117,11 +1132,11 @@ pub(super) fn wire(
         let shared = shared.clone();
         std::thread::spawn(move || {
             let root = local_ai::default_root();
-            let result = catalog::basalt_setup::clear_quarantine(&root);
-            let remaining = catalog::basalt_setup::quarantined_bytes(&root);
+            let result = reviewed.clear(&root);
+            let remaining = catalog::basalt_setup::quarantine_snapshot(&root);
             let _ = slint::invoke_from_event_loop(move || {
                 drop(guard);
-                INVENTORY.with_borrow_mut(|i| i.quarantined_bytes = remaining);
+                INVENTORY.with_borrow_mut(|i| i.quarantine = remaining);
                 if let Some(w) = weak.upgrade() {
                     let c = shared.read();
                     let ru = c.ui_is_ru();

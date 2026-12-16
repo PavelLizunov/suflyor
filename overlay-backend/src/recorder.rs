@@ -515,6 +515,26 @@ pub fn recordings_dir() -> Result<PathBuf> {
     Ok(root.join("recordings"))
 }
 
+fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
+    root.parent()
+        .is_some_and(|data_root| crate::recording_storage::has_archive(data_root, id))
+}
+
+// A transfer may have started or completed since the retention scan.
+fn lease_for_pruning(
+    root: &Path,
+    path: &Path,
+    scanned: std::time::SystemTime,
+) -> Option<crate::recording_storage::RecordingLease> {
+    let lease = crate::recording_storage::RecordingLease::acquire(path)?;
+    if is_archived_session(root, path.file_name()?)
+        || path.metadata().ok()?.modified().ok()? != scanned
+    {
+        return None;
+    }
+    Some(lease)
+}
+
 /// Keep the newest `keep` session sub-directories of `root` (by directory
 /// modified-time), deleting older ones recursively. Returns the number removed.
 /// `keep == 0` means "unbounded" (no-op). A directory modified within `min_age`
@@ -525,11 +545,6 @@ pub fn recordings_dir() -> Result<PathBuf> {
 ///
 /// # Errors
 /// Returns Err only if `root` exists but can't be enumerated.
-fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
-    root.parent()
-        .is_some_and(|data_root| crate::recording_storage::has_archive(data_root, id))
-}
-
 pub fn prune_old_recordings_in(
     root: &Path,
     keep: usize,
@@ -562,6 +577,9 @@ pub fn prune_old_recordings_in(
         {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;
@@ -622,6 +640,9 @@ fn prune_recordings_older_than_at(
         if age < min_age || age <= max_age {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;
@@ -683,6 +704,9 @@ pub fn prune_recordings_over_total_in(
         {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;

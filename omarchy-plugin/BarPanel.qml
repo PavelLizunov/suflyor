@@ -290,6 +290,27 @@ Ui.Panel {
                 onClicked: root.fire("pause-toggle-clicked")
               }
             }
+            Bar.ButtonsRow {
+              Action {
+                id: desktopStrip
+                objectName: "bar-desktop-strip"
+                property bool failed: false
+                text: root.tr("16:10 desktop with sidebar")
+                checkable: true
+                selected: !!root.service && root.service.stripMode === 1
+                onClicked: failed = !root.service.toggleDesktopStrip()
+                onSelectedChanged: failed = false
+              }
+            }
+            Readout {
+              width: parent.width
+              visible: desktopStrip.failed || desktopStrip.selected
+              text: desktopStrip.failed || (desktopStrip.selected && !root.service.docked)
+                ? root.tr("Not enough room on this screen. Try the wide sidebar.")
+                : root.tr("To keep answers private, share a window or select the area left of the sidebar.")
+              color: Commons.Color.muted
+              font.pixelSize: Style.font.caption
+            }
             Readout {
               width: parent.width
               visible: !root.compact && root.sessionActive && text !== ""

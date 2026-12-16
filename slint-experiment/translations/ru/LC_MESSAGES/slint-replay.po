@@ -3033,3 +3033,6 @@ msgstr "Удалить этот профиль из корзины навсег�
 
 msgid "Confirm delete"
 msgstr "Подтвердить удаление"
+
+msgid "Permanently delete rejected Basalt downloads? Installed models will stay."
+msgstr "Удалить отклонённые загрузки Basalt навсегда? Установленные модели останутся."

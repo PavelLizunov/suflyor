@@ -2807,6 +2807,19 @@
             "prim": "void"
           }
         },
+        "basalt-quarantine-confirm": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "builtin-model-use": {
           "args": [
             {
@@ -4805,6 +4818,12 @@
         },
         "backup-has-secrets": {
           "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "basalt-quarantine-pending": {
           "dir": "in-out",
           "type": {
             "prim": "bool"

@@ -32,6 +32,8 @@ Column {
   readonly property bool searching: p("found-models-searching", false)
   readonly property int unavailableCount: p("unavailable-model-count", 0)
   property bool catalogueOpen: true
+  readonly property bool confirmCleanup: p("basalt-quarantine-pending", false)
+  onCatalogueOpenChanged: if (!catalogueOpen && confirmCleanup) call("basalt-quarantine-confirm", [false])
   Connections {
     target: root.service
     function onModelCatalogueRequested() { root.catalogueOpen = true }
@@ -222,9 +224,28 @@ Column {
         }
         C.SettingsButton {
           compact: true
+          visible: !root.confirmCleanup
           text: root.tr("Delete rejected downloads")
           enabled: root.idle
           onClicked: root.call("basalt-quarantine-clear")
+        }
+      }
+      C.WrapBlock {
+        visible: root.confirmCleanup
+        C.SettingsCaption {
+          text: root.tr("Permanently delete rejected Basalt downloads? Installed models will stay.")
+          color: Commons.Color.urgent
+        }
+        C.SettingsButtonsRow {
+          C.SettingsDangerButton {
+            text: root.tr("Delete permanently")
+            enabled: root.idle
+            onClicked: root.call("basalt-quarantine-confirm", [true])
+          }
+          C.SettingsButton {
+            text: root.tr("Cancel")
+            onClicked: root.call("basalt-quarantine-confirm", [false])
+          }
         }
       }
       C.SettingsCaption { visible: root.searching; text: root.tr("Looking for models on this PC…") }

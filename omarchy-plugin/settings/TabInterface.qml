@@ -52,6 +52,7 @@ Column {
       width: parent.width
       text: root.service ? root.service.tr(failed || (root.service.stripMode && !root.service.docked)
         ? "Not enough room on this screen. Try the wide sidebar."
+        : root.service.stripMode === 1 ? "To keep answers private, share a window or select the area left of the sidebar."
         : "The sidebar reserves space for answers on this monitor. Wide sidebar (320 px) is recommended for reading. Expand a reply for all actions.", []) : ""
     }
     C.SettingsRow {

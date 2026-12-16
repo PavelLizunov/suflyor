@@ -492,7 +492,9 @@ export component SettingsWindow inherits Window {
     callback catalogue-state-changed();
     callback catalogue-refresh();
     callback catalogue-row-use(int);
+    in-out property <bool> basalt-quarantine-pending;
     callback basalt-quarantine-clear();
+    callback basalt-quarantine-confirm(bool);
     callback now-refresh-requested();
     in-out property <bool> llama-installed: false;
     in-out property <bool> local-more-open: false;
@@ -2934,10 +2936,31 @@ export component SettingsWindow inherits Window {
                                     vertical-alignment: center;
                                     horizontal-stretch: 1;
                                 }
-                                Button {
+                                if !root.basalt-quarantine-pending : Button {
                                     text: @tr("Delete rejected downloads");
                                     enabled: !root.builtin-busy && !root.strata-busy;
                                     clicked => { root.basalt-quarantine-clear(); }
+                                }
+                            }
+                            if root.basalt-quarantine-pending : VerticalLayout {
+                                spacing: Metrics.space-sm;
+                                Text {
+                                    text: @tr("Permanently delete rejected Basalt downloads? Installed models will stay.");
+                                    wrap: word-wrap;
+                                    font-size: Metrics.font-label;
+                                    color: Theme.warning;
+                                }
+                                HorizontalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Button {
+                                        text: @tr("Delete permanently");
+                                        enabled: !root.builtin-busy && !root.strata-busy;
+                                        clicked => { root.basalt-quarantine-confirm(true); }
+                                    }
+                                    Button {
+                                        text: @tr("Cancel");
+                                        clicked => { root.basalt-quarantine-confirm(false); }
+                                    }
                                 }
                             }
                             if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }

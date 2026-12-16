@@ -100,7 +100,7 @@ Item {
   function focusedScreen() {
     var monitor = Hyprland.focusedMonitor
     var name = monitor ? String(monitor.name || "") : ""
-    for (var i = 0; i < Quickshell.screens.length; i++) {
+    for (let i = 0; i < Quickshell.screens.length; i++) {
       if (Quickshell.screens[i].name === name) return Quickshell.screens[i]
     }
     return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
@@ -118,25 +118,36 @@ Item {
     property int mode: 0
     property string monitor: ""
     property bool autoCloseDocked: false
+    property string restoreWideMonitor: ""
   }
   readonly property int stripMode: layoutPrefs.mode
   readonly property bool stripAutoClose: layoutPrefs.autoCloseDocked
   readonly property var stripScreen: !layoutPrefs.mode ? null
     : (Quickshell.screens.find(s => s.name === layoutPrefs.monitor) || root.focusedScreen())
   readonly property string stripMonitorName: stripScreen ? String(stripScreen.name || "") : ""
-  readonly property int stripWidth: !stripScreen || !stripMode ? 0 : stripMode === 1
-    ? Math.round(stripScreen.width - stripScreen.height * 1.6) : Math.min(320, Math.floor(stripScreen.width / 3))
+  function sidebarWidth(screen, mode) {
+    if (!screen || !mode) return 0
+    return mode === 1 ? Math.round(screen.width - screen.height * 1.6)
+                      : Math.min(320, Math.floor(screen.width / 3))
+  }
+  readonly property int stripWidth: sidebarWidth(stripScreen, stripMode)
   readonly property bool docked: root.running && root.stripWidth >= 128
   property string expandedTile: ""
-  function setStrip(mode) {
-    if (mode < 0 || mode > 2) return false
-    const screen = root.focusedScreen()
-    if (mode && (!screen || (mode === 1 && Math.round(screen.width - screen.height * 1.6) < 128))) return false
+  function setStrip(mode, targetScreen, restoreWideMonitor) {
+    const screen = targetScreen || root.focusedScreen()
+    if (![0, 1, 2].includes(mode) || (mode && sidebarWidth(screen, mode) < 128)) return false
+    layoutPrefs.restoreWideMonitor = restoreWideMonitor || ""
     layoutPrefs.monitor = mode ? screen.name : ""
     layoutPrefs.mode = mode
     layoutPrefs.sync()
     root.expandedTile = ""
     return true
+  }
+  function toggleDesktopStrip() {
+    if (stripMode !== 1)
+      return setStrip(1, root.focusedScreen(), stripMode === 2 ? stripMonitorName : "")
+    const previous = Quickshell.screens.find(s => s.name === layoutPrefs.restoreWideMonitor)
+    return previous && sidebarWidth(previous, 2) >= 128 ? setStrip(2, previous) : setStrip(0)
   }
   function setStripAutoClose(enabled) {
     layoutPrefs.autoCloseDocked = !!enabled
@@ -145,7 +156,7 @@ Item {
   function moveStripToFocusedMonitor() {
     if (!layoutPrefs.mode) return false
     const screen = root.focusedScreen()
-    if (!screen || (layoutPrefs.mode === 1 && Math.round(screen.width - screen.height * 1.6) < 128)) return false
+    if (sidebarWidth(screen, layoutPrefs.mode) < 128) return false
     layoutPrefs.monitor = screen.name
     layoutPrefs.sync()
     return true

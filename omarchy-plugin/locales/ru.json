@@ -543,6 +543,7 @@
  "Pause recording": "Приостановить запись",
  "Pause the session": "Приостановить сессию",
  "Paused": "Пауза",
+ "Permanently delete rejected Basalt downloads? Installed models will stay.": "Удалить отклонённые загрузки Basalt навсегда? Установленные модели останутся.",
  "Persistent context sent with every AI request — your role, focus areas, vocabulary. Saved to config; applied to new AI calls immediately.": "Постоянный контекст, отправляемый с каждым запросом к AI — ваша роль, области фокуса, словарь. Сохраняется в конфиг и сразу применяется к новым запросам.",
  "Personal memory": "Личная память",
  "Personal memory is stored locally. Approved items are added to new AI requests and may be sent to your configured AI provider.": "Личная память хранится локально. Одобренные элементы добавляются в новые AI-запросы и могут отправляться настроенному AI-провайдеру.",
