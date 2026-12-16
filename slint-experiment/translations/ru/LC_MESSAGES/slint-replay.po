@@ -2910,3 +2910,51 @@ msgstr "Не удалось отправить вопрос. Повторите 
 
 msgid "x"
 msgstr "x"
+
+msgid "Apply"
+msgstr "Применить"
+
+msgid "Test and apply"
+msgstr "Проверить и применить"
+
+msgid "Apply for text answers only"
+msgstr "Применить только для ответов"
+
+msgid "Use for screenshots (F8)"
+msgstr "Использовать для скриншотов (F8)"
+
+msgid "Use this model for screenshots (F8)"
+msgstr "Использовать эту модель для скриншотов (F8)"
+
+msgid "Active for answers · Screenshots (F8): enabled"
+msgstr "Используется для ответов · Скриншоты (F8): включены"
+
+msgid "Active for answers · Screenshots (F8): separate or off"
+msgstr "Используется для ответов · Скриншоты (F8): отдельно или выключены"
+
+msgid "Sign in and refresh account models to confirm screenshot support."
+msgstr "Войдите в аккаунт и обновите список моделей, чтобы подтвердить поддержку скриншотов."
+
+msgid "The selected Codex model is text-only; screenshots (F8) stay separate or off."
+msgstr "Выбранная модель Codex поддерживает только текст; скриншоты (F8) остаются отдельно или выключены."
+
+msgid "Ninitux subscription"
+msgstr "Подписка Ninitux"
+
+msgid "Ninitux subscription provides text answers through guided setup. Screenshots (F8) stay configured independently."
+msgstr "Подписка Ninitux даёт текстовые ответы через мастер настройки. Скриншоты (F8) настраиваются отдельно."
+
+msgid "Open guided setup"
+msgstr "Открыть мастер настройки"
+
+msgid "Subscription answers handle text only; your F8 screenshot model stays unchanged."
+msgstr "Модель подписки отвечает только по тексту; ваша модель для скриншотов (F8) остаётся без изменений."
+
+msgid "Continue without speech setup"
+msgstr "Продолжить без настройки речи"
+
+msgid "Selected for answers · add an API key to activate"
+msgstr "Выбрано для ответов · добавьте API-ключ для активации"
+
+msgid "Selected for answers · sign in to ChatGPT and refresh models"
+msgstr "Выбрано для ответов · войдите в ChatGPT и обновите список моделей"

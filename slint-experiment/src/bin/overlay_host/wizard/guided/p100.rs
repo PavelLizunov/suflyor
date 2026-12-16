@@ -2960,7 +2960,7 @@ mod tests {
     fn text_only_exit_is_visible_only_after_a_failed_speech_check() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let ui = std::fs::read_to_string(root.join("ui/wizard.slint")).expect("read wizard");
-        assert!(ui.contains("Work with text only"));
+        assert!(ui.contains("Continue without speech setup"));
         assert!(ui.contains("root.p100-phase == 6 && root.p100-text-only-option"));
         assert!(ui.contains("root.p100-phase == 9"));
     }

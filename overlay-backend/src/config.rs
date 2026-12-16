@@ -67,6 +67,11 @@ pub struct Config {
     pub ai_keyless_bridge_url: String,
     pub ai_model: String,   // Live answers — fast, default claude-haiku-4-5
     pub prep_model: String, // Pre-meeting context structuring — smart, default claude-sonnet-4-5
+    /// Explicit declaration (verified by synthetic image probe) that the cloud
+    /// OpenAI-compatible bridge model accepts screenshot images. Default OFF
+    /// (fail-closed) so text-only bridges never claim image support implicitly.
+    #[serde(default)]
+    pub ai_cloud_vision: bool,
 
     /// EXPERIMENTAL — when true, the system prompt is sent with Anthropic
     /// `cache_control: ephemeral` so a pass-through bridge can prompt-cache
@@ -817,6 +822,20 @@ impl Config {
             && self.ai_model == FACTORY_BRIDGE_MODEL
     }
 
+    /// True only when both the factory sample bridge AND every Vision (F8) field
+    /// remain completely untouched defaults. Used to suggest enabling F8 on a
+    /// newly chosen image-capable provider without ever overriding an explicit
+    /// `off` or custom Vision setup.
+    #[must_use]
+    pub fn vision_is_unconfigured_factory(&self) -> bool {
+        self.has_factory_bridge_example()
+            && self.vision_provider == "cloud"
+            && self.vision_base_url.trim().is_empty()
+            && self.vision_bearer.trim().is_empty()
+            && self.vision_model.trim().is_empty()
+            && self.ai_bearer.trim().is_empty()
+    }
+
     pub fn defaults() -> Self {
         Self {
             config_version: CURRENT_CONFIG_VERSION,
@@ -832,6 +851,7 @@ impl Config {
             ai_keyless_bridge_url: String::new(),
             ai_model: FACTORY_BRIDGE_MODEL.into(),
             prep_model: "claude-sonnet-4-6".into(),
+            ai_cloud_vision: false,
             ai_prompt_cache: false,
             ai_provider: default_ai_provider(),
             subscription_answer_id: String::new(),
@@ -1080,6 +1100,11 @@ impl Config {
         if self.vision_provider == "same" {
             if let Some(previous) = self.vision_endpoint() {
                 match self.ai_provider.as_str() {
+                    "cloud" => {
+                        self.vision_base_url.clone_from(&previous.base_url);
+                        self.vision_bearer.clone_from(&previous.bearer);
+                        self.vision_model.clone_from(&previous.model);
+                    }
                     "local" => {
                         self.vision_local_base_url.clone_from(&previous.base_url);
                         self.vision_local_bearer.clone_from(&previous.bearer);
@@ -1343,13 +1368,14 @@ impl Config {
     #[must_use]
     pub fn same_text_model_accepts_images_declared(&self) -> bool {
         match self.ai_provider.as_str() {
+            "cloud" => self.ai_cloud_vision,
             "mlx" => crate::mlx_install::catalog_model(&self.ai_mlx_model)
                 .is_some_and(|model| model.supports_images),
             "local" => self.ai_local_vision,
             "codex" if cfg!(any(windows, target_os = "linux")) => {
                 !self.codex_model.trim().is_empty() && self.codex_model == self.codex_vision_model
             }
-            // "p100" (text-only gateway), "same" fallbacks and unknown
+            // "p100" / "subscription" (text-only gateways) and unknown
             // providers never declare image input; an explicit vision route
             // stays independent.
             _ => false,
@@ -1603,8 +1629,9 @@ impl Config {
         let (vision_configured, vision_detail) = match self.vision_endpoint() {
             Some(ep) => {
                 let is_codex = ep.protocol == AiProtocol::CodexSubscription;
-                let ok =
-                    !ep.model.trim().is_empty() && (is_codex || !ep.base_url.trim().is_empty());
+                let auth_ok = self.endpoint_has_auth(&ep);
+                let ok = !ep.model.trim().is_empty()
+                    && (is_codex || (!ep.base_url.trim().is_empty() && auth_ok));
                 let d = if ok {
                     if is_codex {
                         format!("codex · account · {}", ep.model)
@@ -2184,6 +2211,7 @@ fn migrate_legacy_vision_same(cfg: &mut Config) -> bool {
         return false;
     }
     let replacement = match cfg.ai_provider.as_str() {
+        "cloud" if cfg.ai_cloud_vision => return false,
         "cloud" => "cloud",
         "openai" => "openai",
         "anthropic" => "anthropic",
@@ -2419,6 +2447,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_keyless_bridge_url = imported.ai_keyless_bridge_url;
     next.ai_model = imported.ai_model;
     next.prep_model = imported.prep_model;
+    next.ai_cloud_vision = imported.ai_cloud_vision;
     next.ai_prompt_cache = imported.ai_prompt_cache;
     next.openai_base_url = imported.openai_base_url;
     next.openai_model = imported.openai_model;

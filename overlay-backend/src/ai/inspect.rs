@@ -1,5 +1,5 @@
 use super::control::{
-    apply_local_no_think, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
+    apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
     http_client, resolve_managed_mlx_endpoint, transport_failure_kind,
 };
 use super::provider;
@@ -172,6 +172,15 @@ impl std::fmt::Display for CompatibleHttpStatus {
 
 impl std::error::Error for CompatibleHttpStatus {}
 
+/// Send a multimodal or custom-message probe and require a meaningful visible
+/// text reply (not an empty HTTP 200 or reasoning-only payload).
+pub async fn probe_compatible_messages(
+    endpoint: &AiEndpoint,
+    messages: &[ChatMessage],
+) -> Result<String> {
+    inspect_completion(endpoint.clone(), messages, true).await
+}
+
 async fn inspect_completion(
     endpoint: AiEndpoint,
     messages: &[ChatMessage],
@@ -187,6 +196,10 @@ async fn inspect_completion(
         endpoint.base_url.trim_end_matches('/'),
         provider::endpoint_path(endpoint.protocol)?
     );
+    let has_image = messages.iter().any(|message| {
+        matches!(&message.content, MessageContent::Parts(parts)
+            if parts.iter().any(|part| matches!(part, ContentPart::ImageUrl { .. })))
+    });
     let max_tokens = if !require_answer {
         1
     } else if endpoint
@@ -195,6 +208,8 @@ async fn inspect_completion(
         .starts_with("inkling-2-mini-")
     {
         256
+    } else if has_image {
+        64
     } else {
         32
     };
@@ -210,7 +225,11 @@ async fn inspect_completion(
     if require_answer {
         apply_prompt_cache(&mut body);
         if endpoint.is_local {
-            apply_local_no_think(&mut body, true);
+            apply_local_policy(
+                &mut body,
+                &endpoint,
+                crate::local_ai::catalog::RequestMode::Probe,
+            );
             apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
             super::local_server::apply_server_hints(&mut body, &endpoint).await;
         }
@@ -238,11 +257,8 @@ async fn inspect_completion(
         return Ok(format!("HTTP {}", status.as_u16()));
     }
     let value: Value = resp.json().await.context("parse completion")?;
-    value
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .and_then(crate::local_ai::meaningful_reply_text)
-        .ok_or_else(|| anyhow!("no visible answer"))
+    let (text, _) = provider::parse_completion(endpoint.protocol, &value, 0.0);
+    crate::local_ai::meaningful_reply_text(&text).ok_or_else(|| anyhow!("no visible answer"))
 }
 
 pub async fn list_models(base_url: &str, bearer: &str) -> Result<Vec<String>> {

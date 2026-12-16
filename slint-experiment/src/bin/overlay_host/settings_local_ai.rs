@@ -385,6 +385,8 @@ pub(crate) fn wire_local_ai(
                                     },
                                 ));
                                 w.set_ai_provider_index(1);
+                                w.set_openai_provider_active(false);
+                                w.set_anthropic_provider_active(false);
                                 w.set_ai_local_base_url_input(SharedString::from(
                                     overlay_backend::local_ai::LLAMA_BASE_URL,
                                 ));
@@ -2520,8 +2522,13 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let ep = cfg.ai_endpoint(false);
         let configured = !ep.model.trim().is_empty()
-            && (ep.protocol == overlay_backend::ai::AiProtocol::CodexSubscription
-                || (!ep.base_url.trim().is_empty() && cfg.endpoint_has_auth(&ep)));
+            && match ep.protocol {
+                overlay_backend::ai::AiProtocol::CodexSubscription => true,
+                overlay_backend::ai::AiProtocol::SubscriptionAnswers => {
+                    overlay_backend::guided_setup::has_identity()
+                }
+                _ => !ep.base_url.trim().is_empty() && cfg.endpoint_has_auth(&ep),
+            };
         let name = if configured {
             &ep.model
         } else if ru {

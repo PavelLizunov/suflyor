@@ -4441,9 +4441,13 @@ struct SettingsWindowProps {
     ai_web_search: bool,
     always_on_top_toggle: bool,
     anthropic_base_url_input: slint::SharedString,
+    anthropic_draft_dirty: bool,
     anthropic_key_input: slint::SharedString,
+    anthropic_key_present: bool,
     anthropic_key_status: slint::SharedString,
     anthropic_model_input: slint::SharedString,
+    anthropic_provider_active: bool,
+    anthropic_use_for_vision: bool,
     app_version: slint::SharedString,
     audio_default_label: slint::SharedString,
     audio_devices_failed: bool,
@@ -4461,10 +4465,14 @@ struct SettingsWindowProps {
     cloud_service_index: i32,
     coaching_debrief: bool,
     coaching_live_tiles: bool,
+    codex_account_ready: bool,
     codex_auth_busy: bool,
     codex_auth_status: slint::SharedString,
+    codex_catalog_verified: bool,
     codex_copy_status: slint::SharedString,
+    codex_draft_dirty: bool,
     codex_login_url: slint::SharedString,
+    codex_model_accepts_images: bool,
     codex_model_ids: slint::ModelRc<slint::SharedString>,
     codex_model_index: i32,
     codex_model_labels: slint::ModelRc<slint::SharedString>,
@@ -4473,6 +4481,7 @@ struct SettingsWindowProps {
     codex_reasoning_ids: slint::ModelRc<slint::SharedString>,
     codex_reasoning_index: i32,
     codex_reasoning_labels: slint::ModelRc<slint::SharedString>,
+    codex_use_for_vision: bool,
     codex_user_code: slint::SharedString,
     codex_vision_model_ids: slint::ModelRc<slint::SharedString>,
     codex_vision_model_index: i32,
@@ -4508,6 +4517,7 @@ struct SettingsWindowProps {
     diar_models_installed: bool,
     diar_nemotron_supported: bool,
     diar_use_nemotron: bool,
+    direct_apply_status: slint::SharedString,
     engine_build: slint::SharedString,
     engine_update_status: slint::SharedString,
     engine_updating: bool,
@@ -4611,10 +4621,14 @@ struct SettingsWindowProps {
     ocr_installed: bool,
     ocr_installing: bool,
     openai_base_url_input: slint::SharedString,
+    openai_draft_dirty: bool,
     openai_key_input: slint::SharedString,
+    openai_key_present: bool,
     openai_key_status: slint::SharedString,
     openai_model_input: slint::SharedString,
+    openai_provider_active: bool,
     openai_reasoning_index: i32,
+    openai_use_for_vision: bool,
     profile_io_result: slint::SharedString,
     profile_name_input: slint::SharedString,
     profile_names: slint::ModelRc<slint::SharedString>,
@@ -4655,6 +4669,8 @@ struct SettingsWindowProps {
     server_token: slint::SharedString,
     server_url: slint::SharedString,
     server_verifying: bool,
+    server_vision: bool,
+    server_vision_fallback_ready: bool,
     show_unavailable_models: bool,
     simple_settings_available: bool,
     stealth_effective: bool,
@@ -4802,13 +4818,19 @@ impl Default for SettingsWindowProps {
             always_on_top_toggle: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
             anthropic_base_url_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            anthropic_draft_dirty: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             anthropic_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            anthropic_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             anthropic_key_status: <slint::SharedString>::from_json(&serde_json::json!(
                 "(loading...)"
             ))
             .unwrap_or_default(),
             anthropic_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
+            anthropic_provider_active: <bool>::from_json(&serde_json::json!(false))
+                .unwrap_or_default(),
+            anthropic_use_for_vision: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
             app_version: <slint::SharedString>::from_json(&serde_json::json!("0.0.0"))
                 .unwrap_or_default(),
@@ -4829,12 +4851,18 @@ impl Default for SettingsWindowProps {
             cloud_service_index: Default::default(),
             coaching_debrief: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             coaching_live_tiles: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            codex_account_ready: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_auth_busy: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_auth_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            codex_catalog_verified: <bool>::from_json(&serde_json::json!(false))
+                .unwrap_or_default(),
             codex_copy_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            codex_draft_dirty: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_login_url: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
+            codex_model_accepts_images: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
             codex_model_ids: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!(
                 []
@@ -4857,6 +4885,7 @@ impl Default for SettingsWindowProps {
                 &serde_json::json!([]),
             )
             .unwrap_or_default(),
+            codex_use_for_vision: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             codex_user_code: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             codex_vision_model_ids: <slint::ModelRc<slint::SharedString>>::from_json(
@@ -4914,6 +4943,8 @@ impl Default for SettingsWindowProps {
             diar_nemotron_supported: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
             diar_use_nemotron: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            direct_apply_status: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
             engine_build: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             engine_update_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5068,13 +5099,18 @@ impl Default for SettingsWindowProps {
             ocr_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             openai_base_url_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            openai_draft_dirty: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             openai_key_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            openai_key_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             openai_key_status: <slint::SharedString>::from_json(&serde_json::json!("(loading...)"))
                 .unwrap_or_default(),
             openai_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            openai_provider_active: <bool>::from_json(&serde_json::json!(false))
+                .unwrap_or_default(),
             openai_reasoning_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            openai_use_for_vision: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             profile_io_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             profile_name_input: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5131,6 +5167,9 @@ impl Default for SettingsWindowProps {
             server_token: Default::default(),
             server_url: Default::default(),
             server_verifying: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            server_vision: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            server_vision_fallback_ready: <bool>::from_json(&serde_json::json!(false))
+                .unwrap_or_default(),
             show_unavailable_models: Default::default(),
             simple_settings_available: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
@@ -5269,6 +5308,7 @@ struct SettingsWindowCallbacks {
     ai_reasoning_changed: Handler<dyn FnMut(i32) -> ()>,
     ai_web_search_changed: Handler<dyn FnMut(bool) -> ()>,
     always_on_top_changed: Handler<dyn FnMut(bool) -> ()>,
+    anthropic_apply_clicked: Handler<dyn FnMut() -> ()>,
     anthropic_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     anthropic_key_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     anthropic_model_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -5288,6 +5328,7 @@ struct SettingsWindowCallbacks {
     close_clicked: Handler<dyn FnMut() -> ()>,
     coaching_debrief_changed: Handler<dyn FnMut(bool) -> ()>,
     coaching_live_tiles_changed: Handler<dyn FnMut(bool) -> ()>,
+    codex_apply_clicked: Handler<dyn FnMut() -> ()>,
     codex_connect_clicked: Handler<dyn FnMut() -> ()>,
     codex_copy_code_clicked: Handler<dyn FnMut(slint::SharedString) -> ()>,
     codex_disconnect_clicked: Handler<dyn FnMut() -> ()>,
@@ -5375,6 +5416,7 @@ struct SettingsWindowCallbacks {
     open_model_search: Handler<dyn FnMut(slint::SharedString) -> ()>,
     open_recordings_clicked: Handler<dyn FnMut() -> ()>,
     open_wizard_clicked: Handler<dyn FnMut() -> ()>,
+    openai_apply_clicked: Handler<dyn FnMut() -> ()>,
     openai_base_url_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     openai_key_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     openai_model_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -5389,6 +5431,7 @@ struct SettingsWindowCallbacks {
     semantic_model_delete: Handler<dyn FnMut() -> ()>,
     semantic_model_install: Handler<dyn FnMut() -> ()>,
     semantic_option_selected: Handler<dyn FnMut(i32, i32) -> ()>,
+    server_apply_text_only: Handler<dyn FnMut() -> ()>,
     server_edited: Handler<dyn FnMut(bool) -> ()>,
     server_request: Handler<dyn FnMut(bool) -> ()>,
     stealth_changed: Handler<dyn FnMut(bool) -> ()>,
@@ -5747,6 +5790,15 @@ impl SettingsWindow {
     pub fn get_anthropic_base_url_input(&self) -> slint::SharedString {
         self.0.props.borrow().anthropic_base_url_input.clone()
     }
+    pub fn set_anthropic_draft_dirty(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("anthropic-draft-dirty", value.to_json());
+        self.0.props.borrow_mut().anthropic_draft_dirty = value;
+    }
+    pub fn get_anthropic_draft_dirty(&self) -> bool {
+        self.0.props.borrow().anthropic_draft_dirty.clone()
+    }
     pub fn set_anthropic_key_input(&self, value: slint::SharedString) {
         self.0
             .base
@@ -5755,6 +5807,15 @@ impl SettingsWindow {
     }
     pub fn get_anthropic_key_input(&self) -> slint::SharedString {
         self.0.props.borrow().anthropic_key_input.clone()
+    }
+    pub fn set_anthropic_key_present(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("anthropic-key-present", value.to_json());
+        self.0.props.borrow_mut().anthropic_key_present = value;
+    }
+    pub fn get_anthropic_key_present(&self) -> bool {
+        self.0.props.borrow().anthropic_key_present.clone()
     }
     pub fn set_anthropic_key_status(&self, value: slint::SharedString) {
         self.0
@@ -5773,6 +5834,24 @@ impl SettingsWindow {
     }
     pub fn get_anthropic_model_input(&self) -> slint::SharedString {
         self.0.props.borrow().anthropic_model_input.clone()
+    }
+    pub fn set_anthropic_provider_active(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("anthropic-provider-active", value.to_json());
+        self.0.props.borrow_mut().anthropic_provider_active = value;
+    }
+    pub fn get_anthropic_provider_active(&self) -> bool {
+        self.0.props.borrow().anthropic_provider_active.clone()
+    }
+    pub fn set_anthropic_use_for_vision(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("anthropic-use-for-vision", value.to_json());
+        self.0.props.borrow_mut().anthropic_use_for_vision = value;
+    }
+    pub fn get_anthropic_use_for_vision(&self) -> bool {
+        self.0.props.borrow().anthropic_use_for_vision.clone()
     }
     pub fn set_app_version(&self, value: slint::SharedString) {
         self.0.base.send_prop("app-version", value.to_json());
@@ -5903,6 +5982,15 @@ impl SettingsWindow {
     pub fn get_coaching_live_tiles(&self) -> bool {
         self.0.props.borrow().coaching_live_tiles.clone()
     }
+    pub fn set_codex_account_ready(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("codex-account-ready", value.to_json());
+        self.0.props.borrow_mut().codex_account_ready = value;
+    }
+    pub fn get_codex_account_ready(&self) -> bool {
+        self.0.props.borrow().codex_account_ready.clone()
+    }
     pub fn set_codex_auth_busy(&self, value: bool) {
         self.0.base.send_prop("codex-auth-busy", value.to_json());
         self.0.props.borrow_mut().codex_auth_busy = value;
@@ -5917,6 +6005,15 @@ impl SettingsWindow {
     pub fn get_codex_auth_status(&self) -> slint::SharedString {
         self.0.props.borrow().codex_auth_status.clone()
     }
+    pub fn set_codex_catalog_verified(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("codex-catalog-verified", value.to_json());
+        self.0.props.borrow_mut().codex_catalog_verified = value;
+    }
+    pub fn get_codex_catalog_verified(&self) -> bool {
+        self.0.props.borrow().codex_catalog_verified.clone()
+    }
     pub fn set_codex_copy_status(&self, value: slint::SharedString) {
         self.0.base.send_prop("codex-copy-status", value.to_json());
         self.0.props.borrow_mut().codex_copy_status = value;
@@ -5924,12 +6021,28 @@ impl SettingsWindow {
     pub fn get_codex_copy_status(&self) -> slint::SharedString {
         self.0.props.borrow().codex_copy_status.clone()
     }
+    pub fn set_codex_draft_dirty(&self, value: bool) {
+        self.0.base.send_prop("codex-draft-dirty", value.to_json());
+        self.0.props.borrow_mut().codex_draft_dirty = value;
+    }
+    pub fn get_codex_draft_dirty(&self) -> bool {
+        self.0.props.borrow().codex_draft_dirty.clone()
+    }
     pub fn set_codex_login_url(&self, value: slint::SharedString) {
         self.0.base.send_prop("codex-login-url", value.to_json());
         self.0.props.borrow_mut().codex_login_url = value;
     }
     pub fn get_codex_login_url(&self) -> slint::SharedString {
         self.0.props.borrow().codex_login_url.clone()
+    }
+    pub fn set_codex_model_accepts_images(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("codex-model-accepts-images", value.to_json());
+        self.0.props.borrow_mut().codex_model_accepts_images = value;
+    }
+    pub fn get_codex_model_accepts_images(&self) -> bool {
+        self.0.props.borrow().codex_model_accepts_images.clone()
     }
     pub fn set_codex_model_ids(&self, value: slint::ModelRc<slint::SharedString>) {
         self.0.base.send_prop("codex-model-ids", value.to_json());
@@ -5992,6 +6105,15 @@ impl SettingsWindow {
     }
     pub fn get_codex_reasoning_labels(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().codex_reasoning_labels.clone()
+    }
+    pub fn set_codex_use_for_vision(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("codex-use-for-vision", value.to_json());
+        self.0.props.borrow_mut().codex_use_for_vision = value;
+    }
+    pub fn get_codex_use_for_vision(&self) -> bool {
+        self.0.props.borrow().codex_use_for_vision.clone()
     }
     pub fn set_codex_user_code(&self, value: slint::SharedString) {
         self.0.base.send_prop("codex-user-code", value.to_json());
@@ -6259,6 +6381,15 @@ impl SettingsWindow {
     }
     pub fn get_diar_use_nemotron(&self) -> bool {
         self.0.props.borrow().diar_use_nemotron.clone()
+    }
+    pub fn set_direct_apply_status(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("direct-apply-status", value.to_json());
+        self.0.props.borrow_mut().direct_apply_status = value;
+    }
+    pub fn get_direct_apply_status(&self) -> slint::SharedString {
+        self.0.props.borrow().direct_apply_status.clone()
     }
     pub fn set_engine_build(&self, value: slint::SharedString) {
         self.0.base.send_prop("engine-build", value.to_json());
@@ -7055,12 +7186,26 @@ impl SettingsWindow {
     pub fn get_openai_base_url_input(&self) -> slint::SharedString {
         self.0.props.borrow().openai_base_url_input.clone()
     }
+    pub fn set_openai_draft_dirty(&self, value: bool) {
+        self.0.base.send_prop("openai-draft-dirty", value.to_json());
+        self.0.props.borrow_mut().openai_draft_dirty = value;
+    }
+    pub fn get_openai_draft_dirty(&self) -> bool {
+        self.0.props.borrow().openai_draft_dirty.clone()
+    }
     pub fn set_openai_key_input(&self, value: slint::SharedString) {
         self.0.base.send_prop("openai-key-input", value.to_json());
         self.0.props.borrow_mut().openai_key_input = value;
     }
     pub fn get_openai_key_input(&self) -> slint::SharedString {
         self.0.props.borrow().openai_key_input.clone()
+    }
+    pub fn set_openai_key_present(&self, value: bool) {
+        self.0.base.send_prop("openai-key-present", value.to_json());
+        self.0.props.borrow_mut().openai_key_present = value;
+    }
+    pub fn get_openai_key_present(&self) -> bool {
+        self.0.props.borrow().openai_key_present.clone()
     }
     pub fn set_openai_key_status(&self, value: slint::SharedString) {
         self.0.base.send_prop("openai-key-status", value.to_json());
@@ -7076,6 +7221,15 @@ impl SettingsWindow {
     pub fn get_openai_model_input(&self) -> slint::SharedString {
         self.0.props.borrow().openai_model_input.clone()
     }
+    pub fn set_openai_provider_active(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("openai-provider-active", value.to_json());
+        self.0.props.borrow_mut().openai_provider_active = value;
+    }
+    pub fn get_openai_provider_active(&self) -> bool {
+        self.0.props.borrow().openai_provider_active.clone()
+    }
     pub fn set_openai_reasoning_index(&self, value: i32) {
         self.0
             .base
@@ -7084,6 +7238,15 @@ impl SettingsWindow {
     }
     pub fn get_openai_reasoning_index(&self) -> i32 {
         self.0.props.borrow().openai_reasoning_index.clone()
+    }
+    pub fn set_openai_use_for_vision(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("openai-use-for-vision", value.to_json());
+        self.0.props.borrow_mut().openai_use_for_vision = value;
+    }
+    pub fn get_openai_use_for_vision(&self) -> bool {
+        self.0.props.borrow().openai_use_for_vision.clone()
     }
     pub fn set_profile_io_result(&self, value: slint::SharedString) {
         self.0.base.send_prop("profile-io-result", value.to_json());
@@ -7398,6 +7561,22 @@ impl SettingsWindow {
     }
     pub fn get_server_verifying(&self) -> bool {
         self.0.props.borrow().server_verifying.clone()
+    }
+    pub fn set_server_vision(&self, value: bool) {
+        self.0.base.send_prop("server-vision", value.to_json());
+        self.0.props.borrow_mut().server_vision = value;
+    }
+    pub fn get_server_vision(&self) -> bool {
+        self.0.props.borrow().server_vision.clone()
+    }
+    pub fn set_server_vision_fallback_ready(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("server-vision-fallback-ready", value.to_json());
+        self.0.props.borrow_mut().server_vision_fallback_ready = value;
+    }
+    pub fn get_server_vision_fallback_ready(&self) -> bool {
+        self.0.props.borrow().server_vision_fallback_ready.clone()
     }
     pub fn set_show_unavailable_models(&self, value: bool) {
         self.0
@@ -8383,6 +8562,18 @@ impl SettingsWindow {
             .send_invoke("always-on-top-changed", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_anthropic_apply_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().anthropic_apply_clicked = Handler(Some(f));
+    }
+    pub fn invoke_anthropic_apply_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().anthropic_apply_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("anthropic-apply-clicked", vec![]);
+        Default::default()
+    }
     pub fn on_anthropic_base_url_save(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().anthropic_base_url_save = Handler(Some(f));
@@ -8646,6 +8837,18 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("coaching-live-tiles-changed", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_codex_apply_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().codex_apply_clicked = Handler(Some(f));
+    }
+    pub fn invoke_codex_apply_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().codex_apply_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("codex-apply-clicked", vec![]);
         Default::default()
     }
     pub fn on_codex_connect_clicked(&self, f: impl FnMut() -> () + 'static) {
@@ -9794,6 +9997,18 @@ impl SettingsWindow {
         self.0.base.send_invoke("open-wizard-clicked", vec![]);
         Default::default()
     }
+    pub fn on_openai_apply_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().openai_apply_clicked = Handler(Some(f));
+    }
+    pub fn invoke_openai_apply_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().openai_apply_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("openai-apply-clicked", vec![]);
+        Default::default()
+    }
     pub fn on_openai_base_url_save(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().openai_base_url_save = Handler(Some(f));
@@ -9979,6 +10194,18 @@ impl SettingsWindow {
             "semantic-option-selected",
             vec![arg0.to_json(), arg1.to_json()],
         );
+        Default::default()
+    }
+    pub fn on_server_apply_text_only(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().server_apply_text_only = Handler(Some(f));
+    }
+    pub fn invoke_server_apply_text_only(&self) -> () {
+        let handler = self.0.callbacks.borrow().server_apply_text_only.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("server-apply-text-only", vec![]);
         Default::default()
     }
     pub fn on_server_edited(&self, f: impl FnMut(bool) -> () + 'static) {
@@ -10770,8 +10997,16 @@ impl RemoteObject for SettingsWindowInner {
             p.anthropic_base_url_input.to_json(),
         );
         m.insert(
+            "anthropic-draft-dirty".into(),
+            p.anthropic_draft_dirty.to_json(),
+        );
+        m.insert(
             "anthropic-key-input".into(),
             p.anthropic_key_input.to_json(),
+        );
+        m.insert(
+            "anthropic-key-present".into(),
+            p.anthropic_key_present.to_json(),
         );
         m.insert(
             "anthropic-key-status".into(),
@@ -10780,6 +11015,14 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "anthropic-model-input".into(),
             p.anthropic_model_input.to_json(),
+        );
+        m.insert(
+            "anthropic-provider-active".into(),
+            p.anthropic_provider_active.to_json(),
+        );
+        m.insert(
+            "anthropic-use-for-vision".into(),
+            p.anthropic_use_for_vision.to_json(),
         );
         m.insert("app-version".into(), p.app_version.to_json());
         m.insert(
@@ -10813,10 +11056,23 @@ impl RemoteObject for SettingsWindowInner {
             "coaching-live-tiles".into(),
             p.coaching_live_tiles.to_json(),
         );
+        m.insert(
+            "codex-account-ready".into(),
+            p.codex_account_ready.to_json(),
+        );
         m.insert("codex-auth-busy".into(), p.codex_auth_busy.to_json());
         m.insert("codex-auth-status".into(), p.codex_auth_status.to_json());
+        m.insert(
+            "codex-catalog-verified".into(),
+            p.codex_catalog_verified.to_json(),
+        );
         m.insert("codex-copy-status".into(), p.codex_copy_status.to_json());
+        m.insert("codex-draft-dirty".into(), p.codex_draft_dirty.to_json());
         m.insert("codex-login-url".into(), p.codex_login_url.to_json());
+        m.insert(
+            "codex-model-accepts-images".into(),
+            p.codex_model_accepts_images.to_json(),
+        );
         m.insert("codex-model-ids".into(), p.codex_model_ids.to_json());
         m.insert("codex-model-index".into(), p.codex_model_index.to_json());
         m.insert("codex-model-labels".into(), p.codex_model_labels.to_json());
@@ -10833,6 +11089,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "codex-reasoning-labels".into(),
             p.codex_reasoning_labels.to_json(),
+        );
+        m.insert(
+            "codex-use-for-vision".into(),
+            p.codex_use_for_vision.to_json(),
         );
         m.insert("codex-user-code".into(), p.codex_user_code.to_json());
         m.insert(
@@ -10902,6 +11162,10 @@ impl RemoteObject for SettingsWindowInner {
             p.diar_nemotron_supported.to_json(),
         );
         m.insert("diar-use-nemotron".into(), p.diar_use_nemotron.to_json());
+        m.insert(
+            "direct-apply-status".into(),
+            p.direct_apply_status.to_json(),
+        );
         m.insert("engine-build".into(), p.engine_build.to_json());
         m.insert(
             "engine-update-status".into(),
@@ -11116,12 +11380,22 @@ impl RemoteObject for SettingsWindowInner {
             "openai-base-url-input".into(),
             p.openai_base_url_input.to_json(),
         );
+        m.insert("openai-draft-dirty".into(), p.openai_draft_dirty.to_json());
         m.insert("openai-key-input".into(), p.openai_key_input.to_json());
+        m.insert("openai-key-present".into(), p.openai_key_present.to_json());
         m.insert("openai-key-status".into(), p.openai_key_status.to_json());
         m.insert("openai-model-input".into(), p.openai_model_input.to_json());
         m.insert(
+            "openai-provider-active".into(),
+            p.openai_provider_active.to_json(),
+        );
+        m.insert(
             "openai-reasoning-index".into(),
             p.openai_reasoning_index.to_json(),
+        );
+        m.insert(
+            "openai-use-for-vision".into(),
+            p.openai_use_for_vision.to_json(),
         );
         m.insert("profile-io-result".into(), p.profile_io_result.to_json());
         m.insert("profile-name-input".into(), p.profile_name_input.to_json());
@@ -11214,6 +11488,11 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("server-token".into(), p.server_token.to_json());
         m.insert("server-url".into(), p.server_url.to_json());
         m.insert("server-verifying".into(), p.server_verifying.to_json());
+        m.insert("server-vision".into(), p.server_vision.to_json());
+        m.insert(
+            "server-vision-fallback-ready".into(),
+            p.server_vision_fallback_ready.to_json(),
+        );
         m.insert(
             "show-unavailable-models".into(),
             p.show_unavailable_models.to_json(),
@@ -11542,9 +11821,15 @@ impl RemoteObject for SettingsWindowInner {
                 p.anthropic_base_url_input =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "anthropic-draft-dirty" => {
+                p.anthropic_draft_dirty = <bool>::from_json(value).ok_or("bad value")?
+            }
             "anthropic-key-input" => {
                 p.anthropic_key_input =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "anthropic-key-present" => {
+                p.anthropic_key_present = <bool>::from_json(value).ok_or("bad value")?
             }
             "anthropic-key-status" => {
                 p.anthropic_key_status =
@@ -11553,6 +11838,12 @@ impl RemoteObject for SettingsWindowInner {
             "anthropic-model-input" => {
                 p.anthropic_model_input =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "anthropic-provider-active" => {
+                p.anthropic_provider_active = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "anthropic-use-for-vision" => {
+                p.anthropic_use_for_vision = <bool>::from_json(value).ok_or("bad value")?
             }
             "app-version" => {
                 p.app_version = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -11605,15 +11896,27 @@ impl RemoteObject for SettingsWindowInner {
             "coaching-live-tiles" => {
                 p.coaching_live_tiles = <bool>::from_json(value).ok_or("bad value")?
             }
+            "codex-account-ready" => {
+                p.codex_account_ready = <bool>::from_json(value).ok_or("bad value")?
+            }
             "codex-auth-busy" => p.codex_auth_busy = <bool>::from_json(value).ok_or("bad value")?,
             "codex-auth-status" => {
                 p.codex_auth_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "codex-catalog-verified" => {
+                p.codex_catalog_verified = <bool>::from_json(value).ok_or("bad value")?
+            }
             "codex-copy-status" => {
                 p.codex_copy_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "codex-draft-dirty" => {
+                p.codex_draft_dirty = <bool>::from_json(value).ok_or("bad value")?
+            }
             "codex-login-url" => {
                 p.codex_login_url = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "codex-model-accepts-images" => {
+                p.codex_model_accepts_images = <bool>::from_json(value).ok_or("bad value")?
             }
             "codex-model-ids" => {
                 p.codex_model_ids =
@@ -11642,6 +11945,9 @@ impl RemoteObject for SettingsWindowInner {
             "codex-reasoning-labels" => {
                 p.codex_reasoning_labels =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
+            "codex-use-for-vision" => {
+                p.codex_use_for_vision = <bool>::from_json(value).ok_or("bad value")?
             }
             "codex-user-code" => {
                 p.codex_user_code = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -11740,6 +12046,10 @@ impl RemoteObject for SettingsWindowInner {
             }
             "diar-use-nemotron" => {
                 p.diar_use_nemotron = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "direct-apply-status" => {
+                p.direct_apply_status =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "engine-build" => {
                 p.engine_build = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12041,8 +12351,14 @@ impl RemoteObject for SettingsWindowInner {
                 p.openai_base_url_input =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "openai-draft-dirty" => {
+                p.openai_draft_dirty = <bool>::from_json(value).ok_or("bad value")?
+            }
             "openai-key-input" => {
                 p.openai_key_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "openai-key-present" => {
+                p.openai_key_present = <bool>::from_json(value).ok_or("bad value")?
             }
             "openai-key-status" => {
                 p.openai_key_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12050,8 +12366,14 @@ impl RemoteObject for SettingsWindowInner {
             "openai-model-input" => {
                 p.openai_model_input = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "openai-provider-active" => {
+                p.openai_provider_active = <bool>::from_json(value).ok_or("bad value")?
+            }
             "openai-reasoning-index" => {
                 p.openai_reasoning_index = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "openai-use-for-vision" => {
+                p.openai_use_for_vision = <bool>::from_json(value).ok_or("bad value")?
             }
             "profile-io-result" => {
                 p.profile_io_result = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12150,6 +12472,10 @@ impl RemoteObject for SettingsWindowInner {
             }
             "server-verifying" => {
                 p.server_verifying = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "server-vision" => p.server_vision = <bool>::from_json(value).ok_or("bad value")?,
+            "server-vision-fallback-ready" => {
+                p.server_vision_fallback_ready = <bool>::from_json(value).ok_or("bad value")?
             }
             "show-unavailable-models" => {
                 p.show_unavailable_models = <bool>::from_json(value).ok_or("bad value")?
@@ -12595,6 +12921,13 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "anthropic-apply-clicked" => {
+                let handler = self.callbacks.borrow().anthropic_apply_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "anthropic-base-url-save" => {
                 let (a0,) = (
                     <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
@@ -12755,6 +13088,13 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().coaching_live_tiles_changed.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "codex-apply-clicked" => {
+                let handler = self.callbacks.borrow().codex_apply_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -13474,6 +13814,13 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "openai-apply-clicked" => {
+                let handler = self.callbacks.borrow().openai_apply_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "openai-base-url-save" => {
                 let (a0,) = (
                     <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
@@ -13607,6 +13954,13 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().semantic_option_selected.clone();
                 Ok(handler
                     .call(|f| f(a0, a1))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "server-apply-text-only" => {
+                let handler = self.callbacks.borrow().server_apply_text_only.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

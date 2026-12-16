@@ -2279,6 +2279,7 @@ pub(crate) fn populate_token_status(
     win.set_tts_test_status(SharedString::from(""));
     let codex_login_busy = win.get_codex_auth_busy();
     invalidate_codex_snapshot_ui();
+    super::settings_ai::invalidate_direct_test();
     // Updating controls may invoke host callbacks that need to reread configuration.
     let c = cfg.read().clone();
     populate_backup_status(win, &c);
@@ -2287,6 +2288,18 @@ pub(crate) fn populate_token_status(
     win.set_groq_api_key_status(SharedString::from(groq_status));
     win.set_openai_key_status(SharedString::from(openai_status));
     win.set_anthropic_key_status(SharedString::from(anthropic_status));
+    win.set_openai_key_present(
+        overlay_backend::credentials::read(overlay_backend::credentials::SecretSlot::OpenAi)
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.trim().is_empty()),
+    );
+    win.set_anthropic_key_present(
+        overlay_backend::credentials::read(overlay_backend::credentials::SecretSlot::Anthropic)
+            .ok()
+            .flatten()
+            .is_some_and(|s| !s.trim().is_empty()),
+    );
     if !codex_login_busy {
         win.set_codex_auth_status(SharedString::from(if c.ui_is_ru() {
             "Проверка официального Codex app-server..."
@@ -2324,8 +2337,23 @@ pub(crate) fn populate_token_status(
     });
     win.set_codex_rate_status(SharedString::default());
     win.set_codex_models_busy(false);
+    win.set_codex_catalog_verified(false);
+    win.set_codex_account_ready(false);
+    win.set_codex_model_accepts_images(false);
+    win.set_codex_use_for_vision(false);
+    win.set_codex_draft_dirty(false);
     win.set_openai_key_input(SharedString::default());
     win.set_anthropic_key_input(SharedString::default());
+    win.set_openai_provider_active(c.ai_provider == "openai");
+    win.set_anthropic_provider_active(c.ai_provider == "anthropic");
+    win.set_openai_draft_dirty(false);
+    win.set_anthropic_draft_dirty(false);
+    win.set_openai_use_for_vision(
+        c.vision_provider == "openai" || c.vision_is_unconfigured_factory(),
+    );
+    win.set_anthropic_use_for_vision(
+        c.vision_provider == "anthropic" || c.vision_is_unconfigured_factory(),
+    );
     // ТЗ 2026-07-09 — Hermes tab transient status props on every (re)open: clear
     // the action results (stale «готово…» must not linger) and refresh the LIVE
     // bridge status (the reused window keeps its old text otherwise).
@@ -2460,6 +2488,8 @@ pub(crate) fn populate_token_status(
         win.set_local_choice_status(blank());
     }
     win.set_ai_bridge_test_result(blank());
+    win.set_direct_apply_status(blank());
+    win.set_server_vision_fallback_ready(false);
     win.set_stt_test_result(blank());
     win.set_mic_test_result(blank());
     win.set_audio_save_state(0);

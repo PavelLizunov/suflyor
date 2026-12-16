@@ -2669,3 +2669,66 @@ fn server_settings_merge_transfers_local_recipe_and_thinking_override() {
         Some(crate::local_ai::catalog::ThinkingOverride::Auto)
     );
 }
+
+#[test]
+fn cloud_vision_flag_is_fail_closed_by_default_and_preserved_across_migration_and_subscription() {
+    let mut cfg = Config::defaults();
+    assert!(!cfg.ai_cloud_vision);
+    assert!(cfg.vision_is_unconfigured_factory());
+
+    cfg.ai_provider = "cloud".into();
+    cfg.ai_base_url = "https://proxy.example/v1".into();
+    cfg.ai_model = "gpt-5.4".into();
+    cfg.ai_keyless_bridge_url = "https://proxy.example/v1".into();
+    cfg.vision_provider = "same".into();
+    assert!(!cfg.same_text_model_accepts_images_declared());
+    assert!(cfg.vision_endpoint().is_none());
+
+    // Explicit opt-in after verified image probe enables "same" on cloud bridge,
+    // keeps readiness green for a keyless bridge, and survives restart migration.
+    cfg.ai_cloud_vision = true;
+    assert!(cfg.same_text_model_accepts_images_declared());
+    let ep = cfg.vision_endpoint().expect("verified cloud vision");
+    assert_eq!(ep.base_url, "https://proxy.example/v1");
+    assert_eq!(ep.model, "gpt-5.4");
+    assert!(cfg.readiness().vision.configured);
+    assert!(!migrate_legacy_vision_same(&mut cfg));
+    assert_eq!(cfg.vision_provider, "same");
+
+    // Server settings merge transfers ai_cloud_vision.
+    let merged = merge_server_settings(&Config::defaults(), cfg.clone());
+    assert!(merged.ai_cloud_vision);
+
+    // Switching to text-only subscription answers preserves the previous cloud
+    // Vision route as an explicit independent "cloud" vision configuration.
+    cfg.set_subscription_answer_route("subscriber/model")
+        .expect("subscription preserves cloud vision");
+    assert_eq!(cfg.ai_provider, "subscription");
+    assert_eq!(cfg.vision_provider, "cloud");
+    assert_eq!(cfg.vision_base_url, "https://proxy.example/v1");
+    assert_eq!(cfg.vision_model, "gpt-5.4");
+
+    // Any edited Vision field disqualifies factory-unconfigured status.
+    let mut edited = Config::defaults();
+    edited.vision_model = "custom-vlm".into();
+    assert!(!edited.vision_is_unconfigured_factory());
+
+    // Direct vision routes require authentication too (no green readiness without a key).
+    let mut unauth_openai = Config::defaults();
+    unauth_openai.vision_provider = "openai".into();
+    unauth_openai.openai_model = "gpt-5.4".into();
+    if crate::credentials::read(crate::credentials::SecretSlot::OpenAi)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        assert!(!unauth_openai.readiness().vision.configured);
+    }
+    let mut unauth_cloud = Config::defaults();
+    unauth_cloud.vision_provider = "cloud".into();
+    unauth_cloud.vision_base_url = "https://vision.example/v1".into();
+    unauth_cloud.vision_model = "gpt-5.4".into();
+    unauth_cloud.vision_bearer.clear();
+    unauth_cloud.ai_bearer.clear();
+    assert!(!unauth_cloud.readiness().vision.configured);
+}

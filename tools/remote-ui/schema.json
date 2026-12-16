@@ -2624,6 +2624,12 @@
             "prim": "void"
           }
         },
+        "anthropic-apply-clicked": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "anthropic-base-url-save": {
           "args": [
             {
@@ -2790,6 +2796,12 @@
               }
             }
           ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "codex-apply-clicked": {
+          "args": [],
           "ret": {
             "prim": "void"
           }
@@ -3587,6 +3599,12 @@
             "prim": "void"
           }
         },
+        "openai-apply-clicked": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "openai-base-url-save": {
           "args": [
             {
@@ -3749,6 +3767,12 @@
               }
             }
           ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "server-apply-text-only": {
+          "args": [],
           "ret": {
             "prim": "void"
           }
@@ -4550,11 +4574,25 @@
             "prim": "string"
           }
         },
+        "anthropic-draft-dirty": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "anthropic-key-input": {
           "default": "",
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "anthropic-key-present": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "anthropic-key-status": {
@@ -4569,6 +4607,20 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "anthropic-provider-active": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "anthropic-use-for-vision": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "app-version": {
@@ -4684,6 +4736,13 @@
             "prim": "bool"
           }
         },
+        "codex-account-ready": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "codex-auth-busy": {
           "default": false,
           "dir": "in-out",
@@ -4698,6 +4757,13 @@
             "prim": "string"
           }
         },
+        "codex-catalog-verified": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "codex-copy-status": {
           "default": "",
           "dir": "in-out",
@@ -4705,11 +4771,25 @@
             "prim": "string"
           }
         },
+        "codex-draft-dirty": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "codex-login-url": {
           "default": "",
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "codex-model-accepts-images": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "codex-model-ids": {
@@ -4774,6 +4854,13 @@
             "array": {
               "prim": "string"
             }
+          }
+        },
+        "codex-use-for-vision": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "codex-user-code": {
@@ -5024,6 +5111,13 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "direct-apply-status": {
+          "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "engine-build": {
@@ -5751,11 +5845,25 @@
             "prim": "string"
           }
         },
+        "openai-draft-dirty": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "openai-key-input": {
           "default": "",
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "openai-key-present": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "openai-key-status": {
@@ -5772,11 +5880,25 @@
             "prim": "string"
           }
         },
+        "openai-provider-active": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "openai-reasoning-index": {
           "default": 0.0,
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "openai-use-for-vision": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "profile-io-result": {
@@ -6041,6 +6163,20 @@
           }
         },
         "server-verifying": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-vision": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "server-vision-fallback-ready": {
           "default": false,
           "dir": "in-out",
           "type": {
