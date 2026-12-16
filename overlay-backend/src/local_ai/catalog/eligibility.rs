@@ -59,6 +59,18 @@ fn evaluate_gpu_candidate<'a>(
     let mut has_unverified = false;
 
     if backend == Backend::Cuda {
+        // Simultaneously enforce BOTH package arch targets AND recipe compute_cap
+        // bounds so neither a looser package nor a looser recipe can slip through.
+        let mut unknown_cap_recorded = false;
+        let mut record_unknown_cap = |unverified: &mut bool, warns: &mut Vec<Warning>| {
+            if !unknown_cap_recorded {
+                unknown_cap_recorded = true;
+                *unverified = true;
+                warns.push(Warning::UnknownHardwareFact {
+                    field: "gpu_compute_cap".into(),
+                });
+            }
+        };
         if let Some(pkg) = matching_pkg.filter(|p| !p.archs.is_empty()) {
             match gpu.compute_cap {
                 Some(cap) => {
@@ -69,45 +81,38 @@ fn evaluate_gpu_candidate<'a>(
                         });
                     }
                 }
-                None => {
-                    has_unverified = true;
-                    warnings.push(Warning::UnknownHardwareFact {
-                        field: "gpu_compute_cap".into(),
-                    });
-                }
+                None => record_unknown_cap(&mut has_unverified, &mut warnings),
             }
-        } else if !req.allowed_compute_caps.is_empty() {
+        }
+        if !req.allowed_compute_caps.is_empty() {
             match gpu.compute_cap {
                 Some(cap) => {
                     if !req.allowed_compute_caps.contains(&cap) {
-                        blockers.push(BlockReason::GpuArchUnsupported {
+                        let reason = BlockReason::GpuArchUnsupported {
                             required: format_allowed_caps(&req.allowed_compute_caps),
                             found: format_cap(cap),
-                        });
+                        };
+                        if !blockers.contains(&reason) {
+                            blockers.push(reason);
+                        }
                     }
                 }
-                None => {
-                    has_unverified = true;
-                    warnings.push(Warning::UnknownHardwareFact {
-                        field: "gpu_compute_cap".into(),
-                    });
-                }
+                None => record_unknown_cap(&mut has_unverified, &mut warnings),
             }
-        } else if let Some(min_cap) = req.min_compute_cap {
+        }
+        if let Some(min_cap) = req.min_compute_cap {
             match gpu.compute_cap {
                 Some(cap) if cap < min_cap => {
-                    blockers.push(BlockReason::GpuArchUnsupported {
+                    let reason = BlockReason::GpuArchUnsupported {
                         required: format!("{}+", format_cap(min_cap)),
                         found: format_cap(cap),
-                    });
+                    };
+                    if !blockers.contains(&reason) {
+                        blockers.push(reason);
+                    }
                 }
                 Some(_) => {}
-                None => {
-                    has_unverified = true;
-                    warnings.push(Warning::UnknownHardwareFact {
-                        field: "gpu_compute_cap".into(),
-                    });
-                }
+                None => record_unknown_cap(&mut has_unverified, &mut warnings),
             }
         }
 
@@ -161,6 +166,32 @@ fn evaluate_gpu_candidate<'a>(
                 }
             }
         }
+    } else if backend == Backend::Hip {
+        if let Some(pkg) = matching_pkg.filter(|p| !p.archs.is_empty()) {
+            match gpu
+                .gfx_arch
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(found_gfx) => {
+                    if !pkg.archs.iter().any(|a| a.eq_ignore_ascii_case(found_gfx)) {
+                        blockers.push(BlockReason::GpuArchUnsupported {
+                            required: pkg.archs.join("/"),
+                            found: found_gfx.to_string(),
+                        });
+                    }
+                }
+                None => {
+                    has_unverified = true;
+                    warnings.push(Warning::UnknownHardwareFact {
+                        field: "amd_gfx_arch".into(),
+                    });
+                }
+            }
+        }
+    } else if backend == Backend::Metal && gpu.vendor != GpuVendor::Apple {
+        blockers.push(BlockReason::NoCompatibleGpu);
     }
 
     GpuEvaluation {
@@ -308,7 +339,7 @@ pub fn evaluate_recipe_with_packages(
         selected_backend = Some(Backend::Cpu);
     }
 
-    let fit = compute_fit_estimate(recipe, hw, selected_gpu, &mut warnings);
+    let fit = compute_fit_estimate(recipe, hw, selected_gpu, selected_backend, &mut warnings);
     warnings.push(Warning::UnverifiedLocalSpeed);
 
     RunEligibility {
@@ -325,6 +356,7 @@ fn compute_fit_estimate(
     recipe: &ModelRecipe,
     hw: &HardwareProfile,
     gpu: Option<&GpuDevice>,
+    selected_backend: Option<Backend>,
     warnings: &mut Vec<Warning>,
 ) -> FitEstimate {
     let req = &recipe.requirements;
@@ -392,9 +424,14 @@ fn compute_fit_estimate(
         });
     };
 
-    // Check VRAM if required.
+    // Check VRAM if required (incorporating AMD HIP-specific recommendation when present).
     if let Some(min_vram) = req.min_vram_bytes {
-        let rec_vram = req.recommended_vram_bytes.unwrap_or(min_vram);
+        let mut rec_vram = req.recommended_vram_bytes.unwrap_or(min_vram);
+        if selected_backend == Some(Backend::Hip) {
+            if let Some(hip_rec) = req.hip_recommended_vram_bytes {
+                rec_vram = rec_vram.max(hip_rec);
+            }
+        }
         match gpu.and_then(|g| g.vram_total) {
             None => {
                 warnings.push(Warning::UnknownHardwareFact {

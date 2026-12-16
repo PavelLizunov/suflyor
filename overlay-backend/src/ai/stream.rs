@@ -1,6 +1,6 @@
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    http_client_for_endpoint, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
 };
 use super::provider;
 use super::tps::{begin_request, record_stream_tps};
@@ -182,9 +182,10 @@ fn stream_chat_endpoint_with(
             }
             return;
         }
-        if crate::deep_lock::endpoint_blocked(
+        if crate::deep_lock::endpoint_blocked_for_policy(
             crate::deep_lock::deep_lock_active(),
             &endpoint.base_url,
+            endpoint.local_policy.as_ref(),
         ) {
             let _ = tx
                 .send(AiEvent::Error {
@@ -279,8 +280,11 @@ pub(crate) async fn stream_inner(
         }
         return Ok(());
     }
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
     if allow_tools && super::agent::applies(&endpoint) {
@@ -318,7 +322,7 @@ pub(crate) async fn stream_plain(
     request_id: u64,
     request_started_at: std::time::Instant,
 ) -> Result<()> {
-    let client = http_client();
+    let client = http_client_for_endpoint(&endpoint);
 
     let url = format!(
         "{}/{}",

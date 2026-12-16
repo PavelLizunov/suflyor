@@ -716,6 +716,7 @@ pub fn install(
         }
         on(Progress::Step("Starting llama-server :8080".to_string()));
         // The install makes llama.cpp the local engine; Strata would hold the GPU.
+        catalog::desktop::stop_locked();
         stop_strata();
         let exe = find_exe(&llama_dir, "llama-server.exe")
             .context("llama-server.exe not found after install")?;
@@ -1043,6 +1044,133 @@ fn launched_llama_alive(child: &mut Child) -> bool {
     matches!(child.try_wait(), Ok(None))
 }
 
+#[cfg(windows)]
+fn windows_child_listeners(parent: u32, listeners: &[&str]) -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    if listeners.is_empty() {
+        return false;
+    }
+    let mut parents = HashMap::new();
+    // SAFETY: the snapshot is live throughout enumeration and closed exactly once.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more.is_ok() {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    parents.contains_key(&parent)
+        && listeners.iter().all(|p| {
+            let Ok(mut current) = p.parse::<u32>() else {
+                return false;
+            };
+            for _ in 0..32 {
+                if current == parent {
+                    return true;
+                }
+                let Some(&next) = parents.get(&current) else {
+                    return false;
+                };
+                current = next;
+            }
+            false
+        })
+}
+
+/// True when `pid` (or a descendant in its process group/tree) is the SOLE
+/// TCP listener on `port`. Rejects foreign listeners and unknown platforms.
+#[must_use]
+pub(crate) fn pid_solely_owns_port(pid: u32, port: u16) -> bool {
+    let port_s = port.to_string();
+    #[cfg(windows)]
+    {
+        let Ok(out) = run_capture("netstat", &["-ano", "-p", "tcp"]) else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid_s = pid.to_string();
+        let pids = listener_pids_on_port(&text, &port_s);
+        listener_pids_solely_match(&pids, &pid_s.as_str()) || windows_child_listeners(pid, &pids)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_pid_or_pgroup_solely_owns_port(pid, &port_s)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_listener_pids_for_port(&port_s).is_some_and(|pids| {
+            !pids.is_empty()
+                && pids.iter().all(|p| {
+                    *p == pid || (unsafe { libc::getpgid(*p as libc::pid_t) }) == pid as libc::pid_t
+                })
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, port_s);
+        false
+    }
+}
+
+/// True when any process is currently listening on loopback `port`.
+/// Fails closed if the OS listener table reports a bound socket OR a loopback
+/// TCP connect succeeds.
+#[must_use]
+pub(crate) fn port_has_any_listener(port: u16) -> bool {
+    let timeout = Duration::from_millis(200);
+    let addrs = [
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+    ];
+    if addrs
+        .iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())
+    {
+        return true;
+    }
+    let port_s = port.to_string();
+    #[cfg(target_os = "linux")]
+    {
+        !linux_listener_inodes_for_port(&port_s).is_empty()
+    }
+    #[cfg(windows)]
+    {
+        run_capture("netstat", &["-ano", "-p", "tcp"])
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                !listener_pids_on_port(&text, &port_s).is_empty()
+            })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_listener_pids_for_port(&port_s).is_none_or(|pids| !pids.is_empty())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = port_s;
+        false
+    }
+}
+
 #[cfg(any(test, windows, target_os = "macos"))]
 fn listener_pids_solely_match<T: PartialEq>(pids: &[T], expected: &T) -> bool {
     pids.len() == 1 && &pids[0] == expected
@@ -1223,7 +1351,37 @@ where
     }
 }
 
-fn terminate_child_tree(mut child: Child) {
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let pid_i32 = pid as libc::pid_t;
+        if pid_i32 <= 0 {
+            return false;
+        }
+        // Check zombie state on Linux so an unwaited exited child isn't misread as alive.
+        #[cfg(target_os = "linux")]
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+            if parse_proc_status_is_zombie(&status) {
+                return false;
+            }
+        }
+        let rc = unsafe { libc::kill(pid_i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        exe_path_for_pid(&pid.to_string()).is_some()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+pub(crate) fn terminate_child_tree(mut child: Child) {
     let pid = child.id();
     #[cfg(windows)]
     {
@@ -1231,7 +1389,46 @@ fn terminate_child_tree(mut child: Child) {
             let _ = child.kill();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let pid_i32 = pid as libc::pid_t;
+        if pid_i32 > 0 {
+            let pgid = unsafe { libc::getpgid(pid_i32) };
+            if pgid == pid_i32 {
+                // Child leads its own process group (set in `spawn_owned`):
+                // stop the WHOLE process tree gracefully first, and do not stop
+                // early when only the parent exits while descendants remain alive.
+                unsafe {
+                    libc::kill(-pid_i32, libc::SIGTERM);
+                }
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                let mut child_reaped = false;
+                while Instant::now() < deadline {
+                    if !child_reaped && matches!(child.try_wait(), Ok(Some(_))) {
+                        child_reaped = true;
+                    }
+                    // Process group is completely gone once kill(-pgid, 0) fails with ESRCH.
+                    let group_alive = unsafe { libc::kill(-pid_i32, 0) == 0 };
+                    if child_reaped && !group_alive {
+                        log_memory_telemetry("stopped", Some(pid), true);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                unsafe {
+                    libc::kill(-pid_i32, libc::SIGKILL);
+                }
+                if !child_reaped {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                log_memory_telemetry("stopped", Some(pid), true);
+                return;
+            }
+        }
+        let _ = child.kill();
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = child.kill();
     }
@@ -1624,6 +1821,49 @@ fn linux_pid_is_dead_or_zombie(pid: u32) -> bool {
 }
 
 #[cfg(target_os = "linux")]
+fn linux_pid_or_pgroup_solely_owns_port(pid: u32, port: &str) -> bool {
+    let inodes = linux_listener_inodes_for_port(port);
+    if inodes.is_empty() {
+        return false;
+    }
+    let target_pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+    let mut owned_inodes = std::collections::HashSet::new();
+    let Ok(proc_entries) = std::fs::read_dir("/proc") else {
+        return linux_pid_owns_listener_port(pid, port);
+    };
+    for entry in proc_entries.flatten() {
+        let Ok(candidate_pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let same_tree = candidate_pid == pid
+            || (target_pgid == pid as libc::pid_t
+                && unsafe { libc::getpgid(candidate_pid as libc::pid_t) } == target_pgid);
+        let fd_dir = format!("/proc/{candidate_pid}/fd");
+        let Ok(fd_entries) = std::fs::read_dir(&fd_dir) else {
+            continue;
+        };
+        for fd in fd_entries.flatten() {
+            let Ok(link) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let link_s = link.to_string_lossy();
+            if let Some(inode) = link_s
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                if inodes.contains(inode) {
+                    if !same_tree {
+                        return false;
+                    }
+                    owned_inodes.insert(inode.to_string());
+                }
+            }
+        }
+    }
+    owned_inodes.len() == inodes.len()
+}
+
+#[cfg(target_os = "linux")]
 fn linux_pid_owns_listener_port(pid: u32, port: &str) -> bool {
     let inodes = linux_listener_inodes_for_port(port);
     if inodes.is_empty() {
@@ -1944,7 +2184,7 @@ pub fn restart_llama_server_for_route(
     restart_llama_server_for_route_inner(root, choice, prep, false)
 }
 
-fn restart_llama_server_for_route_inner(
+pub(crate) fn restart_llama_server_for_route_inner(
     root: &Path,
     choice: ManagedLlamaChoice,
     prep: bool,
@@ -3191,6 +3431,7 @@ fn ensure_servers_for_route(
     // orphan (old install force-killed) is accepted; install()'s owner-aware
     // stop_listener_on_port still frees :8080 for a fresh install.
     if want_llama && !is_reachable(&format!("{LLAMA_BASE_URL}/models")) {
+        catalog::desktop::stop_locked();
         warn_if_nvidia_vram_busy(None);
         let llama_dir = root.join("llama.cpp");
         let custom_gguf = valid_custom_choice_path(&choice);
@@ -4375,6 +4616,7 @@ struct FileStamp {
 #[derive(Debug, Clone)]
 struct PinnedFileVerification {
     stamp: FileStamp,
+    digest: String,
     matches: bool,
 }
 
@@ -4410,7 +4652,7 @@ pub(super) fn cached_pinned_file_matches(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(result) = cached.get(path) {
-            if result.stamp == stamp {
+            if result.stamp == stamp && result.digest.eq_ignore_ascii_case(expected_sha256) {
                 return result.matches;
             }
         }
@@ -4425,7 +4667,11 @@ pub(super) fn cached_pinned_file_matches(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     cached.insert(
         path.to_path_buf(),
-        PinnedFileVerification { stamp, matches },
+        PinnedFileVerification {
+            stamp,
+            matches,
+            digest: expected_sha256.to_owned(),
+        },
     );
     matches
 }
@@ -4433,6 +4679,9 @@ pub(super) fn cached_pinned_file_matches(
 /// Record a completed download/install SHA check for later worker-side launch
 /// selection. This is never consulted by the UI presence query.
 fn cache_quality_model_verification(path: &Path, matches: bool) {
+    cache_pinned_verification(path, GEMMA26_SHA256, matches)
+}
+fn cache_pinned_verification(path: &Path, digest: &str, matches: bool) {
     let Some(stamp) = file_stamp(path) else {
         return;
     };
@@ -4442,7 +4691,11 @@ fn cache_quality_model_verification(path: &Path, matches: bool) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(
             path.to_path_buf(),
-            PinnedFileVerification { stamp, matches },
+            PinnedFileVerification {
+                stamp,
+                matches,
+                digest: digest.to_owned(),
+            },
         );
 }
 
@@ -4575,7 +4828,7 @@ fn sha256_hex_with_progress(
 /// CANDIDATE before adopting it, so a wrong candidate is never linked in here —
 /// together they guarantee a re-run either re-downloads or fails cleanly, and
 /// never silently accepts bad bytes.
-fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
+pub(crate) fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
     let got = sha256_hex_of(path).with_context(|| format!("open {} to verify", path.display()))?;
     if !got.eq_ignore_ascii_case(expected_hex) {
         let _ = std::fs::remove_file(path);
@@ -4734,10 +4987,16 @@ fn spawn_hidden(exe: &str, args: &[&str]) -> Result<Child> {
 }
 
 /// Spawn a prepared command without a console window and tie it to the app's
-/// lifetime job. Child modules (Strata) build their own command lines, but
-/// spawning stays here.
+/// lifetime job (Windows: confirmed Job Object; Unix: dedicated process group
+/// and Linux `PR_SET_PDEATHSIG`). Child modules build their own command lines,
+/// while spawning and ownership confirmation stay centralized here.
 pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
     crate::download::no_window(cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -4767,48 +5026,22 @@ pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
     #[cfg(not(target_os = "linux"))]
     let child = cmd.spawn().context("spawn a local AI process")?;
     #[cfg(windows)]
-    assign_to_lifetime_job(&child);
+    if let Err(err) = assign_to_lifetime_job_checked(&child) {
+        terminate_child_tree(child);
+        return Err(err);
+    }
     Ok(child)
 }
 
-/// Launch a hidden server process (kept alive; returned to the caller).
+/// Launch a hidden server process (kept alive; returned to the caller) with
+/// confirmed Windows Job Object ownership and Unix process-group isolation.
 fn launch_hidden(exe: &Path, args: &[&str]) -> Result<Child> {
     let exe_s = exe.to_string_lossy().to_string();
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        let mut cmd = hidden_command(&exe_s, args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let parent_pid = std::process::id() as libc::pid_t;
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGTERM as libc::c_ulong,
-                    0,
-                    0,
-                    0,
-                ) != 0
-                {
-                    libc::_exit(1);
-                }
-                if libc::getppid() != parent_pid {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
-        }
-        spawn_linux_owned(cmd)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let child = spawn_hidden(&exe_s, args)?;
-        #[cfg(windows)]
-        assign_to_lifetime_job(&child);
-        Ok(child)
-    }
+    let mut cmd = hidden_command(&exe_s, args);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    spawn_owned(&mut cmd)
 }
 
 #[cfg(target_os = "linux")]
@@ -4850,7 +5083,7 @@ fn spawn_linux_owned(command: Command) -> Result<Child> {
 /// Settings → "Install local AI" (the only path that force-frees the port).
 /// Best-effort: any Win32 failure is logged and the child behaves as before.
 #[cfg(windows)]
-pub(crate) fn assign_to_lifetime_job(child: &Child) {
+pub(crate) fn assign_to_lifetime_job_checked(child: &Child) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
     use windows::Win32::Foundation::HANDLE;
@@ -4883,14 +5116,21 @@ pub(crate) fn assign_to_lifetime_job(child: &Child) {
         handle.0 as usize
     });
     if raw == 0 {
-        return;
+        bail!("Windows lifetime Job Object is unavailable");
     }
     let job = HANDLE(raw as *mut std::ffi::c_void);
     let proc = HANDLE(child.as_raw_handle());
     unsafe {
-        if let Err(e) = AssignProcessToJobObject(job, proc) {
-            log::warn!("AssignProcessToJobObject failed: {e}");
-        }
+        AssignProcessToJobObject(job, proc)
+            .map_err(|e| anyhow!("AssignProcessToJobObject failed: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn assign_to_lifetime_job(child: &Child) {
+    if let Err(err) = assign_to_lifetime_job_checked(child) {
+        log::warn!("{err:#}");
     }
 }
 

@@ -417,7 +417,7 @@ fn prior_engine(before: &config::Config) -> Prior {
             return Prior::Strata(dir, config);
         }
     }
-    if local_ai::is_managed_llama_endpoint(&before.ai_local_base_url) && local_ai::llama_reachable()
+    if local_ai::is_managed_llama_config(before) && local_ai::llama_reachable()
     {
         return Prior::Llama(ManagedLlamaChoice::from_config(
             &before.ai_local_model,

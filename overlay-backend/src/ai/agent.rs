@@ -12,7 +12,7 @@
 
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, transport_failure_kind,
+    http_client_for_endpoint, transport_failure_kind,
 };
 use super::tools;
 use super::tps::record_stream_tps;
@@ -212,7 +212,9 @@ pub(crate) async fn stream_agent(
             "{}/chat/completions",
             endpoint.base_url.trim_end_matches('/')
         );
-        let mut request = http_client().post(&url).timeout(Duration::from_secs(120));
+        let mut request = http_client_for_endpoint(&endpoint)
+            .post(&url)
+            .timeout(Duration::from_secs(120));
         if !endpoint.bearer.is_empty() {
             request = request.bearer_auth(&endpoint.bearer);
         }

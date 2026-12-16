@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 
 use super::{
     cached_pinned_file_matches, custom_choice_alias, detected_hardware_model_profile,
-    file_has_expected_size, file_len, is_managed_llama_endpoint, legacy_gguf_complete,
-    quality_model_verified, valid_custom_choice_path, valid_custom_gguf_path, HardwareModelProfile,
-    LocalContextPreset, ManagedLlamaChoice, ManagedModel, GEMMA26_FILE, GEMMA26_MIN_BUILD,
-    GEMMA26_SHA256, GEMMA26_SIZE, GEMMA4UV_MIN_BUILD, GEMMA_FILE, GEMMA_SIZE, GIB,
-    GIGAAM_MODEL_SIZE, LEGACY_GEMMA_FILE, LEGACY_GEMMA_SIZE, LLAMA_BASE_URL, MMPROJ26_FILE,
+    file_has_expected_size, file_len, is_managed_llama_config, is_managed_llama_endpoint,
+    legacy_gguf_complete, quality_model_verified, valid_custom_choice_path, valid_custom_gguf_path,
+    HardwareModelProfile, LocalContextPreset, ManagedLlamaChoice, ManagedModel, GEMMA26_FILE,
+    GEMMA26_MIN_BUILD, GEMMA26_SHA256, GEMMA26_SIZE, GEMMA4UV_MIN_BUILD, GEMMA_FILE, GEMMA_SIZE,
+    GIB, GIGAAM_MODEL_SIZE, LEGACY_GEMMA_FILE, LEGACY_GEMMA_SIZE, LLAMA_BASE_URL, MMPROJ26_FILE,
     MMPROJ26_SIZE, MMPROJ_FILE, MMPROJ_SIZE,
 };
 
@@ -190,7 +190,7 @@ pub fn effective_local_quality(root: &Path, requested_quality: bool) -> bool {
 /// cannot leave a stale model or prep-model id in requests. Same-size integrity
 /// failures are repaired by [`repair_managed_model_state_after_verification`].
 pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) -> bool {
-    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+    if !is_managed_llama_config(cfg) {
         return false;
     }
     let custom_was_set = !cfg.ai_local_custom_gguf.trim().is_empty();
@@ -214,7 +214,7 @@ pub fn repair_managed_model_state_after_verification(
     cfg: &mut crate::config::Config,
     root: &Path,
 ) -> bool {
-    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+    if !is_managed_llama_config(cfg) {
         return false;
     }
     let custom_was_set = !cfg.ai_local_custom_gguf.trim().is_empty();
@@ -243,7 +243,7 @@ pub fn local_vision_available(cfg: &crate::config::Config, root: &Path) -> bool 
     if super::is_managed_strata_endpoint(&cfg.ai_local_base_url) {
         return super::strata_vision_available(root);
     }
-    !is_managed_llama_endpoint(&cfg.ai_local_base_url)
+    !is_managed_llama_config(cfg)
         || (cfg.ai_local_custom_gguf.trim().is_empty()
             && managed_model_vision_capable(
                 root,

@@ -438,6 +438,9 @@ pub struct Capabilities {
     pub reasoning: bool,
     #[serde(default)]
     pub moe_offload: bool,
+    /// True when the recipe explicitly supports Basalt's `--ple-io ram` spillover flag.
+    #[serde(default)]
+    pub supports_ple_io_ram: bool,
     #[serde(default)]
     pub thinking_wire: ThinkingWireSupport,
 }
@@ -448,6 +451,9 @@ pub struct ResourceHints {
     pub min_vram_bytes: Option<u64>,
     #[serde(default)]
     pub recommended_vram_bytes: Option<u64>,
+    /// Separate VRAM recommendation when running on AMD HIP (e.g. Strata SQ-15 17 GiB).
+    #[serde(default)]
+    pub hip_recommended_vram_bytes: Option<u64>,
     #[serde(default)]
     pub min_ram_bytes: Option<u64>,
     #[serde(default)]

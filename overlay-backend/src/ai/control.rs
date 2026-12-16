@@ -21,6 +21,40 @@ pub(crate) fn http_client() -> reqwest::Client {
         .clone()
 }
 
+/// Shared HTTP client with redirects disabled (`Policy::none()`) for loopback /
+/// local AI endpoints so a local or externally attached server can never redirect
+/// requests or bearer tokens off-loopback.
+pub(crate) fn local_no_redirect_http_client() -> reqwest::Client {
+    static LOCAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    LOCAL_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
+pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client {
+    if endpoint.is_local
+        || endpoint.local_policy.is_some()
+        || crate::local_ai::catalog::validate_loopback_base_url(&endpoint.base_url).is_ok()
+    {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
+pub(crate) fn http_client_for_url(url: &str) -> reqwest::Client {
+    if crate::local_ai::catalog::validate_loopback_base_url(url).is_ok() {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
 pub(crate) fn transport_failure_kind(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"

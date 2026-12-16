@@ -110,7 +110,14 @@ fn embedded_catalog_has_unique_ids_and_valid_references() {
 
 #[test]
 fn preview_recipe_cannot_auto_install() {
-    let catalog = EngineCatalog::embedded().unwrap();
+    let mut catalog = EngineCatalog::embedded().unwrap();
+    catalog
+        .manifest
+        .recipes
+        .iter_mut()
+        .find(|r| r.id == "basalt-swift-qwen4-35b-a3b")
+        .unwrap()
+        .status = RecipeStatus::Preview;
     let swift = catalog.recipe("basalt-swift-qwen4-35b-a3b").unwrap();
     let basalt = catalog.engine(EngineId::Basalt).unwrap();
     assert_eq!(swift.status, RecipeStatus::Preview);

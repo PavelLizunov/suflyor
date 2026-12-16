@@ -1,6 +1,6 @@
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, resolve_managed_mlx_endpoint, transport_failure_kind,
+    http_client_for_endpoint, resolve_managed_mlx_endpoint, transport_failure_kind,
 };
 use super::provider;
 use super::stream::codex_failure_message;
@@ -187,8 +187,11 @@ async fn inspect_completion(
     require_answer: bool,
 ) -> Result<String> {
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint).await?;
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
     let url = format!(
@@ -234,13 +237,14 @@ async fn inspect_completion(
             super::local_server::apply_server_hints(&mut body, &endpoint).await;
         }
     }
-    let request = http_client()
-        .post(url)
-        .timeout(std::time::Duration::from_secs(if require_answer {
-            60
-        } else {
-            10
-        }));
+    let request =
+        http_client_for_endpoint(&endpoint)
+            .post(url)
+            .timeout(std::time::Duration::from_secs(if require_answer {
+                60
+            } else {
+                10
+            }));
     let request = provider::authorize(request, endpoint.protocol, &endpoint.bearer);
     let resp = request.json(&body).send().await.map_err(|error| {
         log::warn!(
@@ -285,11 +289,14 @@ pub async fn list_models_endpoint(endpoint: &AiEndpoint) -> Result<Vec<String>> 
         return Ok(Vec::new());
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
-    let client = http_client();
+    let client = http_client_for_endpoint(&endpoint);
     let url = format!("{}/models", endpoint.base_url.trim_end_matches('/'));
     let mut req = client.get(&url).timeout(std::time::Duration::from_secs(8));
     if !endpoint.bearer.is_empty() {

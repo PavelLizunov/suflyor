@@ -258,6 +258,7 @@ pub async fn run_meeting_summary(
         bearer,
         model,
         is_local,
+        local_recipe,
         prefer_quality,
         local_context,
     ) = {
@@ -274,6 +275,7 @@ pub async fn run_meeting_summary(
             ep.bearer,
             ep.model,
             ep.is_local,
+            c.ai_local_recipe.clone(),
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
@@ -332,8 +334,13 @@ pub async fn run_meeting_summary(
     };
     // Build a fresh conspect. The part SOURCES are recorded up front and
     // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
-    let context_tokens =
-        managed_summary_context(is_local, &base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &base_url,
+        local_recipe.as_deref(),
+        prefer_quality,
+        &local_context,
+    );
     let direct_memory_ref = crate::memory::summary_reference_for_transcript(&formatted);
     let direct_messages = build_summary_seed_from_formatted(
         &formatted,
@@ -454,7 +461,7 @@ impl ManagedPrepSession {
             let c = cfg.read();
             let ep = c.ai_endpoint(true);
             (
-                ep.is_local && crate::local_ai::is_managed_llama_endpoint(&ep.base_url),
+                ep.is_local && crate::local_ai::is_managed_llama_config(&c),
                 crate::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality),
                 crate::local_ai::LocalContextPreset::from_config(&c.ai_local_context),
             )
@@ -847,18 +854,24 @@ async fn finish_summary_from_conspect_inner(
     ui_is_ru: bool,
     exclusive: bool,
 ) {
-    let (endpoint, prefer_quality, local_context) = {
+    let (endpoint, local_recipe, prefer_quality, local_context) = {
         let c = cfg.read();
         (
             c.ai_endpoint(true),
+            c.ai_local_recipe.clone(),
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
     };
     let is_local = endpoint.is_local;
     let is_ru = cs.is_ru;
-    let context_tokens =
-        managed_summary_context(is_local, &endpoint.base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &endpoint.base_url,
+        local_recipe.as_deref(),
+        prefer_quality,
+        &local_context,
+    );
 
     // MAP — fill every part still missing its conspectus (no-op for a single
     // pass or an already-mapped conspect). Never reduce an incomplete map:

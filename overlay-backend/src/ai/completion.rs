@@ -1,7 +1,7 @@
 use super::control::{
     apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
-    apply_reasoning_effort, http_client, resolve_managed_mlx_endpoint, transport_failure_kind,
-    PROMPT_CACHE,
+    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url,
+    resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
 use super::provider;
@@ -41,7 +41,7 @@ pub async fn complete_with_usage_endpoint(
     max_tokens: u32,
 ) -> Result<(String, TokenUsage)> {
     if endpoint.protocol == AiProtocol::SubscriptionAnswers {
-        check_deep_lock(&endpoint.base_url)?;
+        check_deep_lock_endpoint(endpoint)?;
         let _permit = super::queue::acquire()
             .await
             .map_err(|_| anyhow!("AI request replaced by a newer one"))?;
@@ -79,7 +79,7 @@ pub async fn complete_with_usage_endpoint(
         .map_err(|_| anyhow!("Codex answer unavailable"))?;
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
-    check_deep_lock(&endpoint.base_url)?;
+    check_deep_lock_endpoint(&endpoint)?;
     super::local_server::local_request_kind(&endpoint).await;
     complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Deep).await
 }
@@ -113,7 +113,7 @@ pub async fn complete_endpoint(
             .map(|(text, _)| text);
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
-    check_deep_lock(&endpoint.base_url)?;
+    check_deep_lock_endpoint(&endpoint)?;
     super::local_server::local_request_kind(&endpoint).await;
     complete_with_usage_inner(&endpoint, messages, max_tokens, RequestMode::Structured)
         .await
@@ -140,7 +140,7 @@ pub(crate) async fn complete_with_usage_inner(
     max_tokens: u32,
     mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
-    check_deep_lock(&endpoint.base_url)?;
+    check_deep_lock_endpoint(endpoint)?;
     // Keep the permit through retries, as in v0.38.0.
     let _permit = super::queue::acquire()
         .await
@@ -148,8 +148,12 @@ pub(crate) async fn complete_with_usage_inner(
     complete_with_usage_unlocked(endpoint, messages, max_tokens, mode).await
 }
 
-fn check_deep_lock(base_url: &str) -> Result<()> {
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), base_url) {
+fn check_deep_lock_endpoint(endpoint: &AiEndpoint) -> Result<()> {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
     Ok(())
@@ -165,10 +169,10 @@ async fn complete_with_usage_unlocked(
     let mut last_err = None;
 
     for attempt in 1..=MAX_ATTEMPTS {
-        check_deep_lock(&endpoint.base_url)?;
+        check_deep_lock_endpoint(endpoint)?;
         let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
 
-        check_deep_lock(&resolved.base_url)?;
+        check_deep_lock_endpoint(&resolved)?;
         match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
             Ok(result) => return Ok(result),
             Err(e) => {
@@ -223,10 +227,14 @@ pub(crate) async fn complete_once(
     let bearer = &endpoint.bearer;
     let model = &endpoint.model;
     let t0 = std::time::Instant::now();
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), base_url) {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
-    let client = http_client();
+    let client = http_client_for_endpoint(endpoint);
     let url = format!(
         "{}/{}",
         base_url.trim_end_matches('/'),
@@ -309,7 +317,7 @@ pub async fn count_chat_tokens(
     apply_prompt_cache(&mut body);
     apply_local_no_think(&mut body, true);
     apply_managed_gemma_sampler(&mut body, base_url, model);
-    let response = http_client()
+    let response = http_client_for_url(base_url)
         .post(url)
         .timeout(std::time::Duration::from_secs(30))
         .bearer_auth(bearer)

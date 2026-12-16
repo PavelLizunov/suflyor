@@ -2863,6 +2863,7 @@ export component SettingsWindow inherits Window {
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-model-search(root.model-search); }
                             }
+                            if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
                             if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             if root.catalogue-rows.length == 0 && !root.found-models-searching : Text { text: @tr("No models match this filter."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             for m[i] in root.catalogue-rows : WrapBlock {
@@ -2888,7 +2889,6 @@ export component SettingsWindow inherits Window {
                                 checked <=> root.show-unavailable-models;
                             }
                             if root.found-models-searching : Text { text: @tr("Looking for models on this PC…"); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
                         }
                         if Platform.is-macos || root.model-source-page != 0 || root.ai-provider-index == 1 : SettingsCard {
                         frameless: !Platform.is-macos;

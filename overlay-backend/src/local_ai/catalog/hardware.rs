@@ -50,8 +50,9 @@ pub fn detect_nvidia_driver_cuda_max() -> Option<(u16, u16)> {
 /// Parse `CUDA Version: 13.0` from standard `nvidia-smi` header output.
 #[must_use]
 pub fn parse_nvidia_smi_cuda_version(output: &str) -> Option<(u16, u16)> {
-    let idx = output.find("CUDA Version:")?;
-    let after = &output[idx + "CUDA Version:".len()..];
+    let (_, after) = output
+        .split_once("CUDA Version:")
+        .or_else(|| output.split_once("CUDA UMD Version:"))?;
     let token = after.split_whitespace().next()?;
     let mut parts = token.split('.');
     let major = parts.next()?.parse::<u16>().ok()?;

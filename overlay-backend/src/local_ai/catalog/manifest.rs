@@ -49,6 +49,25 @@ pub fn validate_manifest(manifest: &CatalogManifest) -> Result<()> {
         if !engine_ids.insert(engine.id) {
             bail!("duplicate engine descriptor for {:?}", engine.id);
         }
+        if matches!(engine.id, EngineId::Plinth | EngineId::Maya)
+            && (engine.install_mode != super::types::InstallMode::ExternalOnly
+                || engine.supports_managed_install)
+        {
+            bail!(
+                "engine {:?} must remain external_only without managed installation",
+                engine.id
+            );
+        }
+        if engine.default_port == Some(super::runtime::WHISPER_RESERVED_PORT) {
+            bail!(
+                "engine {:?} must not claim Whisper STT port :{}",
+                engine.id,
+                super::runtime::WHISPER_RESERVED_PORT
+            );
+        }
+        if engine.id == EngineId::Mlx && engine.default_port.is_some() {
+            bail!("engine Mlx must not declare a static default_port");
+        }
     }
 
     let mut package_ids: HashSet<&str> = HashSet::new();
@@ -73,7 +92,13 @@ pub fn validate_manifest(manifest: &CatalogManifest) -> Result<()> {
 
     let mut recipe_ids: HashSet<&str> = HashSet::new();
     for recipe in &manifest.recipes {
-        if recipe.id.trim().is_empty() {
+        if recipe.id.trim().is_empty()
+            || !recipe
+                .id
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            || matches!(recipe.id.as_str(), "." | "..")
+        {
             bail!("model recipe has an empty id");
         }
         if !recipe_ids.insert(recipe.id.as_str()) {
@@ -98,7 +123,8 @@ pub fn validate_manifest(manifest: &CatalogManifest) -> Result<()> {
     Ok(())
 }
 
-/// Ensure a remote/cached update does not downgrade a previously accepted revision.
+/// Ensure a remote/cached update does not downgrade a previously accepted revision
+/// or mutate manifest contents without advancing the revision.
 pub fn validate_monotonic_upgrade(
     current: &CatalogManifest,
     candidate: &CatalogManifest,
@@ -110,11 +136,20 @@ pub fn validate_monotonic_upgrade(
             candidate.revision
         );
     }
+    if candidate.revision == current.revision && candidate != current {
+        bail!(
+            "refusing modified catalog content at unchanged revision {}",
+            current.revision
+        );
+    }
     Ok(())
 }
 
 fn validate_artifact(artifact: &Artifact, require_pinned_digest: bool, owner: &str) -> Result<()> {
-    if artifact.name.trim().is_empty() {
+    if artifact.name.trim().is_empty()
+        || artifact.name.contains(['/', '\\', ':'])
+        || matches!(artifact.name.as_str(), "." | "..")
+    {
         bail!("{owner}: artifact has an empty name");
     }
     if !artifact.url.starts_with("https://") {

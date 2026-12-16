@@ -165,6 +165,9 @@ pub struct Config {
     /// `"basalt-swift-qwen4-35b-a3b"`). Absent in legacy configs.
     #[serde(default)]
     pub ai_local_recipe: Option<String>,
+    /// Machine-local data file chosen from the detected Basalt packs.
+    #[serde(default)]
+    pub ai_local_basalt_file: String,
     /// Explicit local reasoning override (`auto`, `off`, `on`). Absent in legacy
     /// configs, preserving historical `ai_local_thinking` semantics until a
     /// catalog recipe or override is chosen.
@@ -874,6 +877,7 @@ impl Config {
             ai_local_vision: false,
             ai_local_thinking: false,
             ai_local_recipe: None,
+            ai_local_basalt_file: String::new(),
             ai_local_thinking_override: None,
             ai_agent_tools: true,
             ai_web_search: false,
@@ -1188,7 +1192,7 @@ impl Config {
         model: &str,
         recipe_id: Option<&str>,
     ) -> crate::local_ai::catalog::LocalRequestPolicy {
-        if let Some(catalog) = crate::local_ai::catalog::embedded_catalog() {
+        if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
             catalog.local_request_policy(
                 recipe_id,
                 self.ai_local_thinking_override,

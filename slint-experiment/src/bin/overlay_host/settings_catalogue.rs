@@ -2,16 +2,18 @@
 //! A filtered row retains its original action, including the exact server ID.
 use super::{listed_servers, SettingsWindow};
 use crate::ui::CatalogueRow;
+use local_ai::catalog::{self as catalog, EngineId, FitGrade, Goal, SwitchErrorKind};
 use overlay_backend::config::{Config, SharedConfig};
 use overlay_backend::local_ai::{
     self, DiskModels, FoundStrata, ManagedModel, StrataCatalogue, StrataVariant,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 enum Action {
+    Catalog(Pick),
     Engine,
     Bootstrap,
     Profile(ManagedModel, bool),
@@ -30,6 +32,8 @@ enum Action {
 #[derive(Default)]
 struct Inventory {
     disk: DiskModels,
+    engines: Vec<EngineRow>,
+    job: Option<Pick>,
     chosen_runtimes: Vec<PathBuf>,
     upstream: StrataCatalogue,
     draft: Option<ServerList>,
@@ -153,8 +157,16 @@ pub(super) fn set_applied_server(
     render(win, cfg);
 }
 
-pub(super) fn set_disk(win: &SettingsWindow, cfg: &Config, disk: DiskModels) {
-    INVENTORY.with_borrow_mut(|i| i.disk = disk);
+pub(super) fn set_disk(
+    win: &SettingsWindow,
+    cfg: &Config,
+    disk: DiskModels,
+    engines: Vec<EngineRow>,
+) {
+    INVENTORY.with_borrow_mut(|i| {
+        i.disk = disk;
+        i.engines = engines;
+    });
     render(win, cfg);
 }
 
@@ -213,7 +225,7 @@ impl Row {
 fn selected_server(cfg: &Config) -> Option<(String, bool, &str)> {
     let (base, cloud, model) = match cfg.ai_provider.as_str() {
         "local"
-            if !local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url)
+            if !local_ai::is_managed_llama_config(cfg)
                 && !local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url) =>
         {
             (&cfg.ai_local_base_url, false, &cfg.ai_local_model)
@@ -323,13 +335,361 @@ fn server_rows(
     rows
 }
 
+#[derive(Clone, PartialEq)]
+struct Pick {
+    id: String,
+    file: Option<PathBuf>,
+    download: bool,
+}
+pub(super) struct EngineRow {
+    pick: Pick,
+    engine: EngineId,
+    title: String,
+    compatible: bool,
+    installed: bool,
+    bytes: u64,
+    port: Option<u16>,
+    missing_bytes: u64,
+}
+
+pub(super) fn discover(root: &Path, library: &Path) -> Vec<EngineRow> {
+    let Some(cat) = catalog::active_catalog() else {
+        return Vec::new();
+    };
+    let hw = catalog::HardwareProfile::detect(root);
+    let files = catalog::basalt_setup::user_packs(root, library);
+    let mut result = Vec::new();
+    for rec in cat.recommend(&hw, Goal::FastLive) {
+        let Some(recipe) = cat.recipe(&rec.recipe_id) else {
+            continue;
+        };
+        let port = cat.engine(rec.engine).and_then(|e| e.default_port);
+        let compatible =
+            rec.eligibility.is_runnable() && rec.eligibility.fit.grade != FitGrade::Unlikely;
+        let make = |file: Option<PathBuf>, installed: bool, download: bool| EngineRow {
+            title: file
+                .as_ref()
+                .and_then(|f| f.file_stem())
+                .map_or_else(|| rec.title.clone(), |n| n.to_string_lossy().into_owned()),
+            pick: Pick {
+                id: rec.recipe_id.clone(),
+                file,
+                download,
+            },
+            engine: rec.engine,
+            compatible,
+            installed,
+            bytes: rec.download_bytes,
+            port,
+            missing_bytes: if download {
+                catalog::basalt_setup::space_needed(root, recipe, false)
+                    .saturating_sub(hw.disk_available.unwrap_or(u64::MAX))
+            } else {
+                0
+            },
+        };
+        match rec.engine {
+            EngineId::Basalt => {
+                for file in files
+                    .iter()
+                    .filter(|p| catalog::basalt_setup::pack_recipe(p) == Some(&recipe.id))
+                {
+                    result.push(make(Some(file.clone()), true, false));
+                }
+                let path = catalog::basalt_setup::managed_pack(root, recipe);
+                let present = path.metadata().is_ok_and(|m| m.len() == rec.download_bytes);
+                result.push(make(None, present, !present));
+            }
+            EngineId::Plinth | EngineId::Maya => result.push(make(None, false, false)),
+            EngineId::PolyStrata => {
+                let present = catalog::polystrata_binary_path(root).is_file()
+                    && root.join("polystrata/models").join(&recipe.id).is_dir();
+                result.push(make(None, present, false));
+            }
+            EngineId::Strata if recipe.status == catalog::RecipeStatus::Preview => {
+                result.push(make(None, false, false))
+            }
+            _ => {}
+        }
+    }
+    result
+}
+
+impl EngineRow {
+    fn row(&self, cfg: &Config, job: Option<&Pick>) -> Row {
+        let tr = |en, ru| if cfg.ui_is_ru() { ru } else { en };
+        let mut r = Row::new(
+            &self.title,
+            "",
+            self.installed,
+            Action::Catalog(self.pick.clone()),
+        );
+        r.active = cfg.ai_provider == "local"
+            && cfg.ai_local_recipe.as_ref() == Some(&self.pick.id)
+            && (self.engine != EngineId::Basalt
+                || self.pick.file.as_deref().unwrap_or_else(|| Path::new(""))
+                    == Path::new(&cfg.ai_local_basalt_file));
+        r.job = i32::from(job == Some(&self.pick));
+        let external = matches!(self.engine, EngineId::Maya | EngineId::Plinth);
+        let manual =
+            matches!(self.engine, EngineId::PolyStrata | EngineId::Strata) && !self.installed;
+        if external {
+            r.group = 4;
+            if !self.compatible {
+                r.group = 3;
+            }
+            r.title = r
+                .title
+                .replace(" (external)", "")
+                .replace(" external)", ")");
+            r.detail = format!(
+                "{} {}",
+                tr(
+                    "Start the server first · port",
+                    "Сначала запустите сервер · порт"
+                ),
+                self.port.unwrap_or_default()
+            );
+            r.button = tr("Connect", "Подключить").into();
+        } else if !self.compatible || manual {
+            r.group = 3;
+            r.detail = if manual {
+                tr(
+                    "Requires a separate installation",
+                    "Нужна отдельная установка",
+                )
+            } else if self.engine == EngineId::Basalt {
+                tr(
+                    "Requires Blackwell, 15 GB VRAM and 32 GB RAM",
+                    "Нужна Blackwell, 15 ГБ видеопамяти и 32 ГБ ОЗУ",
+                )
+            } else {
+                tr("Hardware requirements not met", "Оборудование не подходит")
+            }
+            .into();
+            r.action = Action::None;
+            r.button = tr("Unavailable", "Недоступно").into();
+        } else if self.pick.download {
+            if self.missing_bytes > 0 {
+                r.detail = format!(
+                    "{} {:.1} {}",
+                    tr("Free another", "Освободите ещё"),
+                    self.missing_bytes.div_ceil(100_000_000) as f64 / 10.,
+                    tr("GB", "ГБ")
+                );
+                r.action = Action::None;
+                r.button = tr("Low disk space", "Мало места").into();
+                return r;
+            }
+            let note = if self.pick.id.contains("swift") {
+                tr("Short reasoning", "Короткие рассуждения")
+            } else {
+                tr(
+                    "Reasoning off for live hints",
+                    "Без рассуждений для подсказок",
+                )
+            };
+            r.detail = format!(
+                "{:.1} {} · {} · CUDA 13",
+                self.bytes as f64 / 1e9,
+                tr("GB", "ГБ"),
+                note
+            );
+        } else {
+            r.detail = format!(
+                "{} · {}",
+                self.engine.display_name(),
+                tr(
+                    "8K context · test before switching",
+                    "Контекст 8K · проверка перед выбором"
+                )
+            );
+            r.button = tr("Start", "Запустить").into();
+        }
+        if r.active && !self.pick.download {
+            r.detail = format!("{} · {}", r.detail, tr("Selected", "Выбрана"));
+        }
+        r
+    }
+}
+
+fn start_job(
+    w: &SettingsWindow,
+    shared: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    overlay: &slint::Weak<super::OverlayBarWindow>,
+    pick: Pick,
+) {
+    let (busy, cancel) = {
+        let s = state.lock().unwrap_or_else(|p| p.into_inner());
+        (s.local_ai_busy.clone(), s.local_ai_cancel.clone())
+    };
+    let Some(guard) = slint_replay::app_state::LocalAiBusyGuard::try_acquire(busy) else {
+        return;
+    };
+    let initial = shared.read().clone();
+    let ru = initial.ui_is_ru();
+    let tr = move |en: &'static str, russian: &'static str| if ru { russian } else { en };
+    if initial.deep_lock && !pick.download {
+        w.set_local_choice_status(overlay_backend::deep_lock::lifecycle_guard_notice(ru).into());
+        return;
+    }
+    cancel.store(false, std::sync::atomic::Ordering::Release);
+    INVENTORY.with_borrow_mut(|i| i.job = Some(pick.clone()));
+    w.set_local_choice_status("".into());
+    w.set_local_ai_installing(true);
+    w.set_local_ai_progress(0.);
+    w.set_local_ai_status(
+        if pick.download {
+            tr("Preparing Basalt…", "Подготовка Basalt…")
+        } else {
+            tr("Waiting for an answer…", "Ждём ответ модели…")
+        }
+        .into(),
+    );
+    render(w, &initial);
+    let weak = w.as_weak();
+    let shared = shared.clone();
+    let overlay = overlay.clone();
+    std::thread::spawn(move || {
+        let root = local_ai::default_root();
+        let progress = |step| {
+            if let local_ai::Progress::Bytes { label, done, total } = step {
+                let weak = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        let phase = if label == "SHA-256" {
+                            tr("Verifying", "Проверка")
+                        } else {
+                            tr("Downloading", "Загрузка")
+                        };
+                        w.set_local_ai_status(
+                            format!(
+                                "{phase} · {:.1} / {:.1} {}",
+                                done as f64 / 1e9,
+                                total as f64 / 1e9,
+                                tr("GB", "ГБ")
+                            )
+                            .into(),
+                        );
+                        w.set_local_ai_progress(done as f32 / total.max(1) as f32);
+                    }
+                });
+            }
+        };
+        let setup = if pick.download
+            || (pick.id.starts_with("basalt-")
+                && (!catalog::basalt_binary_path(&root).is_file()
+                    || !catalog::basalt_venv_python(&root).is_file()))
+        {
+            catalog::active_catalog()
+                .ok_or_else(|| anyhow::anyhow!("missing catalog"))
+                .and_then(|cat| {
+                    catalog::basalt_setup::install(
+                        &cat,
+                        &pick.id,
+                        &root,
+                        &cancel,
+                        &progress,
+                        !pick.download,
+                    )
+                })
+        } else {
+            Ok(())
+        };
+        let msg = match setup {
+            Err(_) if cancel.load(std::sync::atomic::Ordering::Acquire) => {
+                tr("Cancelled", "Отменено").to_string()
+            }
+            Err(e) if e.to_string().contains("uv") => tr(
+                "Check your connection and CUDA 13 installation, then retry.",
+                "Проверьте интернет и установку CUDA 13, затем повторите.",
+            )
+            .into(),
+            Err(e) => super::local_ai_stop_copy(&e, ru, ("Скачать модель", "Download model")),
+            Ok(()) if pick.download => tr(
+                "Downloaded. Select Start to test the model.",
+                "Модель скачана. Нажмите «Запустить» для проверки.",
+            )
+            .into(),
+            Ok(()) => match catalog::desktop::run(
+                &shared,
+                &initial,
+                &pick.id,
+                pick.file,
+                cancel,
+                catalog::desktop::Operation::Select,
+            ) {
+                Ok(()) => tr(
+                    "Model answered and is now selected.",
+                    "Модель ответила и выбрана для подсказок.",
+                )
+                .into(),
+                Err(e) => if matches!(e.rollback, catalog::RollbackOutcome::Failed(_)) {
+                    tr(
+                        "Could not restore the previous model. Start it again.",
+                        "Не удалось восстановить прежнюю модель. Запустите её снова.",
+                    )
+                } else {
+                    match e.kind {
+                        SwitchErrorKind::Cancelled => tr("Cancelled", "Отменено"),
+                        SwitchErrorKind::NotInstalled { .. } => tr(
+                            "Model missing or damaged. Check the file.",
+                            "Файл модели отсутствует или повреждён. Проверьте его.",
+                        ),
+                        SwitchErrorKind::InsufficientMemory => tr(
+                            "Free up RAM or GPU memory and retry.",
+                            "Освободите оперативную или видеопамять и повторите.",
+                        ),
+                        SwitchErrorKind::PortBusyByForeignProcess { .. } => tr(
+                            "Port in use. Close the other server or connect to it.",
+                            "Порт занят. Закройте другой сервер или подключитесь к нему.",
+                        ),
+                        SwitchErrorKind::ConfigSaveFailed => tr(
+                            "Settings changed or could not be saved. Retry.",
+                            "Настройки изменились или не сохранились. Повторите.",
+                        ),
+                        _ => tr(
+                            "No confirmed answer. Check the server and model.",
+                            "Ответ не получен. Проверьте сервер и модель.",
+                        ),
+                    }
+                }
+                .into(),
+            },
+        };
+        let _ = slint::invoke_from_event_loop(move || {
+            drop(guard);
+            INVENTORY.with_borrow_mut(|i| i.job = None);
+            if let Some(w) = weak.upgrade() {
+                w.set_local_ai_installing(false);
+                w.set_local_ai_progress(0.);
+                w.set_local_ai_status("".into());
+                super::super::populate_token_status(&w, &shared);
+                w.set_local_choice_status(msg.into());
+                render(&w, &shared.read());
+                w.invoke_found_models_search();
+            }
+            if let Some(o) = overlay.upgrade() {
+                o.set_active_stack(super::active_stack_label(&shared.read()).into());
+            }
+        });
+    });
+}
+
 pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let ru = cfg.ui_is_ru();
     let tr = |en, russian| if ru { russian } else { en };
     let is_local = cfg.ai_provider == "local";
-    let managed = is_local && local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url);
+    let managed = is_local && local_ai::is_managed_llama_config(cfg);
     let mut rows = Vec::new();
-    if !w.get_llama_installed() || w.get_local_ai_installing() {
+    let catalog_busy = INVENTORY.with_borrow(|i| {
+        for item in &i.engines {
+            rows.push(item.row(cfg, i.job.as_ref()))
+        }
+        i.job.is_some()
+    });
+    if !w.get_llama_installed() || (w.get_local_ai_installing() && !catalog_busy) {
         let mut row = Row::new(
             tr(
                 "Built-in engine + Gemma 4 12B",
@@ -342,7 +702,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             false,
             Action::Engine,
         );
-        row.job = i32::from(w.get_local_ai_installing());
+        row.job = i32::from(w.get_local_ai_installing() && !catalog_busy);
         row.button = tr("Install", "Установить").into();
         rows.push(row);
     }
@@ -585,7 +945,8 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                     0 => tr("On this PC", "На этом ПК"),
                     1 => tr("Model servers", "Серверы моделей"),
                     2 => tr("Available to download", "Доступно для загрузки"),
-                    _ => tr("Strata catalogue", "Каталог Strata"),
+                    3 => tr("Unavailable on this PC", "Недоступно на этом ПК"),
+                    _ => tr("External engines", "Внешние движки"),
                 }
             };
             CatalogueRow {
@@ -604,7 +965,14 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     w.set_catalogue_rows(ModelRc::new(VecModel::from(visible)));
 }
 
-pub(super) fn wire(w: &SettingsWindow, cfg: &SharedConfig) {
+pub(super) fn wire(
+    w: &SettingsWindow,
+    cfg: &SharedConfig,
+    state: &slint_replay::app_state::SharedState,
+    overlay: &slint::Weak<super::OverlayBarWindow>,
+) {
+    let state = state.clone();
+    let overlay = overlay.clone();
     let weak = w.as_weak();
     let shared = cfg.clone();
     // Multiple Slint property notifications can arrive during one config update.
@@ -643,6 +1011,7 @@ pub(super) fn wire(w: &SettingsWindow, cfg: &SharedConfig) {
         }
         match action {
             Action::None => {}
+            Action::Catalog(pick) => start_job(&w, &shared, &state, &overlay, pick),
             Action::Engine => w.invoke_install_local_ai_clicked(),
             Action::Bootstrap => w.invoke_strata_install_clicked(),
             Action::Vision => w.invoke_download_vision12b_clicked(),

@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-148 Basalt command targets a different CLI   Severity: P1   Status: Candidate
+
+The catalog candidate based on `aa73507d` supplies a directory as the model
+and uses unsupported server flags. Basalt 0.7.3 expects a .basalt file,
+`--alias` and `--max-context`. Its CLI rejects the doctor subcommand.
+Verify the installed runtime with a real answer before selecting the model.
+
 ### D-147 Cancelling a first local STT download can strand a cloud user   Severity: P1   Status: Candidate
 
 On `db2a9ae16`, selecting GigaAM in Settings persists the provider before any

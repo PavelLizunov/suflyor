@@ -130,8 +130,10 @@ fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
     if c.ai_provider != "local" {
         return 2;
     }
-    if overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+    if overlay_backend::local_ai::is_managed_llama_config(c)
         || overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_basalt_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_polystrata_endpoint(&c.ai_local_base_url)
     {
         0
     } else {
@@ -2515,8 +2517,7 @@ pub(crate) fn populate_token_status(
     win.set_ai_provider_index(ai_provider_index(&c.ai_provider, cfg!(target_os = "macos")));
     win.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.clone()));
     win.set_strata_directory_input(SharedString::from(c.ai_strata_dir.clone()));
-    let managed_local_server =
-        overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url);
+    let managed_local_server = overlay_backend::local_ai::is_managed_llama_config(&c);
     win.set_managed_local_server(managed_local_server);
     refresh_local_engine_controls(win, &c);
     #[cfg(any(windows, target_os = "linux"))]

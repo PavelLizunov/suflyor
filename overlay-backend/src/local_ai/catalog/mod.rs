@@ -2,25 +2,42 @@
 //! recipe recommendations, reasoning policies, and shared readiness probes.
 
 pub mod adapter;
+pub mod basalt_setup;
+pub mod desktop;
 pub mod eligibility;
+pub mod engines;
 pub mod hardware;
 pub mod manifest;
 pub mod probe;
 pub mod recommend;
+pub mod refresh;
+pub mod runtime;
 pub mod thinking;
 pub mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_slice2;
 
-use std::path::Path;
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
+use parking_lot::RwLock;
 
 pub use adapter::{
-    EngineAdapter, InstallPlan, LaunchContext, LaunchSpec, ManagedServer, PlanContext, ProbeContext,
+    CommandLaunchSpec, EngineAdapter, InstallPlan, LaunchContext, LaunchSpec, ManagedServer,
+    PlanContext, ProbeContext,
 };
 pub use eligibility::{cuda_arch_covers, evaluate_recipe, evaluate_recipe_with_packages};
+pub use engines::{
+    basalt_binary_path, basalt_venv_python, cuda_visible_device_from_gpu_id,
+    detect_cuda13_libraries, managed_llama_model_for_recipe, polystrata_binary_path,
+    run_basalt_doctor, strata_profile_for_recipe, BasaltAdapter, BasaltEnvStatus, EngineRegistry,
+    ExternalAttachAdapter, LlamaCppAdapter, MlxAdapter, PolyStrataAdapter, StrataAdapter,
+    BASALT_DEFAULT_PORT, LLAMA_DEFAULT_PORT, MAYA_DEFAULT_PORT, PLINTH_DEFAULT_PORT,
+    POLYSTRATA_DEFAULT_PORT, STRATA_DEFAULT_PORT,
+};
 pub use hardware::{
     classify_gpu_vendor, detect_nvidia_driver_cuda_max, parse_compute_cap, parse_linux_meminfo,
     parse_macos_displays_json, parse_nvidia_smi_cuda_version, parse_nvidia_smi_gpus,
@@ -28,10 +45,24 @@ pub use hardware::{
 };
 pub use manifest::{parse_and_validate, validate_manifest, validate_monotonic_upgrade};
 pub use probe::{
-    build_probe_request_body, classify_probe_completion, models_list_contains, port_from_base_url,
-    ProbeCompletionStatus, ProbeResult, PROBE_INITIAL_MAX_TOKENS, PROBE_RETRY_MAX_TOKENS,
+    build_inkling_probe_request_body, build_probe_request_body, classify_probe_completion,
+    models_list_contains, port_from_base_url, probe_openai_compatible_server,
+    resolve_gateway_auto_model, validate_loopback_base_url, ProbeCompletionStatus, ProbeResult,
+    INKLING_PROBE_MAX_TOKENS, PROBE_INITIAL_MAX_TOKENS, PROBE_RETRY_MAX_TOKENS,
 };
 pub use recommend::recommend_recipes;
+pub use refresh::{
+    apply_and_persist_verified_envelope, default_catalog_cache_path, load_verified_catalog,
+    parse_and_verify_envelope, refresh_catalog_https, validate_refresh_url,
+    verified_extract_archive, verify_archive_before_extract, CatalogTrustPolicy,
+    SignedCatalogEnvelope, CATALOG_CONNECT_TIMEOUT_SECS, CATALOG_REQUEST_TIMEOUT_SECS,
+    MAX_CATALOG_ENVELOPE_BYTES,
+};
+pub use runtime::{
+    apply_switch_to_config, evaluate_free_memory, ActiveRuntime, ActiveRuntimeSnapshot,
+    CatalogRuntimeManager, LiveRuntimeOps, MemoryCheck, RollbackOutcome, RuntimeOps, SwitchError,
+    SwitchErrorKind, SwitchRequest, SwitchSuccess, WHISPER_RESERVED_PORT,
+};
 pub use thinking::{
     apply_local_thinking_policy, apply_resolved_thinking, resolve_thinking, ResolvedThinking,
 };
@@ -59,6 +90,13 @@ pub struct EngineCatalog {
 }
 
 impl EngineCatalog {
+    /// Construct an [`EngineCatalog`] from an already-verified manifest.
+    /// Restricted to `local_ai::catalog` so callers cannot bypass signature/pin verification.
+    #[must_use]
+    pub(self) fn from_verified(manifest: CatalogManifest, source: CatalogSource) -> Self {
+        Self { manifest, source }
+    }
+
     /// Load the compiled-in baseline catalog (works completely offline).
     pub fn embedded() -> Result<Self> {
         let manifest = parse_and_validate(EMBEDDED_BASELINE_JSON)
@@ -67,51 +105,6 @@ impl EngineCatalog {
             manifest,
             source: CatalogSource::Embedded,
         })
-    }
-
-    /// Load a cached catalog from disk if valid and not older than the embedded
-    /// baseline; otherwise fall back safely to [`Self::embedded`].
-    pub fn load(cache_path: &Path) -> Result<Self> {
-        let embedded = Self::embedded()?;
-        let Ok(raw) = std::fs::read_to_string(cache_path) else {
-            return Ok(embedded);
-        };
-        match parse_and_validate(&raw) {
-            Ok(cached) if cached.revision >= embedded.manifest.revision => Ok(Self {
-                manifest: cached,
-                source: CatalogSource::Cached {
-                    path: cache_path.to_path_buf(),
-                },
-            }),
-            Ok(_) => Ok(embedded),
-            Err(err) => {
-                log::warn!("local-ai catalog cache ignored (using embedded baseline): {err:#}");
-                Ok(embedded)
-            }
-        }
-    }
-
-    /// Validate and apply a refreshed manifest JSON string in memory, enforcing
-    /// schema checks and monotonic revision progression.
-    pub fn apply_refresh_json(&mut self, json_text: &str) -> Result<RefreshOutcome> {
-        let candidate = parse_and_validate(json_text)?;
-        validate_monotonic_upgrade(&self.manifest, &candidate)?;
-        let from = self.manifest.revision;
-        let to = candidate.revision;
-        if to == from {
-            return Ok(RefreshOutcome::Unchanged { revision: from });
-        }
-        self.manifest = candidate;
-        self.source = CatalogSource::Refreshed { revision: to };
-        Ok(RefreshOutcome::Updated { from, to })
-    }
-
-    /// Persist the current validated manifest atomically to `cache_path`.
-    pub fn save_atomic(&self, cache_path: &Path) -> Result<()> {
-        let bytes = serde_json::to_vec_pretty(&self.manifest)
-            .context("serialize engine catalog manifest")?;
-        crate::paths::replace_private(cache_path, &bytes)
-            .with_context(|| format!("write catalog cache {}", cache_path.display()))
     }
 
     #[must_use]
@@ -175,7 +168,8 @@ impl EngineCatalog {
         if let Some(recipe) = recipe_id.and_then(|id| self.recipe(id)) {
             let model_trimmed = model_id.trim();
             let recipe_matches_model = recipe.model_id.eq_ignore_ascii_case(model_trimmed)
-                || (recipe.engine == EngineId::Plinth && recipe.model_id == "auto");
+                || (recipe.engine == EngineId::Plinth && recipe.model_id == "auto")
+                || recipe.engine == EngineId::Maya;
             if recipe_matches_model {
                 return LocalRequestPolicy {
                     recipe_id: Some(recipe.id.clone()),
@@ -211,10 +205,10 @@ impl EngineCatalog {
     }
 }
 
-/// Process-cached embedded catalog for cheap policy lookups on every request.
+/// Process-cached embedded catalog for cheap offline fallback lookups.
 #[must_use]
 pub fn embedded_catalog() -> Option<&'static EngineCatalog> {
-    static EMBEDDED: std::sync::OnceLock<Option<EngineCatalog>> = std::sync::OnceLock::new();
+    static EMBEDDED: OnceLock<Option<EngineCatalog>> = OnceLock::new();
     EMBEDDED
         .get_or_init(|| match EngineCatalog::embedded() {
             Ok(catalog) => Some(catalog),
@@ -224,4 +218,50 @@ pub fn embedded_catalog() -> Option<&'static EngineCatalog> {
             }
         })
         .as_ref()
+}
+
+fn active_catalog_slot() -> &'static RwLock<Option<EngineCatalog>> {
+    static ACTIVE: OnceLock<RwLock<Option<EngineCatalog>>> = OnceLock::new();
+    ACTIVE.get_or_init(|| {
+        RwLock::new(refresh::channel().and_then(|(_, trust)| {
+            load_verified_catalog(&default_catalog_cache_path(), &trust).ok()
+        }))
+    })
+}
+
+/// Return the currently active process-wide catalog (verified refreshed/cached
+/// catalog if loaded, otherwise the embedded baseline).
+#[must_use]
+pub fn active_catalog() -> Option<EngineCatalog> {
+    if let Some(active) = active_catalog_slot().read().clone() {
+        return Some(active);
+    }
+    embedded_catalog().cloned()
+}
+
+/// Swap the active process-wide catalog in memory. Restricted to verified
+/// refresh paths inside `local_ai::catalog`.
+pub(self) fn set_active_catalog(catalog: EngineCatalog) {
+    *active_catalog_slot().write() = Some(catalog);
+}
+
+/// Clear any active catalog override so lookups fall back to the embedded baseline.
+#[cfg(test)]
+pub(crate) fn reset_active_catalog() {
+    *active_catalog_slot().write() = None;
+}
+
+/// Look up the [`EngineId`] for a catalog `recipe_id` from the active catalog.
+#[must_use]
+pub fn active_catalog_engine_for_recipe(recipe_id: &str) -> Option<EngineId> {
+    let trimmed = recipe_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(active) = active_catalog_slot().read().as_ref() {
+        return active.recipe(trimmed).map(|r| r.engine);
+    }
+    embedded_catalog()
+        .and_then(|cat| cat.recipe(trimmed))
+        .map(|r| r.engine)
 }
