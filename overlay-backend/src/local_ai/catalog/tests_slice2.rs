@@ -1868,3 +1868,21 @@ fn cancelled_probe_stops_before_contacting_an_endpoint() {
         .to_string()
         .contains("cancelled"));
 }
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn basalt_windows_uses_cublas_wheel_arch_directory_in_child_path() {
+    let tmp = tempfile::tempdir().unwrap();
+    let folder = tmp.path().join("cuda/nvidia/cu13/bin/x86_64");
+    std::fs::create_dir_all(&folder).unwrap();
+    for dll in ["cublas64_13.dll", "cublasLt64_13.dll"] {
+        std::fs::write(folder.join(dll), []).unwrap();
+    }
+    let (key, value) = basalt_setup::library_env(tmp.path()).unwrap();
+    assert_eq!(key, "PATH");
+    assert!(std::env::split_paths(&value).any(|p| p == folder));
+    assert!(detect_cuda13_libraries(
+        Os::Windows,
+        &basalt_setup::library_dirs(tmp.path())
+    ));
+}

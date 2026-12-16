@@ -42,6 +42,13 @@ pub(super) fn runtime_dir(root: &Path) -> PathBuf {
 
 pub(super) fn library_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs = vec![dir.join("cuda-libs"), dir.join("bin")];
+    // cuBLAS 13 Windows wheels place the two runtime DLLs under bin/<arch>.
+    if cfg!(windows) {
+        dirs.push(
+            dir.join("cuda/nvidia/cu13/bin")
+                .join(std::env::consts::ARCH),
+        );
+    }
     for base in ["nvidia/cu13", "nvidia/cublas"] {
         dirs.push(
             dir.join("cuda")
