@@ -1,4 +1,5 @@
 {
+ "Hide model catalogue": "Скрыть каталог моделей",
  "Absolute model folder path; empty uses the default locations": "Полный путь к папке моделей; пустое поле — стандартные папки",
  "Choose folder…": "Выбрать папку…",
  "Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved.": "Выберите папку моделей Суфлёра на любом подключённом диске. Модели ИИ, распознавания речи и голоса будут браться оттуда после перезапуска Суфлёра. Существующие файлы не переносятся.",

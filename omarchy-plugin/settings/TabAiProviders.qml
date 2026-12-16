@@ -26,23 +26,34 @@ Column {
   readonly property bool builtinBusy: installing || qualityDownloading || modelSwitching || visionDownloading || engineUpdating || p("model-speed-running", false)
   readonly property bool strataBusy: p("strata-busy", false)
   readonly property bool idle: !builtinBusy && !strataBusy
-  readonly property bool strataInstalled: p("strata-installed", false)
-  readonly property bool strataActive: p("strata-active", false)
-  readonly property bool strataAdopted: p("strata-adopted", false)
-  readonly property bool strataRunning: p("strata-running", false)
-  readonly property var foundModels: p("found-models", [])
-  readonly property bool hasOnPc: (llamaInstalled && (legacyPresent || fallbackPresent || qualityPresent))
-    || customActive || strataInstalled || foundModels.length > 0
-  readonly property bool hasDownload: !llamaInstalled || installing || (!strataInstalled && !p("strata-external", false))
-    || !legacyPresent || !fallbackPresent || !qualityPresent
+  readonly property var catalogueRows: p("catalogue-rows", [])
+  readonly property string query: p("model-search", "")
+  readonly property bool installedOnly: p("models-installed-only", false)
+  readonly property bool searching: p("found-models-searching", false)
+  readonly property int unavailableCount: p("unavailable-model-count", 0)
+  property bool catalogueOpen: true
+  Connections {
+    target: root.service
+    function onModelCatalogueRequested() { root.catalogueOpen = true }
+  }
+
+  // Mirror the Slint changed handlers. RemoteWindow.rev also changes for output
+  // rows and progress ticks, so compare only the inputs that affect the list.
+  readonly property string catalogueInputs: JSON.stringify([
+    query, installedOnly, p("show-unavailable-models", false), provider, modelProfile,
+    llamaInstalled, fallbackPresent, legacyPresent, qualityPresent, p("quality-vision-present", false),
+    p("strata-running", false), p("strata-hardware-fits", false), customActive,
+    installing, qualityDownloading, p("local-download-profile", -1), visionDownloading,
+    p("local-strata-job", -1), strataBusy, modelSwitching
+  ])
+  function refreshCatalogue() { root.call("catalogue-state-changed") }
+  onCatalogueInputsChanged: Qt.callLater(root.refreshCatalogue)
   readonly property bool codexBusy: p("codex-auth-busy", false) || p("codex-models-busy", false)
   readonly property string installStatus: p("local-ai-status", "")
   readonly property string qualityStatus: p("quality-status", "")
   readonly property string visionStatus: p("vision12b-status", "")
-  readonly property string engineStatus: p("engine-update-status", "")
   readonly property string strataStatus: p("strata-status", "")
   property string strataFolder: ""
-  property var initializedWin: null
   height: implicitHeight
   padding: Style.space(20)
   topPadding: 0
@@ -60,25 +71,7 @@ Column {
     root.set(name, value)
     root.call(callback, [argument === undefined ? value : argument])
   }
-  function relayStatus(status) {
-    if (root.win && root.initializedWin === root.win) root.set("local-choice-status", status)
-  }
-  function refreshWhenIdle() {
-    if (root.win && root.initializedWin === root.win && root.idle) root.call("now-refresh-requested")
-  }
-  // Slint's local derived properties and changed handlers are not wire properties.
-  onInstallStatusChanged: Qt.callLater(root.relayStatus, root.installStatus)
-  onQualityStatusChanged: Qt.callLater(root.relayStatus, root.qualityStatus)
-  onVisionStatusChanged: Qt.callLater(root.relayStatus, root.visionStatus)
-  onEngineStatusChanged: Qt.callLater(root.relayStatus, root.engineStatus)
-  onStrataStatusChanged: Qt.callLater(root.relayStatus, root.strataStatus)
-  onBuiltinBusyChanged: root.refreshWhenIdle()
-  onStrataBusyChanged: root.refreshWhenIdle()
-  // Do not replay initial snapshot values as edits when the Loader assigns win.
-  onWinChanged: {
-    root.initializedWin = null
-    Qt.callLater(function() { root.initializedWin = root.win })
-  }
+  onWinChanged: Qt.callLater(root.refreshCatalogue)
 
   // A saved single-line field, with only its adjacent action kept compact.
   component SavedField: C.SettingsFieldRow {
@@ -123,47 +116,123 @@ Column {
     }
   }
 
-  component EngineInstall: C.LocalModelRow {
-    service: root.service
-    title: root.tr("Built-in engine + Gemma 4 12B")
-    detail: root.installing ? root.installStatus : root.tr("llama.cpp · about 7 GB with speech components")
-    action: root.tr(root.installing ? "Installing…" : "Install")
-    actionEnabled: root.idle
-    busy: root.installing
-    progressVisible: true
-    progress: root.p("local-ai-progress", 0)
-    onActionClicked: root.call("install-local-ai-clicked")
-    onCancelClicked: root.call("cancel-local-ai-clicked")
+  C.SettingsCard {
+    width: Math.max(0, root.width - root.padding * 2)
+    title: root.tr("Now answering")
+    C.SettingsCaption { text: root.p("now-title", ""); color: Commons.Color.foreground; font.pixelSize: Style.font.body; font.bold: true }
+    C.SettingsCaption { text: root.p("now-detail", "") }
+    Rectangle {
+      id: nowPill
+      visible: root.provider === 1
+      readonly property int nowState: root.strataBusy || (root.builtinBusy && !root.p("model-speed-running", false)) ? 2 : root.p("now-state", 4)
+      readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 ? Commons.Color.urgent : Commons.Color.muted
+      width: parent.width
+      height: pillText.implicitHeight + Style.space(8)
+      radius: Style.cornerRadius
+      color: Qt.alpha(tone, 0.12)
+      C.SettingsCaption {
+        id: pillText
+        x: Style.space(4)
+        y: Style.space(4)
+        width: parent.width - Style.space(8)
+        text: root.tr(nowPill.nowState === 1 ? "Working" : nowPill.nowState === 2 ? "Starting/Loading" : nowPill.nowState === 3 ? "Not answering" : nowPill.nowState === 4 ? "Not set up" : nowPill.nowState === 5 ? "Configured" : "Checking…")
+        color: nowPill.tone
+      }
+    }
+    C.SettingsButton { visible: root.provider === 1; text: root.tr("Check"); enabled: root.idle; onClicked: root.call("ai-local-test-clicked") }
+    C.StatusLine { visible: root.provider === 1 && text !== ""; text: root.p("ai-local-test-result", "") }
+    C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
   }
 
-  // Identical model rows appear in the provider-independent downloads and the local chooser.
-  component BuiltinModels: C.WrapBlock {
-    id: models
-    property int group: -1 // -1 all, 0 installed, 1 available to download
-    Repeater {
-      model: 3
-      delegate: C.LocalModelRow {
-        id: modelRow
-        required property int index
-        readonly property bool present: index === 0 ? root.legacyPresent : index === 1 ? root.fallbackPresent : root.qualityPresent
-        visible: root.llamaInstalled && (models.group === -1 || (models.group === 0 ? present : !present))
-        service: root.service
-        title: root.tr(index === 0 ? "Fast (4B)" : index === 1 ? "Balanced (12B QAT)" : "Maximum (26B-A4B)")
-        detail: busy ? root.qualityStatus : root.tr(index === 0 ? "Gemma 4 E4B · 4.6 GB" : index === 1 ? "Gemma 4 12B · 6.3 GB" : "Gemma 4 26B-A4B · 9.8 GB")
-        chip: index === 2 && !root.p("quality-selection-allowed", false) ? root.tr("heavy for this PC") : ""
-        chipTone: index === 1 ? 1 : 2
-        active: root.provider === 1 && root.managed && !root.customActive && root.modelProfile === index && present
-        action: root.tr(active ? "In use" : present ? "Use" : "Download model")
-        actionEnabled: !active && root.idle
-        busy: root.qualityDownloading && root.p("local-download-profile", -1) === index
-        progressVisible: true
-        progress: root.p("quality-progress", 0)
-        onActionClicked: {
-          if (!present) root.call("download-model-clicked", [index])
-          else if (models.group !== -1 && root.managed) root.call("model-profile-changed", [index])
-          else root.call("builtin-model-use", [index])
+  C.SettingsCard {
+    width: Math.max(0, root.width - root.padding * 2)
+    C.SettingsButton {
+      text: root.tr(root.catalogueOpen ? "Hide model catalogue" : "Models on this PC")
+      onClicked: root.catalogueOpen = !root.catalogueOpen
+    }
+    C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
+    C.WrapBlock {
+      visible: root.catalogueOpen
+      C.StatusLine { text: root.p("local-hardware-line", ""); tone: "muted" }
+      C.SettingsFieldRow {
+        C.SettingsLineEdit {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          placeholderText: root.tr("Search models…")
+          text: root.query
+          onTextEdited: root.set("model-search", text)
         }
-        onCancelClicked: root.call("cancel-local-ai-clicked")
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Search again")
+          enabled: !root.searching
+          onClicked: root.call("catalogue-refresh")
+        }
+      }
+      C.SettingsFieldRow {
+        C.DarkCheck {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          text: root.tr("Installed only")
+          checked: root.installedOnly
+          onToggled: function(checked) { root.set("models-installed-only", checked) }
+        }
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Clear filters")
+          enabled: root.query !== "" || root.installedOnly || root.p("show-unavailable-models", false)
+          onClicked: {
+            root.set("model-search", "")
+            root.set("models-installed-only", false)
+            root.set("show-unavailable-models", false)
+          }
+        }
+      }
+      C.SettingsButton {
+        visible: root.p("hub-search-available", false)
+        text: root.tr("Find a specific local model")
+        enabled: root.idle
+        onClicked: root.call("open-model-search", [root.query])
+      }
+      C.StatusLine { text: root.p("catalogue-note", ""); tone: "muted" }
+      C.SettingsCaption { visible: root.searching; text: root.tr("Looking for models on this PC…") }
+      C.SettingsCaption {
+        visible: !root.searching && root.catalogueRows.length === 0
+        text: root.tr("No models match this filter.")
+      }
+      // The daemon maps indices to actions. Never re-sort or filter rows here.
+      Repeater {
+        model: root.catalogueRows
+        delegate: C.WrapBlock {
+          id: entry
+          required property var modelData
+          required property int index
+          readonly property int job: modelData.job
+          C.SectionTitle {
+            visible: entry.modelData.section !== ""
+            text: entry.modelData.section.toUpperCase()
+          }
+          C.LocalModelRow {
+            service: root.service
+            title: entry.modelData.title
+            detail: entry.job === 1 ? root.installStatus : entry.job === 2 ? root.qualityStatus
+              : entry.job === 3 ? root.visionStatus : entry.job === 4 ? root.strataStatus : entry.modelData.detail
+            active: entry.modelData.active
+            action: entry.modelData.action
+            actionEnabled: entry.modelData.enabled && root.idle
+            busy: entry.job !== 0
+            progressVisible: entry.job >= 1 && entry.job <= 3
+            progress: root.p(entry.job === 1 ? "local-ai-progress" : "quality-progress", 0)
+            onActionClicked: root.call("catalogue-row-use", [entry.index])
+            onCancelClicked: root.call("cancel-local-ai-clicked")
+          }
+        }
+      }
+      C.DarkCheck {
+        visible: root.unavailableCount > 0 && !root.installedOnly && root.query === ""
+        text: root.tr("Show unavailable models ({})", [root.unavailableCount])
+        checked: root.p("show-unavailable-models", false)
+        onToggled: function(checked) { root.set("show-unavailable-models", checked) }
       }
     }
   }
@@ -401,64 +470,8 @@ Column {
       C.SettingsCaption { text: root.tr("OpenCode or Qwen belong under Custom OpenAI-compatible bridge only when they expose a compatible inference endpoint.") }
     }
 
-    C.SettingsCard {
-      visible: root.provider !== 1
-      title: root.tr("Models on this PC")
-      C.SettingsCaption {
-        text: root.tr("Download models ahead of time. Your current answer provider stays selected until you choose to use a local model.")
-      }
-      EngineInstall { visible: !root.llamaInstalled || root.installing }
-      BuiltinModels {}
-      C.StatusLine { visible: root.installStatus !== "" && !root.installing; text: root.installStatus }
-      C.StatusLine { text: root.qualityStatus }
-      C.LocalModelRow {
-        visible: root.llamaInstalled && root.qualityPresent
-        service: root.service
-        title: root.tr("Install Vision for 26B (~1.1 GiB)")
-        detail: root.visionStatus
-        action: root.tr(root.visionDownloading ? "Installing Vision…" : root.p("quality-vision-present", false) ? "Installed" : "Download model")
-        actionEnabled: !root.p("quality-vision-present", false) && root.idle
-        busy: root.visionDownloading
-        progressVisible: true
-        progress: root.p("quality-progress", 0)
-        onActionClicked: root.call("download-vision12b-clicked")
-        onCancelClicked: root.call("cancel-local-ai-clicked")
-      }
-      C.SettingsButton {
-        text: root.tr("Use for answers")
-        enabled: root.llamaInstalled && (root.legacyPresent || root.fallbackPresent || root.qualityPresent) && root.idle
-        onClicked: root.call("builtin-model-use", [root.fallbackPresent ? 1 : root.legacyPresent ? 0 : 2])
-      }
-    }
-
     C.WrapBlock {
       visible: root.provider === 1
-      C.SettingsCard {
-        title: root.tr("Now answering")
-        C.SettingsCaption { text: root.p("now-title", ""); color: Commons.Color.foreground; font.pixelSize: Style.font.body; font.bold: true }
-        C.SettingsCaption { text: root.p("now-detail", "") }
-        Rectangle {
-          id: nowPill
-          readonly property int nowState: root.strataBusy || (root.builtinBusy && !root.p("model-speed-running", false)) ? 2 : root.p("now-state", 4)
-          readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 ? Commons.Color.urgent : Commons.Color.muted
-          width: parent.width
-          height: pillText.implicitHeight + Style.space(8)
-          radius: Style.cornerRadius
-          color: Qt.alpha(tone, 0.12)
-          C.SettingsCaption {
-            id: pillText
-            x: Style.space(4)
-            y: Style.space(4)
-            width: parent.width - Style.space(8)
-            text: root.tr(nowPill.nowState === 1 ? "Working" : nowPill.nowState === 2 ? "Starting/Loading" : nowPill.nowState === 3 ? "Not answering" : nowPill.nowState === 4 ? "Not set up" : "Checking…")
-            color: nowPill.tone
-          }
-        }
-        C.SettingsButton { text: root.tr("Check"); enabled: root.idle; onClicked: root.call("ai-local-test-clicked") }
-        C.StatusLine { text: root.p("ai-local-test-result", "") }
-        C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
-      }
-
       C.SettingsCard {
         title: root.tr("Model speed")
         C.SettingsCaption { text: root.tr("Prefill reads the input; decode generates the answer. A synthetic sample uses the selected model and server timings. No server is started or reconfigured. Up to 128 output tokens; allow up to 3 minutes.") }
@@ -478,68 +491,6 @@ Column {
       }
 
       C.SettingsCard {
-        title: root.tr("Choose a model")
-        C.SettingsCaption { text: root.p("local-hardware-line", "") }
-        Repeater {
-          model: 2
-          delegate: C.WrapBlock {
-            id: modelGroup
-            required property int index
-            C.SectionTitle {
-              visible: modelGroup.index === 0 ? root.hasOnPc : root.hasDownload
-              text: root.tr(modelGroup.index === 0 ? "On this PC" : "Available to download").toUpperCase()
-            }
-            C.LocalModelRow {
-              visible: modelGroup.index === 0 ? root.strataInstalled : !root.strataInstalled && !root.p("strata-external", false)
-              service: root.service
-              title: root.tr("Managed Strata model")
-              detail: busy ? root.strataStatus : root.tr(root.strataInstalled ? "Strata engine · installed" : "Inkling 2 Mini · SQ-10 or SQ-15 for this computer")
-              chip: root.p("strata-hardware-fits", false) ? root.tr("recommended") : ""
-              chipTone: 1
-              active: root.strataActive && !root.strataAdopted && !root.p("strata-external", false) && root.strataInstalled
-              action: root.tr(root.strataBusy ? "Working…" : active && root.strataRunning ? "In use" : active ? "Start" : root.strataInstalled ? "Use" : "Download model")
-              actionEnabled: (root.strataInstalled || root.p("strata-hardware-fits", false)) && !(active && root.strataRunning) && root.idle
-              busy: root.strataBusy && root.p("local-strata-job", -1) === 0
-              onActionClicked: {
-                if (root.strataInstalled) root.call("strata-choose", [true])
-                else root.call("strata-install-clicked")
-              }
-              onCancelClicked: root.call("cancel-local-ai-clicked")
-            }
-            EngineInstall { visible: modelGroup.index === 1 && (!root.llamaInstalled || root.installing) }
-            BuiltinModels { group: modelGroup.index }
-            C.LocalModelRow {
-              visible: modelGroup.index === 0 && root.customActive
-              service: root.service
-              title: root.tr("Your GGUF file")
-              detail: root.p("ai-local-custom-model-name", "")
-              active: root.managed
-              action: root.tr("Choose GGUF…")
-              actionEnabled: root.idle
-              onActionClicked: root.call("choose-custom-gguf-clicked")
-            }
-            C.WrapBlock {
-              visible: modelGroup.index === 0
-              Repeater {
-                model: root.foundModels
-                delegate: C.LocalModelRow {
-                  id: found
-                  required property var modelData
-                  required property int index
-                  service: root.service
-                  title: modelData.title
-                  detail: modelData.kind === 1 && busy ? root.strataStatus : modelData.detail
-                  active: modelData.kind === 1 ? root.strataActive && root.strataAdopted : modelData.active
-                  action: root.tr(modelData.kind === 1 ? (root.strataBusy ? "Working…" : active && root.strataRunning ? "In use" : active ? "Start" : "Use") : (active ? "In use" : "Connect"))
-                  actionEnabled: !(modelData.kind === 1 && active && root.strataRunning) && !(modelData.kind === 0 && active) && root.idle
-                  busy: modelData.kind === 1 && root.strataBusy && root.p("local-strata-job", -1) === 1
-                  onActionClicked: root.call("found-model-use", [found.index])
-                  onCancelClicked: root.call("cancel-local-ai-clicked")
-                }
-              }
-            }
-          }
-        }
         C.SettingsCaption { text: root.tr("Existing Strata Linux installation") }
         C.SettingsLineEdit {
           text: root.strataFolder
@@ -564,12 +515,6 @@ Column {
               root.set("local-connect-open", !root.p("local-connect-open", false))
             }
           }
-          C.SettingsButton {
-            visible: !root.p("found-models-searching", false)
-            text: root.tr("Search again")
-            enabled: root.idle
-            onClicked: root.call("found-models-search")
-          }
         }
         C.WrapBlock {
           visible: root.p("strata-update-supported", false)
@@ -582,7 +527,6 @@ Column {
           }
           C.StatusLine { text: root.p("strata-update-status", "") }
         }
-        C.SettingsCaption { visible: root.p("found-models-searching", false); text: root.tr("Looking for models on this PC…") }
         C.WrapBlock {
           visible: root.p("local-connect-open", false)
           C.SettingsLineEdit {
@@ -616,7 +560,6 @@ Column {
             }
           }
         }
-        C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
         C.SettingsButton { text: root.tr("Inkling 2 Mini model and licence"); onClicked: root.call("strata-license-clicked") }
       }
 

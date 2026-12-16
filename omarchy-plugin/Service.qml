@@ -12,8 +12,21 @@ Item {
   id: root
 
   property var manifest: null
+  signal modelCatalogueRequested()
   IpcHandler {
     target: "io.github.pavellizunov.suflyor.status"
+    // The bar and desktop shortcut open the same Settings window. Wait for
+    // suflyord to publish it before navigating, and preserve unsaved edits.
+    function models(): bool {
+      const bar = remoteClient.first("OverlayBarWindow")
+      if (!root.running || !bar) return false
+      const settings = remoteClient.first("SettingsWindow")
+      if (settings && settings.visible) root.modelCatalogueRequested()
+      else remoteClient.call(bar.winId, "open-settings-clicked", [], function(value, error) {
+        if (!error) Qt.callLater(function() { root.modelCatalogueRequested() })
+      })
+      return true
+    }
     function status(): string {
       return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running,
         stealthRequested: root.stealthRequested, stealthRuleApplied: root.stealthRuleApplied,
