@@ -14,9 +14,14 @@ Item {
   function p(name, fallback) { return root.win ? root.win.prop(name, fallback) : fallback }
   function set(name, value) { if (root.win && root.service) root.service.client.set(root.win.winId, name, value) }
   function call(name, args) { if (root.win && root.service) root.service.client.call(root.win.winId, name, args || []) }
+  readonly property bool managing: p("storage-open", false)
+  readonly property bool working: p("storage-busy", false)
+  readonly property string confirmation: p("storage-confirmation", "")
+  function tr(text) { return root.service ? root.service.tr(text, []) : "" }
   function focusSearch() { search.forceActiveFocus() }
   function dismiss() {
-    if (p("confirm-resummary-index", -1) !== -1) call("resummary-cancelled")
+    if (root.confirmation !== "") call("storage-confirm", [false])
+    else if (p("confirm-resummary-index", -1) !== -1) call("resummary-cancelled")
     else if (p("confirm-delete-index", -1) !== -1) call("delete-cancelled")
     else if (p("renaming-index", -1) !== -1) call("rename-cancelled")
     else call("close-requested")
@@ -52,7 +57,7 @@ Item {
       anchors.fill: parent
       anchors.margins: Commons.Style.spacing.xxl
       spacing: Commons.Style.spacing.lg
-      enabled: !root.confirming
+      enabled: !root.confirming && root.confirmation === "" && !root.working
       Archive.Header {
         Layout.fillWidth: true
         view: root
@@ -60,19 +65,59 @@ Item {
         title: !root.service ? "" : root.p("summary", "") === ""
           ? root.service.tr("Session archive", []) : root.service.tr("Session archive ({})", [root.p("summary", "")])
       }
-      Ui.TextField {
-        id: search
+      RowLayout {
         Layout.fillWidth: true
-        placeholderText: root.service ? root.service.tr("Search transcripts and AI answers…", []) : ""
-        text: root.p("query", "")
-        onTextEdited: {
-          root.set("query", text)
-          root.set("notice", "")
-          root.call("query-changed", [text])
-          root.set("selected-index", 0)
+        Ui.TextField {
+          id: search
+          Layout.minimumWidth: 0
+          Layout.fillWidth: true
+          placeholderText: root.service ? root.service.tr("Search transcripts and AI answers…", []) : ""
+          text: root.p("query", "")
+          onTextEdited: {
+            root.set("query", text)
+            root.set("notice", "")
+            root.call("query-changed", [text])
+            root.set("selected-index", 0)
+          }
+          onAccepted: if (!root.managing && root.p("results", []).length > 0) root.call("result-activated", [root.p("selected-index", 0)])
         }
-        onAccepted: if (root.p("results", []).length > 0) root.call("result-activated", [root.p("selected-index", 0)])
+        Ui.Button {
+          text: root.tr(root.managing ? "Done" : "Manage recordings")
+          enabled: !root.p("retranscribe-busy", false)
+          onClicked: {
+            root.set("storage-open", !root.managing)
+            root.set("renaming-index", -1)
+            root.set("notice", "")
+            root.call("storage-select", [-1])
+          }
+        }
       }
+      RowLayout {
+        visible: root.managing && !root.working
+        Layout.fillWidth: true
+        Tile.Label { Layout.fillWidth: true; text: root.p("storage-summary", "") }
+        Ui.TextField {
+          visible: search.text === ""
+          Layout.preferredWidth: Commons.Style.space(64)
+          Accessible.name: root.tr("Number of sessions")
+          text: root.p("storage-limit", "5")
+          validator: IntValidator { bottom: 1; top: 300 }
+          onTextEdited: root.set("storage-limit", text)
+        }
+        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2]) }
+        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1]) }
+      }
+      GridLayout {
+        visible: root.managing && !root.working
+        enabled: root.p("storage-count", 0) > 0
+        Layout.fillWidth: true
+        columns: width > Commons.Style.space(760) ? 4 : 2
+        Archive.Action { text: root.tr("Compress audio"); onClicked: root.call("storage-prepare", [0]) }
+        Archive.Action { text: root.tr("Restore audio"); onClicked: root.call("storage-prepare", [1]) }
+        Archive.Action { text: root.tr("Delete audio only"); onClicked: root.call("storage-prepare", [2]) }
+        Archive.Action { text: root.tr("Delete sessions"); onClicked: root.call("storage-prepare", [3]) }
+      }
+      Tile.Label { visible: root.working; text: root.tr("Processing recordings…") }
       Ui.PanelSeparator { Layout.fillWidth: true }
       Tile.Label {
         visible: root.p("retranscribe-busy", false)
@@ -146,6 +191,16 @@ Item {
         horizontalAlignment: Text.AlignHCenter
       }
     }
+  }
+  Archive.Confirmation {
+    anchors.fill: parent
+    visible: root.confirmation !== ""
+    view: root
+    title: root.tr("Manage recordings")
+    explanation: root.confirmation
+    acceptText: root.tr("Confirm")
+    onAccepted: root.call("storage-confirm", [true])
+    onCancelled: root.call("storage-confirm", [false])
   }
   Archive.Confirmation {
     anchors.fill: parent

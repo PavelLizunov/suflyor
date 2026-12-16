@@ -748,6 +748,15 @@ struct ArchiveWindowProps {
     retranscribe_busy: bool,
     retranscribe_status: slint::SharedString,
     selected_index: i32,
+    storage_busy: bool,
+    storage_changed: bool,
+    storage_confirmation: slint::SharedString,
+    storage_count: i32,
+    storage_labels: slint::ModelRc<slint::SharedString>,
+    storage_limit: slint::SharedString,
+    storage_marks: slint::ModelRc<bool>,
+    storage_open: bool,
+    storage_summary: slint::SharedString,
     stt_is_cloud: bool,
     summary: slint::SharedString,
     unavailable: bool,
@@ -772,6 +781,16 @@ impl Default for ArchiveWindowProps {
             retranscribe_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             selected_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            storage_busy: Default::default(),
+            storage_changed: Default::default(),
+            storage_confirmation: Default::default(),
+            storage_count: Default::default(),
+            storage_labels: Default::default(),
+            storage_limit: <slint::SharedString>::from_json(&serde_json::json!("5"))
+                .unwrap_or_default(),
+            storage_marks: Default::default(),
+            storage_open: Default::default(),
+            storage_summary: Default::default(),
             stt_is_cloud: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             summary: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             unavailable: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
@@ -796,6 +815,9 @@ struct ArchiveWindowCallbacks {
     resummary_cancelled: Handler<dyn FnMut() -> ()>,
     resummary_confirmed: Handler<dyn FnMut(i32) -> ()>,
     retranscribe_requested: Handler<dyn FnMut(i32) -> ()>,
+    storage_confirm: Handler<dyn FnMut(bool) -> ()>,
+    storage_prepare: Handler<dyn FnMut(i32) -> ()>,
+    storage_select: Handler<dyn FnMut(i32) -> ()>,
     transcript_requested: Handler<dyn FnMut(i32) -> ()>,
     view_debrief_requested: Handler<dyn FnMut(i32) -> ()>,
     view_summary_requested: Handler<dyn FnMut(i32) -> ()>,
@@ -915,6 +937,71 @@ impl ArchiveWindow {
     }
     pub fn get_selected_index(&self) -> i32 {
         self.0.props.borrow().selected_index.clone()
+    }
+    pub fn set_storage_busy(&self, value: bool) {
+        self.0.base.send_prop("storage-busy", value.to_json());
+        self.0.props.borrow_mut().storage_busy = value;
+    }
+    pub fn get_storage_busy(&self) -> bool {
+        self.0.props.borrow().storage_busy.clone()
+    }
+    pub fn set_storage_changed(&self, value: bool) {
+        self.0.base.send_prop("storage-changed", value.to_json());
+        self.0.props.borrow_mut().storage_changed = value;
+    }
+    pub fn get_storage_changed(&self) -> bool {
+        self.0.props.borrow().storage_changed.clone()
+    }
+    pub fn set_storage_confirmation(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("storage-confirmation", value.to_json());
+        self.0.props.borrow_mut().storage_confirmation = value;
+    }
+    pub fn get_storage_confirmation(&self) -> slint::SharedString {
+        self.0.props.borrow().storage_confirmation.clone()
+    }
+    pub fn set_storage_count(&self, value: i32) {
+        self.0.base.send_prop("storage-count", value.to_json());
+        self.0.props.borrow_mut().storage_count = value;
+    }
+    pub fn get_storage_count(&self) -> i32 {
+        self.0.props.borrow().storage_count.clone()
+    }
+    pub fn set_storage_labels(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("storage-labels", value.to_json());
+        self.0.props.borrow_mut().storage_labels = value;
+    }
+    pub fn get_storage_labels(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().storage_labels.clone()
+    }
+    pub fn set_storage_limit(&self, value: slint::SharedString) {
+        self.0.base.send_prop("storage-limit", value.to_json());
+        self.0.props.borrow_mut().storage_limit = value;
+    }
+    pub fn get_storage_limit(&self) -> slint::SharedString {
+        self.0.props.borrow().storage_limit.clone()
+    }
+    pub fn set_storage_marks(&self, value: slint::ModelRc<bool>) {
+        self.0.base.send_prop("storage-marks", value.to_json());
+        self.0.props.borrow_mut().storage_marks = value;
+    }
+    pub fn get_storage_marks(&self) -> slint::ModelRc<bool> {
+        self.0.props.borrow().storage_marks.clone()
+    }
+    pub fn set_storage_open(&self, value: bool) {
+        self.0.base.send_prop("storage-open", value.to_json());
+        self.0.props.borrow_mut().storage_open = value;
+    }
+    pub fn get_storage_open(&self) -> bool {
+        self.0.props.borrow().storage_open.clone()
+    }
+    pub fn set_storage_summary(&self, value: slint::SharedString) {
+        self.0.base.send_prop("storage-summary", value.to_json());
+        self.0.props.borrow_mut().storage_summary = value;
+    }
+    pub fn get_storage_summary(&self) -> slint::SharedString {
+        self.0.props.borrow().storage_summary.clone()
     }
     pub fn set_stt_is_cloud(&self, value: bool) {
         self.0.base.send_prop("stt-is-cloud", value.to_json());
@@ -1149,6 +1236,48 @@ impl ArchiveWindow {
             .send_invoke("retranscribe-requested", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_storage_confirm(&self, f: impl FnMut(bool) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().storage_confirm = Handler(Some(f));
+    }
+    pub fn invoke_storage_confirm(&self, arg0: bool) -> () {
+        let handler = self.0.callbacks.borrow().storage_confirm.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("storage-confirm", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_storage_prepare(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().storage_prepare = Handler(Some(f));
+    }
+    pub fn invoke_storage_prepare(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().storage_prepare.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("storage-prepare", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_storage_select(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().storage_select = Handler(Some(f));
+    }
+    pub fn invoke_storage_select(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().storage_select.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("storage-select", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_transcript_requested(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().transcript_requested = Handler(Some(f));
@@ -1232,6 +1361,18 @@ impl RemoteObject for ArchiveWindowInner {
             p.retranscribe_status.to_json(),
         );
         m.insert("selected-index".into(), p.selected_index.to_json());
+        m.insert("storage-busy".into(), p.storage_busy.to_json());
+        m.insert("storage-changed".into(), p.storage_changed.to_json());
+        m.insert(
+            "storage-confirmation".into(),
+            p.storage_confirmation.to_json(),
+        );
+        m.insert("storage-count".into(), p.storage_count.to_json());
+        m.insert("storage-labels".into(), p.storage_labels.to_json());
+        m.insert("storage-limit".into(), p.storage_limit.to_json());
+        m.insert("storage-marks".into(), p.storage_marks.to_json());
+        m.insert("storage-open".into(), p.storage_open.to_json());
+        m.insert("storage-summary".into(), p.storage_summary.to_json());
         m.insert("stt-is-cloud".into(), p.stt_is_cloud.to_json());
         m.insert("summary".into(), p.summary.to_json());
         m.insert("unavailable".into(), p.unavailable.to_json());
@@ -1271,6 +1412,27 @@ impl RemoteObject for ArchiveWindowInner {
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "selected-index" => p.selected_index = <i32>::from_json(value).ok_or("bad value")?,
+            "storage-busy" => p.storage_busy = <bool>::from_json(value).ok_or("bad value")?,
+            "storage-changed" => p.storage_changed = <bool>::from_json(value).ok_or("bad value")?,
+            "storage-confirmation" => {
+                p.storage_confirmation =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "storage-count" => p.storage_count = <i32>::from_json(value).ok_or("bad value")?,
+            "storage-labels" => {
+                p.storage_labels =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
+            "storage-limit" => {
+                p.storage_limit = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "storage-marks" => {
+                p.storage_marks = <slint::ModelRc<bool>>::from_json(value).ok_or("bad value")?
+            }
+            "storage-open" => p.storage_open = <bool>::from_json(value).ok_or("bad value")?,
+            "storage-summary" => {
+                p.storage_summary = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
             "stt-is-cloud" => p.stt_is_cloud = <bool>::from_json(value).ok_or("bad value")?,
             "summary" => p.summary = <slint::SharedString>::from_json(value).ok_or("bad value")?,
             "unavailable" => p.unavailable = <bool>::from_json(value).ok_or("bad value")?,
@@ -1418,6 +1580,33 @@ impl RemoteObject for ArchiveWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "storage-confirm" => {
+                let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().storage_confirm.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "storage-prepare" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().storage_prepare.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "storage-select" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().storage_select.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "transcript-requested" => {
                 let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
@@ -1451,6 +1640,10 @@ impl RemoteObject for ArchiveWindowInner {
     fn poll_models(&self) {
         let p = self.props.borrow();
         self.base.poll_model("results", p.results.to_json());
+        self.base
+            .poll_model("storage-labels", p.storage_labels.to_json());
+        self.base
+            .poll_model("storage-marks", p.storage_marks.to_json());
     }
 }
 

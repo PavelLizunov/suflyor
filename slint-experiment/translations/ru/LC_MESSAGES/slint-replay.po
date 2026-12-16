@@ -2979,3 +2979,33 @@ msgstr "Есть несохранённые изменения"
 
 msgid "Discard changes"
 msgstr "Отменить правки"
+
+msgid "Confirm"
+msgstr "Подтвердить"
+
+msgid "Manage recordings"
+msgstr "Управление записями"
+
+msgid "Number of sessions"
+msgstr "Количество сессий"
+
+msgid "Select latest"
+msgstr "Выбрать последние"
+
+msgid "Clear selection"
+msgstr "Снять выделение"
+
+msgid "Compress audio"
+msgstr "Сжать звук"
+
+msgid "Restore audio"
+msgstr "Восстановить звук"
+
+msgid "Delete audio only"
+msgstr "Удалить только звук"
+
+msgid "Delete sessions"
+msgstr "Удалить сессии"
+
+msgid "Processing recordings…"
+msgstr "Обработка записей…"

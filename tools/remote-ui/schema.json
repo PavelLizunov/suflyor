@@ -887,6 +887,45 @@
             "prim": "void"
           }
         },
+        "storage-confirm": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "storage-prepare": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "storage-select": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "transcript-requested": {
           "args": [
             {
@@ -1026,6 +1065,65 @@
           "dir": "in-out",
           "type": {
             "prim": "int"
+          }
+        },
+        "storage-busy": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "storage-changed": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "storage-confirmation": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "storage-count": {
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "storage-labels": {
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
+        "storage-limit": {
+          "default": "5",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "storage-marks": {
+          "dir": "in-out",
+          "type": {
+            "array": {
+              "prim": "bool"
+            }
+          }
+        },
+        "storage-open": {
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "storage-summary": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
           }
         },
         "stt-is-cloud": {

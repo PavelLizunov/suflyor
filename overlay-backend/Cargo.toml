@@ -18,6 +18,7 @@ setup-ui-test = []
 cuda = ["transcribe-rs/ort-cuda", "ort/load-dynamic"]
 
 [dependencies]
+flate2 = "1"
 tempfile = "3"
 # Serialization & config (shared by config, journal, kb, ai)
 serde = { version = "1", features = ["derive"] }

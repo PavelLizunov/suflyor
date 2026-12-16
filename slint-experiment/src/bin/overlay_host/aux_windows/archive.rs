@@ -1,4 +1,6 @@
 use super::*;
+#[path = "archive_storage.rs"]
+mod storage;
 
 /// v0.14.0 — PROCESS-GLOBAL one-job-at-a-time guard for archive re-transcription.
 ///
@@ -92,11 +94,13 @@ pub(in super::super) fn open_archive(
 
     // One recordings snapshot for this browse session (v0.17.1 — was a
     // filesystem stat PER ROW per rebuild; see recording_ids_snapshot).
-    let recordings = Rc::new(recording_ids_snapshot());
+    let recordings = Rc::new(RefCell::new(recording_ids_snapshot()));
 
     // Row wording language, snapshotted for this browse session (mirrors the
     // other per-open snapshots; a language switch applies on the next open).
     let ru = cfg.read().ui_language == "ru";
+
+    storage::wire(&win, store.clone(), active_id.clone(), ru);
 
     // Баг5-class guard: the archive results render in an UN-VIRTUALIZED 50px-row
     // `for` inside a ScrollView (archive.slint:299), so cap the DISPLAYED rows —
@@ -157,6 +161,7 @@ pub(in super::super) fn open_archive(
                 if let Some((rows, total)) = initial {
                     p.set_summary(SharedString::from(total.to_string()));
                     p.set_results(ModelRc::new(VecModel::from(rows)));
+                    p.invoke_storage_select(-1);
                 }
             });
         });
@@ -172,6 +177,11 @@ pub(in super::super) fn open_archive(
             let Some(p) = weak.upgrade() else {
                 return;
             };
+            if p.get_storage_changed() {
+                *recordings_q.borrow_mut() = recording_ids_snapshot();
+                p.set_storage_changed(false);
+            }
+            let recordings_q = recordings_q.borrow();
             let trimmed = q.trim();
             // Fresh conspect snapshot per rebuild (A2): after a summary completes we
             // invoke_query_changed, and this re-read flips the row to "Просмотреть".
@@ -207,6 +217,7 @@ pub(in super::super) fn open_archive(
             // session now occupies that row index — a silent mis-rename).
             p.set_renaming_index(-1);
             p.set_results(ModelRc::new(VecModel::from(rows)));
+            p.invoke_storage_select(-1);
         });
     }
 
@@ -416,6 +427,16 @@ pub(in super::super) fn open_archive(
         let cfg_n = cfg.clone();
         win.on_delete_confirmed(move |idx| {
             let Some(p) = weak.upgrade() else {
+                return;
+            };
+            let Some(_delete_guard) = try_acquire_busy(&RETRANSCRIBE_BUSY) else {
+                p.set_confirm_delete_index(-1);
+                show_notice(
+                    &p,
+                    &cfg_n,
+                    "Wait for the previous operation to finish.",
+                    "Дождитесь завершения предыдущей операции.",
+                );
                 return;
             };
             // Dismiss, then re-fetch + re-validate by index (the list can't change
@@ -826,6 +847,9 @@ pub(in super::super) fn open_archive(
         let wov = weak_overlay.clone();
         win.on_close_requested(move || {
             if let Some(w) = weak.upgrade() {
+                if w.get_storage_busy() {
+                    return;
+                }
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
