@@ -54,7 +54,7 @@ Rectangle {
         visible: !root.renaming
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        text: (root.view.managing ? (root.selected ? "[x] " : "[ ] ") : "") + root.row.title
+        text: (root.view.managing ? (root.selected ? "[+] " : "[ ] ") : "") + root.row.title
         font.bold: true
         color: root.selected ? Commons.Color.accent : Commons.Color.foreground
         wrapMode: Text.NoWrap

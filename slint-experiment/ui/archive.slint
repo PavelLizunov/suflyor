@@ -382,7 +382,7 @@ export component ArchiveWindow inherits Window {
                                         }
                                         // Session title and metadata.
                                         if root.renaming-index != i : Text {
-                                            text: root.storage-open ? (root.storage-marks[i] ? "[x] " : "[ ] ") + row.title : row.title;
+                                            text: root.storage-open ? (root.storage-marks[i] ? "[+] " : "[ ] ") + row.title : row.title;
                                             font-size: Metrics.font-body;
                                             font-weight: 700;
                                             color: i == root.selected-index ? Theme.accent : Theme.text-secondary;
@@ -567,7 +567,7 @@ export component ArchiveWindow inherits Window {
                     }
                 }
 
-                Text {
+                if !root.storage-open : Text {
                     text: @tr("Esc to close · Enter / click to open a session");
                     font-size: Metrics.font-label;
                     color: Theme.text-muted;

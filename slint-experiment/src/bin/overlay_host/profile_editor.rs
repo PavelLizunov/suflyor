@@ -106,8 +106,8 @@ fn apply(w: &SettingsWindow, shared: &config::SharedConfig, edit: Edit) {
             next.add_profile(name).map(|_| {
                 next.save_active_context(context);
                 tr(
-                    "Profile created. You can edit it below.",
-                    "Профиль создан. Можно сразу редактировать.",
+                    "Profile ready. Add who you are, what you need help with and how you prefer to get answers.",
+                    "Профиль готов. Допишите, чем занимаетесь, с чем нужна помощь и как вам удобнее получать ответы.",
                 )
             })
         }

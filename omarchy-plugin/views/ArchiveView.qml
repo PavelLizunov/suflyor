@@ -15,6 +15,11 @@ Item {
   function set(name, value) { if (root.win && root.service) root.service.client.set(root.win.winId, name, value) }
   function call(name, args) { if (root.win && root.service) root.service.client.call(root.win.winId, name, args || []) }
   readonly property bool managing: p("storage-open", false)
+  property int operation: -1
+  function prepare(action) {
+    operation = action
+    call("storage-prepare", [action])
+  }
   readonly property bool working: p("storage-busy", false)
   readonly property string confirmation: p("storage-confirmation", "")
   function tr(text) { return root.service ? root.service.tr(text, []) : "" }
@@ -112,10 +117,10 @@ Item {
         enabled: root.p("storage-count", 0) > 0
         Layout.fillWidth: true
         columns: width > Commons.Style.space(760) ? 4 : 2
-        Archive.Action { text: root.tr("Compress audio"); onClicked: root.call("storage-prepare", [0]) }
-        Archive.Action { text: root.tr("Restore audio"); onClicked: root.call("storage-prepare", [1]) }
-        Archive.Action { text: root.tr("Delete audio only"); onClicked: root.call("storage-prepare", [2]) }
-        Archive.Action { text: root.tr("Delete sessions"); onClicked: root.call("storage-prepare", [3]) }
+        Archive.Action { text: root.tr("Compress audio"); onClicked: root.prepare(0) }
+        Archive.Action { text: root.tr("Restore audio"); onClicked: root.prepare(1) }
+        Archive.Action { text: root.tr("Delete audio only"); onClicked: root.prepare(2) }
+        Archive.Action { text: root.tr("Delete sessions"); onClicked: root.prepare(3) }
       }
       Tile.Label { visible: root.working; text: root.tr("Processing recordings…") }
       Ui.PanelSeparator { Layout.fillWidth: true }
@@ -185,6 +190,7 @@ Item {
       }
       Tile.Label {
         Layout.fillWidth: true
+        visible: !root.managing
         text: root.service ? root.service.tr("Esc to close · Enter / click to open a session", []) : ""
         color: Commons.Color.muted
         font.pixelSize: Commons.Style.font.caption
@@ -198,7 +204,8 @@ Item {
     view: root
     title: root.tr("Manage recordings")
     explanation: root.confirmation
-    acceptText: root.tr("Confirm")
+    destructive: root.operation >= 2
+    acceptText: root.tr(["Compress audio", "Restore audio", "Delete audio only", "Delete sessions"][root.operation] || "Confirm")
     onAccepted: root.call("storage-confirm", [true])
     onCancelled: root.call("storage-confirm", [false])
   }

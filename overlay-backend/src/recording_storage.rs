@@ -22,6 +22,14 @@ pub struct Size {
     pub packed: u64,
 }
 
+pub(crate) fn has_archive(root: &Path, id: &std::ffi::OsStr) -> bool {
+    let dir = root.join("archived-recordings").join(id);
+    CHANNELS.iter().any(|name| {
+        // If storage is temporarily unreadable, err on the side of keeping the journal.
+        dir.join(format!("{name}.gz")).try_exists().unwrap_or(true)
+    })
+}
+
 pub fn inspect(id: &str) -> Result<Size> {
     sizes(
         &crate::paths::data_root().context("storage unavailable")?,
