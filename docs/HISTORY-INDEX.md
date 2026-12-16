@@ -203,3 +203,9 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | Path before removal | Revision that holds it | Removed in |
 |---|---|---|
 | docs/audit-2026-12-16-engine-catalog/ | 62a01030e837ffa91cf24d8ca3ce1221bcbc8e49 | Engine catalog verification closeout |
+
+## Omarchy sidebar and storage (2026-12-16)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-16-omarchy-storage/ | c46eb1465cbfd01b2bb81448420d0aa99f5cc701 | Sidebar and storage verification closeout |
