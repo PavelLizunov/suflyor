@@ -4020,6 +4020,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
+                                @tr("Ninitux P100"),
                             ];
                             // Two-way: the controller may replace the choice (the
                             // direct API behind "same", a refused switch) and the
@@ -4029,6 +4030,12 @@ export component SettingsWindow inherits Window {
                                 root.vision-provider-index = self.current-index;
                                 root.vision-provider-changed(self.current-index);
                             }
+                        }
+                        if !Platform.is-macos && root.vision-provider-index == 7 : Text {
+                            text: @tr("F8 sends the selected area to Ninitux P100. Text answers are configured separately.");
+                            font-size: Metrics.font-caption;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
                         }
                         if Platform.is-macos && root.vision-provider-index < 0 : Text {
                             text: @tr("The saved Codex Vision provider is unavailable on macOS. Choose another Vision provider.");

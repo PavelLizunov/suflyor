@@ -264,6 +264,7 @@
  "External: sends audio to the whisper-server URL below. Multilingual; no Groq key required.": "Внешний: отправляет аудио на URL whisper-server, указанный ниже. Поддерживает много языков; ключ Groq не нужен.",
  "Extract from recent sessions": "Извлечь из последних сессий",
  "F8 options": "Параметры F8",
+ "F8 sends the selected area to Ninitux P100. Text answers are configured separately.": "По F8 выделенная область отправляется на Ninitux P100. Модель для текстовых ответов выбирается отдельно.",
  "Facts also reach the meeting Summary — but only when their terms come up in the conversation.": "Факты попадают и в Сводку встречи — но только когда их термины звучат в разговоре.",
  "Fallback to rules": "Резервный режим: правила",
  "Fast (4B)": "Быстрая (4B)",

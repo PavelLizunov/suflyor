@@ -2732,3 +2732,21 @@ fn cloud_vision_flag_is_fail_closed_by_default_and_preserved_across_migration_an
     unauth_cloud.ai_bearer.clear();
     assert!(!unauth_cloud.readiness().vision.configured);
 }
+
+#[test]
+fn p100_vision_is_a_separate_explicit_scoped_route() {
+    let mut cfg = Config::defaults();
+    cfg.vision_provider = "p100".into();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "image-model", "test-token");
+    cfg.ai_provider = "local".into();
+    let ep = cfg.vision_endpoint().unwrap();
+    assert!(ep.is_unmetered_remote());
+    assert_eq!(ep.model, "image-model");
+    assert_eq!(ep.bearer, "test-token");
+    cfg.ai_p100_bearer_url.clear();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.ai_p100_bearer_url = "https://example.invalid".into();
+    cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
+    assert!(cfg.vision_endpoint().is_none());
+}

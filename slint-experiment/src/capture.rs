@@ -75,6 +75,25 @@ pub fn bgra_to_jpeg_data_url(
     width: u32,
     height: u32,
 ) -> Result<String, Box<dyn std::error::Error>> {
+    encode_capture(bgra, width, height, None)
+}
+
+/// The P100 gateway accepts 256 KiB including JSON, context and base64.
+/// Reserve 48 KiB for text, avoiding a second upload of the screenshot.
+pub fn p100_jpeg_data_url(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> Result<String, Box<dyn std::error::Error>> {
+    encode_capture(bgra, width, height, Some(208 * 1024))
+}
+
+fn encode_capture(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    limit: Option<usize>,
+) -> Result<String, Box<dyn std::error::Error>> {
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|n| n.checked_mul(4))
@@ -101,19 +120,36 @@ pub fn bgra_to_jpeg_data_url(
     } else {
         img
     };
-    // Encode JPEG.
-    let mut jpeg: Vec<u8> = Vec::new();
-    {
-        use image::ImageEncoder;
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY).write_image(
-            img.as_raw(),
-            img.width(),
-            img.height(),
+    use image::ImageEncoder;
+    let mut frame = img;
+    let mut quality = JPEG_QUALITY;
+    loop {
+        let mut jpeg = Vec::new();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, quality).write_image(
+            frame.as_raw(),
+            frame.width(),
+            frame.height(),
             image::ExtendedColorType::Rgb8,
         )?;
+        if limit.is_none_or(|n| jpeg.len().div_ceil(3) * 4 + 23 <= n) {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
+            return Ok(format!("data:image/jpeg;base64,{b64}"));
+        }
+        if quality > 65 {
+            quality = 65;
+        } else {
+            let (w, h) = frame.dimensions();
+            if w.max(h) <= 256 {
+                return Err("capture exceeds gateway limit".into());
+            }
+            frame = image::imageops::resize(
+                &frame,
+                (w * 4 / 5).max(1),
+                (h * 4 / 5).max(1),
+                image::imageops::FilterType::Triangle,
+            );
+        }
     }
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&jpeg);
-    Ok(format!("data:image/jpeg;base64,{b64}"))
 }
 
 /// Capture the ENTIRE virtual desktop (all monitors) as one frozen frame, for
@@ -215,6 +251,24 @@ mod tests {
         let c = crop_bgra(&frame, 5, 5, 10, 10); // way out → clamps to 1x1
         assert_eq!((c.width, c.height), (1, 1));
         assert_eq!(c.bgra.len(), 4);
+    }
+
+    #[test]
+    fn gateway_fits_detailed_capture_and_preserves_small_images() {
+        let mut state = 7u32;
+        let noisy: Vec<u8> = (0..960 * 600 * 4)
+            .map(|_| {
+                state = state.wrapping_mul(1664525).wrapping_add(1013904223);
+                (state >> 24) as u8
+            })
+            .collect();
+        let bounded = p100_jpeg_data_url(&noisy, 960, 600).unwrap();
+        assert!(bounded.len() <= 208 * 1024);
+        assert!(bounded.starts_with("data:image/jpeg;base64,"));
+        assert_eq!(
+            p100_jpeg_data_url(&noisy[..16], 2, 2).unwrap(),
+            bgra_to_jpeg_data_url(&noisy[..16], 2, 2).unwrap()
+        );
     }
 
     #[test]

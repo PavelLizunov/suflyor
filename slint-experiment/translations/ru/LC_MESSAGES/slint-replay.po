@@ -2958,3 +2958,6 @@ msgstr "Выбрано для ответов · добавьте API-ключ д
 
 msgid "Selected for answers · sign in to ChatGPT and refresh models"
 msgstr "Выбрано для ответов · войдите в ChatGPT и обновите список моделей"
+
+msgid "F8 sends the selected area to Ninitux P100. Text answers are configured separately."
+msgstr "По F8 выделенная область отправляется на Ninitux P100. Модель для текстовых ответов выбирается отдельно."

@@ -1157,6 +1157,24 @@ impl Config {
         matches!(self.ai_provider.as_str(), P100_PROVIDER | "subscription")
     }
 
+    /// F8 requires its own explicit selection. Never infer permission to send
+    /// screenshots from the active text route, or reuse a bridge credential.
+    pub fn p100_vision_endpoint(&self) -> Option<AiEndpoint> {
+        let bearer = self.p100_scoped_bearer();
+        if bearer.is_empty() || self.ai_p100_model.trim().is_empty() {
+            return None;
+        }
+        Some(AiEndpoint {
+            protocol: AiProtocol::OpenAiCompatible,
+            base_url: self.p100_endpoint_base(),
+            bearer,
+            model: self.ai_p100_model.clone(),
+            reasoning_effort: None,
+            is_local: false,
+            local_policy: None,
+        })
+    }
+
     /// The token for the P100 route, or an empty string when the route address
     /// no longer matches the address the token was issued for or is not one of
     /// the fixed gateway origins.
@@ -1379,7 +1397,7 @@ impl Config {
             "codex" if cfg!(any(windows, target_os = "linux")) => {
                 !self.codex_model.trim().is_empty() && self.codex_model == self.codex_vision_model
             }
-            // "p100" / "subscription" (text-only gateways) and unknown
+            // "p100" (separate opt-in), "subscription" and unknown
             // providers never declare image input; an explicit vision route
             // stays independent.
             _ => false,
@@ -1435,6 +1453,7 @@ impl Config {
             }
         };
         match self.vision_provider.as_str() {
+            P100_PROVIDER => self.p100_vision_endpoint(),
             "same" if !self.same_text_model_accepts_images_declared() => None,
             "same" => Some(self.ai_endpoint(false)),
             "cloud" => Some(AiEndpoint {

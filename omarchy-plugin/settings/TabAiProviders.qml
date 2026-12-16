@@ -276,9 +276,11 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption { text: root.tr("Where answers come from"); font.pixelSize: Style.font.bodySmall }
     C.SettingsComboBox {
-      model: [root.tr("Your server or bridge (OpenAI-compatible)"), root.tr("Model on this PC"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)")]
+      model: [root.tr("Your server or bridge (OpenAI-compatible)"), root.tr("Model on this PC"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)")].concat(root.provider === 5 ? [root.tr("Ninitux P100")] : [])
       currentIndex: root.provider
-      onSelected: function(index) { root.choose("ai-provider-index", index, "ai-provider-changed") }
+      onSelected: function(index) {
+        if (index !== root.provider) root.choose("ai-provider-index", index, "ai-provider-changed")
+      }
     }
     C.SettingsCaption {
       visible: root.provider !== 1
