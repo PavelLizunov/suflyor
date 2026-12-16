@@ -48,6 +48,10 @@ pub struct Config {
     /// Named profiles for meeting_context (swap quickly).
     pub context_profiles: Vec<ContextProfile>,
 
+    /// Newest first. Never mixed into the live prompt or server-only export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_profiles: Vec<ContextProfile>,
+
     /// Active profile name (matches one of context_profiles[].name), or None.
     pub active_profile: Option<String>,
 
@@ -750,10 +754,11 @@ impl Config {
 
     /// Delete the active profile. The profile that slides into its slot (or the
     /// first remaining one) becomes active and loads into `meeting_context`; if
-    /// none remain, the active selection clears (live context is left as-is).
+    /// none remain, clear the live text so legacy migration cannot resurrect it.
     pub fn delete_active_profile(&mut self) {
         if let Some(idx) = self.active_profile_index() {
-            self.context_profiles.remove(idx);
+            self.deleted_profiles
+                .insert(0, self.context_profiles.remove(idx));
             let next = self
                 .context_profiles
                 .get(idx)
@@ -764,9 +769,30 @@ impl Config {
                     self.active_profile = Some(name);
                     self.meeting_context = ctx;
                 }
-                None => self.active_profile = None,
+                None => {
+                    self.active_profile = None;
+                    self.meeting_context.clear();
+                }
             }
         }
+    }
+
+    /// Restoring never replaces a newer profile that reused the name.
+    pub fn restore_profile(&mut self, index: usize) -> bool {
+        let Some(profile) = self.deleted_profiles.get(index) else {
+            return false;
+        };
+        let mut name = profile.name.clone();
+        let mut suffix = 2;
+        while self.context_profiles.iter().any(|p| p.name == name) {
+            name = format!("{} ({suffix})", profile.name);
+            suffix += 1;
+        }
+        let mut restored = self.deleted_profiles.remove(index);
+        restored.name = name;
+        self.context_profiles.push(restored);
+        self.select_profile(self.context_profiles.len() - 1);
+        true
     }
 
     /// Persist edited context into the live `meeting_context` AND, if a profile
@@ -844,6 +870,7 @@ impl Config {
             config_version: CURRENT_CONFIG_VERSION,
             meeting_context: String::new(),
             context_profiles: vec![],
+            deleted_profiles: vec![],
             active_profile: None,
             mic_device: None,
             system_audio_device: None,

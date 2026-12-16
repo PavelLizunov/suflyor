@@ -4495,6 +4495,7 @@ struct SettingsWindowProps {
     context_processing: bool,
     db_clear_armed: slint::SharedString,
     db_repair_status: slint::SharedString,
+    deleted_profiles: slint::ModelRc<slint::SharedString>,
     diag_ai_detail: slint::SharedString,
     diag_ai_level: i32,
     diag_copied: bool,
@@ -4632,6 +4633,8 @@ struct SettingsWindowProps {
     profile_io_result: slint::SharedString,
     profile_name_input: slint::SharedString,
     profile_names: slint::ModelRc<slint::SharedString>,
+    profile_template_index: i32,
+    profile_templates: slint::ModelRc<slint::SharedString>,
     quality_downloading: bool,
     quality_model_present: bool,
     quality_progress: f32,
@@ -4640,8 +4643,10 @@ struct SettingsWindowProps {
     quality_vision_present: bool,
     quality_vision_supported: bool,
     record_audio: bool,
+    restore_profile_index: i32,
     retention_mode: i32,
     retention_value: slint::SharedString,
+    saved_profile_context: slint::SharedString,
     semantic_accelerator: i32,
     semantic_delivery: i32,
     semantic_detector: i32,
@@ -4910,6 +4915,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             db_repair_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            deleted_profiles: Default::default(),
             diag_ai_detail: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             diag_ai_level: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -5117,6 +5123,8 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             profile_names: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
+            profile_template_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            profile_templates: Default::default(),
             quality_downloading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             quality_model_present: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             quality_progress: <f32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -5129,9 +5137,11 @@ impl Default for SettingsWindowProps {
             quality_vision_supported: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
             record_audio: <bool>::from_json(&serde_json::json!(true)).unwrap_or_default(),
+            restore_profile_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             retention_mode: <i32>::from_json(&serde_json::json!(1.0)).unwrap_or_default(),
             retention_value: <slint::SharedString>::from_json(&serde_json::json!("10"))
                 .unwrap_or_default(),
+            saved_profile_context: Default::default(),
             semantic_accelerator: Default::default(),
             semantic_delivery: Default::default(),
             semantic_detector: Default::default(),
@@ -5424,6 +5434,7 @@ struct SettingsWindowCallbacks {
     profile_add: Handler<dyn FnMut(slint::SharedString) -> ()>,
     profile_delete: Handler<dyn FnMut() -> ()>,
     profile_rename: Handler<dyn FnMut(slint::SharedString) -> ()>,
+    profile_restore: Handler<dyn FnMut(i32) -> ()>,
     profile_selected: Handler<dyn FnMut(i32) -> ()>,
     record_audio_changed: Handler<dyn FnMut(bool) -> ()>,
     retention_changed: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
@@ -6217,6 +6228,13 @@ impl SettingsWindow {
     }
     pub fn get_db_repair_status(&self) -> slint::SharedString {
         self.0.props.borrow().db_repair_status.clone()
+    }
+    pub fn set_deleted_profiles(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("deleted-profiles", value.to_json());
+        self.0.props.borrow_mut().deleted_profiles = value;
+    }
+    pub fn get_deleted_profiles(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().deleted_profiles.clone()
     }
     pub fn set_diag_ai_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("diag-ai-detail", value.to_json());
@@ -7269,6 +7287,22 @@ impl SettingsWindow {
     pub fn get_profile_names(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().profile_names.clone()
     }
+    pub fn set_profile_template_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("profile-template-index", value.to_json());
+        self.0.props.borrow_mut().profile_template_index = value;
+    }
+    pub fn get_profile_template_index(&self) -> i32 {
+        self.0.props.borrow().profile_template_index.clone()
+    }
+    pub fn set_profile_templates(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("profile-templates", value.to_json());
+        self.0.props.borrow_mut().profile_templates = value;
+    }
+    pub fn get_profile_templates(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().profile_templates.clone()
+    }
     pub fn set_quality_downloading(&self, value: bool) {
         self.0
             .base
@@ -7335,6 +7369,15 @@ impl SettingsWindow {
     pub fn get_record_audio(&self) -> bool {
         self.0.props.borrow().record_audio.clone()
     }
+    pub fn set_restore_profile_index(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("restore-profile-index", value.to_json());
+        self.0.props.borrow_mut().restore_profile_index = value;
+    }
+    pub fn get_restore_profile_index(&self) -> i32 {
+        self.0.props.borrow().restore_profile_index.clone()
+    }
     pub fn set_retention_mode(&self, value: i32) {
         self.0.base.send_prop("retention-mode", value.to_json());
         self.0.props.borrow_mut().retention_mode = value;
@@ -7348,6 +7391,15 @@ impl SettingsWindow {
     }
     pub fn get_retention_value(&self) -> slint::SharedString {
         self.0.props.borrow().retention_value.clone()
+    }
+    pub fn set_saved_profile_context(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("saved-profile-context", value.to_json());
+        self.0.props.borrow_mut().saved_profile_context = value;
+    }
+    pub fn get_saved_profile_context(&self) -> slint::SharedString {
+        self.0.props.borrow().saved_profile_context.clone()
     }
     pub fn set_semantic_accelerator(&self, value: i32) {
         self.0
@@ -10103,6 +10155,20 @@ impl SettingsWindow {
             .send_invoke("profile-rename", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_profile_restore(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().profile_restore = Handler(Some(f));
+    }
+    pub fn invoke_profile_restore(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().profile_restore.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("profile-restore", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_profile_selected(&self, f: impl FnMut(i32) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().profile_selected = Handler(Some(f));
@@ -11125,6 +11191,7 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("context-processing".into(), p.context_processing.to_json());
         m.insert("db-clear-armed".into(), p.db_clear_armed.to_json());
         m.insert("db-repair-status".into(), p.db_repair_status.to_json());
+        m.insert("deleted-profiles".into(), p.deleted_profiles.to_json());
         m.insert("diag-ai-detail".into(), p.diag_ai_detail.to_json());
         m.insert("diag-ai-level".into(), p.diag_ai_level.to_json());
         m.insert("diag-copied".into(), p.diag_copied.to_json());
@@ -11401,6 +11468,11 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("profile-name-input".into(), p.profile_name_input.to_json());
         m.insert("profile-names".into(), p.profile_names.to_json());
         m.insert(
+            "profile-template-index".into(),
+            p.profile_template_index.to_json(),
+        );
+        m.insert("profile-templates".into(), p.profile_templates.to_json());
+        m.insert(
             "quality-downloading".into(),
             p.quality_downloading.to_json(),
         );
@@ -11423,8 +11495,16 @@ impl RemoteObject for SettingsWindowInner {
             p.quality_vision_supported.to_json(),
         );
         m.insert("record-audio".into(), p.record_audio.to_json());
+        m.insert(
+            "restore-profile-index".into(),
+            p.restore_profile_index.to_json(),
+        );
         m.insert("retention-mode".into(), p.retention_mode.to_json());
         m.insert("retention-value".into(), p.retention_value.to_json());
+        m.insert(
+            "saved-profile-context".into(),
+            p.saved_profile_context.to_json(),
+        );
         m.insert(
             "semantic-accelerator".into(),
             p.semantic_accelerator.to_json(),
@@ -11992,6 +12072,10 @@ impl RemoteObject for SettingsWindowInner {
             "db-repair-status" => {
                 p.db_repair_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
+            "deleted-profiles" => {
+                p.deleted_profiles =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
             "diag-ai-detail" => {
                 p.diag_ai_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -12385,6 +12469,13 @@ impl RemoteObject for SettingsWindowInner {
                 p.profile_names =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
             }
+            "profile-template-index" => {
+                p.profile_template_index = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "profile-templates" => {
+                p.profile_templates =
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
             "quality-downloading" => {
                 p.quality_downloading = <bool>::from_json(value).ok_or("bad value")?
             }
@@ -12407,9 +12498,16 @@ impl RemoteObject for SettingsWindowInner {
                 p.quality_vision_supported = <bool>::from_json(value).ok_or("bad value")?
             }
             "record-audio" => p.record_audio = <bool>::from_json(value).ok_or("bad value")?,
+            "restore-profile-index" => {
+                p.restore_profile_index = <i32>::from_json(value).ok_or("bad value")?
+            }
             "retention-mode" => p.retention_mode = <i32>::from_json(value).ok_or("bad value")?,
             "retention-value" => {
                 p.retention_value = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "saved-profile-context" => {
+                p.saved_profile_context =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "semantic-accelerator" => {
                 p.semantic_accelerator = <i32>::from_json(value).ok_or("bad value")?
@@ -13892,6 +13990,15 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "profile-restore" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().profile_restore.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "profile-selected" => {
                 let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
@@ -14438,6 +14545,8 @@ impl RemoteObject for SettingsWindowInner {
         self.base
             .poll_model("component-rows", p.component_rows.to_json());
         self.base
+            .poll_model("deleted-profiles", p.deleted_profiles.to_json());
+        self.base
             .poll_model("found-models", p.found_models.to_json());
         self.base
             .poll_model("memory-candidates", p.memory_candidates.to_json());
@@ -14446,6 +14555,8 @@ impl RemoteObject for SettingsWindowInner {
         self.base.poll_model("mic-devices", p.mic_devices.to_json());
         self.base
             .poll_model("profile-names", p.profile_names.to_json());
+        self.base
+            .poll_model("profile-templates", p.profile_templates.to_json());
         self.base
             .poll_model("server-options", p.server_options.to_json());
         self.base

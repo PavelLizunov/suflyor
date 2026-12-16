@@ -2961,3 +2961,21 @@ msgstr "Выбрано для ответов · войдите в ChatGPT и о�
 
 msgid "F8 sends the selected area to Ninitux P100. Text answers are configured separately."
 msgstr "По F8 выделенная область отправляется на Ninitux P100. Модель для текстовых ответов выбирается отдельно."
+
+msgid "New profile template"
+msgstr "Шаблон нового профиля"
+
+msgid "Trash"
+msgstr "Корзина"
+
+msgid "Move to trash"
+msgstr "В корзину"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Unsaved changes"
+msgstr "Есть несохранённые изменения"
+
+msgid "Discard changes"
+msgstr "Отменить правки"

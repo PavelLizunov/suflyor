@@ -797,6 +797,14 @@ export component SettingsWindow inherits Window {
     callback profile-add(string);
     callback profile-rename(string);
     callback profile-delete();
+    in-out property <[string]> profile-templates;
+    in-out property <int> profile-template-index: 0;
+    in-out property <[string]> deleted-profiles;
+    in-out property <int> restore-profile-index: 0;
+    in-out property <string> saved-profile-context;
+    private property <bool> profile-dirty: root.meeting-context-input != root.saved-profile-context;
+    private property <bool> profile-ready: !root.context-processing && !root.context-dictating && !root.profile-dirty;
+    callback profile-restore(int);
     // Phase F — Coaching + Auto-tiles controls (were dead/cosmetic: no binding).
     in-out property <bool> coaching-debrief: false;
     callback coaching-debrief-changed(bool);
@@ -2617,6 +2625,132 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                         Text {
+                            text: @tr("Saved profiles");
+                            font-size: Metrics.font-body;
+                            font-weight: 700;
+                            color: Theme.text-secondary;
+                        }
+                        if root.profile-names.length > 0 : SettingsComboBox {
+                            accessible-label: @tr("Profile:");
+                            model: root.profile-names;
+                            current-index: root.active-profile-index;
+                            enabled: root.profile-ready;
+                            selected => { root.profile-selected(self.current-index); }
+                        }
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            SettingsLineEdit {
+                                min-width: 0px;
+                                text <=> root.profile-name-input;
+                                placeholder-text: @tr("profile name");
+                                accessible-label: @tr("profile name");
+                                horizontal-stretch: 1;
+                            }
+                            Button {
+                                text: @tr("Rename");
+                                enabled: root.profile-ready && root.active-profile-index >= 0 && root.profile-name-input != "";
+                                clicked => { root.profile-rename(root.profile-name-input); }
+                            }
+                            Button {
+                                text: @tr("Move to trash");
+                                enabled: root.profile-ready && root.active-profile-index >= 0;
+                                clicked => { root.profile-delete(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            SettingsComboBox {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                accessible-label: @tr("New profile template");
+                                model: root.profile-templates;
+                                current-index <=> root.profile-template-index;
+                            }
+                            Button {
+                                text: @tr("Add profile");
+                                enabled: root.profile-ready && (root.profile-template-index > 0 || root.profile-name-input != "");
+                                clicked => { root.profile-add(root.profile-name-input); }
+                            }
+                        }
+                        if root.deleted-profiles.length > 0 : HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            Text { text: @tr("Trash"); color: Theme.text-muted; vertical-alignment: center; }
+                            SettingsComboBox {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                accessible-label: @tr("Trash");
+                                model: root.deleted-profiles;
+                                current-index <=> root.restore-profile-index;
+                            }
+                            Button {
+                                text: @tr("Restore");
+                                enabled: root.profile-ready;
+                                clicked => { root.profile-restore(root.restore-profile-index); }
+                            }
+                        }
+                        if root.profile-dirty : HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            Text { text: @tr("Unsaved changes"); color: Theme.warning; vertical-alignment: center; horizontal-stretch: 1; }
+                            Button {
+                                text: @tr("Discard changes");
+                                enabled: !root.context-processing && !root.context-dictating;
+                                clicked => { root.meeting-context-input = root.saved-profile-context; root.meeting-context-result = ""; }
+                            }
+                        }
+                        if root.meeting-context-result != "" : Text {
+                            text: root.meeting-context-result;
+                            font-size: Metrics.font-label;
+                            color: Theme.accent;
+                            wrap: word-wrap;
+                        }
+                        // Phase E6 v29 — real multi-line editor wired to
+                        // cfg.meeting_context (was a dead placeholder box).
+                        TextEdit {
+                            text <=> root.meeting-context-input;
+                            read-only: root.context-processing;
+                            edited => { root.meeting-context-result = ""; }
+                            wrap: word-wrap;
+                            min-height: 220px;
+                            vertical-stretch: 1;
+                            placeholder-text: @tr("e.g. SRE interview; brief answers, AWS examples.");
+                        }
+                        HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            vertical-stretch: 0;
+                            height: 32px;
+                            // Phase E6 v43 — voice dictation toggle.
+                            Button {
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                text: root.context-dictating
+                                    ? @tr("Stop recording")
+                                    : @tr("Dictate");
+                                clicked => { root.context-dictate-clicked(); }
+                            }
+                            Button {
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                text: @tr("Save context");
+                                enabled: !root.context-processing && !root.context-dictating;
+                                clicked => { root.meeting-context-save(root.meeting-context-input); }
+                            }
+                            // Phase E6 v43 — structure the context via AI.
+                            Button {
+                                min-width: 0px;
+                                preferred-width: 0px;
+                                horizontal-stretch: 1;
+                                text: root.context-processing
+                                    ? @tr("Structuring…")
+                                    : @tr("Structure via AI");
+                                enabled: !root.context-processing;
+                                clicked => { root.context-process-clicked(); }
+                            }
+                        }
+                        }
+                        SettingsCard {
+                        Text {
                             text: @tr("Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
@@ -2669,131 +2803,6 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
-                        }
-                        Text {
-                            text: @tr("Saved profiles");
-                            font-size: Metrics.font-body;
-                            font-weight: 700;
-                            color: Theme.text-secondary;
-                        }
-                        // Phase F — multi-profile picker. Row 1: select; row 2:
-                        // add/rename/delete (split rows so the buttons never clip).
-                        HorizontalLayout {
-                            spacing: 6px;
-                            vertical-stretch: 0;
-                            Text {
-                                text: @tr("Profile:");
-                                font-size: Metrics.font-body;
-                                color: Theme.text-secondary;
-                                vertical-alignment: center;
-                            }
-                            if root.profile-names.length > 0 : SettingsComboBox {
-                                model: root.profile-names;
-                                current-index: root.active-profile-index;
-                                min-width: 170px;
-                                selected => {
-                                    root.active-profile-index = self.current-index;
-                                    root.profile-selected(self.current-index);
-                                }
-                            }
-                            if root.profile-names.length == 0 : Text {
-                                text: @tr("None yet — enter a name and click 'Add profile'.");
-                                font-size: Metrics.font-label;
-                                color: Theme.text-muted;
-                                vertical-alignment: center;
-                                // The Russian hint is wider than the card at 720px.
-                                wrap: word-wrap;
-                                horizontal-stretch: 1;
-                            }
-                            SettingsLineEdit {
-                                placeholder-text: @tr("profile name");
-                                text <=> root.profile-name-input;
-                                horizontal-stretch: 1;
-                            }
-                        }
-                        HorizontalLayout {
-                            spacing: 6px;
-                            vertical-stretch: 0;
-                            height: 32px;
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Add profile");
-                                clicked => {
-                                    root.profile-add(root.profile-name-input);
-                                    root.profile-name-input = "";
-                                }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Rename");
-                                enabled: root.active-profile-index >= 0 && root.profile-name-input != "";
-                                clicked => {
-                                    root.profile-rename(root.profile-name-input);
-                                    root.profile-name-input = "";
-                                }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Delete");
-                                enabled: root.active-profile-index >= 0;
-                                clicked => {
-                                    root.profile-delete();
-                                }
-                            }
-                        }
-                        // Phase E6 v29 — real multi-line editor wired to
-                        // cfg.meeting_context (was a dead placeholder box).
-                        TextEdit {
-                            text <=> root.meeting-context-input;
-                            wrap: word-wrap;
-                            min-height: 220px;
-                            vertical-stretch: 1;
-                            placeholder-text: @tr("e.g. SRE interview; brief answers, AWS examples.");
-                        }
-                        HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            vertical-stretch: 0;
-                            height: 32px;
-                            // Phase E6 v43 — voice dictation toggle.
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: root.context-dictating
-                                    ? @tr("Stop recording")
-                                    : @tr("Dictate");
-                                clicked => { root.context-dictate-clicked(); }
-                            }
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: @tr("Save context");
-                                clicked => { root.meeting-context-save(root.meeting-context-input); }
-                            }
-                            // Phase E6 v43 — structure the context via AI.
-                            Button {
-                                min-width: 0px;
-                                preferred-width: 0px;
-                                horizontal-stretch: 1;
-                                text: root.context-processing
-                                    ? @tr("Structuring…")
-                                    : @tr("Structure via AI");
-                                enabled: !root.context-processing;
-                                clicked => { root.context-process-clicked(); }
-                            }
-                        }
-                        if root.meeting-context-result != "" : Text {
-                            text: root.meeting-context-result;
-                            font-size: Metrics.font-label;
-                            color: Theme.accent;
-                            wrap: word-wrap;
                         }
                         }
                     }

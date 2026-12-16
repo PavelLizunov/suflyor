@@ -2750,3 +2750,23 @@ fn p100_vision_is_a_separate_explicit_scoped_route() {
     cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
     assert!(cfg.vision_endpoint().is_none());
 }
+
+#[test]
+fn deleted_profile_survives_reload_without_resurrecting_its_context() {
+    let mut c = Config::defaults();
+    c.add_profile("Demo");
+    c.save_active_context("Original");
+    c.delete_active_profile();
+    assert!(c.meeting_context.is_empty());
+    assert!(c.active_profile.is_none());
+    let mut loaded: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(!loaded.restore_profile(1));
+    loaded.add_profile("Demo");
+    loaded.save_active_context("New");
+    assert!(loaded.restore_profile(0));
+    assert_eq!(loaded.meeting_context, "Original");
+    assert_eq!(loaded.active_profile.as_deref(), Some("Demo (2)"));
+    assert!(loaded.deleted_profiles.is_empty());
+    loaded.select_profile(0);
+    assert_eq!(loaded.meeting_context, "New");
+}
