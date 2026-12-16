@@ -27,7 +27,11 @@ Ui.BarWidget {
   function p(name, fallback) { return root.barWin ? root.barWin.prop(name, fallback) : fallback }
   function tr(msgid, args) { return root.effectiveService ? root.effectiveService.tr(msgid, args) : msgid }
 
-  readonly property bool stealthRequested: !effectiveService || !effectiveService.running || effectiveService.stealthRequested
+  readonly property bool running: !!effectiveService && effectiveService.running && !!barWin
+  readonly property bool stopped: !!effectiveService && !!effectiveService.userStopped && !running
+  readonly property bool stealthRequested: !effectiveService ? true
+    : stopped ? false
+    : (!effectiveService.running || effectiveService.stealthRequested)
   readonly property var hostWindow: root.QsWindow.window
   readonly property point markPosition: {
     markWatcher.transform
@@ -35,7 +39,6 @@ Ui.BarWidget {
   }
   TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }
 
-  readonly property bool running: !!effectiveService && effectiveService.running && !!barWin
   readonly property bool sessionActive: running && p("timer-active", false)
   readonly property bool recording: running && (p("mic-recording", false) || p("sys-recording", false))
   readonly property string tone: running ? p("status-tone", "neutral") : "neutral"
@@ -70,6 +73,8 @@ Ui.BarWidget {
 
   readonly property string tooltip: {
     if (!effectiveService) return "Suflyor"
+    if (stopped) return root.tr("Suflyor is stopped") + "\n" + root.tr("Click to start")
+    if (effectiveService.userStopped) return root.tr("Suflyor is stopping…")
     if (effectiveService.daemonFailed) return root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
     if (!running) return root.tr("Suflyor is starting…")
     var lines = [sessionActive && p("session-name", "") ? p("session-name", "") : "Suflyor"]
@@ -156,7 +161,7 @@ Ui.BarWidget {
       else root.toggle()
     }
 
-    Mark { id: inlineMark; anchors.centerIn: parent; opacity: root.stealthRequested ? 0 : 1 }
+    Mark { id: inlineMark; anchors.centerIn: parent; opacity: root.stealthRequested ? 0 : (root.stopped ? 0.55 : 1) }
   }
 
   // Only the Suflyor pixels leave the shared omarchy-bar surface. Input stays

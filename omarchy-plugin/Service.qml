@@ -29,8 +29,10 @@ Item {
       return true
     }
     function strip(mode: int): bool { return root.setStrip(mode) }
+    function stop(): bool { return root.quitDaemon() }
+    function start(): bool { return root.startDaemon() }
     function status(): string {
-      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running, strip: root.stripMode,
+      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running, stopped: root.userStopped, strip: root.stripMode,
         stealthRequested: root.stealthRequested, stealthRuleApplied: root.stealthRuleApplied,
         windows: remoteClient.windowList.map(function(w) { return {id: w.winId, type: w.type, visible: w.visible, geometry: w.geometry} })})
     }
@@ -84,7 +86,7 @@ Item {
   // suflyord runs detached, so a shell restart does not end a session; its singleton
   // lock makes a second start exit at once. Started only while nobody answers.
   function ensureDaemon() {
-    if (remoteClient.connected || root.daemonFailed) return
+    if (remoteClient.connected || root.daemonFailed || root.userStopped) return
     var now = Date.now()
     if (now - root.lastStart < 10000) return
     if (root.startAttempts >= 3) {
@@ -94,6 +96,27 @@ Item {
     root.lastStart = now
     root.startAttempts++
     Quickshell.execDetached([root.binDir + "suflyord"])
+  }
+
+  function quitDaemon() {
+    layoutPrefs.stopped = true
+    layoutPrefs.sync()
+    root.expandedTile = ""
+    const bar = remoteClient.first("OverlayBarWindow")
+    if (bar) remoteClient.call(bar.winId, "quit-confirm", [])
+    else Quickshell.execDetached([root.binDir + "suflyord", "--command", "quit"])
+    return true
+  }
+
+  function startDaemon() {
+    layoutPrefs.stopped = false
+    layoutPrefs.sync()
+    root.daemonFailed = false
+    root.startAttempts = 0
+    root.lastStart = 0
+    root.ensureDaemon()
+    remoteClient.reconnect()
+    return true
   }
 
   // A surface opens on the focused monitor, as the shell's own overlays do, and stays there.
@@ -109,7 +132,14 @@ Item {
   RemoteClient {
     id: remoteClient
     locale: root.shellLocale
-    onConnectedChanged: if (connected) root.startAttempts = 0
+    autoConnect: !root.userStopped
+    onConnectedChanged: if (connected) {
+      root.startAttempts = 0
+      if (layoutPrefs.stopped) {
+        layoutPrefs.stopped = false
+        layoutPrefs.sync()
+      }
+    }
   }
 
   Core.Settings {
@@ -119,7 +149,9 @@ Item {
     property string monitor: ""
     property bool autoCloseDocked: false
     property string restoreWideMonitor: ""
+    property bool stopped: false
   }
+  readonly property bool userStopped: layoutPrefs.stopped
   readonly property int stripMode: layoutPrefs.mode
   readonly property bool stripAutoClose: layoutPrefs.autoCloseDocked
   readonly property var stripScreen: !layoutPrefs.mode ? null
@@ -186,7 +218,7 @@ Item {
   Timer {
     interval: 2000
     repeat: true
-    running: !remoteClient.connected && !root.daemonFailed
+    running: !remoteClient.connected && !root.daemonFailed && !root.userStopped
     onTriggered: root.ensureDaemon()
   }
 
