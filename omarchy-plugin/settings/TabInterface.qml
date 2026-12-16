@@ -37,6 +37,22 @@ Column {
       }
     }
     C.SettingsRow {
+      label: root.service ? root.service.tr("Right sidebar", []) : ""
+      C.SettingsComboBox {
+        model: root.service ? [root.service.tr("Floating tiles", []), root.service.tr("Leave a 16:10 desktop", []), root.service.tr("Wide sidebar", [])] : []
+        currentIndex: root.service ? root.service.stripMode : 0
+        onSelected: function(index) { hint.failed = !root.service.setStrip(index) }
+      }
+    }
+    C.SettingsCaption {
+      id: hint
+      property bool failed: false
+      width: parent.width
+      text: root.service ? root.service.tr(failed || (root.service.stripMode && !root.service.docked)
+        ? "Not enough room on this screen. Try the wide sidebar."
+        : "The sidebar reserves space for answers on this monitor. Expand a reply for all actions.", []) : ""
+    }
+    C.SettingsRow {
       visible: root.monitors.length > 1
       label: root.service ? root.service.tr("Tile placement", []) : ""
       C.SettingsComboBox {

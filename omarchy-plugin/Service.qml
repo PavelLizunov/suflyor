@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtCore as Core
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -27,8 +28,9 @@ Item {
       })
       return true
     }
+    function strip(mode: int): bool { return root.setStrip(mode) }
     function status(): string {
-      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running,
+      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running, strip: root.stripMode,
         stealthRequested: root.stealthRequested, stealthRuleApplied: root.stealthRuleApplied,
         windows: remoteClient.windowList.map(function(w) { return {id: w.winId, type: w.type, visible: w.visible, geometry: w.geometry} })})
     }
@@ -109,6 +111,30 @@ Item {
     locale: root.shellLocale
     onConnectedChanged: if (connected) root.startAttempts = 0
   }
+
+  Core.Settings {
+    id: layoutPrefs
+    location: "file://" + (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/suflyor/omarchy-layout.ini"
+    property int mode: 0
+    property string monitor: ""
+  }
+  readonly property int stripMode: layoutPrefs.mode
+  readonly property var stripScreen: Quickshell.screens.find(s => s.name === layoutPrefs.monitor) || null
+  readonly property int stripWidth: !stripScreen || !stripMode ? 0 : stripMode === 1
+    ? Math.round(stripScreen.width - stripScreen.height * 1.6) : Math.min(320, Math.floor(stripScreen.width / 3))
+  readonly property bool docked: root.running && root.stripWidth >= 128
+  property string expandedTile: ""
+  function setStrip(mode) {
+    if (mode < 0 || mode > 2) return false
+    const screen = root.focusedScreen()
+    if (mode && (!screen || (mode === 1 && Math.round(screen.width - screen.height * 1.6) < 128))) return false
+    layoutPrefs.monitor = mode ? screen.name : ""
+    layoutPrefs.mode = mode
+    layoutPrefs.sync()
+    root.expandedTile = ""
+    return true
+  }
+  ReadingStrip { service: root }
 
   // One layer per tile; Variants keeps a tile's surface while others open and close.
   Variants {

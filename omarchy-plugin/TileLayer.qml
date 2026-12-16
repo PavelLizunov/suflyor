@@ -21,7 +21,9 @@ PanelWindow {
 
   // The host parks a window far off screen while it prepares it.
   readonly property bool parked: typeof g.x === "number" && (g.x < -10000 || g.y < -10000)
-  readonly property bool shown: win.visible && !parked && !!service && service.captureReady && !(service.client.concealed || service.client.nativeDialogOpen)
+  readonly property bool expanded: !!service && (service.expandedTile === win.winId
+    || win.prop("voice-recording", false) || win.prop("capture-pending", false))
+  readonly property bool shown: (!service || !service.docked || expanded) && win.visible && !parked && !!service && service.captureReady && !(service.client.concealed || service.client.nativeDialogOpen)
   readonly property bool placed: typeof g.x === "number" && typeof g.y === "number" && !parked
   // suflyord places tiles in Hyprland's global layout coordinates: the tile goes on the
   // screen that holds its centre, its margins are relative to that screen.
@@ -86,6 +88,9 @@ PanelWindow {
   }
   Connections {
     target: surface.win
+    function onFocusRequested() {
+      if (surface.service && surface.service.docked) surface.service.expandedTile = surface.win.winId
+    }
     function onInteracted() { surface.restartIdle() }
   }
 
