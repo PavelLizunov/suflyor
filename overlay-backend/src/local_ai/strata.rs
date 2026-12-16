@@ -31,10 +31,10 @@ use anyhow::{bail, Context, Result};
 mod catalogue;
 pub use catalogue::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "strata_tune.rs"]
 mod tune;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use tune::tuned_meeting_config;
 
 #[path = "strata_vision.rs"]

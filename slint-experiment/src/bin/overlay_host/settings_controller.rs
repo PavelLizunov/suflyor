@@ -124,7 +124,7 @@ pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
     }
 }
 
-#[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+#[cfg(not(target_os = "macos"))]
 fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
     if c.ai_provider == "cloud" && c.has_factory_bridge_example() {
         return 0;
@@ -144,12 +144,12 @@ fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
 }
 
 fn open_model_source(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
-    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    #[cfg(not(target_os = "macos"))]
     {
         let c = cfg.read();
         super::settings_ai::open_server_form(win, &c, active_source_page(&c));
     }
-    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    #[cfg(target_os = "macos")]
     let _ = (win, cfg);
 }
 
@@ -1457,7 +1457,7 @@ pub(crate) fn open_settings(
         super::settings_voice::subscription::reset();
         super::settings_voice::byo::reset();
         if let Some(w) = weak_close.upgrade() {
-            #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+            #[cfg(not(target_os = "macos"))]
             super::settings_ai::reset_server_form(&w);
             let _ = w.hide();
             slint_replay::win32::force_hide(w.window());
@@ -2130,7 +2130,7 @@ pub(crate) fn populate_token_status(
         }
         settings_semantic::populate(win, cfg);
     }
-    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    #[cfg(target_os = "macos")]
     {
         super::settings_ai::reset_server_form(win);
         win.set_server_status("".into());
@@ -2446,7 +2446,7 @@ pub(crate) fn populate_token_status(
     } else {
         0
     });
-    #[cfg(any(target_os = "macos", feature = "remote-ui"))]
+    #[cfg(target_os = "macos")]
     win.set_server_model(c.ai_local_model.clone().into());
     win.set_ai_local_models(seed_one(&effective_local_model));
     win.set_ai_local_model_index(if effective_local_model.is_empty() {

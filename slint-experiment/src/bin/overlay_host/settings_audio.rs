@@ -346,7 +346,18 @@ mod tests {
 
     #[test]
     fn window_state_tracks_selection_refresh_and_save_failure() {
+        #[cfg(not(feature = "remote-ui"))]
         i_slint_backend_testing::init_no_event_loop();
+        #[cfg(feature = "remote-ui")]
+        {
+            // This binary's remote windows need the same adapter as suflyord.
+            let dir = std::env::temp_dir().join(format!("suflyor-audio-ui-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let socket = dir.join("test.sock");
+            slint_replay::remote_ui::install(&socket).unwrap();
+            std::fs::remove_file(socket).unwrap();
+            std::fs::remove_dir(dir).unwrap();
+        }
         let win = SettingsWindow::new().unwrap();
         win.global::<crate::ui::Platform>()
             .set_is_linux(cfg!(target_os = "linux"));
@@ -408,7 +419,10 @@ mod tests {
         show_devices(&win, &cfg, vec!["A50 Stream Out".into()], vec![]);
         assert_eq!(
             win.get_system_devices().row_data(0).unwrap(),
-            if cfg!(target_os = "linux") {
+            if cfg!(feature = "remote-ui") {
+                // TabAudio.deviceNames translates the empty sentinel in the shell.
+                ""
+            } else if cfg!(target_os = "linux") {
                 "Системное по умолчанию"
             } else {
                 "По умолчанию Windows"

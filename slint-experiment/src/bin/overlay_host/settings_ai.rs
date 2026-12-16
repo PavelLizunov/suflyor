@@ -12,11 +12,11 @@ use std::sync::{
 #[path = "settings_server.rs"]
 mod settings_server;
 
+pub(crate) use settings_server::invalidate_pending as invalidate_pending_server;
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) use settings_server::open_discovered_server;
-#[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+#[cfg(not(target_os = "macos"))]
 pub(crate) use settings_server::open_server_form;
-pub(crate) use settings_server::invalidate_pending as invalidate_pending_server;
 pub(crate) use settings_server::reset_server_form;
 
 /// Monotonically invalidates older worker results for the reused Settings
@@ -271,10 +271,7 @@ fn apply_codex_vision_choice(
     } else if cfg.vision_provider == "same" {
         cfg.vision_provider = "off".into();
         cfg.codex_vision_model.clear();
-    } else if !want_vision
-        && cfg.vision_provider == "codex"
-        && cfg.codex_vision_model == model_id
-    {
+    } else if !want_vision && cfg.vision_provider == "codex" && cfg.codex_vision_model == model_id {
         cfg.vision_provider = "off".into();
     }
 }
@@ -532,8 +529,7 @@ pub(crate) fn refresh_codex_account_status(
             .unwrap_or_default();
         let saved_missing = !saved.is_empty() && selected_id.is_none();
         let vision_saved_missing = !saved_vision.is_empty() && vision_selected_id.is_none();
-        let codex_account_ready =
-            authoritative_catalog && !saved_missing && selected_id.is_some();
+        let codex_account_ready = authoritative_catalog && !saved_missing && selected_id.is_some();
         *CODEX_ACCOUNT_MODELS
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = snapshot.models.clone();
@@ -2175,7 +2171,8 @@ pub(crate) fn wire_ai_settings(
                 return;
             }
             overlay_backend::ai::set_local_no_think(false);
-            let vision_idx = super::settings_vision::vision_provider_index_from_id(&next.vision_provider);
+            let vision_idx =
+                super::settings_vision::vision_provider_index_from_id(&next.vision_provider);
             let same_avail = super::settings_vision::same_choice_available(&next);
             let active_stack = active_stack_label(&next);
             *c = next;
@@ -2463,9 +2460,7 @@ mod model_picker_tests {
 
     #[test]
     fn direct_provider_apply_guards_keys_rolls_back_on_save_error_and_preserves_unrelated_vision() {
-        use super::{
-            apply_direct_provider_draft, draft_direct_test_endpoint, DirectApplyError,
-        };
+        use super::{apply_direct_provider_draft, draft_direct_test_endpoint, DirectApplyError};
         use overlay_backend::config::Config;
         use std::cell::RefCell;
 

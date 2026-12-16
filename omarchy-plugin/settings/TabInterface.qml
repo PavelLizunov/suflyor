@@ -39,6 +39,7 @@ Column {
     C.SettingsRow {
       label: root.service ? root.service.tr("Right sidebar", []) : ""
       C.SettingsComboBox {
+        Accessible.name: root.service ? root.service.tr("Right sidebar", []) : ""
         model: root.service ? [root.service.tr("Floating tiles", []), root.service.tr("Leave a 16:10 desktop", []), root.service.tr("Wide sidebar", [])] : []
         currentIndex: root.service ? root.service.stripMode : 0
         onSelected: function(index) { hint.failed = !root.service.setStrip(index) }

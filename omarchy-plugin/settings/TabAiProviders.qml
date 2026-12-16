@@ -67,6 +67,18 @@ Column {
   function call(name, args) {
     if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
   }
+  function openP100() {
+    if (!root.win || !root.service) return
+    const client = root.service.client
+    client.call(root.win.winId, "open-wizard-clicked", [], function(value, error) {
+      const wizard = client.first("WizardWindow")
+      if (!error && wizard && wizard.prop("p100-available", false) && !wizard.prop("setup-busy", false)
+          && !wizard.prop("p100-mode", false) && wizard.prop("automatic-phase", 0) === 0) {
+        client.set(wizard.winId, "step", 0)
+        client.call(wizard.winId, "p100-open", [])
+      }
+    })
+  }
   function choose(name, value, callback, argument) {
     root.set(name, value)
     root.call(callback, [argument === undefined ? value : argument])
@@ -116,6 +128,10 @@ Column {
     }
   }
 
+  ServerConnection {
+    width: Math.max(0, root.width - root.padding * 2)
+    view: root
+  }
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     title: root.tr("Now answering")
@@ -281,10 +297,6 @@ Column {
       onSelected: function(index) {
         if (index !== root.provider) root.choose("ai-provider-index", index, "ai-provider-changed")
       }
-    }
-    C.SettingsCaption {
-      visible: root.provider !== 1
-      text: root.tr("For a server on another computer, choose Model on this PC, then Connect by address…")
     }
     C.SettingsSeparator {}
 

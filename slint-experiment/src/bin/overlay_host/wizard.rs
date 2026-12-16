@@ -712,11 +712,11 @@ pub(crate) fn open_wizard(
         #[cfg(feature = "remote-ui")]
         win.set_manual_mode(true);
     }
-    #[cfg(not(target_os = "macos"))]
+    // Omarchy preflight owns the first-run marker. Reopening a saved step
+    // from Settings on an existing install must not enable onboarding at login.
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
     {
-        let resumed = win.get_step() > 0 || win.get_manual_mode();
-        #[cfg(not(feature = "remote-ui"))]
-        let resumed = resumed || win.get_p100_mode();
+        let resumed = win.get_step() > 0 || win.get_manual_mode() || win.get_p100_mode();
         if resumed {
             super::app_bootstrap::mark_setup_pending();
         }
@@ -804,7 +804,7 @@ pub(crate) fn open_wizard(
         win.on_finished(move || {
             cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
-                #[cfg(not(feature = "remote-ui"))]
+                #[cfg(any(not(feature = "remote-ui"), target_os = "linux"))]
                 if w.get_p100_mode() {
                     w.invoke_p100_cancel();
                 }
@@ -820,7 +820,7 @@ pub(crate) fn open_wizard(
         win.on_cancelled(move || {
             cancellation.store(true, std::sync::atomic::Ordering::Release);
             if let Some(w) = weak.upgrade() {
-                #[cfg(not(feature = "remote-ui"))]
+                #[cfg(any(not(feature = "remote-ui"), target_os = "linux"))]
                 if w.get_p100_mode() {
                     w.invoke_p100_cancel();
                 }

@@ -129,8 +129,20 @@ fn open_external(url: &str) {
     if let Err(error) = std::process::Command::new("explorer").arg(url).spawn() {
         log::warn!("guided P100: could not open the subscription link: {error}");
     }
+    #[cfg(target_os = "linux")]
+    if std::process::Command::new("xdg-open")
+        .arg(url)
+        .spawn()
+        .is_err()
+    {
+        log::warn!("guided P100: could not open the subscription link");
+    }
     #[cfg(target_os = "macos")]
-    if std::process::Command::new("/usr/bin/open").arg(url).spawn().is_err() {
+    if std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .spawn()
+        .is_err()
+    {
         log::warn!("guided P100: could not open the subscription link");
     }
 }
@@ -412,7 +424,7 @@ impl SpeechPlan {
             && !crate::app_bootstrap::setup_completed()
             && !overlay_backend::tts::tera_usable()
             && !overlay_backend::tts::is_available();
-        #[cfg(target_os = "macos")]
+        #[cfg(not(windows))]
         let offer_first_voice = false;
         Self::for_profile(cfg, grants, offer_first_voice)
     }
@@ -2764,7 +2776,10 @@ mod tests {
 
     #[test]
     fn only_windows_can_replace_a_factory_answer_route_without_confirmation() {
-        assert_eq!(default_answer_slot(&config::Config::defaults()), cfg!(windows));
+        assert_eq!(
+            default_answer_slot(&config::Config::defaults()),
+            cfg!(windows)
+        );
         assert!(!default_answer_slot(&prior()));
         let mut local = config::Config::defaults();
         local.ai_provider = "local".into();
