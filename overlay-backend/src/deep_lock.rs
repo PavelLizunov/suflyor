@@ -46,14 +46,39 @@ pub fn is_blocked_error(msg: &str) -> bool {
 
 /// Pure guard predicate used by [`crate::ai`]: block only when the deep lock
 /// is active AND the target is an app-managed engine (loopback llama.cpp,
-/// Strata on :8090, MLX). Cloud, external Ollama, whisper :8081 and any other
-/// URL pass through untouched.
+/// Strata on :8090, PolyStrata on :8091, Basalt on :8092, MLX). Cloud, external
+/// Ollama, whisper :8081 and any other URL pass through untouched.
 #[must_use]
 pub fn endpoint_blocked(deep_lock: bool, base_url: &str) -> bool {
     deep_lock
         && (crate::local_ai::is_managed_llama_endpoint(base_url)
             || crate::local_ai::is_managed_strata_endpoint(base_url)
+            || crate::local_ai::is_managed_basalt_endpoint(base_url)
+            || crate::local_ai::is_managed_polystrata_endpoint(base_url)
             || crate::mlx_runtime::is_owned_endpoint(base_url))
+}
+
+/// Policy-aware deep-lock guard: external-only catalog engines (such as Project
+/// Maya attached on :8080 or Plinth Gateway on :17870) are NEVER treated as
+/// Suflyor's managed server even when they share a loopback port.
+#[must_use]
+pub fn endpoint_blocked_for_policy(
+    deep_lock: bool,
+    base_url: &str,
+    local_policy: Option<&crate::local_ai::catalog::LocalRequestPolicy>,
+) -> bool {
+    if !deep_lock {
+        return false;
+    }
+    if let Some(engine) = local_policy.and_then(|p| p.engine) {
+        if matches!(
+            engine,
+            crate::local_ai::catalog::EngineId::Maya | crate::local_ai::catalog::EngineId::Plinth
+        ) {
+            return false;
+        }
+    }
+    endpoint_blocked(deep_lock, base_url)
 }
 
 /// Ordinary managed-server lifecycle paths are blocked while deep-locked.
@@ -63,14 +88,21 @@ pub const fn lifecycle_launch_allowed(deep_lock: bool, explicit_unlock: bool) ->
     !deep_lock || explicit_unlock
 }
 
-/// True when the config's ACTIVE live endpoint is the app-managed local
-/// server — the only case where the chip runs the three-state machine.
+/// True when the config's ACTIVE live endpoint is an app-managed local server
+/// — the only case where the chip runs the three-state machine. External-only
+/// recipes (Maya on :8080, Plinth on :17870) always stay two-state.
 #[must_use]
 pub fn cfg_is_managed_local(cfg: &crate::config::Config) -> bool {
-    (cfg.ai_provider == "local"
-        && (crate::local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url)
-            || crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)))
-        || (cfg.ai_provider == "mlx" && cfg!(target_os = "macos"))
+    if cfg.ai_provider == "mlx" {
+        return cfg!(target_os = "macos");
+    }
+    if cfg.ai_provider != "local" || crate::local_ai::is_external_catalog_config(cfg) {
+        return false;
+    }
+    crate::local_ai::is_managed_llama_config(cfg)
+        || crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
+        || crate::local_ai::is_managed_basalt_endpoint(&cfg.ai_local_base_url)
+        || crate::local_ai::is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
 }
 
 /// What a lock-chip click does next. Pure so the transition table is testable

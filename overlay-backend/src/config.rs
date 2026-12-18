@@ -48,6 +48,10 @@ pub struct Config {
     /// Named profiles for meeting_context (swap quickly).
     pub context_profiles: Vec<ContextProfile>,
 
+    /// Newest first. Never mixed into the live prompt or server-only export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_profiles: Vec<ContextProfile>,
+
     /// Active profile name (matches one of context_profiles[].name), or None.
     pub active_profile: Option<String>,
 
@@ -67,6 +71,11 @@ pub struct Config {
     pub ai_keyless_bridge_url: String,
     pub ai_model: String,   // Live answers — fast, default claude-haiku-4-5
     pub prep_model: String, // Pre-meeting context structuring — smart, default claude-sonnet-4-5
+    /// Explicit declaration (verified by synthetic image probe) that the cloud
+    /// OpenAI-compatible bridge model accepts screenshot images. Default OFF
+    /// (fail-closed) so text-only bridges never claim image support implicitly.
+    #[serde(default)]
+    pub ai_cloud_vision: bool,
 
     /// EXPERIMENTAL — when true, the system prompt is sent with Anthropic
     /// `cache_control: ephemeral` so a pass-through bridge can prompt-cache
@@ -156,6 +165,18 @@ pub struct Config {
     /// model to think. Only affects the LOCAL provider.
     #[serde(default)]
     pub ai_local_thinking: bool,
+    /// Selected catalog recipe ID for the local provider (e.g.
+    /// `"basalt-swift-qwen4-35b-a3b"`). Absent in legacy configs.
+    #[serde(default)]
+    pub ai_local_recipe: Option<String>,
+    /// Machine-local data file chosen from the detected Basalt packs.
+    #[serde(default)]
+    pub ai_local_basalt_file: String,
+    /// Explicit local reasoning override (`auto`, `off`, `on`). Absent in legacy
+    /// configs, preserving historical `ai_local_thinking` semantics until a
+    /// catalog recipe or override is chosen.
+    #[serde(default)]
+    pub ai_local_thinking_override: Option<crate::local_ai::catalog::ThinkingOverride>,
     /// The local model may call read-only tools while it answers: the
     /// knowledge base and personal memory, and the web when `ai_web_search`
     /// is on (ADR-003). On by default: these tools never leave the PC.
@@ -733,10 +754,11 @@ impl Config {
 
     /// Delete the active profile. The profile that slides into its slot (or the
     /// first remaining one) becomes active and loads into `meeting_context`; if
-    /// none remain, the active selection clears (live context is left as-is).
+    /// none remain, clear the live text so legacy migration cannot resurrect it.
     pub fn delete_active_profile(&mut self) {
         if let Some(idx) = self.active_profile_index() {
-            self.context_profiles.remove(idx);
+            self.deleted_profiles
+                .insert(0, self.context_profiles.remove(idx));
             let next = self
                 .context_profiles
                 .get(idx)
@@ -747,9 +769,47 @@ impl Config {
                     self.active_profile = Some(name);
                     self.meeting_context = ctx;
                 }
-                None => self.active_profile = None,
+                None => {
+                    self.active_profile = None;
+                    self.meeting_context.clear();
+                }
             }
         }
+    }
+
+    /// Restoring never replaces a newer profile that reused the name.
+    pub fn restore_profile(&mut self, index: usize) -> bool {
+        let Some(profile) = self.deleted_profiles.get(index) else {
+            return false;
+        };
+        let mut name = profile.name.clone();
+        let mut suffix = 2;
+        while self.context_profiles.iter().any(|p| p.name == name) {
+            name = format!("{} ({suffix})", profile.name);
+            suffix += 1;
+        }
+        let mut restored = self.deleted_profiles.remove(index);
+        restored.name = name;
+        self.context_profiles.push(restored);
+        self.select_profile(self.context_profiles.len() - 1);
+        true
+    }
+
+    /// Permanently remove one profile from the trash.
+    pub fn purge_deleted_profile(&mut self, index: usize) -> bool {
+        if index < self.deleted_profiles.len() {
+            self.deleted_profiles.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Permanently remove every profile from the trash. Returns how many were removed.
+    pub fn clear_deleted_profiles(&mut self) -> usize {
+        let count = self.deleted_profiles.len();
+        self.deleted_profiles.clear();
+        count
     }
 
     /// Persist edited context into the live `meeting_context` AND, if a profile
@@ -808,11 +868,26 @@ impl Config {
             && self.ai_model == FACTORY_BRIDGE_MODEL
     }
 
+    /// True only when both the factory sample bridge AND every Vision (F8) field
+    /// remain completely untouched defaults. Used to suggest enabling F8 on a
+    /// newly chosen image-capable provider without ever overriding an explicit
+    /// `off` or custom Vision setup.
+    #[must_use]
+    pub fn vision_is_unconfigured_factory(&self) -> bool {
+        self.has_factory_bridge_example()
+            && self.vision_provider == "cloud"
+            && self.vision_base_url.trim().is_empty()
+            && self.vision_bearer.trim().is_empty()
+            && self.vision_model.trim().is_empty()
+            && self.ai_bearer.trim().is_empty()
+    }
+
     pub fn defaults() -> Self {
         Self {
             config_version: CURRENT_CONFIG_VERSION,
             meeting_context: String::new(),
             context_profiles: vec![],
+            deleted_profiles: vec![],
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
@@ -823,6 +898,7 @@ impl Config {
             ai_keyless_bridge_url: String::new(),
             ai_model: FACTORY_BRIDGE_MODEL.into(),
             prep_model: "claude-sonnet-4-6".into(),
+            ai_cloud_vision: false,
             ai_prompt_cache: false,
             ai_provider: default_ai_provider(),
             subscription_answer_id: String::new(),
@@ -844,6 +920,9 @@ impl Config {
             ai_local_prep_model: String::new(),
             ai_local_vision: false,
             ai_local_thinking: false,
+            ai_local_recipe: None,
+            ai_local_basalt_file: String::new(),
+            ai_local_thinking_override: None,
             ai_agent_tools: true,
             ai_web_search: false,
             ai_strata_dir: String::new(),
@@ -1069,6 +1148,11 @@ impl Config {
         if self.vision_provider == "same" {
             if let Some(previous) = self.vision_endpoint() {
                 match self.ai_provider.as_str() {
+                    "cloud" => {
+                        self.vision_base_url.clone_from(&previous.base_url);
+                        self.vision_bearer.clone_from(&previous.bearer);
+                        self.vision_model.clone_from(&previous.model);
+                    }
                     "local" => {
                         self.vision_local_base_url.clone_from(&previous.base_url);
                         self.vision_local_bearer.clone_from(&previous.bearer);
@@ -1117,6 +1201,24 @@ impl Config {
         matches!(self.ai_provider.as_str(), P100_PROVIDER | "subscription")
     }
 
+    /// F8 requires its own explicit selection. Never infer permission to send
+    /// screenshots from the active text route, or reuse a bridge credential.
+    pub fn p100_vision_endpoint(&self) -> Option<AiEndpoint> {
+        let bearer = self.p100_scoped_bearer();
+        if bearer.is_empty() || self.ai_p100_model.trim().is_empty() {
+            return None;
+        }
+        Some(AiEndpoint {
+            protocol: AiProtocol::OpenAiCompatible,
+            base_url: self.p100_endpoint_base(),
+            bearer,
+            model: self.ai_p100_model.clone(),
+            reasoning_effort: None,
+            is_local: false,
+            local_policy: None,
+        })
+    }
+
     /// The token for the P100 route, or an empty string when the route address
     /// no longer matches the address the token was issued for or is not one of
     /// the fixed gateway origins.
@@ -1147,6 +1249,23 @@ impl Config {
     /// model), `"p100"` the verified gateway fields, and `"subscription"`
     /// a catalogue alias for live text only. Unknown providers keep using
     /// the legacy bridge fields.
+    fn resolve_local_policy(
+        &self,
+        model: &str,
+        recipe_id: Option<&str>,
+    ) -> crate::local_ai::catalog::LocalRequestPolicy {
+        if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
+            catalog.local_request_policy(
+                recipe_id,
+                self.ai_local_thinking_override,
+                self.ai_local_thinking,
+                model,
+            )
+        } else {
+            crate::local_ai::catalog::LocalRequestPolicy::legacy(self.ai_local_thinking)
+        }
+    }
+
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -1163,14 +1282,26 @@ impl Config {
                     model: self.ai_mlx_model.clone(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 }
             }
             "local" => {
+                let distinct_prep = prep
+                    && !self.ai_local_prep_model.trim().is_empty()
+                    && self.ai_local_prep_model != self.ai_local_model;
                 let model = if prep && !self.ai_local_prep_model.trim().is_empty() {
                     self.ai_local_prep_model.clone()
                 } else {
                     self.ai_local_model.clone()
                 };
+                let recipe_id = if distinct_prep {
+                    None
+                } else {
+                    self.ai_local_recipe.as_deref()
+                };
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
                 AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url: self.ai_local_base_url.clone(),
@@ -1178,6 +1309,7 @@ impl Config {
                     model,
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy,
                 }
             }
             P100_PROVIDER => AiEndpoint {
@@ -1189,6 +1321,7 @@ impl Config {
                 // An ordinary remote OpenAI-compatible endpoint: metered,
                 // bearer-gated, and never mistaken for local inference.
                 is_local: false,
+                local_policy: None,
             },
             "subscription" => AiEndpoint {
                 protocol: AiProtocol::SubscriptionAnswers,
@@ -1201,6 +1334,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "openai" => AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
@@ -1209,6 +1343,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "anthropic" => AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1217,6 +1352,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "codex" if cfg!(any(windows, target_os = "linux")) => AiEndpoint {
                 protocol: AiProtocol::CodexSubscription,
@@ -1226,6 +1362,7 @@ impl Config {
                 reasoning_effort: (!self.codex_reasoning_effort.trim().is_empty())
                     .then(|| self.codex_reasoning_effort.clone()),
                 is_local: false,
+                local_policy: None,
             },
             // The subscription adapter supports native Windows and Linux.
             // Keep unsupported platforms fail-closed rather than silently
@@ -1237,6 +1374,7 @@ impl Config {
                 model: String::new(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             _ => AiEndpoint {
                 protocol: AiProtocol::OpenAiCompatible,
@@ -1249,6 +1387,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
         }
     }
@@ -1282,6 +1421,7 @@ impl Config {
                 model: self.prep_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }
         }
     }
@@ -1294,13 +1434,14 @@ impl Config {
     #[must_use]
     pub fn same_text_model_accepts_images_declared(&self) -> bool {
         match self.ai_provider.as_str() {
+            "cloud" => self.ai_cloud_vision,
             "mlx" => crate::mlx_install::catalog_model(&self.ai_mlx_model)
                 .is_some_and(|model| model.supports_images),
             "local" => self.ai_local_vision,
             "codex" if cfg!(any(windows, target_os = "linux")) => {
                 !self.codex_model.trim().is_empty() && self.codex_model == self.codex_vision_model
             }
-            // "p100" (text-only gateway), "same" fallbacks and unknown
+            // "p100" (separate opt-in), "subscription" and unknown
             // providers never declare image input; an explicit vision route
             // stays independent.
             _ => false,
@@ -1356,6 +1497,10 @@ impl Config {
             }
         };
         match self.vision_provider.as_str() {
+            // macOS settings have no P100 vision selector; fail closed rather
+            // than routing F8 silently after a portable config import.
+            P100_PROVIDER if !cfg!(target_os = "macos") => self.p100_vision_endpoint(),
+            P100_PROVIDER => None,
             "same" if !self.same_text_model_accepts_images_declared() => None,
             "same" => Some(self.ai_endpoint(false)),
             "cloud" => Some(AiEndpoint {
@@ -1370,6 +1515,7 @@ impl Config {
                 model: pick(&self.vision_model, DEFAULT_VISION_MODEL),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "mlx" => {
                 let selected = crate::mlx_install::catalog_model(&self.vision_mlx_model)
@@ -1386,21 +1532,35 @@ impl Config {
                     model: selected.id.to_string(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 })
             }
-            "local" => Some(AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: pick(&self.vision_local_base_url, &self.ai_local_base_url),
-                bearer: inherited_endpoint_bearer(
-                    &self.vision_local_bearer,
-                    &self.vision_local_base_url,
-                    &self.ai_local_bearer,
-                    &self.ai_local_base_url,
-                ),
-                model: pick(&self.vision_local_model, &self.ai_local_model),
-                reasoning_effort: None,
-                is_local: true,
-            }),
+            "local" => {
+                let base_url = pick(&self.vision_local_base_url, &self.ai_local_base_url);
+                let model = pick(&self.vision_local_model, &self.ai_local_model);
+                let inherits_text =
+                    base_url == self.ai_local_base_url && model == self.ai_local_model;
+                let recipe_id = inherits_text
+                    .then_some(self.ai_local_recipe.as_deref())
+                    .flatten();
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                Some(AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: inherited_endpoint_bearer(
+                        &self.vision_local_bearer,
+                        &self.vision_local_base_url,
+                        &self.ai_local_bearer,
+                        &self.ai_local_base_url,
+                    ),
+                    model,
+                    reasoning_effort: None,
+                    is_local: true,
+                    local_policy,
+                })
+            }
             "openai" => Some(AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
                 base_url: self.openai_base_url.clone(),
@@ -1408,6 +1568,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "anthropic" => Some(AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1416,6 +1577,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "codex"
                 if cfg!(any(windows, target_os = "linux"))
@@ -1428,6 +1590,7 @@ impl Config {
                     model: self.codex_vision_model.clone(),
                     reasoning_effort: None,
                     is_local: false,
+                    local_policy: None,
                 })
             }
             _ => None, // "off" (or unknown) → feature disabled
@@ -1536,8 +1699,9 @@ impl Config {
         let (vision_configured, vision_detail) = match self.vision_endpoint() {
             Some(ep) => {
                 let is_codex = ep.protocol == AiProtocol::CodexSubscription;
-                let ok =
-                    !ep.model.trim().is_empty() && (is_codex || !ep.base_url.trim().is_empty());
+                let auth_ok = self.endpoint_has_auth(&ep);
+                let ok = !ep.model.trim().is_empty()
+                    && (is_codex || (!ep.base_url.trim().is_empty() && auth_ok));
                 let d = if ok {
                     if is_codex {
                         format!("codex · account · {}", ep.model)
@@ -2117,6 +2281,7 @@ fn migrate_legacy_vision_same(cfg: &mut Config) -> bool {
         return false;
     }
     let replacement = match cfg.ai_provider.as_str() {
+        "cloud" if cfg.ai_cloud_vision => return false,
         "cloud" => "cloud",
         "openai" => "openai",
         "anthropic" => "anthropic",
@@ -2262,6 +2427,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("deleted_profiles");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
         fields.remove("stt_gigaam_v3_custom_dir");
@@ -2352,6 +2518,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_keyless_bridge_url = imported.ai_keyless_bridge_url;
     next.ai_model = imported.ai_model;
     next.prep_model = imported.prep_model;
+    next.ai_cloud_vision = imported.ai_cloud_vision;
     next.ai_prompt_cache = imported.ai_prompt_cache;
     next.openai_base_url = imported.openai_base_url;
     next.openai_model = imported.openai_model;
@@ -2377,6 +2544,8 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_local_prep_model = imported.ai_local_prep_model;
     next.ai_local_vision = imported.ai_local_vision;
     next.ai_local_thinking = imported.ai_local_thinking;
+    next.ai_local_recipe = imported.ai_local_recipe;
+    next.ai_local_thinking_override = imported.ai_local_thinking_override;
     next.ai_fast_answers = imported.ai_fast_answers;
     next.ai_agent_tools = imported.ai_agent_tools;
     next.ai_web_search = imported.ai_web_search;

@@ -17,30 +17,56 @@ pub fn prune_old_sessions_with_size_cap(dir: &Path, keep: usize, max_bytes: u64)
         if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
             continue;
         }
+        // Keep the rebuildable source of an archived transcript alongside
+        // its compressed channels until the user restores or removes the audio.
+        if let (Some(root), Some(id)) = (dir.parent(), path.file_stem()) {
+            if crate::recording_storage::is_transferring(root, id)
+                || crate::recording_storage::has_archive(root, id)
+            {
+                continue;
+            }
+        }
         let Ok(meta) = e.metadata() else { continue };
         let Ok(mtime) = meta.modified() else { continue };
         let size = meta.len();
         entries.push((mtime, size, path));
     }
     Ok(prune_entries(entries, keep, max_bytes, |path| {
-        std::fs::remove_file(path)
+        remove_if_unarchived(dir, path)
     }))
+}
+
+// A transfer can start after the directory scan. Recheck under the same
+// lease as the audio transfer and hold it until the transcript is removed.
+fn remove_if_unarchived(dir: &Path, path: &Path) -> std::io::Result<bool> {
+    let (Some(root), Some(id)) = (dir.parent(), path.file_stem()) else {
+        return Ok(false);
+    };
+    let live = root.join("recordings").join(id);
+    let Some(_lease) = crate::recording_storage::RecordingLease::acquire(&live) else {
+        return Ok(false);
+    };
+    if crate::recording_storage::has_archive(root, id) {
+        return Ok(false);
+    }
+    std::fs::remove_file(path)?;
+    Ok(true)
 }
 
 fn prune_entries(
     mut entries: Vec<(SystemTime, u64, PathBuf)>,
     keep: usize,
     max_bytes: u64,
-    mut remove: impl FnMut(&Path) -> std::io::Result<()>,
+    mut remove: impl FnMut(&Path) -> std::io::Result<bool>,
 ) -> usize {
     entries.sort_by_key(|e| std::cmp::Reverse(e.0));
 
     let mut deleted = 0usize;
     for (_, _, path) in entries.iter().skip(keep) {
-        if let Err(e) = remove(path) {
-            log::warn!("failed to prune old session {}: {e}", path.display());
-        } else {
-            deleted += 1;
+        match remove(path) {
+            Ok(true) => deleted += 1,
+            Ok(false) => {}
+            Err(e) => log::warn!("failed to prune old session: {e}"),
         }
     }
 
@@ -53,11 +79,13 @@ fn prune_entries(
                 if total <= max_bytes {
                     break;
                 }
-                if let Err(e) = remove(path) {
-                    log::warn!("failed to prune session for size {}: {e}", path.display());
-                } else {
-                    total = total.saturating_sub(*size);
-                    deleted += 1;
+                match remove(path) {
+                    Ok(true) => {
+                        total = total.saturating_sub(*size);
+                        deleted += 1;
+                    }
+                    Ok(false) => {}
+                    Err(e) => log::warn!("failed to prune session for size: {e}"),
                 }
             }
         }
@@ -69,6 +97,43 @@ fn prune_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_recordings_keep_their_transcript_outside_both_limits() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let logs = temp.path().join("sessions");
+        let archived = temp.path().join("archived-recordings/kept");
+        std::fs::create_dir_all(&logs)?;
+        std::fs::create_dir_all(&archived)?;
+        std::fs::write(archived.join("system.wav.gz"), b"fixture")?;
+        std::fs::write(logs.join("kept.jsonl"), b"kept")?;
+        std::fs::write(logs.join("other.jsonl"), b"other")?;
+        assert_eq!(prune_old_sessions_with_size_cap(&logs, 0, 1)?, 1);
+        assert!(logs.join("kept.jsonl").exists());
+        std::fs::remove_file(archived.join("system.wav.gz"))?;
+        assert_eq!(prune_old_sessions_with_size_cap(&logs, 10, 1)?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_started_after_scan_keeps_transcript() -> anyhow::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let logs = temp.path().join("sessions");
+        let path = logs.join("kept.jsonl");
+        std::fs::create_dir_all(&logs)?;
+        std::fs::write(&path, b"kept")?;
+        let live = temp.path().join("recordings/kept");
+        let lease =
+            crate::recording_storage::RecordingLease::acquire(&live).context("test lease")?;
+        assert!(!remove_if_unarchived(&logs, &path)?);
+        let archive = temp.path().join("archived-recordings/kept");
+        std::fs::create_dir_all(&archive)?;
+        std::fs::write(archive.join("mic.flac"), b"test")?;
+        drop(lease);
+        assert!(!remove_if_unarchived(&logs, &path)?);
+        assert!(path.exists());
+        Ok(())
+    }
 
     #[test]
     fn failed_count_prune_does_not_delete_recent_sessions_for_size() {
@@ -89,7 +154,7 @@ mod tests {
             if path == Path::new("4.jsonl") {
                 Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
             } else {
-                Ok(())
+                Ok(true)
             }
         });
         assert_eq!(deleted, 1);

@@ -2634,3 +2634,183 @@ fn verified_keyless_bridge_and_inherited_credentials_are_address_scoped() {
     c.vision_bearer = "vision-only".into();
     assert_eq!(c.vision_endpoint().unwrap().bearer, "vision-only");
 }
+
+#[test]
+fn legacy_json_deserializes_with_default_local_recipe_and_thinking_override() {
+    let legacy_json = r#"{
+        "ai_provider": "local",
+        "ai_local_base_url": "http://127.0.0.1:8080/v1",
+        "ai_local_model": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+        "ai_local_thinking": true
+    }"#;
+    let cfg: Config = serde_json::from_str(legacy_json).expect("legacy config must parse");
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+    assert!(cfg.ai_local_thinking);
+}
+
+#[test]
+fn server_settings_merge_transfers_local_recipe_and_thinking_override() {
+    let current = Config::defaults();
+    let imported = Config {
+        ai_provider: "local".into(),
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..Config::defaults()
+    };
+    let merged = merge_server_settings(&current, imported);
+    assert_eq!(
+        merged.ai_local_recipe.as_deref(),
+        Some("basalt-swift-qwen4-35b-a3b")
+    );
+    assert_eq!(
+        merged.ai_local_thinking_override,
+        Some(crate::local_ai::catalog::ThinkingOverride::Auto)
+    );
+}
+
+#[test]
+fn cloud_vision_flag_is_fail_closed_by_default_and_preserved_across_migration_and_subscription() {
+    let mut cfg = Config::defaults();
+    assert!(!cfg.ai_cloud_vision);
+    assert!(cfg.vision_is_unconfigured_factory());
+
+    cfg.ai_provider = "cloud".into();
+    cfg.ai_base_url = "https://proxy.example/v1".into();
+    cfg.ai_model = "gpt-5.4".into();
+    cfg.ai_keyless_bridge_url = "https://proxy.example/v1".into();
+    cfg.vision_provider = "same".into();
+    assert!(!cfg.same_text_model_accepts_images_declared());
+    assert!(cfg.vision_endpoint().is_none());
+
+    // Explicit opt-in after verified image probe enables "same" on cloud bridge,
+    // keeps readiness green for a keyless bridge, and survives restart migration.
+    cfg.ai_cloud_vision = true;
+    assert!(cfg.same_text_model_accepts_images_declared());
+    let ep = cfg.vision_endpoint().expect("verified cloud vision");
+    assert_eq!(ep.base_url, "https://proxy.example/v1");
+    assert_eq!(ep.model, "gpt-5.4");
+    assert!(cfg.readiness().vision.configured);
+    assert!(!migrate_legacy_vision_same(&mut cfg));
+    assert_eq!(cfg.vision_provider, "same");
+
+    // Server settings merge transfers ai_cloud_vision.
+    let merged = merge_server_settings(&Config::defaults(), cfg.clone());
+    assert!(merged.ai_cloud_vision);
+
+    // Switching to text-only subscription answers preserves the previous cloud
+    // Vision route as an explicit independent "cloud" vision configuration.
+    cfg.set_subscription_answer_route("subscriber/model")
+        .expect("subscription preserves cloud vision");
+    assert_eq!(cfg.ai_provider, "subscription");
+    assert_eq!(cfg.vision_provider, "cloud");
+    assert_eq!(cfg.vision_base_url, "https://proxy.example/v1");
+    assert_eq!(cfg.vision_model, "gpt-5.4");
+
+    // Any edited Vision field disqualifies factory-unconfigured status.
+    let mut edited = Config::defaults();
+    edited.vision_model = "custom-vlm".into();
+    assert!(!edited.vision_is_unconfigured_factory());
+
+    // Direct vision routes require authentication too (no green readiness without a key).
+    let mut unauth_openai = Config::defaults();
+    unauth_openai.vision_provider = "openai".into();
+    unauth_openai.openai_model = "gpt-5.4".into();
+    if crate::credentials::read(crate::credentials::SecretSlot::OpenAi)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        assert!(!unauth_openai.readiness().vision.configured);
+    }
+    let mut unauth_cloud = Config::defaults();
+    unauth_cloud.vision_provider = "cloud".into();
+    unauth_cloud.vision_base_url = "https://vision.example/v1".into();
+    unauth_cloud.vision_model = "gpt-5.4".into();
+    unauth_cloud.vision_bearer.clear();
+    unauth_cloud.ai_bearer.clear();
+    assert!(!unauth_cloud.readiness().vision.configured);
+}
+
+#[test]
+fn p100_vision_is_a_separate_explicit_scoped_route() {
+    let mut cfg = Config::defaults();
+    cfg.vision_provider = "p100".into();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "image-model", "test-token");
+    cfg.ai_provider = "local".into();
+    if cfg!(target_os = "macos") {
+        assert!(cfg.vision_endpoint().is_none());
+        return;
+    }
+    let ep = cfg.vision_endpoint().unwrap();
+    assert!(ep.is_unmetered_remote());
+    assert_eq!(ep.model, "image-model");
+    assert_eq!(ep.bearer, "test-token");
+    cfg.ai_p100_bearer_url.clear();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.ai_p100_bearer_url = "https://example.invalid".into();
+    cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
+    assert!(cfg.vision_endpoint().is_none());
+}
+
+#[test]
+fn portable_export_omits_deleted_profiles() {
+    let mut c = Config::defaults();
+    c.add_profile("SecretTrash");
+    c.save_active_context("Private notes");
+    c.delete_active_profile();
+    let bytes = portable_config_bytes(&c).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("deleted_profiles"));
+    assert!(!text.contains("SecretTrash"));
+    assert!(!text.contains("Private notes"));
+}
+
+#[test]
+fn deleted_profile_survives_reload_without_resurrecting_its_context() {
+    let mut c = Config::defaults();
+    c.add_profile("Demo");
+    c.save_active_context("Original");
+    c.delete_active_profile();
+    assert!(c.meeting_context.is_empty());
+    assert!(c.active_profile.is_none());
+    let mut loaded: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(!loaded.restore_profile(1));
+    loaded.add_profile("Demo");
+    loaded.save_active_context("New");
+    assert!(loaded.restore_profile(0));
+    assert_eq!(loaded.meeting_context, "Original");
+    assert_eq!(loaded.active_profile.as_deref(), Some("Demo (2)"));
+    assert!(loaded.deleted_profiles.is_empty());
+    loaded.select_profile(0);
+    assert_eq!(loaded.meeting_context, "New");
+}
+
+#[test]
+fn purge_and_clear_deleted_profiles_only_remove_trash_entries() {
+    let mut c = Config::defaults();
+    c.add_profile("Keep");
+    c.save_active_context("Live context");
+    c.add_profile("TrashA");
+    c.save_active_context("Old A");
+    c.delete_active_profile();
+    c.add_profile("TrashB");
+    c.save_active_context("Old B");
+    c.delete_active_profile();
+    assert_eq!(c.deleted_profiles.len(), 2);
+    assert_eq!(c.deleted_profiles[0].name, "TrashB");
+    assert_eq!(c.deleted_profiles[1].name, "TrashA");
+
+    assert!(!c.purge_deleted_profile(5));
+    assert!(c.purge_deleted_profile(0));
+    assert_eq!(c.deleted_profiles.len(), 1);
+    assert_eq!(c.deleted_profiles[0].name, "TrashA");
+
+    assert_eq!(c.clear_deleted_profiles(), 1);
+    assert!(c.deleted_profiles.is_empty());
+    assert_eq!(c.clear_deleted_profiles(), 0);
+    assert_eq!(c.active_profile.as_deref(), Some("Keep"));
+    assert_eq!(c.meeting_context, "Live context");
+}

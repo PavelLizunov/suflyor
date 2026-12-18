@@ -6,11 +6,78 @@ use super::{
     LEGACY_GEMMA_FILE, LEGACY_GEMMA_SHA256, LEGACY_GEMMA_SIZE, LEGACY_GEMMA_URL, LLAMA_PORT,
 };
 
+pub const BASALT_PORT: &str = "8092";
+pub const BASALT_BASE_URL: &str = "http://127.0.0.1:8092/v1";
+pub const POLYSTRATA_PORT: &str = "8091";
+pub const POLYSTRATA_BASE_URL: &str = "http://127.0.0.1:8091/v1";
+pub const PLINTH_PORT: &str = "17870";
+pub const PLINTH_BASE_URL: &str = "http://127.0.0.1:17870/v1";
+
 /// True only for Suflyor's bundled loopback llama.cpp endpoint. Port 8080 on a
 /// LAN host or another local port is not ours to restart or relabel.
 #[must_use]
 pub fn is_managed_llama_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, LLAMA_PORT)
+}
+
+#[must_use]
+pub fn is_managed_basalt_endpoint(base_url: &str) -> bool {
+    is_loopback_v1_on_port(base_url, BASALT_PORT)
+}
+
+#[must_use]
+pub fn is_managed_polystrata_endpoint(base_url: &str) -> bool {
+    is_loopback_v1_on_port(base_url, POLYSTRATA_PORT)
+}
+
+/// True when `cfg` points at Suflyor's own managed `llama.cpp` server on :8080
+/// and NOT at an externally attached server (such as Project Maya on :8080) or
+/// another actively matched catalog engine.
+#[must_use]
+pub fn is_managed_llama_config(cfg: &crate::config::Config) -> bool {
+    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+        return false;
+    }
+    if is_external_catalog_config(cfg) {
+        return false;
+    }
+    match cfg
+        .ai_local_recipe
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => true,
+        Some(recipe_id) => {
+            match super::catalog::active_catalog().and_then(|cat| cat.recipe(recipe_id).cloned()) {
+                Some(recipe) if recipe.engine == super::catalog::EngineId::LlamaCpp => true,
+                // Another managed engine overridden onto :8080 is non-llama only while
+                // `ai_local_model` still matches that recipe; a stale recipe left behind
+                // alongside a GGUF model stays managed llama so startup repair clears it.
+                Some(recipe) => !recipe
+                    .model_id
+                    .eq_ignore_ascii_case(cfg.ai_local_model.trim()),
+                None => true,
+            }
+        }
+    }
+}
+
+/// True when `cfg` explicitly selects an `ExternalOnly` local engine (such as
+/// Project Maya on :8080 or Plinth Gateway on :17870).
+#[must_use]
+pub fn is_external_catalog_config(cfg: &crate::config::Config) -> bool {
+    cfg.ai_local_recipe
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|recipe_id| {
+            match super::catalog::active_catalog_engine_for_recipe(recipe_id) {
+                Some(super::catalog::EngineId::Maya | super::catalog::EngineId::Plinth) => true,
+                Some(_) => false,
+                None => recipe_id.starts_with("maya-") || recipe_id.starts_with("plinth-"),
+            }
+        })
 }
 
 /// `http://127.0.0.1|localhost|[::1]:<port>/v1` and nothing else.

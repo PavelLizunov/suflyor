@@ -140,7 +140,7 @@ pub(crate) fn wire_local_ai(
     state: &slint_replay::app_state::SharedState,
     overlay_weak: &slint::Weak<OverlayBarWindow>,
 ) {
-    catalogue::wire(win, cfg);
+    catalogue::wire(win, cfg, state, overlay_weak);
     let pending_custom_gguf =
         std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
     {
@@ -281,9 +281,7 @@ pub(crate) fn wire_local_ai(
                         );
                     (
                         !download_only
-                            && overlay_backend::local_ai::is_managed_llama_endpoint(
-                                &c.ai_local_base_url,
-                            )
+                            && overlay_backend::local_ai::is_managed_llama_config(&c)
                             && overlay_backend::local_ai::base_model_present(&opts.root),
                         !download_only
                             && c.stt_provider == "whisper"
@@ -336,9 +334,7 @@ pub(crate) fn wire_local_ai(
                                     overlay_backend::local_ai::quality_vision_present(&opts.root),
                                 );
                                 w.set_managed_local_server(
-                                    overlay_backend::local_ai::is_managed_llama_endpoint(
-                                        &c.ai_local_base_url,
-                                    ),
+                                    overlay_backend::local_ai::is_managed_llama_config(&c),
                                 );
                                 w.set_ai_local_base_url_input(SharedString::from(
                                     c.ai_local_base_url.as_str(),
@@ -385,6 +381,8 @@ pub(crate) fn wire_local_ai(
                                     },
                                 ));
                                 w.set_ai_provider_index(1);
+                                w.set_openai_provider_active(false);
+                                w.set_anthropic_provider_active(false);
                                 w.set_ai_local_base_url_input(SharedString::from(
                                     overlay_backend::local_ai::LLAMA_BASE_URL,
                                 ));
@@ -1594,25 +1592,40 @@ pub(crate) fn wire_local_ai(
                 else {
                     return;
                 };
-                let res = overlay_backend::local_ai::update_llama_engine(&root, &cancel, &on);
+                let choice = {
+                    let c = cfg_t.read();
+                    overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                        &c.ai_local_model,
+                        c.ai_local_quality,
+                        &c.ai_local_custom_gguf,
+                        overlay_backend::local_ai::LocalContextPreset::from_config(
+                            &c.ai_local_context,
+                        ),
+                    )
+                };
+                let update_res = overlay_backend::local_ai::update_llama_engine_with_choice(
+                    &root,
+                    choice.clone(),
+                    &cancel,
+                    &on,
+                );
+                let res = update_res.map(|(outcome, started)| {
+                    if !started.is_empty() {
+                        let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
+                        s.local_ai_servers
+                            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                        s.local_ai_servers.extend(started);
+                    }
+                    outcome
+                });
                 overlay_backend::local_ai::mark_engine_update_checked(&root);
-                // A real swap stopped :8080 — relaunch with the preferred model so
-                // local AI stays up on the new engine.
+                // Ensure the preferred model is serving on the new engine (if
+                // update already confirmed it on :8080, ensure_llama_serving is
+                // a fast no-op).
                 let restarted_model = if matches!(
                     res.as_ref(),
                     Ok(overlay_backend::local_ai::EngineUpdate::Updated { .. })
                 ) {
-                    let choice = {
-                        let c = cfg_t.read();
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    };
                     let (outcome, started) =
                         overlay_backend::local_ai::ensure_llama_serving(&root, choice);
                     let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
@@ -2170,10 +2183,12 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         let _done = source_done;
         let servers: Vec<_> = overlay_backend::local_ai::find_running_servers()
             .into_iter()
-            // Suflyor's own Strata already has its row in the Strata panel.
+            // Suflyor's own managed engines already have their rows in the catalogue.
+            // A foreign external server on the same port remains discoverable.
             .filter(|s| {
                 !(overlay_backend::local_ai::strata_running()
                     && overlay_backend::local_ai::is_managed_strata_endpoint(&s.base_url))
+                    && !overlay_backend::local_ai::catalog::desktop::owns_endpoint(&s.base_url)
             })
             .collect();
         let _ = slint::invoke_from_event_loop(move || {
@@ -2186,10 +2201,11 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
             show_found_models(&w, &c);
             if w.get_local_connect_auto() {
                 w.set_local_connect_open(
-                    !overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+                    !overlay_backend::local_ai::is_managed_llama_config(&c)
                         && !overlay_backend::local_ai::is_managed_strata_endpoint(
                             &c.ai_local_base_url,
                         )
+                        && !overlay_backend::local_ai::catalog::desktop::selected(&c)
                         && !listed_servers()
                             .iter()
                             .any(|s| s.is_current(&c.ai_local_base_url, &c.ai_local_model)),
@@ -2213,11 +2229,18 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     let route = {
         let c = cfg.read();
         (c.ai_provider == "local" || (c.ai_provider == "cloud" && !c.has_factory_bridge_example()))
-            .then(|| (c.ai_provider.clone(), c.ai_endpoint(false)))
+            .then(|| {
+                (
+                    c.ai_provider.clone(),
+                    c.ai_endpoint(false),
+                    overlay_backend::local_ai::is_managed_llama_config(&c)
+                        || overlay_backend::local_ai::catalog::desktop::selected(&c),
+                )
+            })
     };
     let list_ticket = catalogue::begin_applied_list(win, &cfg.read());
-    if let Some((provider, endpoint)) = route {
-        if !overlay_backend::local_ai::is_managed_llama_endpoint(&endpoint.base_url)
+    if let Some((provider, endpoint, is_managed_llama)) = route {
+        if !is_managed_llama
             && !overlay_backend::local_ai::is_managed_strata_endpoint(&endpoint.base_url)
         {
             let source_done = completion.clone();
@@ -2277,6 +2300,11 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         let root = ai::default_root();
         let library =
             overlay_backend::paths::configured_model_storage_root().unwrap_or_else(|| root.clone());
+        if force && ai::catalog::refresh::refresh_configured().is_err() {
+            log::warn!("Catalog update unavailable, keeping the last verified list");
+        }
+        let engines = catalogue::discover(&root, &library);
+        let quarantined = ai::catalog::basalt_setup::quarantine_snapshot(&root);
         let mut disk = ai::scan_model_directory(&library, &root);
         if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
             if !disk.ggufs.contains(&file) {
@@ -2307,7 +2335,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
                 *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = first;
             }
             let c = shared.read();
-            catalogue::set_disk(&w, &c, disk);
+            catalogue::set_disk(&w, &c, disk, engines, quarantined);
             show_found_models(&w, &c);
         });
     });
@@ -2505,8 +2533,13 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let ep = cfg.ai_endpoint(false);
         let configured = !ep.model.trim().is_empty()
-            && (ep.protocol == overlay_backend::ai::AiProtocol::CodexSubscription
-                || (!ep.base_url.trim().is_empty() && cfg.endpoint_has_auth(&ep)));
+            && match ep.protocol {
+                overlay_backend::ai::AiProtocol::CodexSubscription => true,
+                overlay_backend::ai::AiProtocol::SubscriptionAnswers => {
+                    overlay_backend::guided_setup::has_identity()
+                }
+                _ => !ep.base_url.trim().is_empty() && cfg.endpoint_has_auth(&ep),
+            };
         let name = if configured {
             &ep.model
         } else if ru {
@@ -2533,7 +2566,7 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         return;
     }
     let base = cfg.ai_local_base_url.clone();
-    let llama = overlay_backend::local_ai::is_managed_llama_endpoint(&base);
+    let llama = overlay_backend::local_ai::is_managed_llama_config(cfg);
     let strata = overlay_backend::local_ai::is_managed_strata_endpoint(&base);
     let server = listed_servers().into_iter().find(|s| {
         s.is_current(&base, &cfg.ai_local_model)
@@ -2720,7 +2753,7 @@ pub(crate) fn refresh_local_engine_controls(
     cfg: &overlay_backend::config::Config,
 ) {
     win.set_local_connect_open(
-        !overlay_backend::local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url)
+        !overlay_backend::local_ai::is_managed_llama_config(cfg)
             && !overlay_backend::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
             && !listed_servers()
                 .iter()
@@ -2729,7 +2762,7 @@ pub(crate) fn refresh_local_engine_controls(
     refresh_local_engine_state(win, cfg);
     let strata_active =
         overlay_backend::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url);
-    let llama_active = overlay_backend::local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url);
+    let llama_active = overlay_backend::local_ai::is_managed_llama_config(cfg);
     win.set_local_engine_index(if win.get_strata_busy() || strata_active {
         1
     } else if llama_active {
@@ -2938,9 +2971,13 @@ pub(crate) fn wire_strata(
             }
             let leaving_builtin = {
                 let mut c = cfg_c.write();
-                let leaving =
-                    overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url);
-                c.ai_local_model = server.pick_model(&c.ai_local_model);
+                let leaving = overlay_backend::local_ai::is_managed_llama_config(&c);
+                let picked = server.pick_model(&c.ai_local_model);
+                if c.ai_local_model != picked || c.ai_local_base_url != server.base_url {
+                    c.ai_local_recipe = None;
+                    c.ai_local_thinking_override = None;
+                }
+                c.ai_local_model = picked;
                 leaving
             };
             // The URL save stores both, stops a running Strata, and reloads
@@ -2963,9 +3000,7 @@ pub(crate) fn wire_strata(
                     else {
                         return;
                     };
-                    if overlay_backend::local_ai::is_managed_llama_endpoint(
-                        &cfg_t.read().ai_local_base_url,
-                    ) {
+                    if overlay_backend::local_ai::is_managed_llama_config(&cfg_t.read()) {
                         return;
                     }
                     let root = overlay_backend::local_ai::default_root();
@@ -3204,7 +3239,7 @@ pub(crate) fn wire_strata(
                 };
                 let previous = {
                     let c = cfg_t.read();
-                    overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+                    overlay_backend::local_ai::is_managed_llama_config(&c)
                         .then(|| {
                             overlay_backend::local_ai::ManagedLlamaChoice::from_config(
                                 &c.ai_local_model,

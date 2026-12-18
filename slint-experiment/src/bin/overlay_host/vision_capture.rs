@@ -935,10 +935,16 @@ pub(crate) fn launch_vision_for_bgra(
             overlay_backend::ai::microcents_to_usd(state.session_cost_microcents)
         });
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
+        let gateway = ep.is_unmetered_remote();
         let data_url = match tokio::task::spawn_blocking(move || {
             // Stringify the error inside the closure: Box<dyn Error> isn't Send,
             // but spawn_blocking requires a Send return.
-            slint_replay::capture::bgra_to_jpeg_data_url(&bgra, w, h).map_err(|e| e.to_string())
+            if gateway {
+                slint_replay::capture::p100_jpeg_data_url(&bgra, w, h)
+            } else {
+                slint_replay::capture::bgra_to_jpeg_data_url(&bgra, w, h)
+            }
+            .map_err(|e| e.to_string())
         })
         .await
         {

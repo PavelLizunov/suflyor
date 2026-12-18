@@ -839,6 +839,7 @@ fn fire_f9_ask_inner(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // BLOCKING — off the event loop: fold in approved memory + build prompt.
         let meeting_context = overlay_backend::memory::context_for_meeting(
             &meeting_context,
@@ -988,6 +989,7 @@ fn fire_f9_ask_inner(
                             model: model.clone(),
                             reasoning_effort,
                             is_local,
+                            local_policy,
                         },
                         messages,
                         AI_STREAM_MAX_TOKENS,

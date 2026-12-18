@@ -286,7 +286,17 @@ fn downloaded_models_do_not_trigger_cloud_boot_engine_updates() {
         .0;
     assert!(guard.contains("c.ai_provider == \"local\""));
     assert!(guard.contains("!c.deep_lock"));
-    assert!(guard.contains("is_managed_llama_endpoint(&c.ai_local_base_url)"));
+    assert!(guard.contains("is_managed_llama_config(&c)"));
+    let choice = read("../overlay-backend/src/local_ai/model_choice.rs");
+    let managed = choice
+        .split_once("pub fn is_managed_llama_config")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(managed.contains("!is_managed_llama_endpoint(&cfg.ai_local_base_url)"));
+    assert!(managed.contains("is_external_catalog_config(cfg)"));
 }
 
 #[test]

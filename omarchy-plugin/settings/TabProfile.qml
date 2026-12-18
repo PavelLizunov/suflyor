@@ -18,6 +18,24 @@ Column {
   readonly property bool dictating: win ? win.prop("context-dictating", false) : false
   readonly property bool processing: win ? win.prop("context-processing", false) : false
   readonly property string result: win ? win.prop("meeting-context-result", "") : ""
+  readonly property bool dirty: root.context !== root.p("saved-profile-context", "")
+  readonly property bool ready: !root.dictating && !root.processing && !root.dirty
+  function set(key, value) {
+    if (root.win && root.service) root.service.client.set(root.win.winId, key, value)
+  }
+  function call(name, args) {
+    if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
+  }
+  function addProfile() {
+    if (!root.win || !root.service) return
+    const count = root.profileNames.length
+    root.service.client.call(root.win.winId, "profile-add", [root.profileName], function(value, error) {
+      if (!error && root.profileNames.length > count) {
+        editor.forceActiveFocus()
+        editor.cursorPosition = 0
+      }
+    })
+  }
   height: implicitHeight
   padding: Style.space(20)
   topPadding: 0
@@ -25,6 +43,170 @@ Column {
 
   C.SettingsCard {
     objectName: "profile-card"
+    width: Math.max(0, root.width - root.padding * 2)
+    C.SectionTitle { text: root.tr("Saved profiles") }
+    C.SettingsComboBox {
+      objectName: "profile-picker-row"
+      visible: root.profileNames.length > 0
+      model: root.profileNames
+      currentIndex: root.profileIndex
+      enabled: root.ready
+      onSelected: function(index) { root.call("profile-selected", [index]) }
+    }
+    C.SettingsFieldRow {
+      C.SettingsLineEdit {
+        objectName: "profile-name-field"
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        placeholderText: root.tr("profile name")
+        text: root.profileName
+        onTextEdited: root.set("profile-name-input", text)
+        onAccepted: if (add.enabled) root.addProfile()
+      }
+      C.SettingsButton {
+        objectName: "profile-rename"
+        compact: true
+        text: root.tr("Rename")
+        enabled: root.ready && root.profileIndex >= 0 && root.profileName.trim() !== ""
+        onClicked: root.call("profile-rename", [root.profileName])
+      }
+      C.SettingsButton {
+        objectName: "profile-delete"
+        compact: true
+        iconName: "trash"
+        text: root.tr("Move to trash")
+        enabled: root.ready && root.profileIndex >= 0
+        onClicked: root.call("profile-delete")
+      }
+    }
+    C.SettingsFieldRow {
+      C.SettingsComboBox {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        Accessible.name: root.tr("New profile template")
+        model: root.p("profile-templates", [])
+        currentIndex: root.p("profile-template-index", 0)
+        onSelected: function(index) { root.set("profile-template-index", index) }
+      }
+      C.SettingsButton {
+        id: add
+        objectName: "profile-add"
+        compact: true
+        iconName: "plus"
+        text: root.tr("Add profile")
+        enabled: root.ready && (root.profileName.trim() !== "" || root.p("profile-template-index", 0) > 0)
+        onClicked: root.addProfile()
+      }
+    }
+    C.WrapBlock {
+      visible: root.p("deleted-profiles", []).length > 0
+      C.SettingsFieldRow {
+        C.SettingsCaption { text: root.tr("Trash") }
+        C.SettingsComboBox {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          model: root.p("deleted-profiles", [])
+          currentIndex: root.p("restore-profile-index", 0)
+          onSelected: function(index) {
+            root.set("restore-profile-index", index)
+            root.set("profile-trash-confirm", 0)
+          }
+        }
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Restore")
+          enabled: root.ready
+          onClicked: {
+            root.set("profile-trash-confirm", 0)
+            root.call("profile-restore", [root.p("restore-profile-index", 0)])
+          }
+        }
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Delete permanently")
+          enabled: root.ready
+          onClicked: root.set("profile-trash-confirm", 1)
+        }
+        C.SettingsButton {
+          visible: root.p("deleted-profiles", []).length > 1
+          compact: true
+          text: root.tr("Empty trash")
+          enabled: root.ready
+          onClicked: root.set("profile-trash-confirm", 2)
+        }
+      }
+      C.SettingsFieldRow {
+        visible: root.p("profile-trash-confirm", 0) !== 0
+        C.SettingsCaption {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          text: root.tr(root.p("profile-trash-confirm", 0) === 2
+            ? "Empty profile trash permanently? This cannot be undone."
+            : "Delete this profile from trash permanently? This cannot be undone.")
+          color: Color.urgent
+        }
+        C.SettingsButton {
+          compact: true
+          text: root.tr("Cancel")
+          onClicked: root.set("profile-trash-confirm", 0)
+        }
+        C.SettingsDangerButton {
+          compact: true
+          text: root.tr("Confirm delete")
+          enabled: root.ready
+          onClicked: {
+            if (root.p("profile-trash-confirm", 0) === 2) root.call("profile-clear-trash")
+            else root.call("profile-purge", [root.p("restore-profile-index", 0)])
+          }
+        }
+      }
+    }
+    C.SettingsFieldRow {
+      visible: root.dirty
+      C.SettingsCaption { Layout.fillWidth: true; text: root.tr("Unsaved changes") }
+      C.SettingsButton {
+        compact: true
+        text: root.tr("Discard changes")
+        enabled: !root.processing && !root.dictating
+        onClicked: {
+          root.set("meeting-context-input", root.p("saved-profile-context", ""))
+          root.set("meeting-context-result", "")
+        }
+      }
+    }
+    C.StatusLine { text: root.result; tone: "accent" }
+    C.SettingsTextEdit {
+      id: editor
+      readOnly: root.processing
+      text: root.context
+      placeholderText: root.service ? root.service.tr("e.g. SRE interview; brief answers, AWS examples.", []) : ""
+      onEdited: function(text) {
+        if (text === root.context) return
+        root.set("meeting-context-input", text)
+        if (root.result) root.set("meeting-context-result", "")
+      }
+    }
+    C.SettingsButtonsRow {
+      C.SettingsButton {
+        iconName: root.dictating ? "stop" : "mic"
+        text: root.service ? root.service.tr(root.dictating ? "Stop recording" : "Dictate", []) : ""
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-dictate-clicked", [])
+      }
+      C.SettingsButton {
+        iconName: "check"
+        enabled: !root.processing && !root.dictating
+        text: root.service ? root.service.tr("Save context", []) : ""
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "meeting-context-save", [root.context])
+      }
+      C.SettingsButton {
+        iconName: "ai"
+        text: root.service ? root.service.tr(root.processing ? "Structuring…" : "Structure via AI", []) : ""
+        enabled: !root.processing
+        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-process-clicked", [])
+      }
+    }
+  }
+  C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
       text: root.service ? root.service.tr("Describe your call to draft a profile with the subscription assistant. Review the draft before using it for live answers.", []) : ""
@@ -47,106 +229,6 @@ Column {
         C.SettingsButton { text: root.tr("Use this call profile"); enabled: !root.p("call-draft-busy", false) && root.p("call-draft-name", "") !== "" && root.p("call-draft-context", "") !== ""; onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "use-call-draft", [root.p("call-draft-name", ""),root.p("call-draft-context", "")]) }
         C.SettingsButton { text: root.tr("Discard draft"); onClicked: { if (!root.win || !root.service) return; root.service.client.set(root.win.winId, "call-draft-name", ""); root.service.client.set(root.win.winId, "call-draft-context", ""); root.service.client.set(root.win.winId, "call-draft-status", ""); } }
       }
-    }
-    C.SettingsCaption { text: root.tr("Saved profiles"); font.pixelSize: Style.font.body; font.bold: true }
-    RowLayout {
-      objectName: "profile-picker-row"
-      width: parent.width
-      spacing: Style.space(6)
-      C.SettingsCaption {
-        Layout.preferredWidth: implicitWidth
-        Layout.fillWidth: false
-        text: root.service ? root.service.tr("Profile:", []) : ""
-        font.pixelSize: Style.font.body
-      }
-      C.SettingsComboBox {
-        Layout.fillWidth: true
-        Layout.preferredWidth: Style.space(170)
-        Layout.minimumWidth: 0
-        visible: root.profileNames.length > 0
-        model: root.profileNames
-        currentIndex: root.profileIndex
-        onSelected: function(index) {
-          if (!root.win || !root.service) return
-          root.service.client.set(root.win.winId, "active-profile-index", index)
-          root.service.client.call(root.win.winId, "profile-selected", [index])
-        }
-      }
-      C.SettingsLineEdit {
-        objectName: "profile-name-field"
-        Layout.fillWidth: true
-        Layout.preferredWidth: Style.space(150)
-        Layout.minimumWidth: 0
-        placeholderText: root.service ? root.tr("profile name") : ""
-        text: root.profileName
-        onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "profile-name-input", text)
-      }
-    }
-    C.SettingsCaption {
-      visible: root.profileNames.length === 0
-      text: root.service ? root.service.tr("None yet — enter a name and click 'Add profile'.", []) : ""
-      font.pixelSize: Style.font.bodySmall
-    }
-    C.SettingsButtonsRow {
-      C.SettingsButton {
-        objectName: "profile-add"
-        iconName: "plus"
-        text: root.service ? root.service.tr("Add profile", []) : ""
-        onClicked: {
-          if (!root.win || !root.service) return
-          root.service.client.call(root.win.winId, "profile-add", [root.profileName])
-          root.service.client.set(root.win.winId, "profile-name-input", "")
-        }
-      }
-      C.SettingsButton {
-        objectName: "profile-rename"
-        iconName: "pencil"
-        text: root.service ? root.service.tr("Rename", []) : ""
-        enabled: root.profileIndex >= 0 && root.profileName !== ""
-        onClicked: {
-          if (!root.win || !root.service) return
-          root.service.client.call(root.win.winId, "profile-rename", [root.profileName])
-          root.service.client.set(root.win.winId, "profile-name-input", "")
-        }
-      }
-      C.SettingsButton {
-        objectName: "profile-delete"
-        iconName: "trash"
-        text: root.service ? root.service.tr("Delete", []) : ""
-        enabled: root.profileIndex >= 0
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "profile-delete", [])
-      }
-    }
-    C.SettingsTextEdit {
-      text: root.context
-      placeholderText: root.service ? root.service.tr("e.g. SRE interview; brief answers, AWS examples.", []) : ""
-      onEdited: function(text) {
-        if (root.win && root.service && text !== root.context)
-          root.service.client.set(root.win.winId, "meeting-context-input", text)
-      }
-    }
-    C.SettingsButtonsRow {
-      C.SettingsButton {
-        iconName: root.dictating ? "stop" : "mic"
-        text: root.service ? root.service.tr(root.dictating ? "Stop recording" : "Dictate", []) : ""
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-dictate-clicked", [])
-      }
-      C.SettingsButton {
-        iconName: "check"
-        text: root.service ? root.service.tr("Save context", []) : ""
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "meeting-context-save", [root.context])
-      }
-      C.SettingsButton {
-        iconName: "ai"
-        text: root.service ? root.service.tr(root.processing ? "Structuring…" : "Structure via AI", []) : ""
-        enabled: !root.processing
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-process-clicked", [])
-      }
-    }
-    C.StatusLine {
-      text: root.result
-      tone: "accent"
-      font.pixelSize: Style.font.body
     }
   }
 }

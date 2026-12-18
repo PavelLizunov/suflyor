@@ -310,7 +310,7 @@ fn prepare_or_apply(
     pending: &Pending,
     cfg: &config::SharedConfig,
     state: &SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     confirm: bool,
     notice: &str,
 ) {

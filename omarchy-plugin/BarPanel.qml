@@ -22,6 +22,10 @@ Ui.Panel {
   readonly property var win: service ? service.client.first("OverlayBarWindow") : null
   readonly property var lockWin: service ? service.client.first("LockModeMenuWindow") : null
   readonly property bool ready: !!service && service.running && !!win
+  readonly property bool stopped: !!service && !!service.userStopped && !ready
+  readonly property bool stopping: !!service && !!service.userStopped && ready
+  readonly property bool failed: !!service && !!service.daemonFailed && !ready && !stopped
+  readonly property bool activeView: ready && !stopping
   readonly property bool bootstrap: p("bootstrap-mode", false)
   readonly property bool compact: p("compact-bar", false)
   readonly property bool sessionActive: p("timer-active", false)
@@ -64,6 +68,14 @@ Ui.Panel {
     }
     root.service.client.call(root.win.winId, name, args || [])
   }
+  function quitApp() {
+    root.close()
+    if (root.service && typeof root.service.quitDaemon === "function") root.service.quitDaemon()
+    else root.fire("quit-confirm")
+  }
+  function startApp() {
+    if (root.service && typeof root.service.startDaemon === "function") root.service.startDaemon()
+  }
   function switchPanel(direction) {
     return root.bar && typeof root.bar.switchPanelFrom === "function"
       ? root.bar.switchPanelFrom(root.hostWidget || root, direction) : false
@@ -93,11 +105,18 @@ Ui.Panel {
     default: return status
     }
   }
-  readonly property string presentedStatus: p("stealth-fault", false)
-    ? tr("[!] stealth unavailable") : localizedStatus(p("status-text", "idle"))
+  readonly property string presentedStatus: stopped ? tr("Stopped")
+    : stopping ? tr("Stopping…")
+    : failed ? tr("Could not start")
+    : !ready ? tr("Suflyor is starting…")
+    : p("stealth-fault", false) ? tr("[!] stealth unavailable")
+    : localizedStatus(p("status-text", "idle"))
   // Commons has no separate success/warning role: use accent for success/info,
   // urgent for danger and warning, muted for neutral. Words also convey state.
-  readonly property color statusColor: p("stealth-fault", false) ? Commons.Color.urgent
+  readonly property color statusColor: stopped || stopping ? Commons.Color.muted
+    : failed ? Commons.Color.urgent
+    : !ready ? Commons.Color.muted
+    : p("stealth-fault", false) ? Commons.Color.urgent
     : !sessionActive && !recording && (p("status-text", "idle") === "recording" || p("status-text", "idle") === "mic only") ? Commons.Color.muted
     : p("status-tone", "neutral") === "danger" || p("status-tone", "neutral") === "warning" ? Commons.Color.urgent
     : p("status-tone", "neutral") === "ok" || p("status-tone", "neutral") === "info" ? Commons.Color.accent : Commons.Color.muted
@@ -178,7 +197,7 @@ Ui.Panel {
     owner: root.hostWidget || root
     bar: root.bar
     open: root.opened
-    captureReady: !!root.service && root.service.captureReady
+    captureReady: !!root.service && (root.service.captureReady || !!root.service.userStopped || !!root.service.daemonFailed)
     concealed: !!root.service && (root.service.client.concealed || root.service.client.nativeDialogOpen)
     focusTarget: keyCatcher
     contentWidth: fittedContentWidth(Style.space(440))
@@ -239,10 +258,32 @@ Ui.Panel {
               }
             }
           }
+          // Stopped, stopping, starting or failed: keep the panel clean and offer Start.
+          Column {
+            width: parent.width
+            visible: !root.activeView
+            spacing: Style.spacing.md
+            Readout {
+              width: parent.width
+              text: root.stopped ? root.tr("Suflyor is stopped and does not use memory.")
+                : root.stopping ? root.tr("Stopping Suflyor and freeing memory…")
+                : root.failed ? root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
+                : root.tr("Suflyor is starting…")
+              color: root.failed ? Commons.Color.urgent : Commons.Color.muted
+            }
+            Action {
+              objectName: "bar-start-daemon"
+              visible: root.stopped || root.failed
+              text: root.stopped ? root.tr("Start Suflyor") : root.tr("Try again")
+              iconText: root.stopped ? "\u{f040a}" : "\u{f0709}"
+              selected: true
+              onClicked: root.startApp()
+            }
+          }
           // Bootstrap is deliberately exclusive: never expose dead audio/AI controls.
           Column {
             width: parent.width
-            visible: root.bootstrap
+            visible: root.activeView && root.bootstrap
             enabled: root.ready
             spacing: Style.spacing.rowGap
             Readout { width: parent.width; text: root.tr("Suflyor for macOS"); font.bold: true }
@@ -259,13 +300,13 @@ Ui.Panel {
             }
             Bar.ButtonsRow {
               Action { text: root.tr("AI setup"); iconText: "\u{f0493}"; onClicked: root.fire("open-settings-clicked") }
-              Action { text: root.tr("Quit"); iconText: "\u{f05ad}"; accent: Commons.Color.urgent; onClicked: root.fire("quit-confirm") }
+              Action { text: root.tr("Quit"); iconText: "\u{f05ad}"; accent: Commons.Color.urgent; onClicked: root.quitApp() }
             }
           }
 
           Column {
             width: parent.width
-            visible: !root.bootstrap
+            visible: root.activeView && !root.bootstrap
             enabled: root.ready
             spacing: Style.spacing.md
 
@@ -289,6 +330,27 @@ Ui.Panel {
                 checkable: true
                 onClicked: root.fire("pause-toggle-clicked")
               }
+            }
+            Bar.ButtonsRow {
+              Action {
+                id: desktopStrip
+                objectName: "bar-desktop-strip"
+                property bool failed: false
+                text: root.tr("16:10 desktop with sidebar")
+                checkable: true
+                selected: !!root.service && root.service.stripMode === 1
+                onClicked: failed = !root.service.toggleDesktopStrip()
+                onSelectedChanged: failed = false
+              }
+            }
+            Readout {
+              width: parent.width
+              visible: desktopStrip.failed || desktopStrip.selected
+              text: desktopStrip.failed || (desktopStrip.selected && !root.service.docked)
+                ? root.tr("Not enough room on this screen. Try the wide sidebar.")
+                : root.tr("To keep answers private, share a window or select the area left of the sidebar.")
+              color: Commons.Color.muted
+              font.pixelSize: Style.font.caption
             }
             Readout {
               width: parent.width
@@ -537,7 +599,7 @@ Ui.Panel {
             Readout { width: parent.width; text: root.tr("Quit?"); visible: root.p("quit-armed", false); color: Commons.Color.urgent }
             Bar.ButtonsRow {
               visible: root.p("quit-armed", false)
-              Action { text: root.tr("Yes"); accent: Commons.Color.urgent; selected: true; onClicked: root.fire("quit-confirm") }
+              Action { text: root.tr("Yes"); accent: Commons.Color.urgent; selected: true; onClicked: root.quitApp() }
               Action { text: root.tr("No"); onClicked: root.fire("quit-cancel") }
             }
             Action {
@@ -554,10 +616,10 @@ Ui.Panel {
             // tray-available and hide-to-tray-clicked describe a native Slint bar.
           }
 
-          Ui.PanelSeparator {}
+          Ui.PanelSeparator { visible: root.activeView }
           Readout {
             width: parent.width
-            visible: !root.bootstrap && text !== ""
+            visible: root.activeView && !root.bootstrap && text !== ""
             text: root.p("active-stack", "") + (root.p("tok-per-sec", "") !== "" ? " · " + root.p("tok-per-sec", "") : "")
             color: Commons.Color.accent
             font.pixelSize: Style.font.caption
@@ -566,13 +628,14 @@ Ui.Panel {
           Flow {
             width: parent.width
             spacing: Style.spacing.controlGap
-            visible: !root.bootstrap && !root.compact
+            visible: root.activeView && !root.bootstrap && !root.compact
             Readout { visible: root.p("app-memory", "") !== ""; text: root.tr("App RAM") + " " + root.p("app-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
             Readout { visible: root.p("mlx-memory", "") !== ""; text: root.tr("MLX") + " " + root.p("mlx-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
           }
-          Ui.PanelSectionHeader { text: root.tr("Transcript") }
+          Ui.PanelSectionHeader { visible: root.activeView; text: root.tr("Transcript") }
           Row {
             objectName: "bar-transcript"
+            visible: root.activeView
             width: parent.width
             spacing: Style.spacing.controlGap
             Rectangle {
@@ -595,7 +658,7 @@ Ui.Panel {
             }
           }
           Readout {
-            visible: !root.bootstrap && !root.compact && root.p("ai-streaming", false)
+            visible: root.activeView && !root.bootstrap && !root.compact && root.p("ai-streaming", false)
             text: root.tr("AI streaming")
             color: Commons.Color.accent
             font.pixelSize: Style.font.caption

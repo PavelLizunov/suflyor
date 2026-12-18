@@ -18,6 +18,8 @@ setup-ui-test = []
 cuda = ["transcribe-rs/ort-cuda", "ort/load-dynamic"]
 
 [dependencies]
+flac-codec = "1.3"
+flate2 = "1"
 tempfile = "3"
 # Serialization & config (shared by config, journal, kb, ai)
 serde = { version = "1", features = ["derive"] }
@@ -62,6 +64,9 @@ sha2 = "0.11.1"
 # hash (`sha1("blob <size>\0" ++ content)`), the only immutable digest the Hub
 # API exposes for regular files (teratts_install.rs).
 sha1 = "0.11"
+# Ed25519 — verify signed engine catalog manifests on remote refresh and disk
+# cache load (local_ai/catalog/refresh.rs). Pure Rust, BSD-3-Clause.
+ed25519-dalek = { version = "3", default-features = false }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 
 # WAV encode/decode (recorder.rs — session audio recording, v0.13.0). Was a
@@ -117,6 +122,7 @@ windows = { version = "0.62", features = [
     # (CreateJobObjectW's SECURITY_ATTRIBUTES) — declared explicitly so the build
     # doesn't depend on another dep (wasapi) happening to enable them.
     "Win32_System_JobObjects",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",
     "Win32_Security",
     "Win32_Security_Credentials",

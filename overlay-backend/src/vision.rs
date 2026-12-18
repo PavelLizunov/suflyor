@@ -235,16 +235,93 @@ pub async fn test_connection(base_url: String, bearer: String, model: String) ->
         model,
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     })
     .await
 }
 
+/// Reject empty replies, explicit text-only refusals, and blind "OK" replies
+/// that fail to name at least two of the three chromatic color blocks
+/// (red, green, blue) present in [`SYNTHETIC_TEST_IMAGE_DATA_URL`].
+#[must_use]
+pub fn vision_probe_reply_accepted(reply: &str) -> bool {
+    let Some(clean) = crate::local_ai::meaningful_reply_text(reply) else {
+        return false;
+    };
+    let lower = clean.to_lowercase();
+    const REFUSALS: &[&str] = &[
+        "cannot see",
+        "can't see",
+        "cannot view",
+        "can't view",
+        "cannot process image",
+        "can't process image",
+        "do not have the ability to view images",
+        "don't have the ability to view images",
+        "don't have access to images",
+        "do not have access to images",
+        "unable to view images",
+        "unable to see images",
+        "no image was provided",
+        "no image attached",
+        "did not receive an image",
+        "text-only model",
+        "не вижу изображ",
+        "не могу видеть изображ",
+        "не могу просматривать изображ",
+        "не поддерживаю изображ",
+        "не поддерживает изображ",
+        "изображение не прикреплено",
+    ];
+    if REFUSALS.iter().any(|needle| lower.contains(needle)) {
+        return false;
+    }
+    let mut saw_red = false;
+    let mut saw_green = false;
+    let mut saw_blue = false;
+    for word in lower
+        .split(|c: char| !c.is_alphabetic())
+        .filter(|w| !w.is_empty())
+    {
+        if matches!(word, "red" | "reddish" | "crimson" | "scarlet") || word.starts_with("красн")
+        {
+            saw_red = true;
+        } else if matches!(word, "green" | "greenish" | "emerald")
+            || word.starts_with("зелен")
+            || word.starts_with("зелён")
+        {
+            saw_green = true;
+        } else if matches!(word, "blue" | "bluish" | "navy" | "cobalt" | "azure")
+            || word.starts_with("син")
+            || word.starts_with("голуб")
+        {
+            saw_blue = true;
+        }
+    }
+    u8::from(saw_red) + u8::from(saw_green) + u8::from(saw_blue) >= 2
+}
+
+/// Probe whether an endpoint genuinely processes image input by sending the
+/// embedded synthetic test image (red, green, and blue blocks on white) and
+/// requiring a visible reply naming at least two of those colors (never
+/// accepting an empty HTTP 2xx or a blind "OK" from a text-only model).
+pub async fn probe_vision_answer(endpoint: &crate::ai::AiEndpoint) -> Result<String> {
+    let messages = build_vision_request(
+        SYNTHETIC_TEST_IMAGE_DATA_URL,
+        "Name the main colors visible in this image in simple English words.",
+    );
+    if endpoint.protocol == crate::ai::AiProtocol::CodexSubscription {
+        return crate::ai::test_connection_messages(endpoint.clone(), messages).await;
+    }
+    let reply = crate::ai::probe_compatible_messages(endpoint, &messages).await?;
+    if !vision_probe_reply_accepted(&reply) {
+        anyhow::bail!("model does not appear to accept images");
+    }
+    Ok(reply)
+}
+
 pub async fn test_connection_endpoint(endpoint: crate::ai::AiEndpoint) -> Result<String> {
-    crate::ai::test_connection_messages(
-        endpoint,
-        build_vision_request(SYNTHETIC_TEST_IMAGE_DATA_URL, "Reply with: ok"),
-    )
-    .await
+    probe_vision_answer(&endpoint).await
 }
 
 #[cfg(test)]
@@ -455,5 +532,62 @@ mod tests {
         let msgs = build_vision_request(SYNTHETIC_TEST_IMAGE_DATA_URL, "Reply with: ok");
         assert_eq!(msgs.len(), 1);
         assert!(matches!(&msgs[0].content, MessageContent::Parts(p) if p.len() == 2));
+    }
+
+    #[test]
+    fn vision_probe_reply_requires_image_colors_and_rejects_ok_or_refusals() {
+        assert!(!vision_probe_reply_accepted("OK"));
+        assert!(!vision_probe_reply_accepted("red"));
+        assert!(!vision_probe_reply_accepted("rendered text agreed"));
+        assert!(!vision_probe_reply_accepted(""));
+        assert!(!vision_probe_reply_accepted("   \n  "));
+        assert!(!vision_probe_reply_accepted(
+            "I cannot see images because I am a text-only model."
+        ));
+        assert!(!vision_probe_reply_accepted(
+            "Извините, я не вижу изображения."
+        ));
+        assert!(vision_probe_reply_accepted(
+            "Red, green, and blue blocks on a white background."
+        ));
+        assert!(vision_probe_reply_accepted("Красный, зелёный и синий."));
+        assert!(vision_probe_reply_accepted("red and blue squares"));
+    }
+
+    #[tokio::test]
+    async fn probe_vision_answer_rejects_empty_ok_and_text_refusals() {
+        let server = tiny_http::Server::http("127.0.0.1:0").expect("bind mock server");
+        let port = server.server_addr().to_ip().expect("ip").port();
+        let handle = std::thread::spawn(move || {
+            let responses = [
+                r#"{"choices":[{"message":{"content":""}}]}"#,
+                r#"{"choices":[{"message":{"content":"I cannot see images."}}]}"#,
+                r#"{"choices":[{"message":{"content":"OK"}}]}"#,
+                r#"{"choices":[{"message":{"content":"Red, green, and blue blocks on white."}}]}"#,
+            ];
+            for body in responses {
+                let req = server.recv().expect("request");
+                let resp = tiny_http::Response::from_string(body).with_header(
+                    tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
+                        .expect("header"),
+                );
+                req.respond(resp).expect("respond");
+            }
+        });
+        let ep = crate::ai::AiEndpoint {
+            protocol: crate::ai::AiProtocol::OpenAiCompatible,
+            base_url: format!("http://127.0.0.1:{port}/v1"),
+            bearer: String::new(),
+            model: "mock-vlm".into(),
+            reasoning_effort: None,
+            is_local: true,
+            local_policy: None,
+        };
+        assert!(probe_vision_answer(&ep).await.is_err());
+        assert!(probe_vision_answer(&ep).await.is_err());
+        assert!(probe_vision_answer(&ep).await.is_err());
+        let ok = probe_vision_answer(&ep).await.expect("valid vision reply");
+        assert!(ok.contains("blocks"));
+        handle.join().expect("server thread");
     }
 }

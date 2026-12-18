@@ -8,18 +8,34 @@ use overlay_backend::{
     config::{self, Config, SharedConfig},
     local_ai,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Mutex,
+};
 
 static EDIT: AtomicU64 = AtomicU64::new(0);
+static FALLBACK_TEXT_ONLY: Mutex<Option<(u64, Config, ai::AiEndpoint)>> = Mutex::new(None);
+
+fn clear_fallback(win: &SettingsWindow) {
+    *FALLBACK_TEXT_ONLY
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
+    win.set_server_vision_fallback_ready(false);
+}
 
 fn invalidate(win: &SettingsWindow, clear_list: bool) {
     EDIT.fetch_add(1, Ordering::Relaxed);
     win.set_server_busy(false);
     win.set_server_verifying(false);
+    clear_fallback(win);
     if clear_list {
         win.set_server_options(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_server_index(-1);
     }
+}
+
+pub(crate) fn invalidate_pending(win: &SettingsWindow) {
+    invalidate(win, false);
 }
 
 pub(crate) fn reset_server_form(win: &SettingsWindow) {
@@ -27,6 +43,7 @@ pub(crate) fn reset_server_form(win: &SettingsWindow) {
     win.set_ai_local_bearer_input("".into());
     win.set_server_token("".into());
     win.set_server_clear_key(false);
+    win.set_server_vision(false);
     win.set_server_status("".into());
 }
 
@@ -72,7 +89,19 @@ fn cloud_service_index(provider: &str) -> i32 {
         // Appended after the four existing entries; the combo has no P100
         // editor because the route is verified only by guided setup.
         "p100" => 4,
+        "subscription" => 5,
         _ => 0,
+    }
+}
+
+fn saved_server_vision(c: &Config, target: ModelTarget) -> bool {
+    match target {
+        ModelTarget::Local => {
+            c.ai_provider == "local" && c.ai_local_vision && c.vision_provider == "same"
+        }
+        ModelTarget::Cloud => {
+            c.ai_provider == "cloud" && c.ai_cloud_vision && c.vision_provider == "same"
+        }
     }
 }
 
@@ -80,6 +109,7 @@ pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     reset_server_form(win);
     win.set_model_source_page(page);
     win.set_ai_bridge_test_result("".into());
+    win.set_direct_apply_status("".into());
     win.set_cloud_service_index(cloud_service_index(&c.ai_provider));
     let target = target(win);
     let (url, _, model) = if matches!(target, ModelTarget::Cloud) && c.has_factory_bridge_example()
@@ -92,6 +122,7 @@ pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     win.set_server_model(model.into());
     win.set_server_model_manual(false);
     win.set_server_key_saved(saved_key(c, target, url).is_some());
+    win.set_server_vision(saved_server_vision(c, target));
     win.set_server_status("".into());
     #[cfg(any(windows, target_os = "linux"))]
     catalogue(win, c, "", &[]);
@@ -140,16 +171,28 @@ fn status(win: &SettingsWindow, ru: bool, en: &str, russian: &str) {
 
 enum Outcome {
     Models(Vec<String>),
-    Answer,
+    Answer { vision_verified: bool },
+    TextOnlyFallback,
 }
 
-fn fetch(endpoint: &ai::AiEndpoint, apply: bool) -> anyhow::Result<Outcome> {
+fn fetch(endpoint: &ai::AiEndpoint, apply: bool, want_vision: bool) -> anyhow::Result<Outcome> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     if apply {
-        rt.block_on(ai::probe_compatible_answer(endpoint))
-            .map(|_| Outcome::Answer)
+        rt.block_on(ai::probe_compatible_answer(endpoint))?;
+        if want_vision {
+            match rt.block_on(overlay_backend::vision::probe_vision_answer(endpoint)) {
+                Ok(_) => Ok(Outcome::Answer {
+                    vision_verified: true,
+                }),
+                Err(_) => Ok(Outcome::TextOnlyFallback),
+            }
+        } else {
+            Ok(Outcome::Answer {
+                vision_verified: false,
+            })
+        }
     } else {
         rt.block_on(ai::list_models_endpoint(endpoint))
             .map(Outcome::Models)
@@ -199,7 +242,31 @@ fn retain_vision_token_origin(
     }
 }
 
+#[cfg(test)]
 fn apply_endpoint(c: &mut Config, endpoint: ai::AiEndpoint) {
+    apply_endpoint_with_vision(c, endpoint, None);
+}
+
+fn apply_endpoint_with_vision(
+    c: &mut Config,
+    endpoint: ai::AiEndpoint,
+    verified_vision: Option<bool>,
+) {
+    // Capture whether Vision was still on the unconfigured factory default or
+    // inheriting the text route BEFORE overwriting URL/bearer, so a negative
+    // image check never leaves F8 silently inheriting the new text-only server.
+    let was_factory_vision = c.vision_is_unconfigured_factory();
+    let old_cloud_url = c.ai_base_url.clone();
+    let old_cloud_bearer = c.ai_bearer.clone();
+    let old_local_url = c.ai_local_base_url.clone();
+    let old_local_bearer = c.ai_local_bearer.clone();
+    let old_local_model = c.ai_local_model.clone();
+    let cloud_vision_inherited =
+        c.vision_provider == "cloud" && c.vision_base_url.trim().is_empty();
+    let local_vision_inherited =
+        c.vision_provider == "local" && c.vision_local_base_url.trim().is_empty();
+    let local_vision_model_inherited =
+        c.vision_provider == "local" && c.vision_local_model.trim().is_empty();
     if endpoint.is_local {
         retain_vision_token_origin(
             &mut c.vision_local_base_url,
@@ -207,9 +274,16 @@ fn apply_endpoint(c: &mut Config, endpoint: ai::AiEndpoint) {
             &c.ai_local_base_url,
             &endpoint.base_url,
         );
-        if c.ai_local_base_url != endpoint.base_url || c.ai_local_model != endpoint.model {
+        let route_changed =
+            c.ai_local_base_url != endpoint.base_url || c.ai_local_model != endpoint.model;
+        if route_changed {
             c.ai_local_prep_model.clear();
             c.ai_local_vision = false;
+            c.ai_local_recipe = None;
+            c.ai_local_thinking_override = None;
+        }
+        if let Some(vision) = verified_vision {
+            c.ai_local_vision = vision;
         }
         c.ai_provider = "local".into();
         c.ai_local_base_url = endpoint.base_url;
@@ -222,13 +296,20 @@ fn apply_endpoint(c: &mut Config, endpoint: ai::AiEndpoint) {
             &c.ai_base_url,
             &endpoint.base_url,
         );
-        if ai::normalize_compatible_base_url(&c.ai_base_url)
+        let url_changed = ai::normalize_compatible_base_url(&c.ai_base_url)
             .ok()
             .as_deref()
-            != Some(&endpoint.base_url)
-        {
+            != Some(&endpoint.base_url);
+        let model_changed = c.ai_model != endpoint.model;
+        if url_changed {
             c.prep_model.clone_from(&endpoint.model);
             c.ai_reasoning_effort.clear();
+        }
+        if url_changed || model_changed {
+            c.ai_cloud_vision = false;
+        }
+        if let Some(vision) = verified_vision {
+            c.ai_cloud_vision = vision;
         }
         c.ai_provider = "cloud".into();
         c.ai_keyless_bridge_url = if endpoint.bearer.is_empty() {
@@ -240,14 +321,82 @@ fn apply_endpoint(c: &mut Config, endpoint: ai::AiEndpoint) {
         c.ai_model = endpoint.model;
         c.ai_bearer = endpoint.bearer;
     }
-    if c.vision_provider == "same" && !c.same_text_model_accepts_images_declared() {
+    if verified_vision == Some(true) {
+        c.vision_provider = "same".into();
+    } else if c.vision_provider == "same" && !c.same_text_model_accepts_images_declared() {
         c.vision_provider = "off".into();
+    } else if !endpoint.is_local && c.vision_provider == "cloud" && verified_vision == Some(false) {
+        if cloud_vision_inherited && c.vision_base_url.trim().is_empty() {
+            let old_norm = ai::normalize_compatible_base_url(&old_cloud_url).ok();
+            let new_norm = ai::normalize_compatible_base_url(&c.ai_base_url).ok();
+            if was_factory_vision || old_norm.is_none() || old_norm == new_norm {
+                c.vision_provider = "off".into();
+            } else {
+                // Preserve the previously working separate bridge explicitly
+                // instead of silently inheriting the new text-only server.
+                c.vision_base_url = old_cloud_url;
+                if c.vision_bearer.is_empty() {
+                    c.vision_bearer = old_cloud_bearer;
+                }
+            }
+        }
+    } else if endpoint.is_local && c.vision_provider == "local" {
+        let old_norm = ai::normalize_compatible_base_url(&old_local_url).ok();
+        let new_norm = ai::normalize_compatible_base_url(&c.ai_local_base_url).ok();
+        let url_changed = old_norm.is_some() && old_norm != new_norm;
+        let model_changed =
+            !old_local_model.trim().is_empty() && old_local_model != c.ai_local_model;
+        if url_changed && local_vision_inherited && c.vision_local_base_url.trim().is_empty() {
+            c.vision_local_base_url = old_local_url;
+            if c.vision_local_bearer.is_empty() {
+                c.vision_local_bearer = old_local_bearer;
+            }
+        }
+        if local_vision_model_inherited && (url_changed || model_changed) && !old_local_model.trim().is_empty() {
+            c.vision_local_model = old_local_model;
+        }
+    }
+    // Fail-closed invariant: after a failed image probe, F8 must never resolve
+    // to the exact (base_url, model) endpoint that just failed vision verification.
+    if verified_vision == Some(false) {
+        let failed_url = if endpoint.is_local {
+            ai::normalize_compatible_base_url(&c.ai_local_base_url).ok()
+        } else {
+            ai::normalize_compatible_base_url(&c.ai_base_url).ok()
+        };
+        let failed_model = if endpoint.is_local {
+            c.ai_local_model.as_str()
+        } else {
+            c.ai_model.as_str()
+        };
+        if let Some(vep) = c.vision_endpoint() {
+            let vision_url = ai::normalize_compatible_base_url(&vep.base_url).ok();
+            let points_at_failed_endpoint = vision_url.is_some()
+                && vision_url == failed_url
+                && (vep.model == failed_model
+                    || (!endpoint.is_local
+                        && c.vision_provider == "cloud"
+                        && c.vision_base_url.trim().is_empty()));
+            if points_at_failed_endpoint {
+                c.vision_provider = "off".into();
+            }
+        }
     }
 }
 
 fn same_connection(c: &Config, before: &Config) -> bool {
     c.same_local_route(before)
         && ModelTarget::Cloud.connection(c) == ModelTarget::Cloud.connection(before)
+        && c.vision_provider == before.vision_provider
+        && c.vision_base_url == before.vision_base_url
+        && c.vision_bearer == before.vision_bearer
+        && c.vision_model == before.vision_model
+        && c.vision_local_base_url == before.vision_local_base_url
+        && c.vision_local_bearer == before.vision_local_bearer
+        && c.vision_local_model == before.vision_local_model
+        && c.codex_vision_model == before.codex_vision_model
+        && c.ai_cloud_vision == before.ai_cloud_vision
+        && c.ai_local_vision == before.ai_local_vision
         && match c.ai_provider.as_str() {
             "openai" => {
                 c.openai_base_url == before.openai_base_url && c.openai_model == before.openai_model
@@ -262,13 +411,23 @@ fn same_connection(c: &Config, before: &Config) -> bool {
 }
 
 // Only publish the new route in memory after its atomic disk write succeeds.
+#[cfg(test)]
 fn save_verified<E>(
     c: &mut Config,
     endpoint: ai::AiEndpoint,
     save: impl FnOnce(&Config) -> Result<(), E>,
 ) -> Result<(), E> {
+    save_verified_with_vision(c, endpoint, None, save)
+}
+
+fn save_verified_with_vision<E>(
+    c: &mut Config,
+    endpoint: ai::AiEndpoint,
+    verified_vision: Option<bool>,
+    save: impl FnOnce(&Config) -> Result<(), E>,
+) -> Result<(), E> {
     let mut next = c.clone();
-    apply_endpoint(&mut next, endpoint);
+    apply_endpoint_with_vision(&mut next, endpoint, verified_vision);
     save(&next)?;
     *c = next;
     Ok(())
@@ -310,17 +469,71 @@ struct ServerRequest {
     before: Config,
     endpoint: ai::AiEndpoint,
     apply: bool,
+    want_vision: bool,
 }
 
 impl ServerRequest {
-    fn new(before: Config, endpoint: ai::AiEndpoint, apply: bool) -> Self {
+    fn new(before: Config, endpoint: ai::AiEndpoint, apply: bool, want_vision: bool) -> Self {
         Self {
             ticket: EDIT.fetch_add(1, Ordering::Relaxed) + 1,
             before,
             endpoint,
             apply,
+            want_vision,
         }
     }
+}
+
+fn commit_verified_endpoint(
+    w: &SettingsWindow,
+    shared: &SharedConfig,
+    overlay: &slint::Weak<OverlayBarWindow>,
+    before: &Config,
+    endpoint: ai::AiEndpoint,
+    vision_verified: bool,
+    status_en: &str,
+    status_ru: &str,
+) {
+    let mut c = shared.write();
+    let ru = c.ui_is_ru();
+    if c.deep_lock || !same_connection(&c, before) {
+        w.set_server_status("".into());
+        return;
+    }
+    let page = if endpoint.is_local { 1 } else { 2 };
+    if save_verified_with_vision(&mut c, endpoint, Some(vision_verified), config::save).is_err() {
+        status(
+            w,
+            ru,
+            "The model answered, but saving failed.",
+            "Модель ответила, но сохранить подключение не удалось.",
+        );
+        return;
+    }
+    ai::set_local_no_think(c.ai_provider == "local" && !c.ai_local_thinking);
+    ai::set_reasoning_efforts(c.reasoning_efforts());
+    let release_strata = before.ai_provider == "local"
+        && local_ai::is_managed_strata_endpoint(&before.ai_local_base_url)
+        && !uses_strata(&c)
+        && local_ai::strata_running();
+    let (url, key, model) = target(w).connection(&c);
+    w.set_server_url(url.into());
+    w.set_server_model(model.into());
+    w.set_server_token("".into());
+    w.set_server_key_saved(!key.is_empty());
+    w.set_server_clear_key(false);
+    w.set_server_vision(vision_verified);
+    w.set_model_source_page(page);
+    clear_fallback(w);
+    drop(c);
+    if release_strata {
+        release_previous_strata(shared.clone());
+    }
+    populate_token_status(w, shared);
+    if let Some(bar) = overlay.upgrade() {
+        refresh_lock_chip(&bar, shared);
+    }
+    status(w, ru, status_en, status_ru);
 }
 
 fn finish(
@@ -335,13 +548,14 @@ fn finish(
         before,
         endpoint,
         apply,
+        want_vision,
     } = request;
     if EDIT.load(Ordering::Relaxed) != ticket {
         return;
     }
     w.set_server_busy(false);
     w.set_server_verifying(false);
-    let mut c = shared.write();
+    let c = shared.read();
     let ru = c.ui_is_ru();
     if (endpoint.is_local != (w.get_model_source_page() == 1))
         || ai::normalize_compatible_base_url(w.get_server_url().as_str())
@@ -356,6 +570,7 @@ fn finish(
             w.get_server_clear_key(),
         ) != endpoint.bearer
         || (apply && w.get_server_model().trim() != endpoint.model)
+        || (apply && w.get_server_vision() != want_vision)
         || c.deep_lock
         || !same_connection(&c, &before)
     {
@@ -368,44 +583,41 @@ fn finish(
             catalogue(w, &c, &endpoint.base_url, &ids);
             show_models(w, ids, w.get_server_model().trim(), ru);
         }
-        Ok(Outcome::Answer) => {
-            let page = if endpoint.is_local { 1 } else { 2 };
-            if save_verified(&mut c, endpoint, config::save).is_err() {
-                status(
-                    w,
-                    ru,
-                    "The model answered, but saving failed.",
-                    "Модель ответила, но сохранить подключение не удалось.",
-                );
-                return;
-            }
-            ai::set_local_no_think(c.ai_provider == "local" && !c.ai_local_thinking);
-            ai::set_reasoning_efforts(c.reasoning_efforts());
-            let release_strata = before.ai_provider == "local"
-                && local_ai::is_managed_strata_endpoint(&before.ai_local_base_url)
-                && !uses_strata(&c)
-                && local_ai::strata_running();
-            // Canonicalize the form but keep its advertised picker and inventory.
-            let (url, key, model) = target(w).connection(&c);
-            w.set_server_url(url.into());
-            w.set_server_model(model.into());
-            w.set_server_token("".into());
-            w.set_server_key_saved(!key.is_empty());
-            w.set_server_clear_key(false);
-            w.set_model_source_page(page);
+        Ok(Outcome::Answer { vision_verified }) => {
             drop(c);
-            if release_strata {
-                release_previous_strata(shared.clone());
-            }
-            populate_token_status(w, shared);
-            if let Some(bar) = overlay.upgrade() {
-                refresh_lock_chip(&bar, shared);
-            }
+            let (en, ru_msg) = if vision_verified {
+                (
+                    "Model and screenshots (F8) verified. Connection saved.",
+                    "Модель и скриншоты (F8) проверены. Подключение сохранено.",
+                )
+            } else {
+                (
+                    "The model answered. Connection saved.",
+                    "Модель ответила. Подключение сохранено.",
+                )
+            };
+            commit_verified_endpoint(
+                w,
+                shared,
+                overlay,
+                &before,
+                endpoint,
+                vision_verified,
+                en,
+                ru_msg,
+            );
+        }
+        Ok(Outcome::TextOnlyFallback) => {
+            drop(c);
+            *FALLBACK_TEXT_ONLY
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some((ticket, before, endpoint));
+            w.set_server_vision_fallback_ready(true);
             status(
                 w,
                 ru,
-                "The model answered. Connection saved.",
-                "Модель ответила. Подключение сохранено.",
+                "The model answered text, but did not confirm screenshot support. Previous connection kept.",
+                "Модель ответила по тексту, но не подтвердила работу со скриншотами. Прежнее подключение сохранено.",
             );
         }
         Err(error) => {
@@ -498,14 +710,17 @@ fn submit(
         protocol: ai::AiProtocol::OpenAiCompatible,
         reasoning_effort: None,
         is_local: w.get_model_source_page() == 1,
+        local_policy: None,
     };
-    let request = ServerRequest::new(before, endpoint, apply);
+    let want_vision = apply && w.get_server_vision();
+    let request = ServerRequest::new(before, endpoint, apply, want_vision);
+    clear_fallback(w);
     w.set_server_busy(true);
     w.set_server_verifying(apply);
     status(w, ru, "Checking the server…", "Проверяем сервер…");
     let weak = w.as_weak();
     std::thread::spawn(move || {
-        let outcome = fetch(&request.endpoint, apply);
+        let outcome = fetch(&request.endpoint, apply, want_vision);
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
             finish(&w, &shared, &overlay, request, outcome);
@@ -535,6 +750,8 @@ pub(super) fn wire(
             // depends on which ID was in the editor when its request started.
             if source_changed || w.get_server_verifying() {
                 invalidate(&w, source_changed);
+            } else {
+                clear_fallback(&w);
             }
             if source_changed {
                 let c = shared.read();
@@ -549,11 +766,39 @@ pub(super) fn wire(
     });
     let weak = win.as_weak();
     let shared = cfg.clone();
-    let overlay = overlay.clone();
+    let overlay_req = overlay.clone();
     win.on_server_request(move |apply| {
         if let Some(w) = weak.upgrade() {
-            submit(&w, shared.clone(), overlay.clone(), apply);
+            submit(&w, shared.clone(), overlay_req.clone(), apply);
         }
+    });
+    let weak = win.as_weak();
+    let shared = cfg.clone();
+    let overlay_fallback = overlay.clone();
+    win.on_server_apply_text_only(move || {
+        let Some(w) = weak.upgrade() else { return };
+        let pending = FALLBACK_TEXT_ONLY
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let Some((ticket, before, endpoint)) = pending else {
+            w.set_server_vision_fallback_ready(false);
+            return;
+        };
+        if EDIT.load(Ordering::Relaxed) != ticket {
+            w.set_server_vision_fallback_ready(false);
+            return;
+        }
+        commit_verified_endpoint(
+            &w,
+            &shared,
+            &overlay_fallback,
+            &before,
+            endpoint,
+            false,
+            "Connection saved for text answers only.",
+            "Подключение сохранено только для текстовых ответов.",
+        );
     });
 }
 
@@ -572,6 +817,11 @@ mod tests {
             4,
             "P100 is appended, never substituted for the bridge"
         );
+        assert_eq!(
+            cloud_service_index("subscription"),
+            5,
+            "Ninitux subscription gets its own card instead of falling into bridge"
+        );
         assert_eq!(cloud_service_index(""), 0);
     }
 
@@ -585,6 +835,10 @@ mod tests {
             ai_local_prep_model: "old-prep".into(),
             ai_local_bearer: "old-key".into(),
             ai_local_vision: true,
+            ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+            ai_local_thinking_override: Some(
+                overlay_backend::local_ai::catalog::ThinkingOverride::Auto,
+            ),
             vision_provider: "same".into(),
             stt_provider: "gigaam".into(),
             ..Config::default()
@@ -596,12 +850,15 @@ mod tests {
             protocol: ai::AiProtocol::OpenAiCompatible,
             reasoning_effort: None,
             is_local: true,
+            local_policy: None,
         };
         apply_endpoint(&mut c, endpoint.clone());
         assert_eq!(c.ai_provider, "local");
         assert_eq!(c.ai_local_base_url, endpoint.base_url);
         assert_eq!(c.ai_local_model, "manual-alias");
         assert!(c.ai_local_bearer.is_empty() && c.ai_local_prep_model.is_empty());
+        assert!(c.ai_local_recipe.is_none());
+        assert!(c.ai_local_thinking_override.is_none());
         assert_eq!(c.vision_provider, "off");
         assert_eq!(c.stt_provider, "gigaam");
         assert_eq!(c.ai_base_url, "https://bridge.invalid/v1");
@@ -759,15 +1016,15 @@ mod tests {
         let bar = slint::Weak::default();
         wire(&win, &shared, &bar);
         open_server_form(&win, &c, 2);
-        let stale_list = ServerRequest::new(c.clone(), c.ai_endpoint(false), false);
-        let stale_error = ServerRequest::new(c.clone(), c.ai_endpoint(false), false);
+        let stale_list = ServerRequest::new(c.clone(), c.ai_endpoint(false), false, false);
+        let stale_error = ServerRequest::new(c.clone(), c.ai_endpoint(false), false, false);
         win.set_server_url("https://two.invalid/api/models".into());
         win.set_server_token("fixture".into());
         win.invoke_server_edited(true);
         let mut endpoint = c.ai_endpoint(false);
         endpoint.base_url = "https://two.invalid/api".into();
         endpoint.bearer = "fixture".into();
-        let latest = ServerRequest::new(c.clone(), endpoint, false);
+        let latest = ServerRequest::new(c.clone(), endpoint, false, false);
         win.set_server_busy(true);
         win.set_server_model("manual-id".into());
         win.invoke_server_edited(false);
@@ -825,15 +1082,23 @@ mod tests {
         w.set_server_token("unsaved-old-key".into());
         w.set_server_busy(true);
         w.set_server_verifying(true);
-        let closed_probe = ServerRequest::new(old.clone(), old.ai_endpoint(false), true);
+        let closed_probe = ServerRequest::new(old.clone(), old.ai_endpoint(false), true, false);
         reset_server_form(&w);
-        finish(&w, &shared, &bar, closed_probe, Ok(Outcome::Answer));
+        finish(
+            &w,
+            &shared,
+            &bar,
+            closed_probe,
+            Ok(Outcome::Answer {
+                vision_verified: false,
+            }),
+        );
         assert_eq!(shared.read().ai_provider, "local");
         assert!(!w.get_server_busy() && !w.get_server_verifying());
         assert!(w.get_server_status().is_empty() && w.get_server_token().is_empty());
 
         open_server_form(&w, &old, 1);
-        let superseded = ServerRequest::new(old.clone(), old.ai_endpoint(false), true);
+        let superseded = ServerRequest::new(old.clone(), old.ai_endpoint(false), true, false);
         let imported = Config {
             ai_provider: "cloud".into(),
             ai_base_url: "https://new.invalid/custom".into(),
@@ -843,7 +1108,15 @@ mod tests {
         };
         let merged = config::apply_server_settings(&old, imported);
         crate::settings_controller::apply_imported_config(&w, &shared, merged);
-        finish(&w, &shared, &bar, superseded, Ok(Outcome::Answer));
+        finish(
+            &w,
+            &shared,
+            &bar,
+            superseded,
+            Ok(Outcome::Answer {
+                vision_verified: false,
+            }),
+        );
         assert_eq!(w.get_model_source_page(), 2);
         assert_eq!(w.get_server_url().as_str(), "https://new.invalid/custom");
         assert_eq!(w.get_server_model().as_str(), "imported-model");
@@ -888,5 +1161,257 @@ mod tests {
         apply_endpoint(&mut c, draft);
         assert!(c.ai_keyless_bridge_url.is_empty());
         assert_eq!(c.ai_bearer, "replacement");
+    }
+
+    #[test]
+    fn verified_vision_sets_cloud_or_local_flag_and_resets_when_model_or_url_changes() {
+        let mut c = Config::defaults();
+        let cloud_ep = ai::AiEndpoint {
+            base_url: "https://proxy.invalid/v1".into(),
+            bearer: "tok".into(),
+            model: "vlm-1".into(),
+            protocol: ai::AiProtocol::OpenAiCompatible,
+            reasoning_effort: None,
+            is_local: false,
+            local_policy: None,
+        };
+        apply_endpoint_with_vision(&mut c, cloud_ep.clone(), Some(true));
+        assert_eq!(c.ai_provider, "cloud");
+        assert!(c.ai_cloud_vision);
+        assert_eq!(c.vision_provider, "same");
+        assert!(c.vision_endpoint().is_some());
+
+        // Switching to a different model without verifying vision resets ai_cloud_vision
+        // and disables "same" (fail-closed).
+        let mut text_ep = cloud_ep;
+        text_ep.model = "text-only-2".into();
+        apply_endpoint_with_vision(&mut c, text_ep.clone(), Some(false));
+        assert!(!c.ai_cloud_vision);
+        assert_eq!(c.vision_provider, "off");
+        assert!(c.vision_endpoint().is_none());
+
+        // Factory vision_provider="cloud" must NOT silently inherit a new text-only server.
+        let mut factory = Config::defaults();
+        assert!(factory.vision_is_unconfigured_factory());
+        apply_endpoint_with_vision(&mut factory, text_ep.clone(), Some(false));
+        assert_eq!(factory.vision_provider, "off");
+        assert!(factory.vision_endpoint().is_none());
+
+        // Previously configured bridge with key and empty vision_base_url keeps
+        // its old Vision bridge explicitly instead of inheriting the new text-only server.
+        let mut prev_bridge = Config::defaults();
+        prev_bridge.ai_provider = "cloud".into();
+        prev_bridge.ai_base_url = "https://old-vision-bridge.invalid/v1".into();
+        prev_bridge.ai_bearer = "old-tok".into();
+        prev_bridge.vision_provider = "cloud".into();
+        prev_bridge.vision_base_url.clear();
+        prev_bridge.vision_bearer.clear();
+        apply_endpoint_with_vision(&mut prev_bridge, text_ep.clone(), Some(false));
+        assert_eq!(prev_bridge.vision_provider, "cloud");
+        assert_eq!(
+            prev_bridge.vision_base_url,
+            "https://old-vision-bridge.invalid/v1"
+        );
+        assert_eq!(prev_bridge.vision_bearer, "old-tok");
+        assert_ne!(
+            prev_bridge.vision_endpoint().map(|e| e.base_url),
+            Some(text_ep.base_url.clone())
+        );
+
+        // Switching model on the SAME cloud URL with inherited vision_base_url
+        // and verified_vision=false disables F8 instead of inheriting text-only.
+        let mut same_host_inherited = Config::defaults();
+        same_host_inherited.ai_provider = "cloud".into();
+        same_host_inherited.ai_base_url = text_ep.base_url.clone();
+        same_host_inherited.ai_bearer = "tok".into();
+        same_host_inherited.vision_provider = "cloud".into();
+        same_host_inherited.vision_base_url.clear();
+        apply_endpoint_with_vision(&mut same_host_inherited, text_ep.clone(), Some(false));
+        assert_eq!(same_host_inherited.vision_provider, "off");
+
+        // Switching local server with inherited vision_local_base_url + empty
+        // vision_local_model preserves the previous local Vision URL, bearer, AND model.
+        let mut prev_local = Config::defaults();
+        prev_local.ai_provider = "local".into();
+        prev_local.ai_local_base_url = "http://127.0.0.1:11434/v1".into();
+        prev_local.ai_local_bearer = "old-ltok".into();
+        prev_local.ai_local_model = "old-local-vlm".into();
+        prev_local.vision_provider = "local".into();
+        prev_local.vision_local_base_url.clear();
+        prev_local.vision_local_bearer.clear();
+        prev_local.vision_local_model.clear();
+        let new_local_ep = ai::AiEndpoint {
+            base_url: "http://127.0.0.1:1234/v1".into(),
+            bearer: String::new(),
+            model: "new-local-text".into(),
+            protocol: ai::AiProtocol::OpenAiCompatible,
+            reasoning_effort: None,
+            is_local: true,
+            local_policy: None,
+        };
+        apply_endpoint_with_vision(&mut prev_local, new_local_ep.clone(), Some(false));
+        assert_eq!(prev_local.vision_provider, "local");
+        assert_eq!(prev_local.vision_local_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(prev_local.vision_local_bearer, "old-ltok");
+        assert_eq!(prev_local.vision_local_model, "old-local-vlm");
+
+        // Same case with a SEPARATE vision_local_bearer (so retain_vision_token_origin
+        // fills vision_local_base_url first): vision_local_model MUST still preserve
+        // the old model and keep the separate vision bearer intact.
+        let mut prev_local_sep_key = Config::defaults();
+        prev_local_sep_key.ai_provider = "local".into();
+        prev_local_sep_key.ai_local_base_url = "http://127.0.0.1:11434/v1".into();
+        prev_local_sep_key.ai_local_bearer = "old-text-tok".into();
+        prev_local_sep_key.ai_local_model = "old-local-vlm".into();
+        prev_local_sep_key.vision_provider = "local".into();
+        prev_local_sep_key.vision_local_base_url.clear();
+        prev_local_sep_key.vision_local_bearer = "separate-vision-tok".into();
+        prev_local_sep_key.vision_local_model.clear();
+        apply_endpoint_with_vision(&mut prev_local_sep_key, new_local_ep, Some(false));
+        assert_eq!(prev_local_sep_key.vision_provider, "local");
+        assert_eq!(
+            prev_local_sep_key.vision_local_base_url,
+            "http://127.0.0.1:11434/v1"
+        );
+        assert_eq!(
+            prev_local_sep_key.vision_local_bearer,
+            "separate-vision-tok"
+        );
+        assert_eq!(prev_local_sep_key.vision_local_model, "old-local-vlm");
+        let vep = prev_local_sep_key
+            .vision_endpoint()
+            .expect("preserved local vision endpoint");
+        assert_eq!(vep.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(vep.model, "old-local-vlm");
+
+        // Same local server URL explicitly set on Vision, empty vision_local_model,
+        // switching to a DIFFERENT text-only model on the SAME server: preserves old
+        // vision model so vision_endpoint() does NOT switch to the failed text-only model.
+        let mut same_local_url_new_model = Config::defaults();
+        same_local_url_new_model.ai_provider = "local".into();
+        same_local_url_new_model.ai_local_base_url = "http://127.0.0.1:11434/v1".into();
+        same_local_url_new_model.ai_local_model = "old-local-vlm".into();
+        same_local_url_new_model.vision_provider = "local".into();
+        same_local_url_new_model.vision_local_base_url = "http://127.0.0.1:11434/v1".into();
+        same_local_url_new_model.vision_local_model.clear();
+        let same_url_text_ep = ai::AiEndpoint {
+            base_url: "http://127.0.0.1:11434/v1".into(),
+            bearer: String::new(),
+            model: "new-text-only".into(),
+            protocol: ai::AiProtocol::OpenAiCompatible,
+            reasoning_effort: None,
+            is_local: true,
+            local_policy: None,
+        };
+        apply_endpoint_with_vision(
+            &mut same_local_url_new_model,
+            same_url_text_ep.clone(),
+            Some(false),
+        );
+        assert_eq!(same_local_url_new_model.vision_provider, "local");
+        assert_eq!(same_local_url_new_model.vision_local_model, "old-local-vlm");
+        let preserved = same_local_url_new_model
+            .vision_endpoint()
+            .expect("old vision model preserved");
+        assert_eq!(preserved.base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(preserved.model, "old-local-vlm");
+
+        // If the previous local model was the SAME model that just failed vision (or empty),
+        // F8 turns off instead of resolving to the failed model.
+        let mut unrecoverable_local = Config::defaults();
+        unrecoverable_local.ai_provider = "local".into();
+        unrecoverable_local.ai_local_base_url = "http://127.0.0.1:11434/v1".into();
+        unrecoverable_local.ai_local_model = "new-text-only".into();
+        unrecoverable_local.vision_provider = "local".into();
+        unrecoverable_local.vision_local_base_url = "http://127.0.0.1:11434/v1".into();
+        unrecoverable_local.vision_local_model.clear();
+        apply_endpoint_with_vision(&mut unrecoverable_local, same_url_text_ep, Some(false));
+        assert_eq!(unrecoverable_local.vision_provider, "off");
+        assert!(unrecoverable_local.vision_endpoint().is_none());
+
+        // Separately configured cloud Vision route IS preserved on text-only fallback.
+        let mut separate_vision = Config::defaults();
+        separate_vision.vision_provider = "cloud".into();
+        separate_vision.vision_base_url = "https://vision-only.invalid/v1".into();
+        separate_vision.vision_model = "gpt-5.4".into();
+        separate_vision.vision_bearer = "vtok".into();
+        apply_endpoint_with_vision(&mut separate_vision, text_ep, Some(false));
+        assert_eq!(separate_vision.vision_provider, "cloud");
+        assert_eq!(
+            separate_vision.vision_base_url,
+            "https://vision-only.invalid/v1"
+        );
+        assert_eq!(separate_vision.vision_model, "gpt-5.4");
+    }
+
+    #[test]
+    fn same_connection_rejects_later_vision_route_changes() {
+        let before = Config::defaults();
+        let mut changed = before.clone();
+        assert!(same_connection(&changed, &before));
+        changed.vision_provider = "off".into();
+        assert!(!same_connection(&changed, &before));
+        let mut bearer_changed = before.clone();
+        bearer_changed.vision_bearer = "new-vtok".into();
+        assert!(!same_connection(&bearer_changed, &before));
+        let mut local_bearer_changed = before.clone();
+        local_bearer_changed.vision_local_bearer = "new-lvtok".into();
+        assert!(!same_connection(&local_bearer_changed, &before));
+    }
+
+    #[cfg(all(not(target_os = "macos"), not(feature = "remote-ui")))]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn text_only_fallback_keeps_previous_route_until_confirmed_and_invalidates_on_vision_toggle() {
+        let _guard = WINDOW_TESTS.lock().unwrap();
+        i_slint_backend_testing::init_no_event_loop();
+        let w = SettingsWindow::new().unwrap();
+        let old = Config {
+            ui_language: "en".into(),
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+            ai_local_model: "old-model".into(),
+            ..Config::defaults()
+        };
+        let shared = config::shared_from(old.clone());
+        let bar = slint::Weak::default();
+        wire(&w, &shared, &bar);
+        open_server_form(&w, &old, 2);
+        w.set_server_url("https://proxy.invalid/v1".into());
+        w.set_server_model("text-model".into());
+        w.set_server_vision(true);
+        let ep = ai::AiEndpoint {
+            base_url: "https://proxy.invalid/v1".into(),
+            bearer: String::new(),
+            model: "text-model".into(),
+            protocol: ai::AiProtocol::OpenAiCompatible,
+            reasoning_effort: None,
+            is_local: false,
+            local_policy: None,
+        };
+        let req = ServerRequest::new(old.clone(), ep.clone(), true, true);
+        finish(&w, &shared, &bar, req, Ok(Outcome::TextOnlyFallback));
+        // Previous route is preserved while waiting for user confirmation.
+        assert_eq!(shared.read().ai_provider, "local");
+        assert!(w.get_server_vision_fallback_ready());
+        // Toggling F8 invalidates the pending fallback.
+        w.set_server_vision(false);
+        w.invoke_server_edited(false);
+        assert!(!w.get_server_vision_fallback_ready());
+
+        // A stale probe result after F8 changed must be ignored.
+        w.set_server_vision(true);
+        let stale_req = ServerRequest::new(old.clone(), ep, true, true);
+        w.set_server_vision(false);
+        finish(
+            &w,
+            &shared,
+            &bar,
+            stale_req,
+            Ok(Outcome::Answer {
+                vision_verified: true,
+            }),
+        );
+        assert_eq!(shared.read().ai_provider, "local");
     }
 }

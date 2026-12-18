@@ -37,6 +37,14 @@ Column {
       text: root.service ? root.service.tr("Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them.", []) : ""
       font.pixelSize: Style.font.body
     }
+    C.SettingsButton {
+      visible: root.aiProvider === 5 && root.provider !== 7
+      text: root.service ? root.service.tr("Send F8 screenshots to Ninitux P100", []) : ""
+      onClicked: if (root.win && root.service) {
+        root.service.client.set(root.win.winId, "vision-provider-index", 7)
+        root.service.client.call(root.win.winId, "vision-provider-changed", [7])
+      }
+    }
     C.SettingsCard {
       visible: root.installable || root.visionJob !== 0
       title: root.service ? root.service.tr("Add Vision to Strata", []) : ""
@@ -82,13 +90,17 @@ Column {
         root.service.tr(root.sameAvailable ? "Same as the answer model" : "Same as the answer model (unavailable)", []),
         root.service.tr("Your server or bridge (OpenAI-compatible)", []), root.service.tr("Model on this PC", []),
         root.service.tr("OpenAI API (Responses)", []), root.service.tr("Anthropic API (Messages)", []),
-        root.service.tr("ChatGPT via Codex (experimental)", [])] : []
+        root.service.tr("ChatGPT via Codex (experimental)", []), root.service.tr("Ninitux P100", [])] : []
       currentIndex: root.provider
       onSelected: function(index) {
         if (!root.win || !root.service) return
         root.service.client.set(root.win.winId, "vision-provider-index", index)
         root.service.client.call(root.win.winId, "vision-provider-changed", [index])
       }
+    }
+    C.StatusLine {
+      visible: root.provider === 7
+      text: root.service ? root.service.tr("F8 sends the selected area to Ninitux P100. Text answers are configured separately.", []) : ""
     }
     C.StatusLine {
       visible: !root.sameAvailable && root.provider === 1

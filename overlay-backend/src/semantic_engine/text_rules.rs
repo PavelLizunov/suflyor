@@ -111,29 +111,38 @@ fn is_word(ch: char) -> bool {
 }
 
 pub(super) fn should_skip_model_inference(text: &str, has_open_turn: bool) -> bool {
-    if has_open_turn || text.contains('?') {
+    if has_open_turn {
         return false;
     }
-    if !looks_like_real_speech(text) {
+    if !text.contains('?') && !looks_like_real_speech(text) {
         return true;
     }
     let lower = text.to_lowercase();
+    // A series of acknowledgements is still a backchannel, in any order.
+    // Keep multi-word idioms separate so a single "it" never qualifies.
+    if spoken_words(&lower).all(|word| {
+        matches!(
+            word,
+            "мм" | "угу"
+                | "ага"
+                | "ок"
+                | "окей"
+                | "понял"
+                | "поняла"
+                | "да"
+                | "хорошо"
+                | "понятно"
+                | "yeah"
+                | "okay"
+        )
+    }) {
+        return true;
+    }
     let utterance = spoken_words(&lower).collect::<Vec<_>>().join(" ");
     matches!(
         utterance.as_str(),
-        "угу"
-            | "ага"
-            | "ок"
-            | "окей"
-            | "понял"
-            | "да"
-            | "хорошо"
-            | "да да"
-            | "да понятно"
-            | "всё понятно"
-            | "yeah"
+        "а" | "всё понятно"
             | "uh huh"
-            | "okay"
             | "got it"
             | "yeah got it"
             | "all right"
@@ -152,10 +161,81 @@ pub(super) fn ends_in_open_conditional(text: &str) -> bool {
     }
 }
 
+pub(super) fn unfinished(text: &str) -> bool {
+    let text = text.trim_end();
+    let lower = text.to_lowercase();
+    text.ends_with([',', '…'])
+        || text.ends_with("...")
+        || ends_in_open_conditional(text)
+        || matches!(
+            spoken_words(&lower).last(),
+            Some(
+                "и" | "или"
+                    | "для"
+                    | "про"
+                    | "при"
+                    | "чтобы"
+                    | "если"
+                    | "на"
+                    | "из"
+                    | "в"
+                    | "с"
+                    | "по"
+                    | "к"
+                    | "and"
+                    | "or"
+                    | "if"
+                    | "with"
+                    | "for"
+                    | "the"
+                    | "of"
+            )
+        )
+}
+
+// These shapes only resolve a tentative decision after the speaker stops.
+// Restrict requests to a complete verb + object, never a dangling "can you".
+pub(super) fn complete_example_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let rest = match words.as_slice() {
+        ["можете" | "можешь", tail @ ..] | ["могли" | "мог" | "могла", "бы", tail @ ..] => {
+            tail
+        }
+        _ => return false,
+    };
+    matches!(
+        rest,
+        ["привести" | "дать" | "показать", "пример" | "примеры"]
+            | [
+                "привести" | "дать" | "показать",
+                "конкретный" | "простой" | "другой" | "реальный",
+                "пример"
+            ]
+    )
+}
+
+pub(super) fn contextual_question(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let words = words.strip_prefix(&["а"]).unwrap_or(&words);
+    let words = words.strip_prefix(&["вот"]).unwrap_or(words);
+    matches!(words,
+        ["у", "него" | "неё" | "нее" | "них" | "этого", "какой" | "какая" | "какое" | "какие", noun]
+            if noun.chars().count() >= 3)
+}
+
+pub(super) fn conditional_followup(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    matches!(
+        words.as_slice(),
+        ["а", "если", _, _, _, ..] | ["and", "if", _, _, _, ..]
+    )
+}
+
 pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
-    if ends_in_open_conditional(text)
-        || (text.ends_with(['…', ',']) && looks_like_real_speech(text))
-    {
+    if unfinished(text) {
         return Intent::Incomplete;
     }
     let lower = text.to_lowercase();
@@ -187,6 +267,12 @@ pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
         "design ",
         "walk me through ",
         "show me ",
+        "покажите",
+        "покажи ",
+        "сравни ",
+        "сравните ",
+        "спроектируйте",
+        "приведите пример",
         "расскажи",
         "опиши",
         "поясни",
@@ -288,6 +374,33 @@ pub(super) fn rules_target(
     }
 }
 
+// Even a full-length question may refer back to a specific answer.
+// Keep target resolution on the model path in that case.
+pub(super) fn standalone_question(text: &str) -> bool {
+    starts_question(text)
+        && !spoken_words(&text.to_lowercase()).any(|word| {
+            matches!(
+                word,
+                "это"
+                    | "эту"
+                    | "этого"
+                    | "этом"
+                    | "этим"
+                    | "оно"
+                    | "него"
+                    | "его"
+                    | "там"
+                    | "тогда"
+                    | "that"
+                    | "this"
+                    | "it"
+                    | "those"
+                    | "these"
+                    | "they"
+            )
+        })
+}
+
 fn starts_question(text: &str) -> bool {
     let head = text
         .split_whitespace()
@@ -356,28 +469,40 @@ fn spoken_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+fn contrast_word(word: &str) -> bool {
+    matches!(
+        word,
+        "первом" | "втором" | "третьем" | "другом" | "остальных"
+    )
+}
+
 pub(super) fn has_bare_reference(text: &str) -> bool {
     let lower = text.to_lowercase();
     let mut referent = false;
     for word in spoken_words(&lower) {
-        if matches!(
-            word,
-            "это"
-                | "такое"
-                | "этого"
-                | "оно"
-                | "такой"
-                | "такая"
-                | "that"
-                | "this"
-                | "it"
-        ) {
+        if contrast_word(word)
+            || matches!(
+                word,
+                "это"
+                    | "такое"
+                    | "этого"
+                    | "оно"
+                    | "такой"
+                    | "такая"
+                    | "that"
+                    | "this"
+                    | "it"
+            )
+        {
             referent = true;
             continue;
         }
         if !matches!(
             word,
             "а" | "и"
+                | "в"
+                | "во"
+                | "на"
                 | "ну"
                 | "как"
                 | "что"
@@ -432,10 +557,7 @@ pub(super) fn ends_in_bare_contrast(text: &str) -> bool {
     let Some(place) = words.next().map(str::to_lowercase) else {
         return false;
     };
-    if !matches!(
-        place.as_str(),
-        "первом" | "втором" | "третьем" | "другом" | "остальных"
-    ) {
+    if !contrast_word(&place) {
         return false;
     }
     matches!(

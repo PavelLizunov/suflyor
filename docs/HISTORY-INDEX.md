@@ -197,3 +197,21 @@ The retained folder records exact-candidate Windows/macOS checks, the independen
 review binding, synthetic baseline proof and complete post-merge CI/security.
 Read it with `git show` / `git ls-tree` at the full revision above. The evidence
 commit remains reachable through this closeout branch and its merge ancestry.
+
+## Engine catalog integration (2026-12-16)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-16-engine-catalog/ | 62a01030e837ffa91cf24d8ca3ce1221bcbc8e49 | Engine catalog verification closeout |
+
+## Omarchy sidebar and storage (2026-12-16)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-16-omarchy-storage/ | c46eb1465cbfd01b2bb81448420d0aa99f5cc701 | Sidebar and storage verification closeout |
+
+## Hybrid question detection (2026-12-18)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-18-hybrid/ | 731dbc2b3ab347bf9cac52912bba46f695215f6d | Hybrid detector verification closeout |

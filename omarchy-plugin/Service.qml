@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtCore as Core
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -12,10 +13,26 @@ Item {
   id: root
 
   property var manifest: null
+  signal modelCatalogueRequested()
   IpcHandler {
     target: "io.github.pavellizunov.suflyor.status"
+    // The bar and desktop shortcut open the same Settings window. Wait for
+    // suflyord to publish it before navigating, and preserve unsaved edits.
+    function models(): bool {
+      const bar = remoteClient.first("OverlayBarWindow")
+      if (!root.running || !bar) return false
+      const settings = remoteClient.first("SettingsWindow")
+      if (settings && settings.visible) root.modelCatalogueRequested()
+      else remoteClient.call(bar.winId, "open-settings-clicked", [], function(value, error) {
+        if (!error) Qt.callLater(function() { root.modelCatalogueRequested() })
+      })
+      return true
+    }
+    function strip(mode: int): bool { return root.setStrip(mode) }
+    function stop(): bool { return root.quitDaemon() }
+    function start(): bool { return root.startDaemon() }
     function status(): string {
-      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running,
+      return JSON.stringify({uiSource: String(Qt.resolvedUrl(".")), running: root.running, stopped: root.userStopped, strip: root.stripMode,
         stealthRequested: root.stealthRequested, stealthRuleApplied: root.stealthRuleApplied,
         windows: remoteClient.windowList.map(function(w) { return {id: w.winId, type: w.type, visible: w.visible, geometry: w.geometry} })})
     }
@@ -69,7 +86,7 @@ Item {
   // suflyord runs detached, so a shell restart does not end a session; its singleton
   // lock makes a second start exit at once. Started only while nobody answers.
   function ensureDaemon() {
-    if (remoteClient.connected || root.daemonFailed) return
+    if (remoteClient.connected || root.daemonFailed || root.userStopped) return
     var now = Date.now()
     if (now - root.lastStart < 10000) return
     if (root.startAttempts >= 3) {
@@ -81,11 +98,32 @@ Item {
     Quickshell.execDetached([root.binDir + "suflyord"])
   }
 
+  function quitDaemon() {
+    layoutPrefs.stopped = true
+    layoutPrefs.sync()
+    root.expandedTile = ""
+    const bar = remoteClient.first("OverlayBarWindow")
+    if (bar) remoteClient.call(bar.winId, "quit-confirm", [])
+    else Quickshell.execDetached([root.binDir + "suflyord", "--command", "quit"])
+    return true
+  }
+
+  function startDaemon() {
+    layoutPrefs.stopped = false
+    layoutPrefs.sync()
+    root.daemonFailed = false
+    root.startAttempts = 0
+    root.lastStart = 0
+    root.ensureDaemon()
+    remoteClient.reconnect()
+    return true
+  }
+
   // A surface opens on the focused monitor, as the shell's own overlays do, and stays there.
   function focusedScreen() {
     var monitor = Hyprland.focusedMonitor
     var name = monitor ? String(monitor.name || "") : ""
-    for (var i = 0; i < Quickshell.screens.length; i++) {
+    for (let i = 0; i < Quickshell.screens.length; i++) {
       if (Quickshell.screens[i].name === name) return Quickshell.screens[i]
     }
     return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null
@@ -94,8 +132,68 @@ Item {
   RemoteClient {
     id: remoteClient
     locale: root.shellLocale
-    onConnectedChanged: if (connected) root.startAttempts = 0
+    autoConnect: !root.userStopped
+    onConnectedChanged: if (connected) {
+      root.startAttempts = 0
+      if (layoutPrefs.stopped) {
+        layoutPrefs.stopped = false
+        layoutPrefs.sync()
+      }
+    }
   }
+
+  Core.Settings {
+    id: layoutPrefs
+    location: "file://" + (Quickshell.env("XDG_CONFIG_HOME") || Quickshell.env("HOME") + "/.config") + "/suflyor/omarchy-layout.ini"
+    property int mode: 0
+    property string monitor: ""
+    property bool autoCloseDocked: false
+    property string restoreWideMonitor: ""
+    property bool stopped: false
+  }
+  readonly property bool userStopped: layoutPrefs.stopped
+  readonly property int stripMode: layoutPrefs.mode
+  readonly property bool stripAutoClose: layoutPrefs.autoCloseDocked
+  readonly property var stripScreen: !layoutPrefs.mode ? null
+    : (Quickshell.screens.find(s => s.name === layoutPrefs.monitor) || root.focusedScreen())
+  readonly property string stripMonitorName: stripScreen ? String(stripScreen.name || "") : ""
+  function sidebarWidth(screen, mode) {
+    if (!screen || !mode) return 0
+    return mode === 1 ? Math.round(screen.width - screen.height * 1.6)
+                      : Math.min(320, Math.floor(screen.width / 3))
+  }
+  readonly property int stripWidth: sidebarWidth(stripScreen, stripMode)
+  readonly property bool docked: root.running && root.stripWidth >= 128
+  property string expandedTile: ""
+  function setStrip(mode, targetScreen, restoreWideMonitor) {
+    const screen = targetScreen || root.focusedScreen()
+    if (![0, 1, 2].includes(mode) || (mode && sidebarWidth(screen, mode) < 128)) return false
+    layoutPrefs.restoreWideMonitor = restoreWideMonitor || ""
+    layoutPrefs.monitor = mode ? screen.name : ""
+    layoutPrefs.mode = mode
+    layoutPrefs.sync()
+    root.expandedTile = ""
+    return true
+  }
+  function toggleDesktopStrip() {
+    if (stripMode !== 1)
+      return setStrip(1, root.focusedScreen(), stripMode === 2 ? stripMonitorName : "")
+    const previous = Quickshell.screens.find(s => s.name === layoutPrefs.restoreWideMonitor)
+    return previous && sidebarWidth(previous, 2) >= 128 ? setStrip(2, previous) : setStrip(0)
+  }
+  function setStripAutoClose(enabled) {
+    layoutPrefs.autoCloseDocked = !!enabled
+    layoutPrefs.sync()
+  }
+  function moveStripToFocusedMonitor() {
+    if (!layoutPrefs.mode) return false
+    const screen = root.focusedScreen()
+    if (sidebarWidth(screen, layoutPrefs.mode) < 128) return false
+    layoutPrefs.monitor = screen.name
+    layoutPrefs.sync()
+    return true
+  }
+  ReadingStrip { service: root }
 
   // One layer per tile; Variants keeps a tile's surface while others open and close.
   Variants {
@@ -120,7 +218,7 @@ Item {
   Timer {
     interval: 2000
     repeat: true
-    running: !remoteClient.connected && !root.daemonFailed
+    running: !remoteClient.connected && !root.daemonFailed && !root.userStopped
     onTriggered: root.ensureDaemon()
   }
 

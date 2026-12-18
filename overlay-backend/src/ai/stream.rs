@@ -1,10 +1,11 @@
 use super::control::{
-    apply_local_no_think, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
+    http_client_for_endpoint, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
 };
 use super::provider;
 use super::tps::{begin_request, record_stream_tps};
 use super::types::{AiEndpoint, AiEvent, AiProtocol, ChatMessage};
+use crate::local_ai::catalog::RequestMode;
 use anyhow::{anyhow, Context, Result};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -24,6 +25,7 @@ pub fn stream_chat(
             model,
             reasoning_effort: None,
             is_local: false,
+            local_policy: None,
         },
         messages,
         max_tokens,
@@ -35,17 +37,32 @@ pub fn stream_chat_endpoint(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
 ) -> mpsc::Receiver<AiEvent> {
-    stream_chat_endpoint_with(endpoint, messages, max_tokens, true, false)
+    stream_chat_endpoint_with(
+        endpoint,
+        messages,
+        max_tokens,
+        true,
+        false,
+        RequestMode::Deep,
+    )
 }
 
 /// Fast live answers skip tools unless the user enabled web lookup.
 /// Web-enabled fast answers keep the short format and use the bounded agent path.
+/// Reasoning behavior is resolved separately from `fast` via `RequestMode`:
+/// `Swift-Qwen4-35B-A3B` with `Auto` keeps short reasoning while preserving the
+/// 512-token fast answer cap and bounded web-tool limits.
 pub fn stream_live_chat_endpoint(
     endpoint: AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     fast: bool,
 ) -> mpsc::Receiver<AiEvent> {
+    let mode = if fast {
+        RequestMode::FastLive
+    } else {
+        RequestMode::Deep
+    };
     stream_chat_endpoint_with(
         endpoint,
         messages,
@@ -56,20 +73,41 @@ pub fn stream_live_chat_endpoint(
         },
         !fast || super::tools::web_enabled(),
         fast,
+        mode,
     )
 }
 
+/// Live auto-tile stream without tools: honors the recipe's `FastLive`/`Deep`
+/// thinking policy instead of forcing reasoning off unconditionally.
+pub fn stream_live_chat_endpoint_plain(
+    endpoint: AiEndpoint,
+    messages: Vec<ChatMessage>,
+    max_tokens: u32,
+    fast: bool,
+) -> mpsc::Receiver<AiEvent> {
+    let mode = if fast {
+        RequestMode::FastLive
+    } else {
+        RequestMode::Deep
+    };
+    stream_chat_endpoint_with(endpoint, messages, max_tokens, false, fast, mode)
+}
+
 /// Same stream without the local model's tools: one request, answer only.
-/// Auto-tiles use it while web lookup is off; definitions always stay on this path.
-/// `no_think` turns a local model's reasoning off for this request whatever
-/// the reasoning setting says (fast answers on a call).
+/// Used by short term definitions (`no_think = true` -> `RequestMode::Structured`,
+/// always disabling reasoning regardless of recipe or toggle).
 pub fn stream_chat_endpoint_plain(
     endpoint: AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     no_think: bool,
 ) -> mpsc::Receiver<AiEvent> {
-    stream_chat_endpoint_with(endpoint, messages, max_tokens, false, no_think)
+    let mode = if no_think {
+        RequestMode::Structured
+    } else {
+        RequestMode::Deep
+    };
+    stream_chat_endpoint_with(endpoint, messages, max_tokens, false, no_think, mode)
 }
 
 fn stream_chat_endpoint_with(
@@ -77,7 +115,8 @@ fn stream_chat_endpoint_with(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     allow_tools: bool,
-    no_think: bool,
+    fast: bool,
+    mode: RequestMode,
 ) -> mpsc::Receiver<AiEvent> {
     let request_started_at = std::time::Instant::now();
     let request_id = begin_request();
@@ -143,9 +182,10 @@ fn stream_chat_endpoint_with(
             }
             return;
         }
-        if crate::deep_lock::endpoint_blocked(
+        if crate::deep_lock::endpoint_blocked_for_policy(
             crate::deep_lock::deep_lock_active(),
             &endpoint.base_url,
+            endpoint.local_policy.as_ref(),
         ) {
             let _ = tx
                 .send(AiEvent::Error {
@@ -181,7 +221,8 @@ fn stream_chat_endpoint_with(
                 messages,
                 max_tokens,
                 allow_tools,
-                no_think,
+                fast,
+                mode,
                 tx.clone(),
                 request_id,
                 request_started_at,
@@ -224,7 +265,8 @@ pub(crate) async fn stream_inner(
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     allow_tools: bool,
-    no_think: bool,
+    fast: bool,
+    mode: RequestMode,
     tx: mpsc::Sender<AiEvent>,
     request_id: u64,
     request_started_at: std::time::Instant,
@@ -238,8 +280,11 @@ pub(crate) async fn stream_inner(
         }
         return Ok(());
     }
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
     if allow_tools && super::agent::applies(&endpoint) {
@@ -247,7 +292,8 @@ pub(crate) async fn stream_inner(
             endpoint,
             messages,
             max_tokens,
-            no_think,
+            fast,
+            mode,
             tx,
             request_id,
             request_started_at,
@@ -258,7 +304,7 @@ pub(crate) async fn stream_inner(
         endpoint,
         messages,
         max_tokens,
-        no_think,
+        mode,
         tx,
         request_id,
         request_started_at,
@@ -271,12 +317,12 @@ pub(crate) async fn stream_plain(
     endpoint: AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
-    no_think: bool,
+    mode: RequestMode,
     tx: mpsc::Sender<AiEvent>,
     request_id: u64,
     request_started_at: std::time::Instant,
 ) -> Result<()> {
-    let client = http_client();
+    let client = http_client_for_endpoint(&endpoint);
 
     let url = format!(
         "{}/{}",
@@ -296,7 +342,7 @@ pub(crate) async fn stream_plain(
     apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
     if endpoint.protocol == AiProtocol::OpenAiCompatible {
         apply_prompt_cache(&mut body);
-        apply_local_no_think(&mut body, no_think && endpoint.is_local);
+        apply_local_policy(&mut body, &endpoint, mode);
         apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
         super::local_server::apply_server_hints(&mut body, &endpoint).await;
     }

@@ -1,0 +1,1098 @@
+{
+  "schema": 1,
+  "revision": 1,
+  "generated_at": "2026-12-16T00:00:00Z",
+  "engines": [
+    {
+      "id": "basalt",
+      "name": "Basalt",
+      "summary": "High-speed Blackwell (sm_120/sm_121) MoE engine for NVFP4 .basalt packs with VRAM + RAM spillover.",
+      "install_mode": "managed_setup",
+      "license": "MIT",
+      "homepage": "https://github.com/jesdga95/basalt",
+      "default_port": 8092,
+      "supported_os": [
+        "windows",
+        "linux"
+      ],
+      "supported_backends": [
+        "cuda"
+      ],
+      "supports_managed_install": true
+    },
+    {
+      "id": "strata",
+      "name": "Strata",
+      "summary": "Universal MoE inference engine with signed component feeds for NVIDIA CUDA, AMD HIP, Intel SYCL, and macOS Metal.",
+      "install_mode": "managed_setup",
+      "license": "MIT",
+      "homepage": "https://github.com/Niko1221/Strata",
+      "default_port": 8090,
+      "supported_os": [
+        "windows",
+        "linux",
+        "mac_os"
+      ],
+      "supported_backends": [
+        "cuda",
+        "hip",
+        "sycl",
+        "metal"
+      ],
+      "supports_managed_install": true
+    },
+    {
+      "id": "poly_strata",
+      "name": "PolyStrata",
+      "summary": "Multi-model Strata fork with prebuilt CUDA 13, AMD HIP (RDNA 1-4/iGPU), and macOS Metal builds.",
+      "install_mode": "prebuilt_archive",
+      "license": "MIT",
+      "homepage": "https://github.com/simplexai-labs/PolyStrata",
+      "default_port": 8091,
+      "supported_os": [
+        "windows",
+        "linux",
+        "mac_os"
+      ],
+      "supported_backends": [
+        "cuda",
+        "hip",
+        "metal"
+      ],
+      "supports_managed_install": true
+    },
+    {
+      "id": "mlx",
+      "name": "MLX",
+      "summary": "Native Apple Silicon inference via MLX unified memory.",
+      "install_mode": "managed_setup",
+      "license": "MIT",
+      "homepage": "https://github.com/ml-explore/mlx-lm",
+      "default_port": null,
+      "supported_os": [
+        "mac_os"
+      ],
+      "supported_backends": [
+        "metal"
+      ],
+      "supports_managed_install": true
+    },
+    {
+      "id": "llama_cpp",
+      "name": "llama.cpp",
+      "summary": "Compatibility fallback engine for GGUF models, Gemma 4, Vulkan, and CPU execution.",
+      "install_mode": "prebuilt_archive",
+      "license": "MIT",
+      "homepage": "https://github.com/ggml-org/llama.cpp",
+      "default_port": 8080,
+      "supported_os": [
+        "windows",
+        "linux",
+        "mac_os"
+      ],
+      "supported_backends": [
+        "cuda",
+        "vulkan",
+        "metal",
+        "cpu"
+      ],
+      "supports_managed_install": true
+    },
+    {
+      "id": "plinth",
+      "name": "Plinth Gateway",
+      "summary": "Attachable local multi-engine gateway (Basalt, Strata, PolyStrata, llama.cpp) on 127.0.0.1:17870.",
+      "install_mode": "external_only",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/Scorp1o117/plinth",
+      "default_port": 17870,
+      "supported_os": [
+        "windows",
+        "linux"
+      ],
+      "supported_backends": [
+        "cuda",
+        "hip",
+        "vulkan",
+        "cpu"
+      ],
+      "supports_managed_install": false
+    },
+    {
+      "id": "maya",
+      "name": "Project Maya",
+      "summary": "Expert source-built MoE engine with GPU/RAM/NVMe expert tiering (attach an existing local server).",
+      "install_mode": "external_only",
+      "license": "MIT",
+      "homepage": "https://github.com/mw00/project-maya",
+      "default_port": 8080,
+      "supported_os": [
+        "windows",
+        "linux",
+        "mac_os"
+      ],
+      "supported_backends": [
+        "cuda",
+        "hip",
+        "sycl",
+        "metal",
+        "cpu"
+      ],
+      "supports_managed_install": false
+    }
+  ],
+  "packages": [
+    {
+      "id": "basalt-0.8.0-windows-x64",
+      "engine": "basalt",
+      "version": "0.8.0",
+      "os": "windows",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "archs": [
+        "sm_120"
+      ],
+      "min_driver": "580",
+      "min_cuda": [
+        13,
+        0
+      ],
+      "artifacts": [
+        {
+          "name": "basalt-v0.8.0-windows-x64.zip",
+          "url": "https://github.com/jesdga95/basalt/releases/download/v0.8.0/basalt-v0.8.0-windows-x64.zip",
+          "bytes": 91517185,
+          "sha256": "2fdcc6b2a0644152b075539fbabb11671398afb20a45163283024eed8b5a26bd",
+          "revision": "v0.8.0"
+        },
+        {
+          "name": "uv-x86_64-pc-windows-msvc.zip",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-pc-windows-msvc.zip",
+          "bytes": 16060919,
+          "sha256": "acd56d3aa1f34368c52f7f5d3230abdf3e17f43247c396c0096821f5219b5c6c",
+          "revision": "0.13.15"
+        },
+        {
+          "name": "nvidia_cublas-13.1.1.3-py3-none-win_amd64.whl",
+          "url": "https://files.pythonhosted.org/packages/45/9e/2f562daf80eb8f7a685fb7bea4fda71f6048e4f359d6fdd1b6e70206cb2f/nvidia_cublas-13.1.1.3-py3-none-win_amd64.whl",
+          "bytes": 404358158,
+          "sha256": "b6cdce694e47ff6aadf0a69df1cab6628d696f5ff56e8d16af50309d855fa20f",
+          "revision": "13.1.1.3"
+        }
+      ]
+    },
+    {
+      "id": "basalt-0.8.0-linux-x64",
+      "engine": "basalt",
+      "version": "0.8.0",
+      "os": "linux",
+      "arch": "x86_64",
+      "backend": "cuda",
+      "archs": [
+        "sm_120"
+      ],
+      "min_driver": "580",
+      "min_cuda": [
+        13,
+        0
+      ],
+      "artifacts": [
+        {
+          "name": "basalt-v0.8.0-linux-x64.tar.gz",
+          "url": "https://github.com/jesdga95/basalt/releases/download/v0.8.0/basalt-v0.8.0-linux-x64.tar.gz",
+          "bytes": 95759592,
+          "sha256": "f398fc998b1d54136c400684607c6e0ee2bb2c4169f179c700976c7da0da85bd",
+          "revision": "v0.8.0"
+        },
+        {
+          "name": "uv-x86_64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-x86_64-unknown-linux-gnu.tar.gz",
+          "bytes": 17665243,
+          "sha256": "0bfe1e1319fcf977189b2cae1e39de6525f9412714a580b5c6d209d03e7dceab",
+          "revision": "0.13.15"
+        },
+        {
+          "name": "nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_x86_64.whl",
+          "url": "https://files.pythonhosted.org/packages/3b/cd/154ca20c38269e05eff77c1464e6c1da89f50a6390b565e9d82e06bc11e1/nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_x86_64.whl",
+          "bytes": 423138758,
+          "sha256": "37936a16db8fe4ac1f065c2139360608a543a09275cb1a1af612e08cfa065436",
+          "revision": "13.1.1.3"
+        }
+      ]
+    },
+    {
+      "id": "basalt-0.8.0-linux-arm64",
+      "engine": "basalt",
+      "version": "0.8.0",
+      "os": "linux",
+      "arch": "aarch64",
+      "backend": "cuda",
+      "archs": [
+        "sm_121"
+      ],
+      "min_driver": "580",
+      "min_cuda": [
+        13,
+        0
+      ],
+      "artifacts": [
+        {
+          "name": "basalt-v0.8.0-linux-arm64.tar.gz",
+          "url": "https://github.com/jesdga95/basalt/releases/download/v0.8.0/basalt-v0.8.0-linux-arm64.tar.gz",
+          "bytes": 93423347,
+          "sha256": "c6397456f127008ee101e6bbbccc48f1cf8dfe7c15a2bfc8912432e214801927",
+          "revision": "v0.8.0"
+        },
+        {
+          "name": "uv-aarch64-unknown-linux-gnu.tar.gz",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-unknown-linux-gnu.tar.gz",
+          "bytes": 16705348,
+          "sha256": "9c7ffc5ef480251577f6388ef1c09b5d717a61df5b23bdbd03ebf63ee9102767",
+          "revision": "0.13.15"
+        },
+        {
+          "name": "nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_aarch64.whl",
+          "url": "https://files.pythonhosted.org/packages/a7/a1/0bd24ee8c8d03adac032fd2909426a00c88f8c57961b1277ded97f91119f/nvidia_cublas-13.1.1.3-py3-none-manylinux_2_27_aarch64.whl",
+          "bytes": 542848918,
+          "sha256": "b7a210458267ac818974c53038fbec2e969d5c99f305ab15c72522fa9f001dd5",
+          "revision": "13.1.1.3"
+        }
+      ]
+    },
+    {
+      "id": "basalt-0.8.0-windows-arm64",
+      "engine": "basalt",
+      "version": "0.8.0",
+      "os": "windows",
+      "arch": "aarch64",
+      "backend": "cuda",
+      "archs": [
+        "sm_121"
+      ],
+      "min_driver": "580",
+      "min_cuda": [
+        13,
+        4
+      ],
+      "artifacts": [
+        {
+          "name": "basalt-v0.8.0-windows-arm64.zip",
+          "url": "https://github.com/jesdga95/basalt/releases/download/v0.8.0/basalt-v0.8.0-windows-arm64.zip",
+          "bytes": 90896089,
+          "sha256": "60f8a290701193002f7880507cdf10922acfe0191aee12b3f99f98322cda8e56",
+          "revision": "v0.8.0"
+        },
+        {
+          "name": "uv-aarch64-pc-windows-msvc.zip",
+          "url": "https://github.com/astral-sh/uv/releases/download/0.13.15/uv-aarch64-pc-windows-msvc.zip",
+          "bytes": 16191729,
+          "sha256": "3992b7145b046670430ef0b7797c6df30072f934c944cc3cd0ef67630eef2055",
+          "revision": "0.13.15"
+        }
+      ]
+    }
+  ],
+  "recipes": [
+    {
+      "id": "basalt-swift-qwen4-35b-a3b",
+      "title": "Swift-Qwen4-35B-A3B (Basalt)",
+      "family": "qwen4",
+      "engine": "basalt",
+      "model_id": "Swift-Qwen4-35B-A3B",
+      "format": "basalt_pack",
+      "license": "Apache-2.0",
+      "artifacts": [
+        {
+          "name": "Swift-Qwen4-35B-A3B-NVFP4.basalt",
+          "url": "https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-Basalt/resolve/6426489350c36128bae5bba7da23fa0eded3aaa9/Swift-Qwen4-35B-A3B-NVFP4.basalt",
+          "bytes": 34384266875,
+          "sha256": "e8b3afdd3494e4b6230fe15e627bda6fdac972787de7110701f55f3fce307052",
+          "revision": "6426489350c36128bae5bba7da23fa0eded3aaa9"
+        }
+      ],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "supports_ple_io_ram": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": true,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 16106127360,
+        "recommended_vram_bytes": 32212254720,
+        "min_ram_bytes": 32212254720,
+        "recommended_ram_bytes": 64424509440,
+        "disk_bytes": 37000000000,
+        "allowed_compute_caps": [
+          120,
+          121
+        ],
+        "min_driver": "580",
+        "min_cuda": [
+          13,
+          0
+        ],
+        "supported_os": [
+          "windows",
+          "linux"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda"
+        ],
+        "required_external_deps": [
+          "uv",
+          "CUDA 13 cuBLAS"
+        ]
+      },
+      "fast": {
+        "mode": "allow_short",
+        "effort": "low"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "short_reasoning_budget_tokens": 64,
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "balanced",
+        "quality",
+        "vision"
+      ],
+      "notes": "Low-thinking Swift variant of Qwen4-35B-A3B on Blackwell (sm_120/sm_121); keeps short thinking enabled in fast live mode."
+    },
+    {
+      "id": "basalt-qwen4-35b-a3b",
+      "title": "Qwen4-35B-A3B NVFP4 (Basalt)",
+      "family": "qwen4",
+      "engine": "basalt",
+      "model_id": "Qwen4-35B-A3B",
+      "format": "basalt_pack",
+      "license": "Apache-2.0",
+      "artifacts": [
+        {
+          "name": "Qwen4-35B-A3B-NVFP4.basalt",
+          "url": "https://huggingface.co/jesdga/Qwen4-35B-A3B-Basalt/resolve/e986e975935d96b01f491dd9f9bf4ca9dce112d5/Qwen4-35B-A3B-NVFP4.basalt",
+          "bytes": 34384266513,
+          "sha256": "09bc931b1a7b8e2544fcc2b9d8c567f72e778fd4b4cbad0d7c21f7a74e3d07c0",
+          "revision": "e986e975935d96b01f491dd9f9bf4ca9dce112d5"
+        }
+      ],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "supports_ple_io_ram": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": true,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 16106127360,
+        "recommended_vram_bytes": 32212254720,
+        "min_ram_bytes": 32212254720,
+        "recommended_ram_bytes": 64424509440,
+        "disk_bytes": 37000000000,
+        "allowed_compute_caps": [
+          120,
+          121
+        ],
+        "min_driver": "580",
+        "min_cuda": [
+          13,
+          0
+        ],
+        "supported_os": [
+          "windows",
+          "linux"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda"
+        ],
+        "required_external_deps": [
+          "uv",
+          "CUDA 13 cuBLAS"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "balanced",
+        "quality",
+        "vision"
+      ],
+      "notes": "Standard Qwen4-35B-A3B NVFP4 .basalt pack for Blackwell GPUs."
+    },
+    {
+      "id": "strata-qwen4-35b-a3b",
+      "title": "Qwen4-35B-A3B (Strata)",
+      "family": "qwen4",
+      "engine": "strata",
+      "model_id": "Qwen4-35B-A3B-Strata",
+      "format": "strata_native",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": false,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 12884901888,
+        "recommended_vram_bytes": 25769803776,
+        "min_ram_bytes": 32212254720,
+        "recommended_ram_bytes": 34359738368,
+        "disk_bytes": 24000000000,
+        "min_compute_cap": 75,
+        "min_driver": "575.51",
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip",
+          "sycl",
+          "metal"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "preview",
+      "goals": [
+        "balanced",
+        "quality"
+      ],
+      "notes": "Qwen4-35B-A3B via Strata across NVIDIA RTX 20+, AMD HIP, Intel SYCL, and Apple Silicon."
+    },
+    {
+      "id": "strata-inkling-2-mini-sq15",
+      "title": "Inkling 2 Mini SQ-15 (Strata)",
+      "family": "inkling2",
+      "engine": "strata",
+      "model_id": "inkling-2-mini-sq-15",
+      "format": "strata_native",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": true,
+          "inkling_budget_one_close": true
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 17179869184,
+        "recommended_vram_bytes": 17179869184,
+        "hip_recommended_vram_bytes": 18253611008,
+        "min_ram_bytes": 68719476736,
+        "recommended_ram_bytes": 68719476736,
+        "disk_bytes": 27917287424,
+        "min_compute_cap": 75,
+        "min_driver": "580.65",
+        "supported_os": [
+          "windows",
+          "linux"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "balanced",
+        "quality"
+      ],
+      "notes": "Managed Strata setup profile for Inkling 2 Mini SQ-15 (16 GiB VRAM / 64 GiB RAM; 17 GiB VRAM recommended on AMD HIP)."
+    },
+    {
+      "id": "strata-inkling-2-mini-sq10",
+      "title": "Inkling 2 Mini SQ-10 (Strata)",
+      "family": "inkling2",
+      "engine": "strata",
+      "model_id": "inkling-2-mini-sq-10",
+      "format": "strata_native",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": true,
+          "inkling_budget_one_close": true
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 8589934592,
+        "recommended_vram_bytes": 12884901888,
+        "min_ram_bytes": 34359738368,
+        "recommended_ram_bytes": 34359738368,
+        "disk_bytes": 21474836480,
+        "min_compute_cap": 75,
+        "min_driver": "580.65",
+        "supported_os": [
+          "windows",
+          "linux"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "balanced",
+        "low_memory"
+      ],
+      "notes": "Managed Strata setup profile for Inkling 2 Mini SQ-10 (8 GiB VRAM / 32 GiB RAM)."
+    },
+    {
+      "id": "polystrata-qwen36-35b-a3b",
+      "title": "Qwen3.6-35B-A3B (PolyStrata)",
+      "family": "qwen36",
+      "engine": "poly_strata",
+      "model_id": "Qwen3.6-35B-A3B",
+      "format": "poly_strata_pack",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": false,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 12884901888,
+        "recommended_vram_bytes": 25769803776,
+        "min_ram_bytes": 25769803776,
+        "recommended_ram_bytes": 34359738368,
+        "disk_bytes": 22000000000,
+        "min_compute_cap": 75,
+        "min_cuda": [
+          13,
+          0
+        ],
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip",
+          "metal"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "preview",
+      "goals": [
+        "balanced",
+        "quality"
+      ],
+      "notes": "PolyStrata MoE alternative with CUDA 13, AMD HIP (RDNA 1-4 / iGPU), and Metal builds."
+    },
+    {
+      "id": "mlx-gemma-4-26b",
+      "title": "Gemma 4 26B-A4B (MLX)",
+      "family": "gemma4",
+      "engine": "mlx",
+      "model_id": "mlx-community/gemma-4-26B-A4B-it-heretic-msq-2.6bit",
+      "format": "mlx",
+      "license": "Gemma",
+      "artifacts": [],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": false,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": false,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_ram_bytes": 25769803776,
+        "recommended_ram_bytes": 34359738368,
+        "disk_bytes": 16000000000,
+        "supported_os": [
+          "mac_os"
+        ],
+        "supported_arch": [
+          "aarch64"
+        ],
+        "supported_backends": [
+          "metal"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "balanced",
+        "quality",
+        "vision"
+      ],
+      "notes": "Native Apple Silicon MLX catalog profile."
+    },
+    {
+      "id": "mlx-lfm25-8b",
+      "title": "LFM2.5 8B (MLX)",
+      "family": "lfm25",
+      "engine": "mlx",
+      "model_id": "LiquidAI/LFM2.5-8B-A1B-MLX-4bit",
+      "format": "mlx",
+      "license": "LFM-1.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": false,
+        "tools": true,
+        "reasoning": false,
+        "moe_offload": false,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": false,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_ram_bytes": 17179869184,
+        "recommended_ram_bytes": 17179869184,
+        "disk_bytes": 5500000000,
+        "supported_os": [
+          "mac_os"
+        ],
+        "supported_arch": [
+          "aarch64"
+        ],
+        "supported_backends": [
+          "metal"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "low_memory"
+      ],
+      "notes": "Fast native Apple Silicon MLX profile for 16 GB Macs."
+    },
+    {
+      "id": "llama-gemma-4-26b-a4b",
+      "title": "Gemma 4 26B-A4B (llama.cpp)",
+      "family": "gemma4",
+      "engine": "llama_cpp",
+      "model_id": "gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf",
+      "format": "gguf",
+      "license": "Gemma",
+      "artifacts": [
+        {
+          "name": "gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf",
+          "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb4/gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf",
+          "bytes": 10546934240,
+          "sha256": "2a1d26dfe6ea00a467940a5728316af6edb366bbdba950d65b85d232392fb658",
+          "revision": "c099eb4"
+        },
+        {
+          "name": "mmproj-F16.gguf",
+          "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/c099eb4/mmproj-F16.gguf",
+          "bytes": 1193058784,
+          "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f",
+          "revision": "c099eb4"
+        }
+      ],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": false,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 8589934592,
+        "recommended_vram_bytes": 17179869184,
+        "min_ram_bytes": 25769803776,
+        "recommended_ram_bytes": 34359738368,
+        "disk_bytes": 11739993024,
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "vulkan",
+          "metal",
+          "cpu"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "balanced",
+        "quality",
+        "vision"
+      ],
+      "notes": "Compatibility GGUF MoE profile via llama.cpp with pinned weights and vision projector."
+    },
+    {
+      "id": "llama-gemma-4-12b-qat",
+      "title": "Gemma 4 12B QAT (llama.cpp)",
+      "family": "gemma4",
+      "engine": "llama_cpp",
+      "model_id": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+      "format": "gguf",
+      "license": "Gemma",
+      "artifacts": [
+        {
+          "name": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+          "url": "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/980b060c40a8539ac159e0501a3e0f66a6365af3/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+          "bytes": 6716356800,
+          "sha256": "90fd44e29e0d7cffeb0fd00dc73cfdab9ed0b0e95306ecf7821ea634c940c370",
+          "revision": "980b060c40a8539ac159e0501a3e0f66a6365af3"
+        },
+        {
+          "name": "mmproj-12b-F16.gguf",
+          "url": "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/980b060c40a8539ac159e0501a3e0f66a6365af3/mmproj-F16.gguf",
+          "bytes": 175115840,
+          "sha256": "ecc4e93128da8363b7dbf2193eab98cf1142353f52ceaa0c95c0872997aaadd3",
+          "revision": "980b060c40a8539ac159e0501a3e0f66a6365af3"
+        }
+      ],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": false,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": false,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 8589934592,
+        "recommended_vram_bytes": 12884901888,
+        "min_ram_bytes": 17179869184,
+        "recommended_ram_bytes": 25769803776,
+        "disk_bytes": 6891472640,
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "vulkan",
+          "metal",
+          "cpu"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "balanced",
+        "low_memory",
+        "vision"
+      ],
+      "notes": "RAM-safe GGUF fallback via llama.cpp with pinned revision and vision projector."
+    },
+    {
+      "id": "llama-gemma-4-e4b",
+      "title": "Gemma 4 E4B (llama.cpp legacy)",
+      "family": "gemma4",
+      "engine": "llama_cpp",
+      "model_id": "gemma-4-E4B-it-Q4_K_M.gguf",
+      "format": "gguf",
+      "license": "Gemma",
+      "artifacts": [
+        {
+          "name": "gemma-4-E4B-it-Q4_K_M.gguf",
+          "url": "https://huggingface.co/unsloth/gemma-4-E4B-it-GGUF/resolve/bfc15c382204943c3a8fff0c750b94ae2364d7a3/gemma-4-E4B-it-Q4_K_M.gguf",
+          "bytes": 4977171584,
+          "sha256": "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87",
+          "revision": "bfc15c382204943c3a8fff0c750b94ae2364d7a3"
+        }
+      ],
+      "capabilities": {
+        "vision": false,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": false,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": false,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 6442450944,
+        "recommended_vram_bytes": 8589934592,
+        "min_ram_bytes": 17179869184,
+        "recommended_ram_bytes": 17179869184,
+        "disk_bytes": 4977171584,
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "vulkan",
+          "metal",
+          "cpu"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "verified",
+      "goals": [
+        "fast_live",
+        "low_memory"
+      ],
+      "notes": "Compact legacy GGUF profile for smaller GPUs or CPU fallback."
+    },
+    {
+      "id": "plinth-gateway",
+      "title": "Plinth Local Gateway (external)",
+      "family": "gateway",
+      "engine": "plinth",
+      "model_id": "auto",
+      "format": "open_ai_remote",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "disk_bytes": 0,
+        "supported_os": [
+          "windows",
+          "linux"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip",
+          "vulkan",
+          "cpu"
+        ]
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "preview",
+      "goals": [
+        "balanced",
+        "quality"
+      ],
+      "notes": "Connect Suflyor to an already installed Plinth gateway at http://127.0.0.1:17870/v1."
+    },
+    {
+      "id": "maya-qwen4-35b-a3b",
+      "title": "Qwen4-35B-A3B FITQ (Project Maya external)",
+      "family": "qwen4",
+      "engine": "maya",
+      "model_id": "qwen4-fitq-4.0bpw",
+      "format": "maya_managed",
+      "license": "Apache-2.0",
+      "artifacts": [],
+      "capabilities": {
+        "vision": true,
+        "tools": true,
+        "reasoning": true,
+        "moe_offload": true,
+        "thinking_wire": {
+          "chat_template_enable_thinking": true,
+          "reasoning_effort": true,
+          "reasoning_budget_tokens": false,
+          "inkling_budget_one_close": false
+        }
+      },
+      "requirements": {
+        "min_vram_bytes": 8589934592,
+        "recommended_vram_bytes": 25769803776,
+        "min_ram_bytes": 34359738368,
+        "recommended_ram_bytes": 68719476736,
+        "disk_bytes": 32500000000,
+        "supported_os": [
+          "windows",
+          "linux",
+          "mac_os"
+        ],
+        "supported_arch": [
+          "x86_64",
+          "aarch64"
+        ],
+        "supported_backends": [
+          "cuda",
+          "hip",
+          "sycl",
+          "metal",
+          "cpu"
+        ],
+        "required_external_deps": [
+          "local-source-build-toolchain"
+        ],
+        "pins_most_ram": true
+      },
+      "fast": {
+        "mode": "force_off"
+      },
+      "deep": {
+        "mode": "follow_user"
+      },
+      "status": "preview",
+      "goals": [
+        "quality"
+      ],
+      "notes": "Project Maya compiles from source (20-40 min) and pins most free RAM for GPU/RAM/NVMe tiering. Attach an already running Maya server."
+    }
+  ]
+}

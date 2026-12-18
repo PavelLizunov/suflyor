@@ -56,16 +56,10 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
         let Some(w) = weak.upgrade() else { return };
         let mut c = shared.write();
         let ru = c.ui_is_ru();
-        // The editor mirrors `meeting-context-input`. When it differs from the
-        // active profile's saved text, the user has unsaved edits: keep them in
-        // the editor (never persist them silently) rather than loading the
-        // draft over them.
-        let editor = w.get_meeting_context_input().to_string();
-        let saved = c
-            .active_profile_index()
-            .and_then(|idx| c.context_profiles.get(idx))
-            .map_or(c.meeting_context.as_str(), |profile| profile.context.as_str());
-        let keep_editor = editor.as_str() != saved;
+        if !super::profile_editor::can_switch(&w, &c) {
+            w.set_call_draft_status(w.get_meeting_context_result());
+            return;
+        }
         let mut next = c.clone();
         if context.trim().is_empty() || next.add_profile(name.trim()).is_none() {
             w.set_call_draft_status(
@@ -92,23 +86,13 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
         }
         *c = next;
         refresh_profiles(&w, &c);
-        if keep_editor {
-            w.set_meeting_context_input(SharedString::from(editor));
-        }
         w.set_call_draft_name("".into());
         w.set_call_draft_context("".into());
         w.set_call_seed("".into());
-        w.set_call_draft_status(SharedString::from(match (ru, keep_editor) {
-            (true, true) => format!(
-                "Активный профиль: {}. Несохранённый текст оставлен в редакторе.",
-                name.trim()
-            ),
-            (true, false) => format!("Активный профиль: {}", name.trim()),
-            (false, true) => format!(
-                "Active profile: {}. The unsaved text in the editor was kept.",
-                name.trim()
-            ),
-            (false, false) => format!("Active profile: {}", name.trim()),
+        w.set_call_draft_status(SharedString::from(if ru {
+            format!("Активный профиль — {}", name.trim())
+        } else {
+            format!("Active profile — {}", name.trim())
         }));
     });
 }

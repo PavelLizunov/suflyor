@@ -31,6 +31,10 @@ use overlay_backend::config::{SharedConfig, SttBackendCfg};
 use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use overlay_backend::journal::{now_unix_ms, Journal, JournalEvent};
 use overlay_backend::recorder::SessionRecorder;
+use overlay_backend::semantic_engine::{
+    live::{LiveDecision, LiveOptions, LiveSemanticSession},
+    SemanticSource,
+};
 use overlay_backend::stt;
 use overlay_backend::{ai, runtime as backend_runtime};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
@@ -68,6 +72,7 @@ fn prime_live_prompt(cfg: &SharedConfig) {
             model: ep.model,
             reasoning_effort: ep.reasoning_effort,
             is_local: true,
+            local_policy: ep.local_policy,
         };
         let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
             &backend_runtime::Trigger::Question(String::new()),
@@ -145,7 +150,7 @@ async fn stream_auto_tile_answer(
                 ask.no_think,
             )
         } else {
-            ai::stream_chat_endpoint_plain(
+            ai::stream_live_chat_endpoint_plain(
                 endpoint.clone(),
                 ask.messages.clone(),
                 ask.max_tokens,
@@ -506,6 +511,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // its own AppState flag in the timer handler).
         s.paused = false;
         s.semantic_session = None;
+        s.auto_semantic = None;
         // v0.22.0 — clear the previous session's auto-name + its latches/throttle.
         s.session_name = None;
         s.session_name_requested = false;
@@ -548,7 +554,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         s.mic_down_notified = false;
         s.speech_window.clear();
         s.meeting_ending_emitted = false;
-        s.recent_question_prefixes.clear();
+        s.recent_questions.clear();
         s.qa_cache.clear();
         if let Some(j) = s.journal.take() {
             // Drop the prior session's journal — drops the Arc<mpsc::Tx>
@@ -840,16 +846,24 @@ fn start_session_inner(
     lock(&rt).health_task = Some(health_task);
 
     // ===== 7. Spawn transcript forwarder =====
-    let session_gen = {
-        use overlay_backend::semantic_engine::live::{LiveOptions, LiveSemanticSession};
-
+    let (session_gen, decisions) = {
         let c = cfg.read();
         let mut state = lock(&rt);
         state.semantic_skip_mic = c.detector_skip_mic;
-        state.semantic_session = c
-            .semantic_uses_question_queue()
-            .then(|| LiveSemanticSession::start(LiveOptions::from_config(&c, 2)));
-        state.session_gen
+        let queue = c.semantic_uses_question_queue();
+        let decisions = if queue || hybrid_auto_enabled(&c) {
+            let (session, rx) =
+                LiveSemanticSession::start_observed(LiveOptions::from_config(&c, 2));
+            if queue {
+                state.semantic_session = Some(session);
+            } else {
+                state.auto_semantic = Some(session);
+            }
+            Some(rx)
+        } else {
+            None
+        };
+        (state.session_gen, decisions)
     };
     let events_for_fwd = events.clone();
     let rt_for_fwd = rt.clone();
@@ -857,6 +871,7 @@ fn start_session_inner(
     let cfg_for_fwd = cfg.clone();
     let forwarder = tokio::spawn(transcript_forwarder(
         stt_rx,
+        decisions,
         events_for_fwd,
         cfg_for_fwd,
         rt_for_fwd,
@@ -1012,13 +1027,42 @@ fn forward_audio_chunks(
 /// (Phase E4) invokes the auto-tile detector pipeline.
 async fn transcript_forwarder(
     mut stt_rx: tokio::sync::mpsc::Receiver<stt::TranscriptEvent>,
+    mut decisions: Option<tokio::sync::mpsc::Receiver<LiveDecision>>,
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     journal: Journal,
     session_gen: u64,
 ) {
-    while let Some(ev) = stt_rx.recv().await {
+    loop {
+        // Waiting for classification must never suspend audio ingress. The
+        // receiver belongs to this forwarder and is dropped with the session.
+        let ev = tokio::select! {
+            line = stt_rx.recv() => match line { Some(line) => line, None => break },
+            result = async { decisions.as_mut()?.recv().await }, if decisions.is_some() => {
+                let Some(result) = result else { decisions = None; continue };
+                let source = match result.source {
+                    SemanticSource::Mic => AudioSource::Mic,
+                    SemanticSource::System => AudioSource::System,
+                };
+                let automatic = {
+                    let s = lock(&rt);
+                    if !live_result_allowed(&s, session_gen, source, result.epoch) { continue; }
+                    s.auto_semantic.is_some()
+                };
+                journal.write(&JournalEvent::DetectorDecision {
+                    unix_ms: now_unix_ms(), text: &result.text,
+                    triggered: !result.ready.is_empty(), trigger_kind: Some(result.detector.label()),
+                });
+                if automatic {
+                    for text in result.ready {
+                        tokio::spawn(maybe_spawn_auto_tile(events.clone(), cfg.clone(), rt.clone(),
+                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch) }, session_gen));
+                    }
+                }
+                continue;
+            }
+        };
         // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
         // for both recording modes. This remains belt-and-braces for an STT
         // request already in flight when pause was pressed. No transcript line,
@@ -1061,12 +1105,25 @@ async fn transcript_forwarder(
             let detect = detector_allows(line.source, c.detector_skip_mic);
             s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-            match s.semantic_session.as_ref() {
-                Some(semantic) => {
-                    semantic.submit(ev, detect);
+            if let Some(queue) = &s.semantic_session {
+                queue.submit(ev, detect);
+                false
+            } else if let Some(auto) = &s.auto_semantic {
+                // Frequent answers are a live override. Never submit the same
+                // line to both the model and the aggressive detector.
+                if c.auto_tile_every_line
+                    || !c.auto_tiles_enabled
+                    || c.deep_lock
+                    || c.suppress_tiles
+                {
+                    auto.invalidate_pending();
+                    c.auto_tile_every_line && detect
+                } else {
+                    auto.submit(ev, detect);
                     false
                 }
-                None => detect,
+            } else {
+                detect
             }
         };
         // v0.22.0 — drive the background session-namer: first-shot once enough
@@ -1103,24 +1160,18 @@ async fn transcript_forwarder(
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
         if legacy_detect {
-            let events_for_tile = events.clone();
-            let cfg_for_tile = cfg.clone();
-            let rt_for_tile = rt.clone();
-            let journal_for_tile = journal.clone();
-            let line_text = line.text.clone();
-            // Stamp the task with the current session generation so it can
-            // detect a stop/restart that happens during its AI call.
-            tokio::spawn(async move {
-                maybe_spawn_auto_tile(
-                    events_for_tile,
-                    cfg_for_tile,
-                    rt_for_tile,
-                    journal_for_tile,
-                    line_text,
-                    session_gen,
-                )
-                .await;
-            });
+            tokio::spawn(maybe_spawn_auto_tile(
+                events.clone(),
+                cfg.clone(),
+                rt.clone(),
+                journal.clone(),
+                AutoInput {
+                    text: line.text,
+                    source: line.source,
+                    epoch: None,
+                },
+                session_gen,
+            ));
         }
     }
     log_info("transcript forwarder exit");
@@ -1230,12 +1281,63 @@ fn mic_down_notice(ui_is_ru: bool) -> (&'static str, &'static str) {
     }
 }
 
+fn hybrid_auto_enabled(c: &overlay_backend::config::Config) -> bool {
+    c.semantic_uses_local_model() && c.auto_tiles_enabled && !c.auto_tile_every_line
+}
+
+fn auto_allowed(c: &overlay_backend::config::Config, source: AudioSource) -> bool {
+    c.auto_tiles_enabled
+        && !c.suppress_tiles
+        && !c.deep_lock
+        && detector_allows(source, c.detector_skip_mic)
+}
+
+fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, epoch: u64) -> bool {
+    s.session_gen == generation
+        && !s.paused
+        && (source != AudioSource::Mic || (!s.mic_muted && !s.semantic_skip_mic))
+        && s.active_semantic()
+            .is_some_and(|session| session.is_current(epoch))
+}
+
+struct AutoInput {
+    text: String,
+    source: AudioSource,
+    // Some only for a ready, already classified question.
+    epoch: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Admission {
+    Accepted,
+    Duplicate,
+    Limited,
+}
+
+fn admit_question(state: &mut SlintRuntime, key: &str, now: Instant, cap: usize) -> Admission {
+    let recent = &mut state.recent_questions;
+    while recent
+        .front()
+        .is_some_and(|(_, ts)| now.saturating_duration_since(*ts) >= Duration::from_secs(60))
+    {
+        recent.pop_front();
+    }
+    if recent.iter().any(|(q, _)| q == key) {
+        return Admission::Duplicate;
+    }
+    if recent.len() >= cap {
+        return Admission::Limited;
+    }
+    recent.push_back((key.to_owned(), now));
+    Admission::Accepted
+}
+
 /// Phase E4 — Slint-side auto-tile detector + AI ask pipeline.
 ///
 /// Faithful port of src-tauri's `maybe_spawn_tile` (deferred from
 /// Phase B2 ports #7/#8 as binary-specific orchestrator). Same
 /// guardrails: cfg-disable / no-bearer bail, detector trigger,
-/// rate-limit, dedup, QA cache, AI ask, tile spawn.
+/// dedup, rate-limit, QA cache, AI ask, tile spawn.
 ///
 /// Differences from src-tauri version:
 /// - Spawns the tile via `events.spawn_tile_full` (trait) instead of
@@ -1248,18 +1350,32 @@ async fn maybe_spawn_auto_tile(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     journal: Journal,
-    text: String,
+    input: AutoInput,
     session_gen: u64,
 ) {
-    // "Reader mode" tile mute (config.suppress_tiles): skip auto-detected AI
-    // tiles entirely so the user can record + just listen without tiles
-    // popping up. Manual asks (F6/F9/PTT), KB, summary, and error tiles use
-    // other paths and are unaffected.
-    if cfg.read().suppress_tiles {
+    let AutoInput {
+        text,
+        source,
+        epoch,
+    } = input;
+    let allowed = || {
+        let c = cfg.read();
+        let s = lock(&rt);
+        auto_allowed(&c, source)
+            && s.session_gen == session_gen
+            && !s.paused
+            && !(source == AudioSource::Mic && s.mic_muted)
+            && epoch.is_none_or(|epoch| {
+                !c.auto_tile_every_line
+                    && s.auto_semantic
+                        .as_ref()
+                        .is_some_and(|session| session.is_current(epoch))
+            })
+    };
+    if !allowed() {
         return;
     }
     let (
-        enabled,
         every_line,
         trigger_keywords,
         protocol,
@@ -1267,6 +1383,7 @@ async fn maybe_spawn_auto_tile(
         bearer,
         model,
         reasoning_effort,
+        local_policy,
         response_language,
         meeting_context,
         cap_usd,
@@ -1285,7 +1402,6 @@ async fn maybe_spawn_auto_tile(
         let cost_free = ep.is_cost_free();
         let is_mlx = c.ai_provider == "mlx";
         (
-            c.auto_tiles_enabled,
             c.auto_tile_every_line,
             c.trigger_keywords.clone(),
             ep.protocol,
@@ -1293,6 +1409,7 @@ async fn maybe_spawn_auto_tile(
             ep.bearer,
             ep.model,
             ep.reasoning_effort,
+            ep.local_policy,
             c.response_language.clone(),
             c.meeting_context.clone(),
             c.max_session_cost_usd,
@@ -1309,27 +1426,33 @@ async fn maybe_spawn_auto_tile(
     // (llama.cpp / Ollama) need no auth, so an empty bearer is valid there —
     // gating on it blocked ALL auto-spawn when the local provider was active.
     // The P100 gateway is remote and keeps requiring its scoped bearer.
-    if !enabled || (requires_bearer && bearer.trim().is_empty()) {
+    if requires_bearer && bearer.trim().is_empty() {
         return;
     }
 
     // ===== Detector trigger =====
-    let detected = auto_tile_trigger(&text, every_line, &trigger_keywords);
-    let (triggered, trigger_kind): (bool, Option<String>) = match &detected {
-        Some(backend_runtime::Trigger::Question(_)) if every_line => {
-            (true, Some("every_line".into()))
-        }
-        Some(backend_runtime::Trigger::Question(_)) => (true, Some("question".into())),
-        Some(backend_runtime::Trigger::Keyword(kw, _)) => (true, Some(format!("keyword:{kw}"))),
-        None => (false, None),
+    let trigger = if epoch.is_some() {
+        // Model decisions may deliberately have no punctuation or trigger keyword.
+        backend_runtime::Trigger::Question(text.clone())
+    } else {
+        let detected = auto_tile_trigger(&text, every_line, &trigger_keywords);
+        let (triggered, trigger_kind): (bool, Option<String>) = match &detected {
+            Some(backend_runtime::Trigger::Question(_)) if every_line => {
+                (true, Some("every_line".into()))
+            }
+            Some(backend_runtime::Trigger::Question(_)) => (true, Some("question".into())),
+            Some(backend_runtime::Trigger::Keyword(kw, _)) => (true, Some(format!("keyword:{kw}"))),
+            None => (false, None),
+        };
+        journal.write(&JournalEvent::DetectorDecision {
+            unix_ms: now_unix_ms(),
+            text: &text,
+            triggered,
+            trigger_kind: trigger_kind.as_deref(),
+        });
+        let Some(trigger) = detected else { return };
+        trigger
     };
-    journal.write(&JournalEvent::DetectorDecision {
-        unix_ms: now_unix_ms(),
-        text: &text,
-        triggered,
-        trigger_kind: trigger_kind.as_deref(),
-    });
-    let Some(trigger) = detected else { return };
     let _single_flight_permit = if auto_tile_single_flight_required(is_mlx, every_line) {
         let Some(permit) = try_acquire_auto_tile(&AUTO_TILE_SINGLE_FLIGHT_STATE, session_gen)
         else {
@@ -1341,65 +1464,31 @@ async fn maybe_spawn_auto_tile(
         None
     };
 
-    // ===== Rate-limit =====
     let cap = if every_line {
         MAX_TILES_PER_MIN_AGGRESSIVE
     } else {
         MAX_TILES_PER_MIN
     };
-    {
-        let mut s = lock(&rt);
-        let now = Instant::now();
-        let cutoff = now - Duration::from_secs(60);
-        while let Some(front) = s.recent_tile_triggers.front() {
-            if *front < cutoff {
-                s.recent_tile_triggers.pop_front();
-            } else {
-                break;
-            }
+    let normalized_full = overlay_backend::text::collapse_ws(&text.to_lowercase());
+    let admission = {
+        let mut state = lock(&rt);
+        if state.session_gen != session_gen || state.paused {
+            return;
         }
-        if s.recent_tile_triggers.len() >= cap {
-            log_info(&format!(
-                "tile rate-limit hit ({}/{cap} in last 60s) — dropping trigger",
-                s.recent_tile_triggers.len()
-            ));
+        admit_question(&mut state, &normalized_full, Instant::now(), cap)
+    };
+    match admission {
+        Admission::Duplicate => return,
+        Admission::Limited => {
             journal.write(&JournalEvent::RateLimited {
                 unix_ms: now_unix_ms(),
                 what: "auto_tile",
                 text: &text,
             });
-            drop(s);
             events.emit("tile:rate-limited", serde_json::json!({ "text": text }));
             return;
         }
-        s.recent_tile_triggers.push_back(now);
-    }
-
-    // Normalize ONCE (lowercase + collapse whitespace): the dedup prefix (60) and
-    // the QA cache key (200) below both slice this same string, instead of
-    // recomputing the full lowercase+tokenize+join twice per spawn (audit P6).
-    let normalized_full: String = text
-        .to_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    // ===== Dedup recently-spawned prefixes =====
-    {
-        let normalized: String = normalized_full.chars().take(60).collect();
-        let mut s = lock(&rt);
-        let now = Instant::now();
-        let cutoff = now - Duration::from_secs(60);
-        s.recent_question_prefixes.retain(|(_, ts)| *ts > cutoff);
-        if s.recent_question_prefixes
-            .iter()
-            .any(|(prefix, _)| prefix == &normalized)
-        {
-            // No transcript text in the log (it is shareable via "Collect logs").
-            log_info("tile dedup: skipping a duplicate question prefix");
-            return;
-        }
-        s.recent_question_prefixes.push((normalized, now));
+        Admission::Accepted => {}
     }
 
     // ===== Prompt inputs + QA cache key =====
@@ -1433,7 +1522,7 @@ async fn maybe_spawn_auto_tile(
     let kw_hash = keyword_hasher.finish();
     let cache_key: String = format!(
         "m={model};l={response_language};p={is_mlx};f={fast};h={prompt_hash:x};k={kw_hash:x};q={}",
-        normalized_full.chars().take(200).collect::<String>(),
+        normalized_full,
     );
     // Current web facts must not reuse a ten-minute answer cached without a lookup.
     let cache_hit: Option<String> = if is_local && ai::tools::web_enabled() {
@@ -1448,6 +1537,9 @@ async fn maybe_spawn_auto_tile(
     };
 
     if let Some(cached_answer) = cache_hit {
+        if !allowed() {
+            return;
+        }
         // No transcript text in the log (shareable via "Collect logs").
         log_info("qa_cache HIT (avoided AI call)");
         let trigger_text_for_q = shown_question(&trigger, &text);
@@ -1552,6 +1644,9 @@ async fn maybe_spawn_auto_tile(
             content: ai::MessageContent::Text(prompt),
         },
     ];
+    if !allowed() {
+        return;
+    }
     journal.write(&JournalEvent::AiRequest {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",
@@ -1570,6 +1665,7 @@ async fn maybe_spawn_auto_tile(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let max_tokens = if fast {
         AUTO_TILE_MAX_TOKENS_FAST
@@ -1579,14 +1675,16 @@ async fn maybe_spawn_auto_tile(
     // Keep the fast prompt in the local server's cache between questions;
     // a stopped session or a switch away from fast answers stops that.
     // A question whose session already ended leaves the hot prompt alone.
-    let session_live = lock(&rt).session_gen == session_gen;
-    if session_live && fast {
+    if !allowed() {
+        return;
+    }
+    if fast {
         ai::local_server::set_hot_prompt(
             endpoint.clone(),
             sys_full.clone(),
             backend_runtime::FAST_USER_HEAD,
         );
-    } else if session_live {
+    } else {
         ai::local_server::clear_hot_prompt();
     }
     let question_label = shown_question(&trigger, &text);
@@ -1942,6 +2040,7 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
     }
     s.system_audio_collector = None;
     s.semantic_session = None;
+    s.auto_semantic = None;
     // Independent manual asks must stop before their journal is closed.
     s.cancel_session_requests();
     // Bump generation so an in-flight auto-tile call from this session
@@ -2289,6 +2388,210 @@ mod tests {
         assert!(!state.paused);
         drop(state);
         drop(owner);
+    }
+
+    #[test]
+    fn duplicates_do_not_consume_quota_or_hide_long_distinct_questions() {
+        use Admission::*;
+        let mut s = SlintRuntime::default();
+        let now = Instant::now();
+        let cap = MAX_TILES_PER_MIN;
+        assert_eq!(admit_question(&mut s, "first", now, cap), Accepted);
+        for _ in 0..5 {
+            assert_eq!(admit_question(&mut s, "first", now, cap), Duplicate);
+        }
+        assert_eq!(admit_question(&mut s, "next", now, cap), Accepted);
+        let prefix = "какой алгоритм выбрать ".repeat(4);
+        for suffix in ["для чтения?", "для записи?"] {
+            assert_eq!(
+                admit_question(&mut s, &format!("{prefix}{suffix}"), now, cap),
+                Accepted
+            );
+        }
+        assert_eq!(s.recent_questions.len(), 4);
+        for q in ["five", "six"] {
+            assert_eq!(admit_question(&mut s, q, now, cap), Accepted);
+        }
+        assert_eq!(admit_question(&mut s, "first", now, cap), Duplicate);
+        assert_eq!(
+            admit_question(&mut s, "seven", now + Duration::from_secs(30), cap),
+            Limited
+        );
+        assert_eq!(
+            admit_question(&mut s, "seven", now + Duration::from_secs(60), cap),
+            Accepted
+        );
+        assert_eq!(s.recent_questions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stale_or_suppressed_semantic_decisions_cannot_open_tiles() {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.auto_tiles_enabled = true;
+        c.semantic_detector_mode = "local_model".into();
+        assert!(hybrid_auto_enabled(&c));
+        c.auto_tile_every_line = true;
+        assert!(!hybrid_auto_enabled(&c));
+        c.auto_tile_every_line = false;
+        c.deep_lock = true;
+        assert!(!auto_allowed(&c, AudioSource::System));
+        c.deep_lock = false;
+        c.suppress_tiles = true;
+        assert!(!auto_allowed(&c, AudioSource::System));
+        let mut s = SlintRuntime::default();
+        s.auto_semantic = Some(LiveSemanticSession::start(LiveOptions {
+            detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
+            trigger_keywords: String::new(),
+            meeting_context: String::new(),
+        }));
+        assert!(live_result_allowed(&s, 0, AudioSource::Mic, 0));
+        s.paused = true;
+        assert!(!live_result_allowed(&s, 0, AudioSource::System, 0));
+        s.paused = false;
+        s.update_semantic_mic_gate(true);
+        assert!(!live_result_allowed(&s, 0, AudioSource::Mic, 1));
+        assert!(!live_result_allowed(&s, 0, AudioSource::System, 0));
+        assert!(live_result_allowed(&s, 0, AudioSource::System, 1));
+        s.session_gen += 1;
+        assert!(!live_result_allowed(&s, 0, AudioSource::System, 1));
+    }
+
+    fn local_auto_test_config() -> SharedConfig {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.ai_provider = "local".into();
+        c.ai_local_base_url = serve_sse(vec![(200, SSE_ANSWER)]);
+        c.ai_local_model = "local-model".into();
+        c.auto_tiles_enabled = true;
+        c.auto_tile_every_line = false;
+        c.suppress_tiles = false;
+        c.deep_lock = false;
+        c.trigger_keywords.clear();
+        c.ai_fast_answers = false;
+        c.semantic_detector_mode = "local_model".into();
+        Arc::new(c.into())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires T_DECISION_TEST_SERVER and T_DECISION_TEST_MODEL (prepared 0.8B)"]
+    async fn live_hybrid_joins_paused_question_and_streams_one_answer() {
+        check_joined_answer(
+            "Как работает балансировка нагрузки…",
+            "в Kubernetes при двух кластерах?",
+            stt::FlushReason::Silence,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires T_DECISION_TEST_SERVER and T_DECISION_TEST_MODEL (prepared 0.8B)"]
+    async fn live_hybrid_joins_forced_cut_and_recovers_low_confidence_question() {
+        check_joined_answer(
+            "Как выбрать стратегию деплоя?",
+            "Если нельзя останавливать приложение?",
+            stt::FlushReason::MaxDuration,
+        )
+        .await;
+    }
+
+    async fn check_joined_answer(first: &str, last: &str, first_flush: stt::FlushReason) {
+        use overlay_backend::semantic_engine::{
+            live::{LiveDetectorKind, LiveStatus},
+            models::SMALL_MODEL,
+        };
+        let (session, decisions) = LiveSemanticSession::start_observed(LiveOptions {
+            detector: LiveDetectorKind::LocalModel {
+                executable: std::env::var_os("T_DECISION_TEST_SERVER").unwrap().into(),
+                model: std::env::var_os("T_DECISION_TEST_MODEL").unwrap().into(),
+                expected_patched_sha256: SMALL_MODEL.patched_sha256.into(),
+                threads: 1,
+                gpu_offload: false,
+            },
+            trigger_keywords: String::new(),
+            meeting_context: String::new(),
+        });
+        tokio::time::timeout(Duration::from_secs(60), async {
+            while session.snapshot().status == LiveStatus::Loading {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(session.snapshot().status, LiveStatus::Ready);
+        let rt = crate::runtime_state::shared_runtime();
+        lock(&rt).auto_semantic = Some(session);
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let task = tokio::spawn(transcript_forwarder(
+            rx,
+            Some(decisions),
+            Arc::new(RecordingEvents::default()),
+            local_auto_test_config(),
+            rt.clone(),
+            Journal::default(),
+            0,
+        ));
+        for (id, text) in [(1, first), (2, last), (2, last)] {
+            tx.send(stt::TranscriptEvent {
+                source: AudioSource::System,
+                text: text.into(),
+                timestamp_ms: id * 1000,
+                segment_id: id,
+                flush_reason: if id == 1 {
+                    first_flush
+                } else {
+                    stt::FlushReason::Silence
+                },
+                speech_end_ts_ms: id * 1000 + 800,
+            })
+            .await
+            .unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while lock(&rt).last_answer.is_none() {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        drop(tx);
+        task.await.unwrap();
+        let state = lock(&rt);
+        let snapshot = state.auto_semantic.as_ref().unwrap().snapshot();
+        assert_eq!(snapshot.metrics.analyses, 1);
+        assert_eq!(snapshot.metrics.duplicates, 1);
+        assert_eq!(state.recent_questions.len(), 1);
+        assert_eq!(state.last_question, Some(format!("{first} {last}")));
+    }
+
+    #[tokio::test]
+    async fn model_question_bypasses_legacy_redetection_and_streams_one_answer() {
+        let text = "Разберём причины деградации сервиса";
+        assert!(auto_tile_trigger(text, false, "").is_none());
+        let cfg = local_auto_test_config();
+        let rt = crate::runtime_state::shared_runtime();
+        lock(&rt).auto_semantic = Some(LiveSemanticSession::start(LiveOptions {
+            detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
+            trigger_keywords: String::new(),
+            meeting_context: String::new(),
+        }));
+        let recorder = Arc::new(RecordingEvents::default());
+        for _ in 0..2 {
+            maybe_spawn_auto_tile(
+                recorder.clone(),
+                cfg.clone(),
+                rt.clone(),
+                Journal::default(),
+                AutoInput {
+                    text: text.into(),
+                    source: AudioSource::System,
+                    epoch: Some(0),
+                },
+                0,
+            )
+            .await;
+        }
+        assert_eq!(lock(&rt).recent_questions.len(), 1);
+        assert_eq!(lock(&rt).last_question.as_deref(), Some(text));
+        assert!(lock(&rt).last_answer.is_some());
     }
 
     #[test]
@@ -2860,6 +3163,7 @@ data: [DONE]\n\n";
             model: "local-model".into(),
             reasoning_effort: None,
             is_local: true,
+            local_policy: None,
         }
     }
 

@@ -119,8 +119,10 @@ fn account_catalog_picker_saves_exact_hidden_model_id() {
     assert!(rust.contains("window.set_codex_models_busy(false)"));
     assert!(rust.contains("c.codex_model == saved"));
     assert!(rust.contains("get_codex_model_ids().row_data(index as usize)"));
-    assert!(rust.contains("c.codex_model.clone_from(&model)"));
-    assert!(rust.contains("c.codex_reasoning_effort = effort.to_string()"));
+    assert!(rust.contains("next.codex_model.clone_from(&model)"));
+    assert!(rust.contains("next.codex_model = model.clone()"));
+    assert!(rust.contains("next.codex_reasoning_effort = effort.to_string()"));
+    assert!(rust.contains("next.codex_reasoning_effort = effort;"));
     let refresh = between(
         &rust,
         "pub(crate) fn refresh_codex_account_status",
@@ -168,10 +170,16 @@ fn same_as_text_vision_is_visible_but_catalog_gated() {
         "win.on_codex_reasoning_selected",
     );
     assert!(model_selected.contains("get_codex_vision_model_ids()"));
-    assert!(model_selected.contains("c.codex_vision_model.clone_from(&model)"));
-    assert!(model_selected.contains("c.vision_provider = \"off\".into()"));
-    assert!(model_selected.contains("c.codex_vision_model.clear()"));
-    assert!(ai.matches("c.codex_vision_model.clear()").count() >= 2);
+    assert!(model_selected.contains("next.codex_vision_model.clone_from(&model)"));
+    assert!(model_selected.contains("next.vision_provider = \"off\".into()"));
+    assert!(model_selected.contains("next.codex_vision_model.clear()"));
+    assert!(
+        ai.contains("apply_codex_vision_choice(&mut next, &model, confirmed_image, want_vision)")
+    );
+    assert!(
+        ai.matches("codex_vision_model.clear()").count() >= 2
+            && ai.contains("c.codex_vision_model.clear()")
+    );
 
     let vision = fs::read_to_string(root.join("src/bin/overlay_host/settings_vision.rs"))
         .expect("read settings_vision.rs");

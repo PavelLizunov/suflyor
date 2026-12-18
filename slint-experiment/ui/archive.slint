@@ -14,7 +14,7 @@
 // strings) is `@tr`, with the msgid as English and the Russian in
 // translations/ru/.../slint-replay.po.
 
-import { LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CloseButton, DragGrip, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
@@ -27,6 +27,7 @@ export struct ArchiveRow {
     subtitle: string,  // session: localized "Transcript: 12 · AI: 3 · model" (+status); hit: the matched snippet
     meta: string,      // session: cost (e.g. "$0.024"); hit: localized hit kind (question / answer / line)
     has-recordings: bool, // v0.14.0 — recordings/<id>/ exists → show "↻ Summary"
+    has-archived-audio: bool, // compressed copy in archived-recordings/<id>/
     name: string,      // v0.22.0 — the raw editable session name ("" if unnamed) — pre-fills the inline rename field
     has-data: bool,    // F4 — has a saved transcript OR recording → "↻ Summary" is actionable
     has-summary: bool, // a conspect sidecar exists → row offers "Просмотреть", else "Сформировать"
@@ -113,6 +114,18 @@ export component ArchiveWindow inherits Window {
     in-out property <int> renaming-index: -1;
     in-out property <string> rename-text: "";
 
+    in-out property <bool> storage-open;
+    in-out property <bool> storage-busy;
+    in-out property <bool> storage-changed;
+    in-out property <string> storage-limit: "5";
+    in-out property <int> storage-count;
+    in-out property <[bool]> storage-marks;
+    in-out property <[string]> storage-labels;
+    in-out property <string> storage-summary;
+    in-out property <string> storage-confirmation;
+    callback storage-select(int);
+    callback storage-prepare(int);
+    callback storage-confirm(bool);
     callback query-changed(string);
     callback result-activated(int);
     callback retranscribe-requested(int);
@@ -172,6 +185,10 @@ export component ArchiveWindow inherits Window {
                     // Esc dismisses an open confirm / in-progress rename first, then
                     // (nothing pending) closes the window. F3 resummary-confirm and
                     // F2 delete-confirm both just cancel; symmetry with the buttons.
+                    if root.storage-confirmation != "" {
+                        root.storage-confirm(false);
+                        return accept;
+                    }
                     if (root.confirm-resummary-index != -1) {
                         root.resummary-cancelled();
                         return accept;
@@ -206,6 +223,7 @@ export component ArchiveWindow inherits Window {
                 HorizontalLayout {
                     padding-right: 14px;
                     search-input := LineEdit {
+                        enabled: !root.storage-busy && root.storage-confirmation == "";
                         placeholder-text: @tr("Search transcripts and AI answers…");
                         text <=> root.query;
                         edited(t) => {
@@ -214,10 +232,48 @@ export component ArchiveWindow inherits Window {
                             root.selected-index = 0;
                         }
                         accepted => {
-                            if (root.results.length > 0) {
+                            if (!root.storage-open && root.results.length > 0) {
                                 root.result-activated(root.selected-index);
                             }
                         }
+                    }
+                    Button {
+                        text: root.storage-open ? @tr("Done") : @tr("Manage recordings");
+                        enabled: !root.storage-busy && !root.retranscribe-busy && root.storage-confirmation == "";
+                        clicked => {
+                            root.storage-open = !root.storage-open;
+                            root.renaming-index = -1;
+                            root.notice = "";
+                            root.storage-select(-1);
+                        }
+                    }
+                }
+                if root.storage-open && root.storage-confirmation == "" && !root.storage-busy : VerticalLayout {
+                    spacing: Metrics.space-sm;
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        Text { text: root.storage-summary; color: Theme.text-secondary; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
+                        if root.query == "" : LineEdit { width: 48px; text <=> root.storage-limit; input-type: number; accessible-label: @tr("Number of sessions"); }
+                        if root.query == "" : Button { text: @tr("Select latest"); clicked => { root.storage-select(-2); } }
+                        Button { text: @tr("Clear selection"); clicked => { root.storage-select(-1); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        Button { min-width: 0px; text: @tr("Compress audio"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(0); } }
+                        Button { min-width: 0px; text: @tr("Restore audio"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(1); } }
+                    }
+                    HorizontalLayout {
+                        spacing: Metrics.space-sm;
+                        Button { min-width: 0px; text: @tr("Delete audio only"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(2); } }
+                        Button { min-width: 0px; text: @tr("Delete sessions"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(3); } }
+                    }
+                }
+                if root.storage-busy : Text { text: @tr("Processing recordings…"); color: Theme.accent; }
+                if root.storage-confirmation != "" : VerticalLayout {
+                    Text { text: root.storage-confirmation; color: Theme.warning; wrap: word-wrap; }
+                    HorizontalLayout {
+                        Button { text: @tr("Cancel"); clicked => { root.storage-confirm(false); } }
+                        Button { text: @tr("Confirm"); clicked => { root.storage-confirm(true); } }
                     }
                 }
 
@@ -280,9 +336,9 @@ export component ArchiveWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         for row[i] in root.results : Rectangle {
-                            background: i == root.selected-index ? Theme.accent-subtle : transparent;
+                            background: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent-subtle : transparent;
                             border-radius: 4px;
-                            border-color: i == root.selected-index ? Theme.accent : transparent;
+                            border-color: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent : transparent;
                             border-width: Metrics.border-thin;
                             height: 50px;
 
@@ -290,7 +346,11 @@ export component ArchiveWindow inherits Window {
                             // opens the read-only session tile. Declared FIRST so
                             // the "↻ Summary" button below sits on top of it.
                             TouchArea {
-                                clicked => { root.result-activated(i); }
+                                enabled: !root.storage-busy && root.storage-confirmation == "";
+                                clicked => {
+                                    if root.storage-open { root.storage-select(i); }
+                                    else { root.result-activated(i); }
+                                }
                             }
 
                             HorizontalLayout {
@@ -323,7 +383,7 @@ export component ArchiveWindow inherits Window {
                                         }
                                         // Session title and metadata.
                                         if root.renaming-index != i : Text {
-                                            text: row.title;
+                                            text: root.storage-open ? (root.storage-marks[i] ? "[+] " : "[ ] ") + row.title : row.title;
                                             font-size: Metrics.font-body;
                                             font-weight: 700;
                                             color: i == root.selected-index ? Theme.accent : Theme.text-secondary;
@@ -332,7 +392,7 @@ export component ArchiveWindow inherits Window {
                                             overflow: elide;
                                         }
                                         if root.renaming-index != i : Text {
-                                            text: row.meta;
+                                            text: root.storage-open ? root.storage-labels[i] : row.meta;
                                             font-size: Metrics.font-caption;
                                             color: Theme.text-muted;
                                             vertical-alignment: center;
@@ -346,13 +406,13 @@ export component ArchiveWindow inherits Window {
                                     }
                                 }
 
-                                if root.renaming-index != i : VerticalLayout {
+                                if !root.storage-open && root.renaming-index != i : VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
                                         // Playback and transcript are separate archive actions.
-                                        RowIcon {
+                                        if row.has-recordings : RowIcon {
                                             icon: @image-url("../assets/icons/play.svg");
                                             a11y: @tr("Play recording");
                                             clicked => { root.play-recording-requested(i); }
@@ -392,7 +452,7 @@ export component ArchiveWindow inherits Window {
                                 // (re-show the saved recap as a tile, NO AI) + a
                                 // secondary ↻ (regenerate, confirmed); has data but no
                                 // summary → "Generate"; no data → the inert hint (F4).
-                                if !root.retranscribe-busy && row.has-data : VerticalLayout {
+                                if !root.storage-open && !root.retranscribe-busy && row.has-data : VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
                                     HorizontalLayout {
@@ -490,7 +550,7 @@ export component ArchiveWindow inherits Window {
                                 }
                                 // F4 — no transcript AND no recording: nothing to
                                 // summarize, so an inert hint instead of a dead button.
-                                if !root.retranscribe-busy && !row.has-data : VerticalLayout {
+                                if !root.storage-open && !root.retranscribe-busy && !row.has-data : VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
                                     Text {
@@ -508,7 +568,7 @@ export component ArchiveWindow inherits Window {
                     }
                 }
 
-                Text {
+                if !root.storage-open : Text {
                     text: @tr("Esc to close · Enter / click to open a session");
                     font-size: Metrics.font-label;
                     color: Theme.text-muted;

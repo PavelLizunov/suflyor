@@ -1,4 +1,6 @@
 use super::*;
+#[path = "archive_storage.rs"]
+mod storage;
 
 /// v0.14.0 — PROCESS-GLOBAL one-job-at-a-time guard for archive re-transcription.
 ///
@@ -15,6 +17,14 @@ static RETRANSCRIBE_BUSY: AtomicBool = AtomicBool::new(false);
 // ============================================================================
 // Session archive (Phase 3a) — browse + FTS-search the SQLite catalog.
 // ============================================================================
+
+fn current_active_session_id(slint_rt: &SharedSlintRuntime) -> Option<String> {
+    slint_replay::runtime_state::lock(slint_rt)
+        .journal
+        .as_ref()
+        .and_then(overlay_backend::journal::Journal::current_path)
+        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()))
+}
 
 /// Phase 3a — open (or re-focus) the 🗄 session-archive browser (F7 / 🗄 chip).
 /// Lists every indexed session newest-first and full-text-searches their
@@ -77,11 +87,7 @@ pub(in super::super) fn open_archive(
     // the archive in Settings really stops ALL catalog writes (review #2).
     // Live session id — skipped by reindex AND guarded from delete (ТЗ2a). One
     // compute, reused by both.
-    let active_id = slint_replay::runtime_state::lock(slint_rt)
-        .journal
-        .as_ref()
-        .and_then(overlay_backend::journal::Journal::current_path)
-        .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().into_owned()));
+    let active_id = current_active_session_id(slint_rt);
     // The catalog open, the initial list, AND the reindex SWEEP (read_dir + parse
     // + index of every new journal) all block, so they run on a worker thread; the
     // window above is already on screen and shows an empty list until the rows land.
@@ -92,11 +98,16 @@ pub(in super::super) fn open_archive(
 
     // One recordings snapshot for this browse session (v0.17.1 — was a
     // filesystem stat PER ROW per rebuild; see recording_ids_snapshot).
-    let recordings = Rc::new(recording_ids_snapshot());
+    let recordings = Rc::new(RefCell::new(recording_ids_snapshot()));
+    let archived_recordings = Rc::new(RefCell::new(
+        overlay_backend::recording_storage::archived_session_ids(),
+    ));
 
     // Row wording language, snapshotted for this browse session (mirrors the
     // other per-open snapshots; a language switch applies on the next open).
     let ru = cfg.read().ui_language == "ru";
+
+    storage::wire(&win, store.clone(), slint_rt.clone(), ru);
 
     // Баг5-class guard: the archive results render in an UN-VIRTUALIZED 50px-row
     // `for` inside a ScrollView (archive.slint:299), so cap the DISPLAYED rows —
@@ -137,12 +148,13 @@ pub(in super::super) fn open_archive(
                 let sessions = st.list_sessions().unwrap_or_default();
                 let total = sessions.len();
                 let recordings = recording_ids_snapshot();
+                let archived = overlay_backend::recording_storage::archived_session_ids();
                 let conspects = overlay_backend::conspect::session_ids();
                 let debriefs = overlay_backend::conspect::debrief_session_ids();
                 let rows = sessions
                     .iter()
                     .take(ARCHIVE_LIST_CAP)
-                    .map(|s| session_to_row(s, &recordings, &conspects, &debriefs, ru))
+                    .map(|s| session_to_row(s, &recordings, &archived, &conspects, &debriefs, ru))
                     .collect();
                 (rows, total)
             });
@@ -157,6 +169,7 @@ pub(in super::super) fn open_archive(
                 if let Some((rows, total)) = initial {
                     p.set_summary(SharedString::from(total.to_string()));
                     p.set_results(ModelRc::new(VecModel::from(rows)));
+                    p.invoke_storage_select(-1);
                 }
             });
         });
@@ -168,10 +181,19 @@ pub(in super::super) fn open_archive(
         let weak = win.as_weak();
         let store_q = store.clone();
         let recordings_q = recordings.clone();
+        let archived_q = archived_recordings.clone();
         win.on_query_changed(move |q| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
+            if p.get_storage_changed() {
+                *recordings_q.borrow_mut() = recording_ids_snapshot();
+                *archived_q.borrow_mut() =
+                    overlay_backend::recording_storage::archived_session_ids();
+                p.set_storage_changed(false);
+            }
+            let recordings_q = recordings_q.borrow();
+            let archived_q = archived_q.borrow();
             let trimmed = q.trim();
             // Fresh conspect snapshot per rebuild (A2): after a summary completes we
             // invoke_query_changed, and this re-read flips the row to "Просмотреть".
@@ -187,7 +209,9 @@ pub(in super::super) fn open_archive(
                         .unwrap_or_default()
                         .iter()
                         .take(ARCHIVE_LIST_CAP)
-                        .map(|s| session_to_row(s, &recordings_q, &conspects, &debriefs, ru))
+                        .map(|s| {
+                            session_to_row(s, &recordings_q, &archived_q, &conspects, &debriefs, ru)
+                        })
                         .collect()
                 } else {
                     let fts = fts_query(trimmed);
@@ -197,7 +221,9 @@ pub(in super::super) fn open_archive(
                         st.search(&fts, 60)
                             .unwrap_or_default()
                             .iter()
-                            .map(|h| hit_to_row(h, &recordings_q, &conspects, &debriefs, ru))
+                            .map(|h| {
+                                hit_to_row(h, &recordings_q, &archived_q, &conspects, &debriefs, ru)
+                            })
                             .collect()
                     }
                 }
@@ -207,6 +233,7 @@ pub(in super::super) fn open_archive(
             // session now occupies that row index — a silent mis-rename).
             p.set_renaming_index(-1);
             p.set_results(ModelRc::new(VecModel::from(rows)));
+            p.invoke_storage_select(-1);
         });
     }
 
@@ -381,7 +408,7 @@ pub(in super::super) fn open_archive(
     // retry.
     {
         let weak = win.as_weak();
-        let active_del = active_id.clone();
+        let rt_del = slint_rt.clone();
         let cfg_n = cfg.clone();
         win.on_delete_requested(move |idx| {
             let Some(p) = weak.upgrade() else {
@@ -395,7 +422,7 @@ pub(in super::super) fn open_archive(
             if row.id.is_empty() {
                 return;
             }
-            if active_del.as_deref() == Some(row.id.as_str()) {
+            if current_active_session_id(&rt_del).as_deref() == Some(row.id.as_str()) {
                 show_notice(
                     &p,
                     &cfg_n,
@@ -412,10 +439,30 @@ pub(in super::super) fn open_archive(
     {
         let weak = win.as_weak();
         let store_d = store.clone();
-        let active_del = active_id.clone();
+        let rt_del = slint_rt.clone();
         let cfg_n = cfg.clone();
         win.on_delete_confirmed(move |idx| {
             let Some(p) = weak.upgrade() else {
+                return;
+            };
+            let Some(_delete_guard) = try_acquire_busy(&RETRANSCRIBE_BUSY) else {
+                p.set_confirm_delete_index(-1);
+                show_notice(
+                    &p,
+                    &cfg_n,
+                    "Wait for the previous operation to finish.",
+                    "Дождитесь завершения предыдущей операции.",
+                );
+                return;
+            };
+            let Some(_diar_guard) = try_acquire_busy(&super::transcript::DIAR_BUSY) else {
+                p.set_confirm_delete_index(-1);
+                show_notice(
+                    &p,
+                    &cfg_n,
+                    "Wait for speaker detection to finish.",
+                    "Дождитесь завершения определения говорящих.",
+                );
                 return;
             };
             // Dismiss, then re-fetch + re-validate by index (the list can't change
@@ -426,9 +473,12 @@ pub(in super::super) fn open_archive(
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty() || active_del.as_deref() == Some(sid.as_str()) {
+            if sid.is_empty()
+                || current_active_session_id(&rt_del).as_deref() == Some(sid.as_str())
+            {
                 return;
             }
+            transcript_player::reset();
             // CRITICAL: drop the store lock BEFORE rebuilding. invoke_query_changed
             // dispatches the search handler SYNCHRONOUSLY (Slint callbacks run inline)
             // and that handler locks the SAME slot — holding the guard across it
@@ -515,7 +565,9 @@ pub(in super::super) fn open_archive(
             if let Some(w) = weak.upgrade() {
                 w.invoke_transcript_requested(index);
                 if let Some(transcript) = tslot.borrow().as_ref() {
-                    transcript.invoke_toggle_play();
+                    if transcript.get_has_audio() {
+                        transcript.invoke_toggle_play();
+                    }
                 }
             }
         });
@@ -826,6 +878,9 @@ pub(in super::super) fn open_archive(
         let wov = weak_overlay.clone();
         win.on_close_requested(move || {
             if let Some(w) = weak.upgrade() {
+                if w.get_storage_busy() {
+                    return;
+                }
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
@@ -1062,16 +1117,25 @@ fn status_label(status: &str, ru: bool) -> &'static str {
 /// search box, all on the UI thread. One `read_dir` at open replaces them;
 /// a recording created while the archive stays open shows its button after
 /// a reopen (acceptable — recordings appear at session start, not mid-browse).
-fn recording_ids_snapshot() -> std::collections::HashSet<String> {
-    overlay_backend::recorder::recordings_dir()
+fn recording_ids_snapshot_in(root: &std::path::Path) -> std::collections::HashSet<String> {
+    std::fs::read_dir(root)
         .ok()
-        .and_then(|root| std::fs::read_dir(root).ok())
         .map(|rd| {
             rd.flatten()
-                .filter(|e| e.path().is_dir())
+                .filter(|e| {
+                    let p = e.path();
+                    p.is_dir() && (p.join("mic.wav").is_file() || p.join("system.wav").is_file())
+                })
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect()
         })
+        .unwrap_or_default()
+}
+
+fn recording_ids_snapshot() -> std::collections::HashSet<String> {
+    overlay_backend::recorder::recordings_dir()
+        .ok()
+        .map(|root| recording_ids_snapshot_in(&root))
         .unwrap_or_default()
 }
 
@@ -1091,6 +1155,7 @@ pub(super) fn session_title(started_at_ms: Option<i64>, id: &str, ru: bool) -> S
 fn session_to_row(
     s: &Session,
     recordings: &std::collections::HashSet<String>,
+    archived: &std::collections::HashSet<String>,
     conspects: &std::collections::HashSet<String>,
     debriefs: &std::collections::HashSet<String>,
     ru: bool,
@@ -1107,8 +1172,10 @@ fn session_to_row(
         "Transcript"
     };
     let ai_word = "AI";
+    let has_recordings = recordings.contains(&s.id);
+    let has_archived_audio = archived.contains(&s.id);
     // Subtitle = time (when a NAME is the title) · transcript count · AI count
-    // · model (only when known) · status (only when abnormal).
+    // · model (only when known) · archived audio flag · status (only when abnormal).
     let mut parts: Vec<String> = Vec::new();
     if name.is_some() {
         parts.push(time);
@@ -1117,6 +1184,16 @@ fn session_to_row(
     parts.push(format!("{}: {}", ai_word, s.ai_turns_count));
     if let Some(model) = s.ai_model.as_deref().filter(|m| !m.is_empty()) {
         parts.push(model.to_string());
+    }
+    if has_archived_audio && !has_recordings {
+        parts.push(
+            if ru {
+                "Звук в архиве"
+            } else {
+                "Audio archived"
+            }
+            .to_string(),
+        );
     }
     let status = status_label(&s.status, ru);
     if !status.is_empty() {
@@ -1135,14 +1212,15 @@ fn session_to_row(
         title: SharedString::from(title),
         subtitle: SharedString::from(subtitle),
         meta: SharedString::from(meta),
-        has_recordings: recordings.contains(&s.id),
+        has_recordings,
+        has_archived_audio,
         name: SharedString::from(name.unwrap_or_default()),
         // F4 / D1 — "Summary" needs a RELIABLE source: a saved recording (re-STT) or
         // indexed transcript lines (catalog). AI-Q&A-only sessions (ai_turns>0 but no
         // recording/transcript) were counted before, yet in practice they yield no
         // usable summary (the from_jsonl_prompts fallback is too thin — the tester saw
         // a "Сформировать" that then failed), so they now read "Недостаточно данных".
-        has_data: recordings.contains(&s.id) || s.transcript_lines > 0,
+        has_data: has_recordings || s.transcript_lines > 0,
         has_summary: conspects.contains(&s.id),
         has_debrief: debriefs.contains(&s.id),
     }
@@ -1155,6 +1233,7 @@ fn session_to_row(
 fn hit_to_row(
     h: &SearchHit,
     recordings: &std::collections::HashSet<String>,
+    archived: &std::collections::HashSet<String>,
     conspects: &std::collections::HashSet<String>,
     debriefs: &std::collections::HashSet<String>,
     ru: bool,
@@ -1204,6 +1283,7 @@ fn hit_to_row(
         subtitle: SharedString::from(snippet),
         meta: SharedString::from(kind_word),
         has_recordings: recordings.contains(&h.session_id),
+        has_archived_audio: archived.contains(&h.session_id),
         name: SharedString::from(name.unwrap_or_default()),
         // An FTS hit exists only because transcript / AI text matched → always
         // has a summary source.
@@ -1384,6 +1464,7 @@ mod tests {
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
+            &no_recordings(),
             true,
         );
         // v0.17.2 — the label is МСК wall-clock from started_at_ms, not the UTC id.
@@ -1405,11 +1486,39 @@ mod tests {
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
+            &no_recordings(),
             false,
         );
         assert!(en.title.as_str().starts_with("24.05.2026 03:00:00 (MSK)"));
         assert!(en.subtitle.as_str().contains("Transcript: 12"));
         assert!(en.subtitle.as_str().contains("AI: 3"));
+    }
+
+    #[test]
+    fn session_row_marks_compressed_audio_in_subtitle() {
+        let s = sample_session();
+        let archived: std::collections::HashSet<String> = [s.id.clone()].into_iter().collect();
+        let ru = session_to_row(
+            &s,
+            &no_recordings(),
+            &archived,
+            &no_recordings(),
+            &no_recordings(),
+            true,
+        );
+        assert!(!ru.has_recordings);
+        assert!(ru.has_archived_audio);
+        assert!(ru.subtitle.as_str().contains("Звук в архиве"));
+
+        let en = session_to_row(
+            &s,
+            &no_recordings(),
+            &archived,
+            &no_recordings(),
+            &no_recordings(),
+            false,
+        );
+        assert!(en.subtitle.as_str().contains("Audio archived"));
     }
 
     /// Regression guard (UX-clarity): no code-like row metadata or raw internal
@@ -1421,8 +1530,14 @@ mod tests {
                 let mut s = sample_session();
                 s.status = status.into();
                 s.ai_model = None; // the old code showed a "—" dash here
-                let row =
-                    session_to_row(&s, &no_recordings(), &no_recordings(), &no_recordings(), ru);
+                let row = session_to_row(
+                    &s,
+                    &no_recordings(),
+                    &no_recordings(),
+                    &no_recordings(),
+                    &no_recordings(),
+                    ru,
+                );
                 let visible = format!("{} | {} | {}", row.title, row.subtitle, row.meta);
                 for raw in ["lines ", "ai ", "—", "crashed", "active"] {
                     assert!(!visible.contains(raw), "raw token {raw:?} in {visible:?}");
@@ -1437,6 +1552,7 @@ mod tests {
         s.status = "crashed".into();
         let ru = session_to_row(
             &s,
+            &no_recordings(),
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
@@ -1456,6 +1572,7 @@ mod tests {
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
+            &no_recordings(),
             false,
         );
         assert!(
@@ -1471,6 +1588,7 @@ mod tests {
         s.total_cost_microcents = 2_400_000; // $0.024
         let row = session_to_row(
             &s,
+            &no_recordings(),
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
@@ -1493,6 +1611,7 @@ mod tests {
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
+            &no_recordings(),
             true,
         );
         // Hits carry only the UTC id stamp → parsed + shifted to МСК (+3h).
@@ -1508,6 +1627,7 @@ mod tests {
 
         let en = hit_to_row(
             &h,
+            &no_recordings(),
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
@@ -1582,5 +1702,40 @@ mod tests {
     fn session_markdown_empty_shows_not_saved_notice() {
         let md = build_session_markdown(None, &[], &[], true);
         assert!(md.contains("Стенограмма не сохранена"), "got: {md}");
+    }
+
+    #[test]
+    fn recording_snapshot_requires_actual_wav_files() {
+        struct TempDir(std::path::PathBuf);
+        impl Drop for TempDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let unique = format!(
+            "suflyor-archive-snap-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        );
+        let tmp = TempDir(std::env::temp_dir().join(unique));
+        let root = &tmp.0;
+        std::fs::create_dir_all(root.join("mask-only")).unwrap();
+        std::fs::write(
+            root.join("mask-only")
+                .join(overlay_backend::recorder::TTS_MASK_FILE),
+            b"{}\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(root.join("empty")).unwrap();
+        std::fs::create_dir_all(root.join("with-wav")).unwrap();
+        std::fs::write(root.join("with-wav").join("mic.wav"), b"RIFF").unwrap();
+
+        let ids = recording_ids_snapshot_in(root);
+        assert!(!ids.contains("mask-only"));
+        assert!(!ids.contains("empty"));
+        assert!(ids.contains("with-wav"));
     }
 }

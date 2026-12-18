@@ -13,6 +13,7 @@ Item {
   // Without XDG_RUNTIME_DIR there is no telling whose runtime directory it is: no connection.
   property string socketPath: client.runtimeDir.charAt(0) === "/" ? client.runtimeDir + "/suflyor/shell.sock" : ""
   property string locale: "en"
+  property bool autoConnect: true
   readonly property bool connected: !!client.sock && client.sock.connected
   // True after the daemon has sent every open window following `hello`.
   property bool ready: false
@@ -216,7 +217,7 @@ Item {
     id: retry
     interval: 500
     repeat: true
-    running: !client.connected && client.socketPath !== ""
+    running: client.autoConnect && !client.connected && client.socketPath !== ""
     onTriggered: {
       interval = Math.min(interval * 2, 5000)
       client.reconnect()

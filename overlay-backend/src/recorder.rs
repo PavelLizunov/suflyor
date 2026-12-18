@@ -515,6 +515,42 @@ pub fn recordings_dir() -> Result<PathBuf> {
     Ok(root.join("recordings"))
 }
 
+fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
+    root.parent()
+        .is_some_and(|data_root| crate::recording_storage::has_archive(data_root, id))
+}
+
+// On Windows, DirEntry can report a cached directory timestamp from before
+// the WAV files were created. Read the directory itself both times.
+fn recording_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    let meta = path.symlink_metadata().ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+    }
+    meta.modified().ok()
+}
+
+// A transfer may have started or completed since the retention scan.
+fn lease_for_pruning(
+    root: &Path,
+    path: &Path,
+    scanned: std::time::SystemTime,
+) -> Option<crate::recording_storage::RecordingLease> {
+    let lease = crate::recording_storage::RecordingLease::acquire(path)?;
+    if is_archived_session(root, path.file_name()?) || recording_mtime(path)? != scanned {
+        return None;
+    }
+    Some(lease)
+}
+
 /// Keep the newest `keep` session sub-directories of `root` (by directory
 /// modified-time), deleting older ones recursively. Returns the number removed.
 /// `keep == 0` means "unbounded" (no-op). A directory modified within `min_age`
@@ -537,10 +573,10 @@ pub fn prune_old_recordings_in(
     let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(root)
         .with_context(|| format!("read {}", root.display()))?
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| !is_archived_session(root, &e.file_name()))
         .filter_map(|e| {
-            let mtime = e.metadata().ok()?.modified().ok()?;
-            Some((mtime, e.path()))
+            let p = e.path();
+            Some((recording_mtime(&p)?, p))
         })
         .collect();
     if dirs.len() <= keep {
@@ -557,6 +593,9 @@ pub fn prune_old_recordings_in(
         {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;
@@ -604,10 +643,10 @@ fn prune_recordings_older_than_at(
         .flatten()
     {
         let p = e.path();
-        if !p.is_dir() {
+        if is_archived_session(root, &e.file_name()) {
             continue;
         }
-        let Some(mtime) = e.metadata().ok().and_then(|m| m.modified().ok()) else {
+        let Some(mtime) = recording_mtime(&p) else {
             continue;
         };
         // Unknown / future-dated mtime → treat as recent, never delete.
@@ -617,6 +656,9 @@ fn prune_recordings_older_than_at(
         if age < min_age || age <= max_age {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;
@@ -652,10 +694,10 @@ pub fn prune_recordings_over_total_in(
     let mut dirs: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(root)
         .with_context(|| format!("read {}", root.display()))?
         .flatten()
-        .filter(|e| e.path().is_dir())
+        .filter(|e| !is_archived_session(root, &e.file_name()))
         .filter_map(|e| {
             let p = e.path();
-            let mtime = e.metadata().ok()?.modified().ok()?;
+            let mtime = recording_mtime(&p)?;
             Some((mtime, dir_size_bytes(&p), p))
         })
         .collect();
@@ -678,6 +720,9 @@ pub fn prune_recordings_over_total_in(
         {
             continue;
         }
+        let Some(_lease) = lease_for_pruning(root, &p, mtime) else {
+            continue;
+        };
         match std::fs::remove_dir_all(&p) {
             Ok(()) => {
                 removed += 1;
@@ -1467,5 +1512,59 @@ mod tests {
                 end_sample: 320,
             }
         );
+    }
+
+    #[test]
+    fn retention_rechecks_busy_changed_and_archived_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let dir = root.join("old");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mic.wav"), b"fixture").unwrap();
+        let scanned = recording_mtime(&dir).unwrap();
+        let busy = crate::recording_storage::RecordingLease::acquire(&dir).unwrap();
+        assert!(lease_for_pruning(&root, &dir, scanned).is_none());
+        drop(busy);
+        let before_write = scanned - std::time::Duration::from_secs(1);
+        assert!(lease_for_pruning(&root, &dir, before_write).is_none());
+        assert!(lease_for_pruning(&root, &dir, scanned).is_some());
+        let archive = tmp.path().join("archived-recordings/old");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("mic.flac"), b"fixture").unwrap();
+        assert!(lease_for_pruning(&root, &dir, scanned).is_none());
+    }
+
+    #[test]
+    fn retention_skips_partially_archived_recordings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let archived = tmp.path().join("archived-recordings");
+        std::fs::create_dir_all(root.join("partial")).unwrap();
+        std::fs::create_dir_all(root.join("old")).unwrap();
+        std::fs::create_dir_all(root.join("fresh")).unwrap();
+        std::fs::create_dir_all(archived.join("partial")).unwrap();
+
+        std::fs::write(root.join("partial/system.wav"), vec![1u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(archived.join("partial/mic.wav.gz"), b"fixture").unwrap();
+        std::fs::write(root.join("old/mic.wav"), vec![2u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(root.join("fresh/mic.wav"), vec![3u8; 64]).unwrap();
+
+        // Count prune (keep=1) must not delete `partial` or count it against `fresh`.
+        let removed_count = prune_old_recordings_in(&root, 1, std::time::Duration::ZERO).unwrap();
+        assert_eq!(removed_count, 1);
+        assert!(root.join("partial/system.wav").is_file());
+
+        // Age prune must also keep `partial`.
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10 * 86400);
+        let removed_age =
+            prune_recordings_older_than_at(&root, 1, std::time::Duration::ZERO, future).unwrap();
+        assert_eq!(removed_age, 1);
+        assert!(root.join("partial/system.wav").is_file());
+
+        // Size prune (1 MB cap) must also skip `partial`.
+        let removed_size =
+            prune_recordings_over_total_in(&root, 1, std::time::Duration::ZERO).unwrap();
+        assert_eq!(removed_size, 0);
+        assert!(root.join("partial/system.wav").is_file());
     }
 }

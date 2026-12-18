@@ -2029,8 +2029,8 @@ msgstr "Слова — через пробел; вопросы тоже созд
 msgid "Token (plugin installation writes it into Hermes):"
 msgstr "Токен (установка плагина запишет его в Hermes):"
 
-msgid "Trigger words in the transcript create answer tiles."
-msgstr "Слова-триггеры в стенограмме создают тайлы ответов."
+msgid "In fast rules mode, keywords can also open an auto-tile."
+msgstr "С быстрыми правилами тайл также открывается по ключевому слову."
 
 msgid "Warning:"
 msgstr "Внимание:"
@@ -2746,14 +2746,17 @@ msgstr "Работает с любым движком распознавания
 msgid "Question detector"
 msgstr "Детектор вопросов"
 
-msgid "Rules (fast, 0 MB)"
-msgstr "Правила (быстро, 0 МБ)"
+msgid "Fast rules"
+msgstr "Быстрые правила"
 
-msgid "Local T-Decision model"
-msgstr "Локальная модель T-Decision"
+msgid "Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session."
+msgstr "Явные вопросы проходят сразу. Спорные фразы проверяет T-Decision. Во время сессии модели нужно около 1 или 2,5 ГБ памяти."
 
-msgid "The detector is used by the question queue. Changes take effect with the next session."
-msgstr "Детектор используется в очереди вопросов. Изменения вступят в силу со следующей сессии."
+msgid "Hybrid with T-Decision"
+msgstr "Гибрид с T-Decision"
+
+msgid "Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector."
+msgstr "Выбор действует со следующей сессии для авто-тайлов и очереди вопросов. В режиме частых ответов детектор пропускается."
 
 msgid "Could not save question detection settings."
 msgstr "Не удалось сохранить настройки распознавания вопросов."
@@ -2910,3 +2913,129 @@ msgstr "Не удалось отправить вопрос. Повторите 
 
 msgid "x"
 msgstr "x"
+
+msgid "Apply"
+msgstr "Применить"
+
+msgid "Test and apply"
+msgstr "Проверить и применить"
+
+msgid "Apply for text answers only"
+msgstr "Применить только для ответов"
+
+msgid "Use for screenshots (F8)"
+msgstr "Использовать для скриншотов (F8)"
+
+msgid "Use this model for screenshots (F8)"
+msgstr "Использовать эту модель для скриншотов (F8)"
+
+msgid "Active for answers · Screenshots (F8): enabled"
+msgstr "Используется для ответов · Скриншоты (F8): включены"
+
+msgid "Active for answers · Screenshots (F8): separate or off"
+msgstr "Используется для ответов · Скриншоты (F8): отдельно или выключены"
+
+msgid "Sign in and refresh account models to confirm screenshot support."
+msgstr "Войдите в аккаунт и обновите список моделей, чтобы подтвердить поддержку скриншотов."
+
+msgid "The selected Codex model is text-only; screenshots (F8) stay separate or off."
+msgstr "Выбранная модель Codex поддерживает только текст; скриншоты (F8) остаются отдельно или выключены."
+
+msgid "Ninitux subscription"
+msgstr "Подписка Ninitux"
+
+msgid "Ninitux subscription provides text answers through guided setup. Screenshots (F8) stay configured independently."
+msgstr "Подписка Ninitux даёт текстовые ответы через мастер настройки. Скриншоты (F8) настраиваются отдельно."
+
+msgid "Open guided setup"
+msgstr "Открыть мастер настройки"
+
+msgid "Subscription answers handle text only; your F8 screenshot model stays unchanged."
+msgstr "Модель подписки отвечает только по тексту; ваша модель для скриншотов (F8) остаётся без изменений."
+
+msgid "Continue without speech setup"
+msgstr "Продолжить без настройки речи"
+
+msgid "Selected for answers · add an API key to activate"
+msgstr "Выбрано для ответов · добавьте API-ключ для активации"
+
+msgid "Selected for answers · sign in to ChatGPT and refresh models"
+msgstr "Выбрано для ответов · войдите в ChatGPT и обновите список моделей"
+
+msgid "F8 sends the selected area to Ninitux P100. Text answers are configured separately."
+msgstr "По F8 выделенная область отправляется на Ninitux P100. Модель для текстовых ответов выбирается отдельно."
+
+msgid "New profile template"
+msgstr "Шаблон нового профиля"
+
+msgid "Trash"
+msgstr "Корзина"
+
+msgid "Move to trash"
+msgstr "В корзину"
+
+msgid "Restore"
+msgstr "Восстановить"
+
+msgid "Unsaved changes"
+msgstr "Есть несохранённые изменения"
+
+msgid "Discard changes"
+msgstr "Отменить правки"
+
+msgid "Confirm"
+msgstr "Подтвердить"
+
+msgid "Manage recordings"
+msgstr "Управление записями"
+
+msgid "Number of sessions"
+msgstr "Количество сессий"
+
+msgid "Select latest"
+msgstr "Выбрать последние"
+
+msgid "Clear selection"
+msgstr "Снять выделение"
+
+msgid "Compress audio"
+msgstr "Сжать звук"
+
+msgid "Restore audio"
+msgstr "Восстановить звук"
+
+msgid "Delete audio only"
+msgstr "Удалить только звук"
+
+msgid "Delete sessions"
+msgstr "Удалить сессии"
+
+msgid "Processing recordings…"
+msgstr "Обработка записей…"
+
+msgid "Audio is compressed in the archive. Restore it in Session archive to play."
+msgstr "Звук сжат в архиве. Чтобы прослушать, восстановите его в Архиве сессий."
+
+msgid "Rejected Basalt downloads take {}."
+msgstr "Отклонённые загрузки Basalt занимают {}."
+
+msgid "Delete rejected downloads"
+msgstr "Удалить отклонённые загрузки"
+
+msgid "Delete permanently"
+msgstr "Удалить навсегда"
+
+msgid "Empty trash"
+msgstr "Очистить корзину"
+
+msgid "Empty profile trash permanently? This cannot be undone."
+msgstr "Очистить корзину профилей навсегда? Это действие нельзя отменить."
+
+msgid "Delete this profile from trash permanently? This cannot be undone."
+msgstr "Удалить этот профиль из корзины навсегда? Это действие нельзя отменить."
+
+msgid "Confirm delete"
+msgstr "Подтвердить удаление"
+
+msgid "Permanently delete rejected Basalt downloads? Installed models will stay."
+msgstr "Удалить отклонённые загрузки Basalt навсегда? Установленные модели останутся."
