@@ -193,6 +193,47 @@ pub(super) fn unfinished(text: &str) -> bool {
         )
 }
 
+// These shapes only resolve a tentative decision after the speaker stops.
+// Restrict requests to a complete verb + object, never a dangling "can you".
+pub(super) fn complete_example_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let rest = match words.as_slice() {
+        ["можете" | "можешь", tail @ ..] | ["могли" | "мог" | "могла", "бы", tail @ ..] => {
+            tail
+        }
+        _ => return false,
+    };
+    matches!(
+        rest,
+        ["привести" | "дать" | "показать", "пример" | "примеры"]
+            | [
+                "привести" | "дать" | "показать",
+                "конкретный" | "простой" | "другой" | "реальный",
+                "пример"
+            ]
+    )
+}
+
+pub(super) fn contextual_question(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let words = words.strip_prefix(&["а"]).unwrap_or(&words);
+    let words = words.strip_prefix(&["вот"]).unwrap_or(words);
+    matches!(words,
+        ["у", "него" | "неё" | "нее" | "них" | "этого", "какой" | "какая" | "какое" | "какие", noun]
+            if noun.chars().count() >= 3)
+}
+
+pub(super) fn conditional_followup(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    matches!(
+        words.as_slice(),
+        ["а", "если", _, _, _, ..] | ["and", "if", _, _, _, ..]
+    )
+}
+
 pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
     if unfinished(text) {
         return Intent::Incomplete;

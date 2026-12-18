@@ -22,6 +22,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 pub const INCOMPLETE_REVIEW_TIMEOUT: Duration = Duration::from_secs(6);
+const PAUSE_RECHECK: Duration = Duration::from_millis(1200);
 const BACKOFF: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
@@ -129,6 +130,7 @@ pub struct LiveSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecisionSource {
     RulesFast,
+    AfterPause,
     TDecision,
     RulesFallback,
 }
@@ -136,6 +138,7 @@ pub enum DecisionSource {
 impl DecisionSource {
     pub fn label(self) -> &'static str {
         match self {
+            Self::AfterPause => "rules_after_pause",
             Self::RulesFast => "rules_fast",
             Self::TDecision => "t_decision",
             Self::RulesFallback => "rules_fallback",
@@ -429,6 +432,7 @@ impl Drop for LiveSemanticSession {
 }
 
 struct OpenTurn {
+    recheck: Option<Analysis>,
     input: AnalysisInput,
     speech_end_ts_ms: u64,
     deadline: Instant,
@@ -511,7 +515,7 @@ impl TranscriptBuffer {
         )
     }
 
-    fn hold(&mut self, work: Work) {
+    fn hold(&mut self, work: Work, recheck: Option<Analysis>) {
         if let Some(index) = work
             .input
             .target
@@ -521,7 +525,13 @@ impl TranscriptBuffer {
             self.open[index] = Some(OpenTurn {
                 input: work.input,
                 speech_end_ts_ms: work.speech_end_ts_ms,
-                deadline: Instant::now() + INCOMPLETE_REVIEW_TIMEOUT,
+                deadline: Instant::now()
+                    + if recheck.is_some() {
+                        PAUSE_RECHECK
+                    } else {
+                        INCOMPLETE_REVIEW_TIMEOUT
+                    },
+                recheck,
             });
         }
     }
@@ -548,7 +558,7 @@ impl TranscriptBuffer {
                 turn.deadline <= now && !self.continuation_pending(state, index, turn)
             }) {
                 if let Some(turn) = self.open[index].take() {
-                    self.publish_incomplete(state, turn);
+                    self.finish_turn(state, turn);
                     expired = true;
                 }
             }
@@ -556,8 +566,17 @@ impl TranscriptBuffer {
         expired
     }
 
-    fn publish_incomplete(&mut self, state: &mut SharedState, turn: OpenTurn) {
+    fn finish_turn(&mut self, state: &mut SharedState, turn: OpenTurn) {
         let input = turn.input;
+        // A continuation would have consumed the turn in prepare(). Only
+        // now, after silence, may the alternate decision be delivered.
+        if let Some(analysis) = turn.recheck {
+            let ready = analysis.questions.iter().map(|q| q.text.clone()).collect();
+            state.report(&input, DecisionSource::AfterPause, ready);
+            state.publish(analysis);
+            self.remember(input.target);
+            return;
+        }
         let text = input.original();
         if crate::runtime::looks_like_real_speech(&text) {
             let suggested_target = SuggestedTarget::Unresolved { probability: 1.0 };
@@ -723,7 +742,7 @@ async fn run(
                 while let Some(item) = state.pending.pop_front() {
                     let (work, displaced) = buffer.prepare(item);
                     if let Some(turn) = displaced {
-                        buffer.publish_incomplete(&mut state, turn);
+                        buffer.finish_turn(&mut state, turn);
                         changed = true;
                     }
                     let Some(work) = work else { continue };
@@ -732,7 +751,7 @@ async fn run(
                     let step = hybrid_step(&work.input, forced, &normalizer);
                     if step == HybridStep::Hold {
                         state.report(&work.input, DecisionSource::RulesFast, vec![]);
-                        buffer.hold(work);
+                        buffer.hold(work, None);
                     } else if step == HybridStep::Context {
                         state.report(&work.input, DecisionSource::RulesFast, vec![]);
                         buffer.remember(work.input.target);
@@ -832,6 +851,12 @@ fn apply_analysis(
     analysis: Analysis,
     detector: DecisionSource,
 ) {
+    if detector == DecisionSource::TDecision && work.flush_reason == FlushReason::Silence {
+        if let Some(recheck) = super::after_pause(&work.input, &analysis) {
+            buffer.hold(work, Some(recheck));
+            return;
+        }
+    }
     let ready = analysis
         .questions
         .iter()
@@ -847,7 +872,7 @@ fn apply_analysis(
         buffer.remember(work.input.target);
         state.publish(analysis);
     } else {
-        buffer.hold(work);
+        buffer.hold(work, None);
     }
 }
 
@@ -931,6 +956,74 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    fn fragment(id: u64, text: &str) -> Ingress {
+        Ingress {
+            segment: Segment {
+                id,
+                source: SemanticSource::System,
+                timestamp_ms: id * 1000,
+                text: text.into(),
+            },
+            speech_end_ts_ms: id * 1000 + 800,
+            flush_reason: FlushReason::Silence,
+            arrived: Instant::now(),
+            detect: true,
+        }
+    }
+
+    fn hold_example(buffer: &mut TranscriptBuffer, state: &mut SharedState) {
+        let work = buffer
+            .prepare(fragment(1, "Можете привести конкретный пример"))
+            .0
+            .unwrap();
+        let initial = super::super::route(
+            super::super::RoutingMode::Hybrid,
+            &work.input,
+            &[],
+            super::super::Intent::Incomplete,
+            0.4,
+            SuggestedTarget::NewTile { probability: 1.0 },
+        );
+        apply_analysis(buffer, state, work, initial, DecisionSource::TDecision);
+    }
+
+    #[test]
+    fn quiet_recheck_fires_once_only_after_silence() {
+        let mut buffer = TranscriptBuffer::default();
+        let mut state = SharedState::new(LiveStatus::Ready);
+        let (tx, mut rx) = mpsc::channel(4);
+        state.decisions = Some(tx);
+        hold_example(&mut buffer, &mut state);
+        let deadline = buffer.deadline(&state).unwrap();
+        assert!(!buffer.expire(&mut state, deadline - Duration::from_millis(1)));
+        assert!(state.questions.is_empty() && rx.try_recv().is_err());
+        assert!(buffer.expire(&mut state, deadline));
+        let result = rx.try_recv().unwrap();
+        assert_eq!(result.detector, DecisionSource::AfterPause);
+        assert_eq!(result.ready, ["Можете привести конкретный пример"]);
+        assert!(!buffer.expire(&mut state, deadline + INCOMPLETE_REVIEW_TIMEOUT));
+        assert_eq!(state.questions.len(), 1);
+        assert_eq!(buffer.history.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn queued_continuation_cancels_recheck_even_if_processing_is_late() {
+        let mut buffer = TranscriptBuffer::default();
+        let mut state = SharedState::new(LiveStatus::Ready);
+        hold_example(&mut buffer, &mut state);
+        let deadline = buffer.deadline(&state).unwrap();
+        state
+            .pending
+            .push_back(fragment(2, "из последнего проекта?"));
+        assert!(!buffer.expire(&mut state, deadline + Duration::from_secs(2)));
+        let (joined, displaced) = buffer.prepare(state.pending.pop_front().unwrap());
+        assert!(displaced.is_none());
+        assert_eq!(joined.unwrap().input.target.len(), 2);
+        assert!(state.questions.is_empty() && buffer.history.is_empty());
+        assert!(buffer.deadline(&state).is_none());
     }
 
     #[tokio::test]

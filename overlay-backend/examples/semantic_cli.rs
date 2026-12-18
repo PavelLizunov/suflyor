@@ -250,7 +250,15 @@ async fn main() -> Result<()> {
                     .await
             }
             Some(model) if step == HybridStep::Model => {
-                model.analyze(&input, &window.open_tiles, &normalizer).await
+                // An isolated evaluation window ends in silence. Live sessions
+                // cancel this second pass if another fragment arrives first.
+                model
+                    .analyze(&input, &window.open_tiles, &normalizer)
+                    .await
+                    .map(|first| {
+                        overlay_backend::semantic_engine::after_pause(&input, &first)
+                            .unwrap_or(first)
+                    })
             }
             _ => analyze_rules(
                 &input,

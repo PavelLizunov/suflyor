@@ -369,6 +369,78 @@ fn route(
     analysis
 }
 
+/// A second, local decision after a quiet interval. Only call this for a
+/// successful hybrid model result. Hard cuts and fallback never enter here.
+pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> {
+    if !first.questions.is_empty() || input.target.len() != 1 {
+        return None;
+    }
+    let text = input.target.first()?.text.trim();
+    if text_rules::unfinished(text)
+        || text_rules::has_interleaved_scripts(text)
+        || text_rules::ends_in_bare_contrast(text)
+        || text.contains(['"', '«', '»', '‘', '’', '`'])
+    {
+        return None;
+    }
+    let context = &input.context;
+    let (intent, target) = match first.intent {
+        Intent::Incomplete if text_rules::complete_example_request(text) => {
+            let intent = if context.is_empty() {
+                Intent::Task
+            } else {
+                Intent::FollowUp
+            };
+            (intent, SuggestedTarget::NewTile { probability: 1.0 })
+        }
+        // Knowing that someone asked a question does not identify which of
+        // the earlier topics they meant. Keep both in the transcript.
+        Intent::Incomplete if !context.is_empty() && text_rules::contextual_question(text) => (
+            Intent::FollowUp,
+            SuggestedTarget::Unresolved { probability: 1.0 },
+        ),
+        Intent::FollowUp
+            if !context.is_empty()
+                && text_rules::conditional_followup(text)
+                && matches!(first.suggested_target, SuggestedTarget::Tile { .. })
+                && first.review_only_questions.len() == 1
+                && first.review_only_questions[0]
+                    .review_reasons
+                    .iter()
+                    .all(|reason| {
+                        matches!(
+                            reason,
+                            ReviewReason::UnclearMeaning | ReviewReason::AmbiguousTileTarget
+                        )
+                    }) =>
+        {
+            let target = if first.suggested_target.needs_review() {
+                SuggestedTarget::Unresolved { probability: 1.0 }
+            } else {
+                first.suggested_target.clone()
+            };
+            (Intent::FollowUp, target)
+        }
+        _ => return None,
+    };
+    // These are rule decisions. A separate answer can use the conversation
+    // without attaching to an uncertain or closed tile.
+    let mut result = route(
+        RoutingMode::SingleDetector,
+        input,
+        context,
+        intent,
+        1.0,
+        SuggestedTarget::NewTile { probability: 1.0 },
+    );
+    if result.questions.len() != 1 || !result.review_only_questions.is_empty() {
+        return None;
+    }
+    result.suggested_target = target.clone();
+    result.questions[0].suggested_target = target;
+    Some(result)
+}
+
 /// The same gate is used by the live buffer and the offline comparison.
 /// Only a self-contained, completed question can bypass the model. A hard
 /// audio cut is stronger evidence of a continuation than STT punctuation.
@@ -802,6 +874,47 @@ mod tests {
         let strong = SuggestedTarget::for_tile(&tile(3, 5), 0.9);
         let attached = classify(&input.context, Intent::FollowUp, strong.clone());
         assert_eq!(attached.questions[0].suggested_target, strong);
+    }
+
+    #[test]
+    fn pause_recheck_preserves_ambiguity_and_rejects_dangling_requests() {
+        let recheck = |text, context: Vec<Segment>| {
+            let input = AnalysisInput {
+                target: vec![segment(2, text)],
+                context,
+            };
+            let first = route(
+                RoutingMode::Hybrid,
+                &input,
+                &input.context,
+                Intent::Incomplete,
+                0.3,
+                SuggestedTarget::NewTile { probability: 1.0 },
+            );
+            after_pause(&input, &first)
+        };
+        for text in ["А вот у него какое окно?", "А у них какие сроки"]
+        {
+            assert!(recheck(text, vec![]).is_none());
+            let result = recheck(text, vec![segment(1, "Обсуждаем два сервиса.")]).unwrap();
+            assert!(matches!(
+                result.questions[0].suggested_target,
+                SuggestedTarget::Unresolved { .. }
+            ));
+            assert_eq!(result.questions[0].source_segment_ids, [2, 1]);
+        }
+        for text in [
+            "Можете привести",
+            "Можете показать пример для",
+            "А если CPU тормозит",
+            "Он сказал «Можете дать пример?»",
+            "Можете дать пример…",
+        ] {
+            assert!(
+                recheck(text, vec![segment(1, "Предыдущая тема")]).is_none(),
+                "{text}"
+            );
+        }
     }
 
     #[test]
