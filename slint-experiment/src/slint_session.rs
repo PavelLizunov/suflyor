@@ -2474,6 +2474,26 @@ mod tests {
     #[tokio::test]
     #[ignore = "requires T_DECISION_TEST_SERVER and T_DECISION_TEST_MODEL (prepared 0.8B)"]
     async fn live_hybrid_joins_paused_question_and_streams_one_answer() {
+        check_joined_answer(
+            "Как работает балансировка нагрузки…",
+            "в Kubernetes при двух кластерах?",
+            stt::FlushReason::Silence,
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires T_DECISION_TEST_SERVER and T_DECISION_TEST_MODEL (prepared 0.8B)"]
+    async fn live_hybrid_joins_forced_cut_and_recovers_low_confidence_question() {
+        check_joined_answer(
+            "Как выбрать стратегию деплоя?",
+            "Если нельзя останавливать приложение?",
+            stt::FlushReason::MaxDuration,
+        )
+        .await;
+    }
+
+    async fn check_joined_answer(first: &str, last: &str, first_flush: stt::FlushReason) {
         use overlay_backend::semantic_engine::{
             live::{LiveDetectorKind, LiveStatus},
             models::SMALL_MODEL,
@@ -2509,15 +2529,17 @@ mod tests {
             Journal::default(),
             0,
         ));
-        let first = "Как работает балансировка нагрузки…";
-        let last = "в Kubernetes при двух кластерах?";
         for (id, text) in [(1, first), (2, last), (2, last)] {
             tx.send(stt::TranscriptEvent {
                 source: AudioSource::System,
                 text: text.into(),
                 timestamp_ms: id * 1000,
                 segment_id: id,
-                flush_reason: stt::FlushReason::Silence,
+                flush_reason: if id == 1 {
+                    first_flush
+                } else {
+                    stt::FlushReason::Silence
+                },
                 speech_end_ts_ms: id * 1000 + 800,
             })
             .await

@@ -428,28 +428,40 @@ fn spoken_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+fn contrast_word(word: &str) -> bool {
+    matches!(
+        word,
+        "первом" | "втором" | "третьем" | "другом" | "остальных"
+    )
+}
+
 pub(super) fn has_bare_reference(text: &str) -> bool {
     let lower = text.to_lowercase();
     let mut referent = false;
     for word in spoken_words(&lower) {
-        if matches!(
-            word,
-            "это"
-                | "такое"
-                | "этого"
-                | "оно"
-                | "такой"
-                | "такая"
-                | "that"
-                | "this"
-                | "it"
-        ) {
+        if contrast_word(word)
+            || matches!(
+                word,
+                "это"
+                    | "такое"
+                    | "этого"
+                    | "оно"
+                    | "такой"
+                    | "такая"
+                    | "that"
+                    | "this"
+                    | "it"
+            )
+        {
             referent = true;
             continue;
         }
         if !matches!(
             word,
             "а" | "и"
+                | "в"
+                | "во"
+                | "на"
                 | "ну"
                 | "как"
                 | "что"
@@ -504,10 +516,7 @@ pub(super) fn ends_in_bare_contrast(text: &str) -> bool {
     let Some(place) = words.next().map(str::to_lowercase) else {
         return false;
     };
-    if !matches!(
-        place.as_str(),
-        "первом" | "втором" | "третьем" | "другом" | "остальных"
-    ) {
+    if !contrast_word(&place) {
         return false;
     }
     matches!(
