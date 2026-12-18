@@ -209,3 +209,9 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | Path before removal | Revision that holds it | Removed in |
 |---|---|---|
 | docs/audit-2026-12-16-omarchy-storage/ | c46eb1465cbfd01b2bb81448420d0aa99f5cc701 | Sidebar and storage verification closeout |
+
+## Hybrid question detection (2026-12-18)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-18-hybrid/ | 731dbc2b3ab347bf9cac52912bba46f695215f6d | Hybrid detector verification closeout |
