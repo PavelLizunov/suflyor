@@ -46,7 +46,7 @@ Column {
       label: root.tr("Question detector")
       C.SettingsComboBox {
         Accessible.name: root.tr("Question detector")
-        model: [root.tr("Rules (fast, 0 MB)"), root.tr("Local T-Decision model")]
+        model: [root.tr("Fast rules"), root.tr("Hybrid with T-Decision")]
         currentIndex: root.p("semantic-detector", 0)
         enabled: root.semanticJobState === 0
         onSelected: function(index) { root.call("semantic-option-selected", [1, index]) }
@@ -54,7 +54,7 @@ Column {
     }
     C.StatusLine {
       tone: "muted"
-      text: root.tr("The detector is used by the question queue. Changes take effect with the next session.")
+      text: root.tr("Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector.")
     }
     C.StatusLine {
       tone: "danger"
@@ -64,6 +64,10 @@ Column {
     C.WrapBlock {
       visible: root.p("semantic-detector", 0) === 1
       spacing: Style.spacing.lg
+      C.StatusLine {
+        tone: "muted"
+        text: root.tr("Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session.")
+      }
       C.SettingsRow {
         label: root.tr("Model tier")
         C.SettingsComboBox {
@@ -128,7 +132,7 @@ Column {
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Trigger words in the transcript create answer tiles.", []) : ""
+      text: root.service ? root.service.tr("In fast rules mode, keywords can also open an auto-tile.", []) : ""
       font.pixelSize: Style.font.body
     }
     C.DarkCheck {

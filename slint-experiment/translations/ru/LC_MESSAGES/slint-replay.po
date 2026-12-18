@@ -2029,8 +2029,8 @@ msgstr "Слова — через пробел; вопросы тоже созд
 msgid "Token (plugin installation writes it into Hermes):"
 msgstr "Токен (установка плагина запишет его в Hermes):"
 
-msgid "Trigger words in the transcript create answer tiles."
-msgstr "Слова-триггеры в стенограмме создают тайлы ответов."
+msgid "In fast rules mode, keywords can also open an auto-tile."
+msgstr "С быстрыми правилами тайл также открывается по ключевому слову."
 
 msgid "Warning:"
 msgstr "Внимание:"
@@ -2746,14 +2746,17 @@ msgstr "Работает с любым движком распознавания
 msgid "Question detector"
 msgstr "Детектор вопросов"
 
-msgid "Rules (fast, 0 MB)"
-msgstr "Правила (быстро, 0 МБ)"
+msgid "Fast rules"
+msgstr "Быстрые правила"
 
-msgid "Local T-Decision model"
-msgstr "Локальная модель T-Decision"
+msgid "Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session."
+msgstr "Явные вопросы проходят сразу. Спорные фразы проверяет T-Decision. Во время сессии модели нужно около 1 или 2,5 ГБ памяти."
 
-msgid "The detector is used by the question queue. Changes take effect with the next session."
-msgstr "Детектор используется в очереди вопросов. Изменения вступят в силу со следующей сессии."
+msgid "Hybrid with T-Decision"
+msgstr "Гибрид с T-Decision"
+
+msgid "Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector."
+msgstr "Выбор действует со следующей сессии для авто-тайлов и очереди вопросов. В режиме частых ответов детектор пропускается."
 
 msgid "Could not save question detection settings."
 msgstr "Не удалось сохранить настройки распознавания вопросов."

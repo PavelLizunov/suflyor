@@ -282,7 +282,14 @@ fn route(
 
     let original = input.original();
     let mut seen = BTreeSet::new();
-    for text in text_rules::question_spans(&original) {
+    // A hard STT cut may have inserted a question mark inside one turn.
+    // Splitting on that mark would undo the buffer's continuation decision.
+    let spans = if input.target.len() > 1 {
+        vec![original.as_str()]
+    } else {
+        text_rules::question_spans(&original)
+    };
+    for text in spans {
         if !seen.insert(crate::text::collapse_ws(text).to_lowercase()) {
             continue;
         }
@@ -322,6 +329,53 @@ fn route(
     analysis
 }
 
+/// The same gate is used by the live buffer and the offline comparison.
+/// Only a self-contained, completed question can bypass the model. A hard
+/// audio cut is stronger evidence of a continuation than STT punctuation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HybridStep {
+    Context,
+    Ready,
+    Hold,
+    Model,
+}
+
+pub fn hybrid_step(
+    input: &AnalysisInput,
+    forced_cut: bool,
+    normalizer: &TermNormalizer,
+) -> HybridStep {
+    let Some(last) = input.target.last() else {
+        return HybridStep::Context;
+    };
+    let text = last.text.trim();
+    let continuation = input.target.len() > 1;
+    if forced_cut
+        || (text_rules::unfinished(text)
+            && (continuation || crate::runtime::looks_like_real_speech(text)))
+    {
+        return HybridStep::Hold;
+    }
+    if continuation {
+        return HybridStep::Model;
+    }
+    if text_rules::should_skip_model_inference(text, false) {
+        return HybridStep::Context;
+    }
+    let normalized = normalizer.normalize(text);
+    if text.ends_with('?')
+        && !text.contains(['"', '«', '»', '‘', '’', '`'])
+        && text_rules::standalone_question(&normalized)
+        && !text_rules::has_interleaved_scripts(text)
+        && !text_rules::ends_in_bare_contrast(text)
+        && text_rules::classify_rules(&normalized, "") == Intent::Question
+    {
+        HybridStep::Ready
+    } else {
+        HybridStep::Model
+    }
+}
+
 /// Deterministic, offline baseline. Probabilities here indicate rule confidence, not model scores.
 pub fn analyze_rules(
     input: &AnalysisInput,
@@ -355,6 +409,7 @@ pub struct SemanticEngine {
     server: server::Server,
     request_timeout: Duration,
     request_in_flight: bool,
+    calls: u64,
 }
 
 impl SemanticEngine {
@@ -412,6 +467,7 @@ impl SemanticEngine {
                     CPU_TIMEOUT
                 },
                 request_in_flight: false,
+                calls: 0,
             })
         })
         .await
@@ -424,12 +480,36 @@ impl SemanticEngine {
         open_tiles: &[OpenTileSummary],
         normalizer: &TermNormalizer,
     ) -> Result<Analysis> {
+        self.analyze_inner(input, open_tiles, normalizer, true)
+            .await
+    }
+
+    /// Offline comparison needs the raw model, including on backchannels.
+    pub async fn analyze_model_only(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+    ) -> Result<Analysis> {
+        self.analyze_inner(input, open_tiles, normalizer, false)
+            .await
+    }
+
+    async fn analyze_inner(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+        skip_noise: bool,
+    ) -> Result<Analysis> {
         if self.request_in_flight {
             self.server.stop();
             bail!("previous semantic request was cancelled");
         }
         input.validate()?;
-        if text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1) {
+        if skip_noise
+            && text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1)
+        {
             return Ok(route(
                 input,
                 &[],
@@ -441,6 +521,7 @@ impl SemanticEngine {
         let (state, context) = input.classification_state(normalizer)?;
 
         self.request_in_flight = true;
+        self.calls += 1;
         let response =
             tokio::time::timeout(self.request_timeout, self.server.classify_route(&state)).await;
         let (intent, probability) = self.finish_request(response)?;
@@ -454,6 +535,7 @@ impl SemanticEngine {
                 }
             } else {
                 self.request_in_flight = true;
+                self.calls += 1;
                 let target = tokio::time::timeout(
                     self.request_timeout,
                     self.server.classify_target_tile(&state, &candidates),
@@ -488,6 +570,11 @@ impl SemanticEngine {
         }
     }
 
+    /// Includes the separate tile matching request for follow-ups.
+    pub fn inference_calls(&self) -> u64 {
+        self.calls
+    }
+
     fn is_running(&mut self) -> bool {
         self.server.is_running()
     }
@@ -517,6 +604,83 @@ mod tests {
             excerpt: String::new(),
             last_updated_ms,
             busy: false,
+        }
+    }
+
+    #[test]
+    fn joined_question_is_not_split_again_at_stt_punctuation() {
+        let input = AnalysisInput {
+            context: vec![],
+            target: vec![
+                segment(1, "Как выбрать узел?"),
+                segment(2, "Как учесть его нагрузку?"),
+            ],
+        };
+        let analysis = route(
+            &input,
+            &[],
+            Intent::Question,
+            1.0,
+            SuggestedTarget::NewTile { probability: 1.0 },
+        );
+        assert_eq!(analysis.questions.len(), 1);
+        assert_eq!(analysis.questions[0].source_segment_ids, [1, 2]);
+        assert_eq!(analysis.questions[0].text, input.original());
+    }
+
+    #[test]
+    fn hybrid_gate_preserves_continuations_and_short_followups() {
+        use HybridStep::*;
+        let gate = |text, forced, joined| {
+            let mut input = AnalysisInput {
+                target: vec![segment(2, text)],
+                context: vec![],
+            };
+            if joined {
+                input
+                    .target
+                    .insert(0, segment(1, "Если два узла недоступны,"));
+            }
+            hybrid_step(&input, forced, &TermNormalizer::default())
+        };
+        for text in [
+            "Угу",
+            "ага, понял",
+            "Да, хорошо, поняла",
+            "угу?",
+            "?",
+            "мм?",
+            "Yeah, got it.",
+        ] {
+            assert_eq!(gate(text, false, false), Context, "{text}");
+        }
+        let clear = "Как работает балансировка нагрузки?";
+        assert_eq!(gate(clear, false, false), Ready);
+        assert_eq!(gate(clear, true, false), Hold);
+        assert_eq!(gate(clear, false, true), Model);
+        assert_eq!(gate("да", false, true), Model);
+        for text in [
+            "Как работает балансировка…",
+            "Как работает балансировка...",
+            "Что случится при",
+            "Если сервис упал, то?",
+            "Какие индексы,",
+        ] {
+            assert_eq!(gate(text, false, false), Hold, "{text}");
+        }
+        for text in [
+            "А почему?",
+            "Как так?",
+            "А если нет?",
+            "Когда применять индексы",
+            "Опишите алгоритм.",
+            "Как это работает?",
+            "Это правда?",
+            "А как это проверить до выката?",
+            "И как это влияет на консистентность?",
+            "What happens if that falls behind?",
+        ] {
+            assert_eq!(gate(text, false, false), Model, "{text}");
         }
     }
 

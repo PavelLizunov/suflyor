@@ -2,15 +2,15 @@
 
 use anyhow::{bail, ensure, Context, Result};
 use overlay_backend::semantic_engine::{
-    analyze_rules, Analysis, AnalysisInput, Intent, OpenTileSummary, Segment, SemanticEngine,
-    SemanticSource, SuggestedTarget, TermNormalizer, MAX_INPUT_BYTES,
+    analyze_rules, hybrid_step, Analysis, AnalysisInput, HybridStep, Intent, OpenTileSummary,
+    Segment, SemanticEngine, SemanticSource, SuggestedTarget, TermNormalizer, MAX_INPUT_BYTES,
 };
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-const USAGE: &str = "semantic_cli --rules-only <windows.ndjson>\nsemantic_cli --model <llama-server> <patched.gguf> <patched-sha256> <windows.ndjson> [--gpu] [--threads N]";
+const USAGE: &str = "semantic_cli --rules-only <windows.ndjson>\nsemantic_cli (--model | --hybrid) <llama-server> <patched.gguf> <patched-sha256> <windows.ndjson> [--gpu] [--threads N]";
 const MAX_LINE_BYTES: usize = 6 * MAX_INPUT_BYTES + 16 * 1024;
 
 #[derive(Deserialize)]
@@ -19,6 +19,10 @@ struct Window {
     #[serde(default)]
     previous: Vec<String>,
     current: String,
+    #[serde(default)]
+    fragments: Vec<String>,
+    #[serde(default)]
+    forced_cut: bool,
     #[serde(default)]
     open_tiles: Vec<OpenTileSummary>,
     expected_route: Intent,
@@ -45,7 +49,13 @@ impl Window {
                 .enumerate()
                 .map(|(index, text)| segment(index, text))
                 .collect(),
-            target: vec![segment(self.previous.len(), self.current.clone())],
+            target: self
+                .fragments
+                .iter()
+                .chain(std::iter::once(&self.current))
+                .enumerate()
+                .map(|(i, part)| segment(self.previous.len() + i, part.clone()))
+                .collect(),
         }
     }
 }
@@ -69,6 +79,7 @@ impl From<&SuggestedTarget> for Target {
 }
 
 struct ModelOptions {
+    hybrid: bool,
     executable: PathBuf,
     model: PathBuf,
     patched_sha256: String,
@@ -87,8 +98,9 @@ fn parse_args() -> Result<Option<(PathBuf, Option<ModelOptions>)>> {
         ensure!(args.next().is_none(), "{USAGE}");
         return Ok(Some((input.into(), None)));
     }
-    ensure!(mode == "--model", "{USAGE}");
+    ensure!(mode == "--model" || mode == "--hybrid", "{USAGE}");
     let mut model = ModelOptions {
+        hybrid: mode == "--hybrid",
         executable: args.next().context(USAGE)?.into(),
         model: args.next().context(USAGE)?.into(),
         patched_sha256: args.next().context(USAGE)?.to_string_lossy().into_owned(),
@@ -120,11 +132,30 @@ struct Scores {
     target_correct: usize,
     target_total: usize,
     failed: usize,
+    expected: usize,
+    answered: usize,
+    false_positives: usize,
+    cuts: usize,
+    premature: usize,
+    calls: u64,
 }
 
 impl Scores {
-    fn record(&mut self, window: Window, result: Result<Analysis>, elapsed_ms: u128) {
+    fn record(&mut self, window: Window, result: Result<Analysis>, elapsed_ms: u128, calls: u64) {
         self.route_total += 1;
+        self.calls += calls;
+        let expected = matches!(
+            window.expected_route,
+            Intent::Question | Intent::Task | Intent::FollowUp
+        );
+        let ready = result
+            .as_ref()
+            .is_ok_and(|analysis| !analysis.questions.is_empty());
+        self.expected += usize::from(expected);
+        self.answered += usize::from(expected && ready);
+        self.false_positives += usize::from(!expected && ready);
+        self.cuts += usize::from(window.expected_route == Intent::Incomplete);
+        self.premature += usize::from(window.expected_route == Intent::Incomplete && ready);
         let mut actual_route = None;
         let mut actual_target = None;
         if let Ok(analysis) = result {
@@ -149,6 +180,9 @@ impl Scores {
             "{}",
             serde_json::json!({
                 "id": window.id,
+                "ready": ready,
+                "auto_rules": overlay_backend::runtime::detect_trigger(&window.current, &window.trigger_keywords).is_some(),
+                "calls": calls,
                 "elapsed_ms": elapsed_ms,
                 "route": actual_route,
                 "expected_route": window.expected_route,
@@ -167,6 +201,7 @@ async fn main() -> Result<()> {
     };
     let mut input =
         BufReader::new(std::fs::File::open(input).context("open labeled NDJSON input")?);
+    let hybrid = options.as_ref().is_some_and(|o| o.hybrid);
     let mut engine = if let Some(options) = options {
         let start = Instant::now();
         let model = SemanticEngine::start(
@@ -206,29 +241,42 @@ async fn main() -> Result<()> {
         let input = window.input();
         let normalizer = TermNormalizer::new(&window.trigger_keywords, &window.meeting_context);
         let start = Instant::now();
+        let before = engine.as_ref().map_or(0, SemanticEngine::inference_calls);
+        let step = hybrid_step(&input, window.forced_cut, &normalizer);
         let result = match engine.as_mut() {
-            Some(engine) => {
-                engine
-                    .analyze(&input, &window.open_tiles, &normalizer)
+            Some(model) if !hybrid => {
+                model
+                    .analyze_model_only(&input, &window.open_tiles, &normalizer)
                     .await
             }
-            None => analyze_rules(
+            Some(model) if step == HybridStep::Model => {
+                model.analyze(&input, &window.open_tiles, &normalizer).await
+            }
+            _ => analyze_rules(
                 &input,
                 &window.open_tiles,
                 &window.trigger_keywords,
                 &normalizer,
-            ),
+            )
+            .map(|mut analysis| {
+                if step == HybridStep::Hold {
+                    analysis.intent = Intent::Incomplete;
+                    analysis.is_complete = false;
+                    analysis.questions.clear();
+                    analysis.review_only_questions.clear();
+                }
+                analysis
+            }),
         };
-        scores.record(window, result, start.elapsed().as_millis());
+        let calls = engine.as_ref().map_or(0, SemanticEngine::inference_calls) - before;
+        scores.record(window, result, start.elapsed().as_millis(), calls);
     }
     eprintln!(
-        "mode={} route={}/{} target={}/{} failed={}",
-        if engine.is_some() { "model" } else { "rules" },
-        scores.route_correct,
-        scores.route_total,
-        scores.target_correct,
-        scores.target_total,
-        scores.failed
+        "mode={} route={}/{} target={}/{} failed={} ready_recall={}/{} false_positives={} premature={}/{} calls={}",
+        if hybrid { "hybrid" } else if engine.is_some() { "model" } else { "rules" },
+        scores.route_correct, scores.route_total, scores.target_correct, scores.target_total,
+        scores.failed, scores.answered, scores.expected, scores.false_positives,
+        scores.premature, scores.cuts, scores.calls
     );
     ensure!(scores.route_total > 0, "input contains no labeled windows");
     ensure!(

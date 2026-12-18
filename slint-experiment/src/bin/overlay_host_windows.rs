@@ -1766,7 +1766,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let paused = {
                 let mut rt = slint_replay::runtime_state::lock(&slint_rt_pause);
                 rt.paused = !rt.paused;
-                if let Some(semantic) = &rt.semantic_session {
+                if let Some(semantic) = rt.active_semantic() {
                     semantic.invalidate_pending();
                 }
                 rt.paused

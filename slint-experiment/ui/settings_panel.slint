@@ -2417,13 +2417,13 @@ export component SettingsWindow inherits Window {
                             }
                             SettingsComboBox {
                                 accessible-label: @tr("Question detector");
-                                model: [@tr("Rules (fast, 0 MB)"), @tr("Local T-Decision model")];
+                                model: [@tr("Fast rules"), @tr("Hybrid with T-Decision")];
                                 current-index <=> root.semantic-detector;
                                 enabled: root.semantic-job-state == 0;
                                 selected => { root.semantic-option-selected(1, self.current-index); }
                             }
                             Text {
-                                text: @tr("The detector is used by the question queue. Changes take effect with the next session.");
+                                text: @tr("Applies to auto-tiles and the question queue from the next session. Frequent answers bypass the detector.");
                                 color: Theme.text-muted;
                                 font-size: Metrics.font-label;
                                 wrap: word-wrap;
@@ -2436,6 +2436,12 @@ export component SettingsWindow inherits Window {
                             }
                             if root.semantic-detector == 1 : VerticalLayout {
                                 spacing: Metrics.space-sm;
+                                Text {
+                                    text: @tr("Clear questions go straight through. T-Decision checks uncertain phrases. The model uses about 1 or 2.5 GB of memory during a session.");
+                                    color: Theme.text-muted;
+                                    font-size: Metrics.font-label;
+                                    wrap: word-wrap;
+                                }
                                 Text {
                                     text: @tr("Model tier");
                                     color: Theme.text-primary;
@@ -2548,7 +2554,7 @@ export component SettingsWindow inherits Window {
                         }
                         SettingsCard {
                             Text {
-                                text: @tr("Trigger words in the transcript create answer tiles.");
+                                text: @tr("In fast rules mode, keywords can also open an auto-tile.");
                                 font-size: Metrics.font-label;
                                 color: Theme.text-muted;
                                 overflow: elide;

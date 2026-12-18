@@ -893,7 +893,7 @@ pub(crate) fn sync_open_tiles_to_semantic(
 ) {
     let generation = {
         let state = lock(runtime);
-        state.semantic_session.as_ref().map(|_| state.session_gen)
+        state.active_semantic().map(|_| state.session_gen)
     };
     let Some(generation) = generation else {
         bridge
@@ -925,7 +925,7 @@ pub(crate) fn sync_open_tiles_to_semantic(
     }
     let state = lock(runtime);
     if state.session_gen == generation {
-        if let Some(semantic) = &state.semantic_session {
+        if let Some(semantic) = state.active_semantic() {
             semantic.set_open_tiles(snapshots.clone());
             *previous = Some((generation, snapshots));
         }

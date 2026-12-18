@@ -326,7 +326,32 @@ pub fn build_fast_auto_tile_prompts(
     (system_prompt, user_prompt)
 }
 
-/// Cheap noise filter for Whisper artefacts. Accept the line iff:
+// A short clarification can be a single content word. Keep the exception
+// narrow: punctuation alone must not turn a backchannel into a question.
+fn short_question(text: &str) -> bool {
+    let Some(body) = text.trim().strip_suffix('?') else {
+        return false;
+    };
+    let lower = body.trim().to_lowercase();
+    matches!(
+        strip_filler_prefix(&lower).as_str(),
+        "почему"
+            | "зачем"
+            | "как"
+            | "когда"
+            | "где"
+            | "кто"
+            | "как так"
+            | "если нет"
+            | "why"
+            | "how"
+            | "when"
+            | "where"
+            | "what if not"
+    )
+}
+
+/// Accept short explicit clarifications or apply the general speech filter:
 /// - At least 2 word-like tokens (3+ chars each).
 /// - At least 60% alphanumeric characters (rest = spaces/punct).
 /// - Not a single repeated word ("ага ага ага ага").
@@ -334,6 +359,9 @@ pub fn build_fast_auto_tile_prompts(
 /// Cyrillic counts via `char::is_alphanumeric()`.
 #[must_use]
 pub fn looks_like_real_speech(text: &str) -> bool {
+    if short_question(text) {
+        return true;
+    }
     let total: usize = text.chars().count();
     if total == 0 {
         return false;
@@ -412,6 +440,22 @@ pub fn strip_filler_prefix(lower: &str) -> String {
 /// Hoisted sentence-leading interrogatives + request verbs (Russian +
 /// English mix).
 const SENTENCE_LEADING: &[&str] = &[
+    "когда ",
+    "можете ",
+    "можешь ",
+    "могли бы ",
+    "сравни ",
+    "сравните ",
+    "покажите ",
+    "покажите,",
+    "покажи,",
+    "покажи ",
+    "спроектируй ",
+    "спроектируйте ",
+    "от чего ",
+    "walk me through ",
+    "show me ",
+    "design ",
     "что ",
     "как ",
     "почему ",
@@ -548,7 +592,7 @@ fn is_question_clause(c_trimmed: &str) -> bool {
         .iter()
         .any(|prefix| stripped.starts_with(prefix));
 
-    if starts_leading {
+    if starts_leading || short_question(c_trimmed) {
         return true;
     }
 
@@ -608,7 +652,7 @@ pub fn extract_question_candidate(text: &str) -> Option<String> {
 #[must_use]
 pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
     let trimmed = text.trim();
-    if trimmed.len() < 5 {
+    if trimmed.len() < 5 && !short_question(trimmed) {
         return None;
     }
     if !looks_like_real_speech(trimmed) {
@@ -638,10 +682,7 @@ pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
         }
     }
 
-    log::debug!(
-        "detector skipped: '{}'",
-        trimmed.chars().take(80).collect::<String>()
-    );
+    log::debug!("detector skipped: {} chars", trimmed.chars().count());
     None
 }
 
@@ -654,6 +695,44 @@ pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_clarifications_and_unpunctuated_requests() {
+        for text in [
+            "А почему?",
+            "Зачем?",
+            "Как так?",
+            "А если нет?",
+            "Why?",
+            "Когда применять индексы",
+            "Можете привести конкретный пример",
+            "Можешь пояснить",
+            "Могли бы показать результат",
+            "Сравни HTTP и HTTPS",
+            "В чём разница между ними",
+            "Чем отличается индекс от ключа",
+            "Покажите, как проверить, какая транзакция держит блокировку.",
+            "Спроектируй сервис рассылки уведомлений для десяти миллионов пользователей.",
+            "Walk me through a zero-downtime database schema migration.",
+        ] {
+            assert!(
+                matches!(detect_trigger(text, ""), Some(Trigger::Question(_))),
+                "{text}"
+            );
+        }
+        for text in [
+            "?",
+            "а?",
+            "мм?",
+            "угу?",
+            "ага?",
+            "!!!",
+            "Когда-то мы уже встречались",
+            "Сравнивали эти базы",
+        ] {
+            assert!(detect_trigger(text, "").is_none(), "{text}");
+        }
+    }
 
     #[test]
     fn test_extract_question_statement_plus_punctuated_question() {
@@ -690,7 +769,10 @@ mod tests {
 
     #[test]
     fn test_extract_question_one_word_repeated_noise_none() {
-        assert_eq!(extract_question_candidate("Почему?"), None);
+        assert_eq!(
+            extract_question_candidate("Почему?").as_deref(),
+            Some("Почему?")
+        );
         assert_eq!(extract_question_candidate("Давай давай давай?"), None);
         assert_eq!(extract_question_candidate("ага ну вот"), None);
     }
