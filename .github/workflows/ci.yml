@@ -36,6 +36,10 @@ on:
         description: Run the full stable-release gate (Clippy and all tests)
         type: boolean
         default: false
+      package_macos:
+        description: Build and verify the arm64 DMG after the macOS gate
+        type: boolean
+        default: false
       desktop_fixtures:
         description: Exercise isolated audio, clipboard, subscription client, Windows settings and public asset selection
         type: boolean
@@ -56,6 +60,10 @@ concurrency:
 # Match the verified Windows worker. ort-sys rc.12 and native DLL staging
 # rely on Cargo's pre-1.100 build layout. Upgrade the toolchain together with
 # compatible ORT/staging support; retain every existing test/security gate.
+env:
+  CARGO_BUILD_JOBS: "2"
+  RUST_TEST_THREADS: "2"
+
 jobs:
   published-rc:
     if: github.event_name == 'workflow_dispatch' && (inputs.rc_tag != '' || inputs.rc_manifest_sha256 != '')
@@ -224,6 +232,24 @@ jobs:
 
       - name: macOS compile-seam gate
         run: bash scripts/git-gate-macos.sh
+
+      - name: Package and verify the macOS release
+        if: github.event_name == 'workflow_dispatch' && inputs.package_macos
+        run: |
+          bash slint-experiment/scripts/build-macos-dmg.sh
+          cd slint-experiment/target/bundle
+          shasum -a 256 Suflyor-*-macos-arm64.dmg > SHA256SUMS.txt
+
+      - name: Upload the verified disk image
+        if: github.event_name == 'workflow_dispatch' && inputs.package_macos
+        uses: actions/upload-artifact@v4
+        with:
+          name: suflyor-macos-${{ github.sha }}
+          path: |
+            slint-experiment/target/bundle/Suflyor-*-macos-arm64.dmg
+            slint-experiment/target/bundle/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
 
   # Manual runs can add private PipeWire and Wayland fixtures. Physical
   # devices, Hyprland shortcuts and screen capture still need the Omarchy worker.

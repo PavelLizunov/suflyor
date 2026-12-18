@@ -5423,7 +5423,7 @@ dependencies = [
 
 [[package]]
 name = "slint-replay"
-version = "0.41.0"
+version = "0.42.0-rc.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
