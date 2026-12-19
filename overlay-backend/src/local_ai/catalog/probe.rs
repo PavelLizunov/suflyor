@@ -339,30 +339,13 @@ pub fn probe_openai_compatible_server(ctx: &ProbeContext) -> Result<ProbeResult>
         }
     }
 
-    let expected_model = if ctx.expected_model.eq_ignore_ascii_case("auto") {
-        match resolve_gateway_auto_model(&base, ctx.bearer.as_deref(), ctx.timeout_secs) {
-            Ok(concrete) => concrete,
-            Err(err) => {
-                return Ok(ProbeResult {
-                    ready: false,
-                    model_listed: false,
-                    completion_status: ProbeCompletionStatus::NotReady,
-                    resolved_model: None,
-                    detail: format!("could not resolve auto model: {err:#}"),
-                });
-            }
-        }
-    } else {
-        ctx.expected_model.clone()
-    };
-
     let bearer = ctx.bearer.clone();
     let timeout_secs = ctx.timeout_secs;
     let is_inkling = ctx.is_inkling;
     let is_managed = ctx.is_managed;
     let expected_pid = ctx.expected_pid;
     let port = ctx.port;
-    let model_for_task = expected_model.clone();
+    let expected_model = ctx.expected_model.clone();
 
     block_on_probe(async move {
         let client = loopback_no_redirect_client(timeout_secs)?;
@@ -509,16 +492,22 @@ pub fn probe_openai_compatible_server(ctx: &ProbeContext) -> Result<ProbeResult>
                     tokio::time::sleep(poll_interval).await;
                     continue;
                 }
-                let model_listed = models_list_contains(models_ok, &models_body, &model_for_task);
-                if !model_listed {
+                // Resolve a gateway alias from this very response. The normal
+                // timeout and cancellation also cover the initial model list.
+                let resolved = if expected_model.eq_ignore_ascii_case("auto") {
+                    pick_concrete_gateway_model(&listed_ids)
+                } else {
+                    listed_ids.into_iter().find(|id| id == &expected_model)
+                };
+                let Some(model_for_task) = resolved else {
                     return Ok(ProbeResult {
                         ready: false,
                         model_listed: false,
                         completion_status: ProbeCompletionStatus::NotReady,
                         resolved_model: None,
-                        detail: format!("expected model '{model_for_task}' not listed on /models"),
+                        detail: format!("expected model '{expected_model}' not listed on /models"),
                     });
-                }
+                };
 
                 // 2. Completion probe (Inkling special body OR bounded visible-answer body).
                 let first_body = if is_inkling {

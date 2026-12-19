@@ -12,8 +12,7 @@ use super::super::adapter::{
 };
 use super::super::eligibility::evaluate_recipe_with_packages;
 use super::super::probe::{
-    probe_openai_compatible_server, resolve_gateway_auto_model, validate_loopback_base_url,
-    ProbeResult,
+    probe_openai_compatible_server, validate_loopback_base_url, ProbeResult,
 };
 use super::super::types::{
     BlockReason, EngineDescriptor, EngineId, FitEstimate, InstallMode, RunEligibility,
@@ -135,24 +134,13 @@ impl EngineAdapter for ExternalAttachAdapter {
     }
 
     fn readiness(&self, ctx: &ProbeContext) -> Result<ProbeResult> {
-        let base_url = validate_loopback_base_url(&ctx.base_url)?;
-        let expected_model =
-            if self.engine == EngineId::Plinth && ctx.expected_model.eq_ignore_ascii_case("auto") {
-                resolve_gateway_auto_model(&base_url, ctx.bearer.as_deref(), ctx.timeout_secs)
-                    .context("resolve Plinth auto model before readiness probe")?
-            } else {
-                ctx.expected_model.clone()
-            };
+        // The shared probe validates loopback, resolves "auto" and handles
+        // cancellation with a single deadline for the full readiness check.
         let effective = ProbeContext {
-            cancel: ctx.cancel.clone(),
-            base_url,
-            expected_model,
-            port: ctx.port,
-            timeout_secs: ctx.timeout_secs,
-            bearer: ctx.bearer.clone(),
             expected_pid: None,
             is_managed: false,
             is_inkling: false,
+            ..ctx.clone()
         };
         probe_openai_compatible_server(&effective)
             .with_context(|| format!("probe {} attach readiness", self.engine.display_name()))

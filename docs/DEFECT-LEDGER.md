@@ -8,6 +8,25 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an old Maya recipe overrides a new model's request format.
+The fit check also ignores engine restrictions and can require GPU memory
+for a supported CPU fallback. Resolve the current model and backend first.
+
+### D-156 Cancelling a gateway connection can stall   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, resolving the automatic model waits on the gateway even after
+cancellation. Include the model list request in the readiness cancellation
+path and keep the previous engine on a cancelled switch.
+
+### D-155 Switching a managed model can cancel its own launch   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, legacy llama.cpp and Strata launchers invalidate the pending
+catalog operation when stopping the old engine. Separate releasing a previous
+engine under the lifecycle lock from an explicit stop. The latter must also
+cancel pending work. Keep ownership if the engine refuses to stop.
+
 ### D-154 Earlier playback masks can overflow at a later seek   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, a mask ending before the requested audio block subtracts a

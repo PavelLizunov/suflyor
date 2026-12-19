@@ -716,7 +716,7 @@ pub fn install(
         }
         on(Progress::Step("Starting llama-server :8080".to_string()));
         // The install makes llama.cpp the local engine; Strata would hold the GPU.
-        catalog::desktop::stop_locked();
+        catalog::desktop::stop_before_launch_locked()?;
         stop_strata();
         let exe = find_exe(&llama_dir, "llama-server.exe")
             .context("llama-server.exe not found after install")?;
@@ -3420,9 +3420,6 @@ fn ensure_servers_for_route(
             crate::deep_lock::deep_lock_active(),
             allow_deep_locked_launch,
         );
-    // Any GPU (NVIDIA CUDA or AMD/Intel Vulkan build) → let current llama.cpp
-    // auto-fit layers; CPU-only explicitly disables offload.
-    let use_gpu = detect_gpu() != GpuKind::None;
     // NOTE: deliberately launch-only — do NOT kill+relaunch a server that is
     // already answering. Live smoke showed that relaunching the (warm) server on
     // startup defeats the model warm-up (the warm-up then hits a cold-loading
@@ -3431,8 +3428,6 @@ fn ensure_servers_for_route(
     // orphan (old install force-killed) is accepted; install()'s owner-aware
     // stop_listener_on_port still frees :8080 for a fresh install.
     if want_llama && !is_reachable(&format!("{LLAMA_BASE_URL}/models")) {
-        catalog::desktop::stop_locked();
-        warn_if_nvidia_vram_busy(None);
         let llama_dir = root.join("llama.cpp");
         let custom_gguf = valid_custom_choice_path(&choice);
         let gguf = custom_gguf
@@ -3448,7 +3443,11 @@ fn ensure_servers_for_route(
             mmproj_for_model(&llama_dir, &gguf).map(|p| p.to_string_lossy().into_owned())
         };
         if let Some(exe) = find_exe(&llama_dir, "llama-server.exe") {
-            if gguf.exists() {
+            // Leave the previous engine alone when the installation is incomplete.
+            // A busy engine must not block an independent Whisper launch below.
+            if gguf.is_file() && catalog::desktop::stop_before_launch_locked().is_ok() {
+                warn_if_nvidia_vram_busy(None);
+                let use_gpu = detect_gpu() != GpuKind::None;
                 let gguf_s = gguf.to_string_lossy().into_owned();
                 let alias = gguf
                     .file_name()

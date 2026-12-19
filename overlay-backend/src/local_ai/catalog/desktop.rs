@@ -57,17 +57,27 @@ pub fn owns_endpoint(base_url: &str) -> bool {
 }
 
 pub fn stop_locked() {
-    let mgr = manager();
-    mgr.cancel_pending();
-    let Some(active) = mgr.active.lock().take() else {
-        return;
-    };
-    if let ManagedServer::Owned {
-        child: Some(child), ..
-    } = active.server
-    {
-        ai::terminate_child_tree(child);
+    manager().cancel_pending();
+    if let Err(error) = stop_before_launch_locked() {
+        log::warn!("local AI: could not stop the current engine: {error}");
     }
+}
+
+/// A legacy launcher can also be called *by* the catalog. The caller holds
+/// the lifecycle lock and already removed its previous engine in that case.
+/// Only an explicit stop should invalidate the operation being launched.
+pub(crate) fn stop_before_launch_locked() -> Result<()> {
+    let mgr = manager();
+    if mgr.active.lock().is_none() {
+        return Ok(());
+    }
+    let catalog = active_catalog().context("engine catalog unavailable")?;
+    mgr.stop_active_locked(&EngineRegistry::from_catalog(&catalog)?)
+}
+
+#[cfg(test)]
+pub(super) fn shared_op_generation() -> u64 {
+    manager().op_generation()
 }
 
 pub fn resume(shared: &SharedConfig, unlock: bool) -> bool {

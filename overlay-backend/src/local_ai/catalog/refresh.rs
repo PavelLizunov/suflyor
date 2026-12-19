@@ -409,9 +409,18 @@ where
     F: FnOnce(&Path, &Path) -> Result<()>,
 {
     verify_archive_before_extract(recipe, engine, packages, artifact, archive_path)?;
-    std::fs::create_dir_all(target_dir)
-        .with_context(|| format!("create extraction target {}", target_dir.display()))?;
-    extract_fn(archive_path, target_dir)
+    if target_dir.try_exists()? {
+        // A pre-existing destination may contain user files. Never remove it.
+        return extract_fn(archive_path, target_dir);
+    }
+    // Publish new installs only after extraction succeeds. A concurrent
+    // install cannot cause cleanup to remove someone else's destination.
+    let parent = target_dir.parent().context("missing extraction parent")?;
+    std::fs::create_dir_all(parent)?;
+    let staging = tempfile::tempdir_in(parent)?;
+    extract_fn(archive_path, staging.path())?;
+    std::fs::rename(staging.path(), target_dir).context("publish extracted engine")?;
+    Ok(())
 }
 
 /// Distribution builds may opt in to a release channel. Both trust anchor

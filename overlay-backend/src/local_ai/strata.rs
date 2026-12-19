@@ -2215,7 +2215,9 @@ pub fn start_strata_at(
     if same_install && strata_running() && strata_answers_for(&expected) {
         return StrataStart::Ready;
     }
-    super::catalog::desktop::stop_locked();
+    if super::catalog::desktop::stop_before_launch_locked().is_err() {
+        return StrataStart::FailedToStart;
+    }
     stop_strata();
     // Our just-stopped child may hold the port for a moment; a foreign
     // listener keeps answering and is reported busy, never adopted.

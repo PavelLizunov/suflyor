@@ -168,8 +168,8 @@ impl EngineCatalog {
         if let Some(recipe) = recipe_id.and_then(|id| self.recipe(id)) {
             let model_trimmed = model_id.trim();
             let recipe_matches_model = recipe.model_id.eq_ignore_ascii_case(model_trimmed)
-                || (recipe.engine == EngineId::Plinth && recipe.model_id == "auto")
-                || recipe.engine == EngineId::Maya;
+                || (recipe.engine == EngineId::Plinth
+                    && recipe.model_id.eq_ignore_ascii_case("auto"));
             if recipe_matches_model {
                 return LocalRequestPolicy {
                     recipe_id: Some(recipe.id.clone()),

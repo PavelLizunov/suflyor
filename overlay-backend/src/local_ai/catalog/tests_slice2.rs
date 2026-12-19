@@ -129,6 +129,7 @@ struct MockOpsState {
     fail_stop_engines: HashSet<EngineId>,
     launch_delay_ms: u64,
     cancel_on_launch: Option<Arc<AtomicBool>>,
+    call_stop_locked_on_launch: bool,
     /// Audit log of actions in exact order.
     events: Vec<String>,
     saved_configs: Vec<Config>,
@@ -190,7 +191,7 @@ impl RuntimeOps for MockRuntimeOps {
         _cancel: &AtomicBool,
     ) -> Result<ManagedServer> {
         let engine = spec.engine();
-        let (delay_ms, cancel_trigger, should_fail) = {
+        let (delay_ms, cancel_trigger, should_fail, stop_locked_now) = {
             let mut st = self.state.lock();
             st.events.push(format!("launch:{engine:?}"));
             let fail_left = st.fail_launch_count.get_mut(&engine);
@@ -204,8 +205,16 @@ impl RuntimeOps for MockRuntimeOps {
             } else {
                 st.fail_launch_engines.contains(&engine)
             };
-            (st.launch_delay_ms, st.cancel_on_launch.clone(), fail_now)
+            (
+                st.launch_delay_ms,
+                st.cancel_on_launch.clone(),
+                fail_now,
+                st.call_stop_locked_on_launch,
+            )
         };
+        if stop_locked_now {
+            super::desktop::stop_before_launch_locked()?;
+        }
         if delay_ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(delay_ms));
         }
@@ -872,8 +881,10 @@ fn plinth_auto_resolves_concrete_model_rejects_non_loopback_and_redirects() {
     let base_url = format!("http://127.0.0.1:{port}/v1");
 
     let srv = std::thread::spawn(move || {
+        let mut lists = 0;
         while let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(2)) {
             if req.url().ends_with("/models") {
+                lists += 1;
                 let _ = req.respond(tiny_http::Response::from_string(
                     r#"{"data":[{"id":"auto"},{"id":"qwen4-35b-a3b-plinth"}]}"#,
                 ));
@@ -881,8 +892,10 @@ fn plinth_auto_resolves_concrete_model_rejects_non_loopback_and_redirects() {
                 let _ = req.respond(tiny_http::Response::from_string(
                     r#"{"model":"qwen4-35b-a3b-plinth","choices":[{"message":{"content":"OK"},"finish_reason":"stop"}]}"#,
                 ));
+                return lists;
             }
         }
+        panic!("missing completion request");
     });
 
     let resolved = resolve_gateway_auto_model(&base_url, None, 5).unwrap();
@@ -909,7 +922,8 @@ fn plinth_auto_resolves_concrete_model_rejects_non_loopback_and_redirects() {
         probe.resolved_model.as_deref(),
         Some("qwen4-35b-a3b-plinth")
     );
-    let _ = srv.join();
+    // One explicit resolution above and one list for the entire readiness check.
+    assert_eq!(srv.join().unwrap(), 2);
 
     // HTTP 302 redirect on /models must be rejected (Policy::none()).
     let redir_srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -1885,4 +1899,248 @@ fn basalt_windows_uses_cublas_wheel_arch_directory_in_child_path() {
         Os::Windows,
         &basalt_setup::library_dirs(tmp.path())
     ));
+}
+
+// ---------------------------------------------------------------------------
+// 15. Catalog refresh/state regression fixes
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn nested_launcher_stop_locked_does_not_self_cancel_and_external_stop_still_does() {
+    let _guard = ActiveCatalogGuard::lock();
+    let catalog = EngineCatalog::embedded().unwrap();
+    let registry = EngineRegistry::from_catalog(&catalog).unwrap();
+    let hw = hw_blackwell_16g();
+    let tmp = tempfile::tempdir().unwrap();
+    let base_cfg = Config::default();
+
+    let (ops, state) = MockRuntimeOps::new();
+    state.lock().call_stop_locked_on_launch = true;
+    let mgr = CatalogRuntimeManager::with_ops(ops);
+    mgr.seed_active(seed_owned_llama(tmp.path()));
+    let before = super::desktop::shared_op_generation();
+    let ok = mgr
+        .switch_recipe(
+            &catalog,
+            &registry,
+            SwitchRequest::new(
+                "llama-gemma-4-12b-qat",
+                hw.clone(),
+                tmp.path().to_path_buf(),
+            ),
+            &base_cfg,
+        )
+        .await
+        .expect("releasing the previous engine during launch must not cancel the switch");
+    assert_eq!(ok.engine, EngineId::LlamaCpp);
+    assert_eq!(
+        super::desktop::shared_op_generation(),
+        before,
+        "internal launcher cleanup must keep the operation generation"
+    );
+
+    super::desktop::stop_locked();
+    assert_ne!(
+        super::desktop::shared_op_generation(),
+        before,
+        "external stop_locked must still cancel pending switches"
+    );
+}
+
+#[test]
+fn stale_maya_recipe_does_not_leak_policy_to_unrelated_model() {
+    let _guard = ActiveCatalogGuard::lock();
+    let stale = Config {
+        ai_provider: "local".into(),
+        ai_local_model: "some-custom-model".into(),
+        ai_local_recipe: Some("maya-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(ThinkingOverride::Auto),
+        ..Config::default()
+    };
+    let ep = stale.ai_endpoint(false);
+    let policy = ep.local_policy.as_ref().unwrap();
+    assert!(policy.recipe_id.is_none());
+    assert_eq!(
+        resolve_thinking(policy, RequestMode::FastLive),
+        ResolvedThinking::Disable
+    );
+
+    let matching = Config {
+        ai_provider: "local".into(),
+        ai_local_model: "qwen4-fitq-4.0bpw".into(),
+        ai_local_recipe: Some("maya-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(ThinkingOverride::Auto),
+        ..Config::default()
+    };
+    let ep_match = matching.ai_endpoint(false);
+    assert_eq!(
+        ep_match.local_policy.as_ref().unwrap().recipe_id.as_deref(),
+        Some("maya-qwen4-35b-a3b")
+    );
+}
+
+#[test]
+fn cpu_fallback_fit_uses_ram_without_unknown_vram_grade() {
+    let catalog = EngineCatalog::embedded().unwrap();
+    let recipe = catalog.recipe("llama-gemma-4-12b-qat").unwrap();
+    let llama = catalog.engine(EngineId::LlamaCpp).unwrap();
+    let hw = HardwareProfile {
+        os: Os::Linux,
+        arch: CpuArch::X86_64,
+        gpus: Vec::new(),
+        ram_total: Some(32 * GIB),
+        ram_available: Some(28 * GIB),
+        disk_available: Some(100 * GIB),
+    };
+    let elig =
+        evaluate_recipe_with_packages(recipe, llama, &catalog.manifest().packages, &hw, false);
+    assert!(elig.is_runnable());
+    assert_eq!(elig.selected_backend, Some(Backend::Cpu));
+    assert_eq!(elig.fit.grade, FitGrade::Comfortable);
+    assert_eq!(elig.fit.vram_required, None);
+    assert!(!elig
+        .warnings
+        .iter()
+        .any(|w| matches!(w, Warning::UnknownHardwareFact { field } if field == "vram_total")));
+}
+
+#[test]
+fn failed_extract_removes_new_target_but_preserves_existing_target() {
+    let catalog = EngineCatalog::embedded().unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tmp.path().join("payload.bin");
+    let payload = b"verified-archive";
+    std::fs::write(&archive, payload).unwrap();
+    let artifact = Artifact {
+        name: "payload.bin".into(),
+        url: "https://example.com/payload.bin".into(),
+        bytes: payload.len() as u64,
+        sha256: sha256_hex_bytes(payload),
+        revision: Some("v1".into()),
+    };
+    let mut recipe = catalog.recipe("llama-gemma-4-12b-qat").unwrap().clone();
+    recipe.artifacts = vec![artifact.clone()];
+    let engine = catalog.engine(EngineId::LlamaCpp).unwrap();
+
+    let new_target = tmp.path().join("new-target");
+    let err = verified_extract_archive(
+        &recipe,
+        engine,
+        &[],
+        &artifact,
+        &archive,
+        &new_target,
+        |_, dst| {
+            std::fs::write(dst.join("partial.bin"), b"partial")?;
+            bail!("extract failed")
+        },
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("extract failed"));
+    assert!(
+        !new_target.exists(),
+        "new half-extracted target must be removed"
+    );
+
+    let existing = tmp.path().join("existing-target");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("user.txt"), b"keep").unwrap();
+    assert!(verified_extract_archive(
+        &recipe,
+        engine,
+        &[],
+        &artifact,
+        &archive,
+        &existing,
+        |_, dst| {
+            std::fs::write(dst.join("partial.bin"), b"partial")?;
+            bail!("extract failed")
+        },
+    )
+    .is_err());
+    assert!(existing.join("user.txt").is_file());
+    assert!(existing.join("partial.bin").is_file());
+}
+
+#[test]
+fn cancelling_during_gateway_auto_resolution_returns_promptly() {
+    use std::net::TcpListener;
+    use std::sync::mpsc;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let base = format!("http://127.0.0.1:{port}/v1");
+    let (ready_tx, ready_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let server = std::thread::spawn(move || {
+        let Ok((_stream, _)) = listener.accept() else {
+            return;
+        };
+        let _ = ready_tx.send(());
+        let _ = done_rx.recv();
+    });
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_client = Arc::clone(&cancel);
+    let client = std::thread::spawn(move || {
+        super::probe::probe_openai_compatible_server(&ProbeContext {
+            cancel: Some(cancel_client),
+            base_url: base,
+            expected_model: "AUTO".into(),
+            port,
+            timeout_secs: 10,
+            bearer: None,
+            expected_pid: None,
+            is_managed: false,
+            is_inkling: false,
+        })
+    });
+    ready_rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("server should receive the /models request");
+    let start = std::time::Instant::now();
+    cancel.store(true, Ordering::Release);
+    let result = client.join().unwrap();
+    assert!(result.unwrap_err().to_string().contains("cancelled"));
+    assert!(start.elapsed() < std::time::Duration::from_secs(3));
+    let _ = done_tx.send(());
+    server.join().unwrap();
+}
+
+#[test]
+fn engine_descriptor_os_and_backend_constrain_eligibility() {
+    let catalog = EngineCatalog::embedded().unwrap();
+    let recipe = catalog.recipe("llama-gemma-4-12b-qat").unwrap();
+    let engine = catalog.engine(EngineId::LlamaCpp).unwrap();
+    let hw = hw_blackwell_16g();
+
+    let mut mac_only_engine = engine.clone();
+    mac_only_engine.supported_os = vec![Os::MacOs];
+    let os_elig = evaluate_recipe_with_packages(
+        recipe,
+        &mac_only_engine,
+        &catalog.manifest().packages,
+        &hw,
+        false,
+    );
+    assert!(os_elig
+        .blockers
+        .contains(&BlockReason::UnsupportedOs { os: Os::Linux }));
+
+    let mut cpu_only_engine = engine.clone();
+    cpu_only_engine.supported_backends = vec![Backend::Cpu];
+    let cpu_elig = evaluate_recipe_with_packages(
+        recipe,
+        &cpu_only_engine,
+        &catalog.manifest().packages,
+        &hw,
+        false,
+    );
+    assert!(cpu_elig.is_runnable());
+    assert_eq!(cpu_elig.selected_backend, Some(Backend::Cpu));
+    let mut gpu_only = recipe.clone();
+    gpu_only.requirements.supported_backends = vec![Backend::Cuda];
+    let disjoint = evaluate_recipe_with_packages(&gpu_only, &cpu_only_engine, &[], &hw, false);
+    assert!(!disjoint.is_runnable());
+    assert!(disjoint.selected_backend.is_none());
 }

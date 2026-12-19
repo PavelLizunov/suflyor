@@ -656,8 +656,21 @@ impl CatalogRuntimeManager {
             .wrapping_add(1)
     }
 
+    #[cfg(test)]
+    pub(super) fn op_generation(&self) -> u64 {
+        self.current_op.load(Ordering::Acquire)
+    }
+
     fn is_stale_or_cancelled(current_op: &AtomicU64, op_id: u64, cancel: &AtomicBool) -> bool {
         cancel.load(Ordering::Acquire) || current_op.load(Ordering::Acquire) != op_id
+    }
+
+    fn readiness_failure_kind(&self, op_id: u64, cancel: &AtomicBool) -> SwitchErrorKind {
+        if Self::is_stale_or_cancelled(&self.current_op, op_id, cancel) {
+            SwitchErrorKind::Cancelled
+        } else {
+            SwitchErrorKind::ReadinessFailed
+        }
     }
 
     /// Stop the active server if owned, or disconnect if attached.
@@ -676,22 +689,29 @@ impl CatalogRuntimeManager {
         tokio::task::spawn_blocking(move || {
             let _ai_permit = ai_permit;
             let _lifecycle = lifecycle;
-            let mut prev = match this.active.lock().take() {
-                Some(active) => active,
-                None => return Ok(()),
-            };
-            let adapter = registry
-                .get(prev.engine)
-                .ok_or_else(|| anyhow!("missing adapter for active engine {:?}", prev.engine))?;
-            if let Err(err) = this.ops.stop_server(adapter, &mut prev.server) {
-                // Put back so the caller knows the server is still running (e.g. MLX active request).
-                *this.active.lock() = Some(prev);
-                return Err(err);
-            }
-            Ok(())
+            this.stop_active_locked(&registry)
         })
         .await
         .map_err(|err| anyhow!("stop_active worker failed: {err}"))?
+    }
+
+    fn stop_runtime(&self, registry: &EngineRegistry, active: &mut ActiveRuntime) -> Result<()> {
+        let adapter = registry
+            .get(active.engine)
+            .ok_or_else(|| anyhow!("missing adapter for active engine {:?}", active.engine))?;
+        self.ops.stop_server(adapter, &mut active.server)
+    }
+
+    pub(super) fn stop_active_locked(&self, registry: &EngineRegistry) -> Result<()> {
+        let Some(mut active) = self.active.lock().take() else {
+            return Ok(());
+        };
+        if let Err(err) = self.stop_runtime(registry, &mut active) {
+            // A busy MLX process or missing adapter still owns the hardware.
+            *self.active.lock() = Some(active);
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Execute the 6-step exclusive switch/attach pipeline.
@@ -754,21 +774,29 @@ impl CatalogRuntimeManager {
                 rollback: RollbackOutcome::NotNeeded,
             })?;
 
-        if let (LaunchSpec::Command(command), Some(file)) = (&mut spec, &req.basalt_file) {
-            if recipe.engine != EngineId::Basalt
-                || super::basalt_setup::pack_recipe(file) != Some(&recipe.id)
-                || !file.is_absolute()
-                || !file.is_file()
-            {
-                return Err(SwitchError {
-                    kind: SwitchErrorKind::InvalidLaunchSpec,
-                    detail: "Invalid Basalt pack".into(),
-                    rollback: RollbackOutcome::NotNeeded,
-                });
+        if let Some(file) = req.basalt_file.as_ref() {
+            let valid = recipe.engine == EngineId::Basalt
+                && super::basalt_setup::pack_recipe(file) == Some(&recipe.id)
+                && file.is_absolute()
+                && file.is_file();
+            let invalid_pack = || SwitchError {
+                kind: SwitchErrorKind::InvalidLaunchSpec,
+                detail: "Invalid Basalt pack".into(),
+                rollback: RollbackOutcome::NotNeeded,
+            };
+            let LaunchSpec::Command(command) = &mut spec else {
+                return Err(invalid_pack());
+            };
+            if !valid {
+                return Err(invalid_pack());
             }
-            if let Some(index) = command.args.iter().position(|a| a == "--model") {
-                command.args[index + 1] = file.as_os_str().to_owned();
-            }
+            let slot = command
+                .args
+                .iter_mut()
+                .skip_while(|arg| arg.as_os_str() != "--model")
+                .nth(1)
+                .ok_or_else(invalid_pack)?;
+            *slot = file.as_os_str().to_owned();
         }
         if let Some(port) = spec.target_port() {
             if port == WHISPER_RESERVED_PORT {
@@ -924,22 +952,11 @@ impl CatalogRuntimeManager {
         }
 
         // ---- Step 4: Stop ONLY the currently owned managed engine + recheck memory ----
-        let stop_failure: Option<(EngineId, String)> = if let Some(ref mut prev) = previous_runtime
-        {
-            match registry.get(prev.engine) {
-                Some(prev_adapter) => self
-                    .ops
-                    .stop_server(prev_adapter, &mut prev.server)
-                    .err()
-                    .map(|err| (prev.engine, format!("{err:#}"))),
-                None => Some((
-                    prev.engine,
-                    format!("missing adapter for active engine {:?}", prev.engine),
-                )),
-            }
-        } else {
-            None
-        };
+        let stop_failure = previous_runtime.as_mut().and_then(|prev| {
+            self.stop_runtime(registry, prev)
+                .err()
+                .map(|err| (prev.engine, format!("{err:#}")))
+        });
         if let Some((prev_engine, err_msg)) = stop_failure {
             // Previous engine was NOT stopped (e.g. MLX has in-flight requests);
             // keep it active and never launch a second GPU engine.
@@ -1069,6 +1086,7 @@ impl CatalogRuntimeManager {
         let probe = match self.ops.probe_readiness(adapter, &probe_ctx) {
             Ok(result) if result.ready && result.model_listed => result,
             Ok(result) => {
+                let kind = self.readiness_failure_kind(op_id, &req.cancel);
                 let rollback = self.stop_candidate_and_rollback(
                     adapter,
                     &mut candidate,
@@ -1077,7 +1095,7 @@ impl CatalogRuntimeManager {
                     &previous_cfg,
                 );
                 return Err(SwitchError {
-                    kind: SwitchErrorKind::ReadinessFailed,
+                    kind,
                     detail: format!(
                         "candidate {:?} failed readiness: {}",
                         recipe.engine, result.detail
@@ -1094,11 +1112,7 @@ impl CatalogRuntimeManager {
                     &previous_cfg,
                 );
                 return Err(SwitchError {
-                    kind: if Self::is_stale_or_cancelled(&self.current_op, op_id, &req.cancel) {
-                        SwitchErrorKind::Cancelled
-                    } else {
-                        SwitchErrorKind::ReadinessFailed
-                    },
+                    kind: self.readiness_failure_kind(op_id, &req.cancel),
                     detail: format!("candidate readiness probe error: {err:#}"),
                     rollback,
                 });
@@ -1116,6 +1130,7 @@ impl CatalogRuntimeManager {
             {
                 Some(concrete) => concrete.to_string(),
                 None => {
+                    let kind = self.readiness_failure_kind(op_id, &req.cancel);
                     let rollback = self.stop_candidate_and_rollback(
                         adapter,
                         &mut candidate,
@@ -1124,7 +1139,7 @@ impl CatalogRuntimeManager {
                         &previous_cfg,
                     );
                     return Err(SwitchError {
-                        kind: SwitchErrorKind::ReadinessFailed,
+                        kind,
                         detail: "Plinth 'auto' model did not resolve to a concrete served model ID"
                             .into(),
                         rollback,
@@ -1135,6 +1150,7 @@ impl CatalogRuntimeManager {
             let expected = candidate.model_id().to_string();
             if let Some(reported) = probe.resolved_model.as_deref().map(str::trim) {
                 if !reported.is_empty() && !reported.eq_ignore_ascii_case(&expected) {
+                    let kind = self.readiness_failure_kind(op_id, &req.cancel);
                     let rollback = self.stop_candidate_and_rollback(
                         adapter,
                         &mut candidate,
@@ -1143,7 +1159,7 @@ impl CatalogRuntimeManager {
                         &previous_cfg,
                     );
                     return Err(SwitchError {
-                        kind: SwitchErrorKind::ReadinessFailed,
+                        kind,
                         detail: format!(
                             "server reported model '{reported}' instead of expected '{expected}'"
                         ),

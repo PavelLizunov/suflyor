@@ -229,7 +229,9 @@ pub fn evaluate_recipe_with_packages(
     let mut warnings = Vec::new();
     let mut has_unverified_requirement = false;
 
-    if !req.supported_os.is_empty() && !req.supported_os.contains(&hw.os) {
+    if (!req.supported_os.is_empty() && !req.supported_os.contains(&hw.os))
+        || (!engine.supported_os.is_empty() && !engine.supported_os.contains(&hw.os))
+    {
         blockers.push(BlockReason::UnsupportedOs { os: hw.os });
     }
     if !req.supported_arch.is_empty() && !req.supported_arch.contains(&hw.arch) {
@@ -274,12 +276,15 @@ pub fn evaluate_recipe_with_packages(
         }
     }
 
-    let cpu_allowed = req.supported_backends.contains(&Backend::Cpu);
+    let engine_backends = &engine.supported_backends;
+    let engine_allows =
+        |backend: Backend| engine_backends.is_empty() || engine_backends.contains(&backend);
+    let cpu_allowed = req.supported_backends.contains(&Backend::Cpu) && engine_allows(Backend::Cpu);
     let gpu_backends: Vec<Backend> = req
         .supported_backends
         .iter()
         .copied()
-        .filter(|b| *b != Backend::Cpu)
+        .filter(|b| *b != Backend::Cpu && engine_allows(*b))
         .collect();
 
     let mut selected_gpu: Option<&GpuDevice> = None;
@@ -337,6 +342,9 @@ pub fn evaluate_recipe_with_packages(
         }
     } else if cpu_allowed {
         selected_backend = Some(Backend::Cpu);
+    } else if !req.supported_backends.is_empty() {
+        // The engine and recipe have no common backend on this installation.
+        blockers.push(BlockReason::NoCompatibleGpu);
     }
 
     let fit = compute_fit_estimate(recipe, hw, selected_gpu, selected_backend, &mut warnings);
@@ -425,7 +433,12 @@ fn compute_fit_estimate(
     };
 
     // Check VRAM if required (incorporating AMD HIP-specific recommendation when present).
-    if let Some(min_vram) = req.min_vram_bytes {
+    // CPU fallback does not need GPU VRAM; grading it against a missing/foreign GPU
+    // would hide a valid RAM fit behind an "unknown vram_total" warning.
+    let vram_required = req
+        .min_vram_bytes
+        .filter(|_| selected_backend != Some(Backend::Cpu));
+    if let Some(min_vram) = vram_required {
         let mut rec_vram = req.recommended_vram_bytes.unwrap_or(min_vram);
         if selected_backend == Some(Backend::Hip) {
             if let Some(hip_rec) = req.hip_recommended_vram_bytes {
@@ -495,7 +508,7 @@ fn compute_fit_estimate(
     let grade = worst_grade.unwrap_or(FitGrade::Unknown);
     FitEstimate {
         grade,
-        vram_required: req.min_vram_bytes,
+        vram_required,
         ram_required: req.min_ram_bytes,
         disk_required,
         confidence: if grade == FitGrade::Unknown {
