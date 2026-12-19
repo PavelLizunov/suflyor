@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-173 Closing Settings can leave the microphone recording   Severity: P1   Status: Candidate
+
+On `bdad39ad` closing the reusable Settings window during dictation hides
+the only Stop button. End capture on close and let the pending transcript
+reach the same unsaved draft. Reopening or closing again must never start
+another recording.
+
 ### D-172 Profile editing assumes an interview in Russian   Severity: P2   Status: Candidate
 
 On `5f0c5d07` automatic editing requests an interview profile in Russian

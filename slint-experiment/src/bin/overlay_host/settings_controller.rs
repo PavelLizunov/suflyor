@@ -74,7 +74,7 @@ use super::{
     set_global_tile_monitor, set_global_tile_opacity, stt_provider_index, try_acquire_mic, ui,
     wire_ai_settings, wire_diagnostics, wire_import_export, wire_memory, wire_stt_settings,
     wire_vision_settings, wire_voice_settings, ComponentHandle, ComponentRow, ModelRc, ModelTarget,
-    Ordering, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString, TileWindows, VecModel,
+    OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString, TileWindows, VecModel,
     WindowRegistry,
 };
 
@@ -1193,6 +1193,11 @@ pub(crate) fn open_settings(
         super::settings_voice::subscription::reset();
         super::settings_voice::byo::reset();
         if let Some(w) = weak_close.upgrade() {
+            // The microphone must not keep listening behind a hidden window.
+            // Stop only capture. Keep the transcript in the same unsaved draft.
+            if w.get_profile_task() == ui::ProfileTask::Recording {
+                w.invoke_context_dictate_clicked();
+            }
             w.set_basalt_quarantine_pending(false);
             #[cfg(not(target_os = "macos"))]
             super::settings_ai::reset_server_form(&w);
@@ -1630,20 +1635,16 @@ pub(crate) fn profile_editor_in_use(win: &SettingsWindow) -> bool {
         || win.get_meeting_context_input() != win.get_saved_profile_context()
 }
 
-pub(crate) fn refresh_profile_names(win: &SettingsWindow, c: &config::Config) {
+/// Push the multi-profile state into the Settings UI: the profile-name list, the
+/// active index, and the active profile's context into the editor. Called on open
+/// and after every add/select/rename/delete so the picker never drifts from cfg.
+pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config::Config) {
     let names: Vec<SharedString> = c
         .context_profiles
         .iter()
         .map(|p| SharedString::from(p.name.as_str()))
         .collect();
     win.set_profile_names(ModelRc::new(VecModel::from(names)));
-}
-
-/// Push the multi-profile state into the Settings UI: the profile-name list, the
-/// active index, and the active profile's context into the editor. Called on open
-/// and after every add/select/rename/delete so the picker never drifts from cfg.
-pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config::Config) {
-    refresh_profile_names(win, c);
     win.set_saved_profile_context(c.meeting_context.as_str().into());
     win.set_profile_templates(ModelRc::new(VecModel::from(
         profile_editor::template_names(c.ui_is_ru()),
