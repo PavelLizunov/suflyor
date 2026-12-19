@@ -2805,7 +2805,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             eprintln!("[overlay-host] capture pre-stealth: grab_hwnd FAILED: {e}")
                         }
                     }
-                    let _ = w.hide();
+                    // F8 may already have reused this window during startup.
+                    if !w.get_shown() {
+                        let _ = w.hide();
+                    }
                 } else {
                     eprintln!("[overlay-host] capture pre-stealth: weak upgrade failed");
                 }

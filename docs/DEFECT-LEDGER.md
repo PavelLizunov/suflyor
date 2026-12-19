@@ -8,6 +8,25 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-151 Closing an automatic answer can leave speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, automatic and F3 answers close without stopping their
+speech. The separate voice tile handler stops speech for the conversation.
+Use the same cancellation path for every live answer.
+
+### D-150 The last desktop remains in memory after F8   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, hiding the persistent picker retains the Slint image and the
+raw desktop captured by the callback. Both survive even after cancellation.
+Release both on selection, Esc, right-click, a tiny drag and repeated F8.
+
+### D-149 Windows F8 selection fails on the first drag   Severity: **P1**   Status: Candidate
+
+On `5f0c5d07` the Windows picker opens, but a native drag from (145,246)
+to (505,366) shows no outline and sends no image in either language.
+Right-click and Esc work. A separate Slint input test also lost a fast
+drag when no intermediate movement was delivered.
+
 ### D-148 Basalt command targets a different CLI   Severity: P1   Status: Candidate
 
 The catalog candidate based on `aa73507d` supplies a directory as the model
