@@ -8,6 +8,19 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-160 Closing all cards can leave archived speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an archive card owns a speaker ID but has no AI conversation.
+Bulk close and eviction ignore that speech. Check the active card itself
+when closing a card and keep unrelated playback running.
+
+### D-159 A closed card can continue recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, closing a card during voice follow-up does not signal its
+microphone. The watchdog can stop it much later, transcribe it and route
+a delayed result into a reopened conversation. Cancel the recording and
+transcription with the card and reject results from a previous request.
+
 ### D-158 A follow-up can lose its topic or reuse the wrong card   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, the hybrid detector opens a separate card for a reference

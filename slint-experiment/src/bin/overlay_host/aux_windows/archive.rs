@@ -973,11 +973,11 @@ pub(super) fn spawn_content_tile(
         })
         .collect();
     tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
-    let speaker_id = tile_copy::wire_speak_text(&tile, body_md);
+    tile_copy::wire_speak_text(&tile, body_md);
 
     crate::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
         crate::abort_tile_stream(tile.get_tile_id());
-        tile_copy::stop_if_speaking(speaker_id);
+        tile_copy::stop_if_speaking(&tile);
     });
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);

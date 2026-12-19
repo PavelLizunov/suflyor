@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::ui::{OverlayBarWindow, TileWindow};
 use overlay_backend::ai;
 use overlay_backend::events::RuntimeEvents;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use slint::{ModelRc, SharedString, Timer, VecModel};
 use slint_replay::runtime_state::SharedSlintRuntime;
 
 use super::{
@@ -22,6 +22,7 @@ thread_local! {
     pub(super) static LAST_CLOSED_READ_TILE: RefCell<Option<TileWindow>> = const { RefCell::new(None) };
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(super) fn restore_text_clipboard(saved: &Option<String>) {
     // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
     // and format if non-text clipboard parity becomes a product requirement.
@@ -90,7 +91,14 @@ pub(super) fn spawn_text_tile(
     let owner = bridge.clone();
     super::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
         owner.cancel_tile_request(&tile);
-        tile.set_followup_busy(false);
+        if tile.get_followup_busy() {
+            tile.set_followup_busy(false);
+            tile.set_source_label(SharedString::from(if owner.cfg.read().ui_is_ru() {
+                "озвучка"
+            } else {
+                "read-aloud"
+            }));
+        }
         let replaced = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().replace(tile));
         if let Some(old) = replaced {
             owner.drop_conversation(old.get_convo_id());

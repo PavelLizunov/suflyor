@@ -168,7 +168,7 @@ use tile_copy::*;
 // side — the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
 // entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 // `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-// `fire_regenerate`/`wire_escalate`/`wire_voice_followup` + its `VFU_TX` drain),
+// `fire_regenerate`/`wire_escalate`/`wire_voice_followup`),
 // the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and the cost/
 // transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 // `select_recent_labeled`). `main`'s hotkey DISPATCH + bar-chip wiring resolve
@@ -210,7 +210,7 @@ use tile_ptt::*;
 
 // `tile_followup.rs` — the tile continuation surfaces (follow-up reframe + the
 // `6ffbc40` fix, `fire_followup_ask` / `fire_regenerate`, `wire_escalate` /
-// `wire_voice_followup` + `VFU_TX`) split out of `tile_ask.rs` (P1 split). `use
+// `wire_voice_followup`) split out of `tile_ask.rs` (P1 split). `use
 // tile_followup::*;` re-exports them so the F9 / PTT tiles + `main`'s drains
 // reach them through the crate root.
 #[path = "overlay_host/tile_followup.rs"]
@@ -468,11 +468,13 @@ const HOTKEY_POLL_MS: u64 = 50;
 /// the native window lazily; calling earlier returns NotSupported. Used as the
 /// conservative FALLBACK delay (the fast attempt below covers the common case)
 /// and by the F8 capture-overlay pre-create.
+#[cfg(not(target_os = "linux"))]
 pub(crate) const HWND_GRAB_DELAY_MS: u64 = 200;
 /// V0.8.4 — fast first reveal attempt (~2 frames). winit usually realizes the
 /// HWND within 1-2 frames, so grabbing at ~33ms lets on-demand windows pop
 /// nearly instantly instead of waiting the full 200ms; if the HWND isn't ready
 /// yet, present_window_stealth_aware falls back to HWND_GRAB_DELAY_MS.
+#[cfg(not(target_os = "linux"))]
 const HWND_REVEAL_FAST_MS: u64 = 33;
 /// SLINT_OVERLAY_AUTO_TILE auto-spawn delay (smoke-test convenience).
 const AUTO_TILE_DELAY_MS: u64 = 500;
@@ -2483,7 +2485,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if let Some(session_id) = req.spec.summary_session.clone() {
                     tile.set_can_retry(true);
                     let weak_retry = tile.as_weak();
-                    let vec_for_retry = tiles_for_poll.clone();
                     let weak_overlay_retry = weak_overlay_poll.clone();
                     let events_retry = events_for_poll.clone();
                     let cfg_retry = cfg_for_poll.clone();
@@ -2500,17 +2501,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             }
                             o.set_summary_busy(true);
                         }
-                        // Dismiss the error tile (drop it from the live Vec like
-                        // the close handler) — the resume spawns a fresh tile.
                         if let Some(t) = weak_retry.upgrade() {
-                            abort_tile_stream(t.get_tile_id());
-                            let sequence = t.get_sequence();
-                            let _ = t.hide();
-                            slint_replay::win32::force_hide(t.window());
-                            vec_for_retry
-                                .borrow_mut()
-                                .retain(|item| item.get_sequence() != sequence);
-                            refresh_open_tiles(&weak_overlay_retry, &vec_for_retry);
+                            t.invoke_close_clicked();
                         }
                         let events_c = events_retry.clone();
                         let cfg_c = cfg_retry.clone();
@@ -3093,11 +3085,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         Arc<AtomicBool>,
         anyhow::Result<Vec<i16>>,
     )>();
-    // V5 — voice follow-up channel: a tile 🎤 ships (convo_id, route, text)
-    // here once recorded + transcribed; the drain below routes it to the tile.
-    let (vfu_tx, mut vfu_rx) = tokio_mpsc::unbounded_channel::<VoiceFollowupResult>();
-    let _ = VFU_TX.set(vfu_tx);
-
     {
         let ptt_state = ptt_state.clone();
         let weak = overlay.as_weak();
@@ -3338,65 +3325,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     &rth_p,
                     &tiles_p,
                     &weak,
-                );
-            }
-        });
-    }
-
-    // V5 — voice follow-up drain (sibling to the PTT drain): a tile's 🎤
-    // recorded + transcribed a question off-thread; route it into THAT tile's
-    // conversation by convo_id (text endpoint for F9/PTT tiles, vision for F8).
-    let vfu_timer = Timer::default();
-    {
-        let bridge_v = bridge.clone();
-        let events_v = events.clone();
-        let cfg_v = cfg.clone();
-        let rt_v = slint_rt.clone();
-        let rth_v = rt_handle.clone();
-        let tiles_v = tiles.clone();
-        vfu_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((convo_id, route, stop, result)) = vfu_rx.try_recv() {
-                stop.store(true, Ordering::Release);
-                let weak = tiles_v
-                    .borrow()
-                    .iter()
-                    .find(|t| t.get_convo_id() == convo_id)
-                    .map(|t| t.as_weak());
-                let Some(weak) = weak else {
-                    continue; // tile already closed — drop the result
-                };
-                let text = match result {
-                    Ok(text) => text,
-                    Err(message) => {
-                        if let Some(t) = weak.upgrade() {
-                            t.set_voice_recording(false);
-                            t.set_followup_busy(false);
-                            t.set_source_label(SharedString::from(message));
-                        }
-                        continue;
-                    }
-                };
-                if text.trim().is_empty() {
-                    if let Some(t) = weak.upgrade() {
-                        t.set_voice_recording(false);
-                        t.set_followup_busy(false);
-                        t.set_source_label(SharedString::from("STT · ничего не распознано"));
-                    }
-                    continue;
-                }
-                if let Some(t) = weak.upgrade() {
-                    t.set_voice_recording(false);
-                    t.set_followup_busy(false);
-                }
-                fire_followup_ask(
-                    (convo_id, text),
-                    weak,
-                    &bridge_v,
-                    &events_v,
-                    &cfg_v,
-                    &rt_v,
-                    &rth_v,
-                    route,
                 );
             }
         });
@@ -3731,30 +3659,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            if let Some(tile) = weak_for_ai.upgrade() {
-                let weak_followup = weak_for_ai.clone();
-                let bridge_followup = bridge_c.clone();
-                let events_followup = events_c.clone();
-                let cfg_followup = cfg_ref.clone();
-                let runtime_followup = slint_rt_c.clone();
-                let handle_followup = rt.clone();
-                tile.on_followup_submitted(move |question| {
-                    if let Some(tile) = weak_followup.upgrade() {
-                        fire_followup_ask(
-                            (tile.get_convo_id(), question.to_string()),
-                            weak_followup.clone(),
-                            &bridge_followup,
-                            &events_followup,
-                            &cfg_followup,
-                            &runtime_followup,
-                            &handle_followup,
-                            AskRoute::Text,
-                        );
-                    }
-                });
-            }
             let bridge_for_answer = bridge_c.clone();
-            let cfg_for_voice = cfg_ref.clone();
+            let events_for_answer = events_c.clone();
+            let handle_for_answer = rt.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
             #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
@@ -3801,13 +3708,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     convo_id,
                                     ConvoState::new(messages, md.clone()),
                                 );
-                                wire_voice_followup(
-                                    &tile,
-                                    convo_id,
-                                    live_route(AskRoute::Text),
-                                    &cfg_for_voice,
-                                );
                                 tile.set_convo_id(convo_id);
+                                wire_answer_dialog(
+                                    &tile,
+                                    AskRoute::Text,
+                                    false,
+                                    &bridge_for_answer,
+                                    &events_for_answer,
+                                    &slint_rt_cost,
+                                    &handle_for_answer,
+                                );
                                 sync_live_tile_registry(&slint_rt_cost, &bridge_for_answer);
                             }
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)

@@ -18,7 +18,7 @@
 //!   `LiveRoute` (sticky-cloud after 🧠 / Shift+F9) + `live_route`;
 //! - `tile_followup` — `fire_followup_ask` (in-tile continue-dialog),
 //!   `fire_regenerate` (🔄 / 🧠), `wire_escalate` (🧠 cloud), `wire_voice_followup`
-//!   (🎤 + `VFU_TX`), and the send-time `reframe_for_send` (the escalate→
+//!   (🎤), and the send-time `reframe_for_send` (the escalate→
 //!   follow-up root-cause fix, commit `6ffbc40`);
 //! - `tile_ptt` — `fire_ptt_ask` (push-to-talk), `spawn_ptt_watchdog` (the 30 s
 //!   lost-pointer-up backstop), `ptt_tile_error`;

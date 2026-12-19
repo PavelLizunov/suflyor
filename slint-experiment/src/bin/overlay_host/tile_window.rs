@@ -106,6 +106,13 @@ pub(crate) fn register_tile_stream(tile_id: i32, handle: tokio::task::AbortHandl
     });
 }
 
+/// An undo may reopen the same card before a completed task reaches the UI.
+pub(crate) fn tile_task_is_current(tile_id: i32, task: tokio::task::Id) -> bool {
+    TILE_STREAMS.with(|streams| {
+        matches!(streams.borrow().get(&tile_id), Some(Some(handle)) if handle.id() == task)
+    })
+}
+
 /// Abort + forget the AI task for ONE tile (its close handler / cap-eviction).
 /// No-op for an unset id (-1) or a tile with no in-flight request.
 pub(crate) fn abort_tile_stream(tile_id: i32) {
@@ -578,6 +585,9 @@ mod cascade_tests {
         let b = pending();
         register_tile_stream(first, a.abort_handle());
         register_tile_stream(second, b.abort_handle());
+        let a_id = a.id();
+        assert!(tile_task_is_current(first, a_id));
+        assert!(!tile_task_is_current(first, b.id()));
         abort_tile_stream(first);
         assert!(a.await.unwrap_err().is_cancelled());
         assert!(
@@ -591,6 +601,8 @@ mod cascade_tests {
             late.await.unwrap_err().is_cancelled(),
             "closed prompt callback cannot restart work"
         );
+        open_tile_request(first);
+        assert!(!tile_task_is_current(first, a_id));
         abort_all_tile_streams();
         assert!(b.await.unwrap_err().is_cancelled());
         assert!(!tile_request_open(second));

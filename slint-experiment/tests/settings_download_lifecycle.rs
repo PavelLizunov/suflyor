@@ -114,7 +114,7 @@ fn closing_a_vision_tile_aborts_its_registered_request() {
         .unwrap()
         .0;
     assert!(cancel.contains("super::abort_tile_stream(id)"));
-    assert!(cancel.contains("super::stop_if_speaking(tile.get_convo_id())"));
+    assert!(cancel.contains("super::stop_if_speaking(tile)"));
     assert!(controller.contains("impl Drop for PttStreamSink"));
     assert!(controller.contains("if self.in_flight.swap(false, Ordering::SeqCst)"));
     assert!(controller.contains("self.finish_in_flight();"));

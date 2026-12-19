@@ -2,14 +2,15 @@
 //! The Windows and macOS picker is reused. Each display owns one frame.
 //! Linux uses the native region selector instead.
 use super::{
-    ai, apply_tile_hwnd_with_monitor, grab_hwnd, journal, markdown, present_tile_window,
-    ptt_tile_error, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, set_always_on_top,
-    set_stealth, show_mlx_runtime_error, surface_stealth_unavailable, user_turn_markdown, vision,
-    wire_tile_drag, Arc, AskRoute, CaptureOverlay, ComponentHandle, MarkdownBlock, ModelRc,
-    MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink, Rc, RefCell,
-    RuntimeEvents, SharedSlintRuntime, SharedString, TileKind, TileSpec, TileWindow, TileWindows,
-    VecModel, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    ai, apply_tile_hwnd_with_monitor, journal, markdown, present_tile_window, ptt_tile_error,
+    refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, show_mlx_runtime_error,
+    user_turn_markdown, vision, wire_tile_drag, Arc, AskRoute, CaptureOverlay, ComponentHandle,
+    MarkdownBlock, ModelRc, MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow,
+    PttStreamSink, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind,
+    TileSpec, TileWindow, TileWindows, VecModel, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
+#[cfg(not(target_os = "linux"))]
+use super::{grab_hwnd, set_always_on_top, set_stealth, surface_stealth_unavailable};
 
 /// Build a Slint RGBA image from a top-down BGRA capture. Alpha is forced
 /// opaque — GDI BitBlt leaves garbage in the alpha byte. Used by the V3 capture
