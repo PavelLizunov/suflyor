@@ -192,19 +192,12 @@ impl AnalysisInput {
         let mut previous = Vec::new();
         for segment in self.context.iter().rev() {
             let normalized = normalizer.normalize(&segment.text);
-            let tail: String = normalized
-                .chars()
-                .rev()
-                .take(remaining)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            remaining = remaining.saturating_sub(tail.chars().count());
+            let tail = tail_chars(&normalized, remaining);
+            remaining -= tail.chars().count();
             previous.push(state_line(
                 "Previous",
                 segment.source,
-                &tail,
+                tail,
                 MAX_CONTEXT_CHARS,
             ));
             if remaining == 0 {
@@ -230,6 +223,15 @@ impl AnalysisInput {
         }
         Ok((state, context))
     }
+}
+
+fn tail_chars(text: &str, limit: usize) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .nth(limit)
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
+    &text[start..]
 }
 
 fn state_line(label: &str, source: SemanticSource, text: &str, limit: usize) -> String {
@@ -369,6 +371,13 @@ fn route(
     analysis
 }
 
+fn intact_turn(text: &str) -> bool {
+    !text_rules::unfinished(text)
+        && !text_rules::has_interleaved_scripts(text)
+        && !text_rules::ends_in_bare_contrast(text)
+        && !text.contains(['"', '«', '»', '‘', '’', '`'])
+}
+
 /// A second, local decision after a quiet interval. Only call this for a
 /// successful hybrid model result. Hard cuts and fallback never enter here.
 pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> {
@@ -376,11 +385,7 @@ pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> 
         return None;
     }
     let text = input.target.first()?.text.trim();
-    if text_rules::unfinished(text)
-        || text_rules::has_interleaved_scripts(text)
-        || text_rules::ends_in_bare_contrast(text)
-        || text.contains(['"', '«', '»', '‘', '’', '`'])
-    {
+    if !intact_turn(text) {
         return None;
     }
     let context = &input.context;
@@ -425,7 +430,7 @@ pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> 
     };
     // These are rule decisions. A separate answer can use the conversation
     // without attaching to an uncertain or closed tile.
-    let mut result = route(
+    let result = route(
         RoutingMode::SingleDetector,
         input,
         context,
@@ -433,12 +438,61 @@ pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> 
         1.0,
         SuggestedTarget::NewTile { probability: 1.0 },
     );
-    if result.questions.len() != 1 || !result.review_only_questions.is_empty() {
+    with_single_target(result, target)
+}
+
+fn with_single_target(mut result: Analysis, target: SuggestedTarget) -> Option<Analysis> {
+    let [question] = result.questions.as_mut_slice() else {
+        return None;
+    };
+    if !result.review_only_questions.is_empty() {
         return None;
     }
     result.suggested_target = target.clone();
-    result.questions[0].suggested_target = target;
+    question.suggested_target = target;
     Some(result)
+}
+
+/// Keep the model's readiness score. Only route a single intact follow-up,
+/// never guess the target for fragments, quotes or multiple questions.
+fn hybrid_followup(
+    input: &AnalysisInput,
+    context: &[Segment],
+    intent: Intent,
+    probability: f64,
+    candidates: &[&OpenTileSummary],
+    normalizer: &TermNormalizer,
+) -> Option<Analysis> {
+    let [segment] = input.target.as_slice() else {
+        return None;
+    };
+    let previous = tail_chars(&context.last()?.text, MAX_CONTEXT_CHARS);
+    let text = segment.text.trim();
+    if candidates.is_empty()
+        || !matches!(intent, Intent::FollowUp | Intent::Question | Intent::Task)
+        || !intact_turn(text)
+        || text_rules::question_spans(text).len() != 1
+        || text_rules::has_interleaved_scripts(previous)
+    {
+        return None;
+    }
+    let target = text_rules::followup_target(
+        &normalizer.normalize(text),
+        &normalizer.normalize(previous),
+        intent,
+        candidates,
+    )?;
+    // The topic hint never confirms the question itself. Keep an uncertain
+    // answer on the normal model path, including the pause check.
+    let result = route(
+        RoutingMode::Hybrid,
+        input,
+        context,
+        Intent::FollowUp,
+        probability,
+        SuggestedTarget::NewTile { probability: 1.0 },
+    );
+    with_single_target(result, target)
 }
 
 /// The same gate is used by the live buffer and the offline comparison.
@@ -645,8 +699,23 @@ impl SemanticEngine {
         let response =
             tokio::time::timeout(self.request_timeout, self.server.classify_route(&state)).await;
         let (intent, probability) = self.finish_request(response)?;
+        let candidates = if intent == Intent::FollowUp
+            || (mode == RoutingMode::Hybrid
+                && !context.is_empty()
+                && matches!(intent, Intent::Question | Intent::Task))
+        {
+            tile_candidates(open_tiles)
+        } else {
+            Vec::new()
+        };
+        if mode == RoutingMode::Hybrid {
+            if let Some(analysis) =
+                hybrid_followup(input, context, intent, probability, &candidates, normalizer)
+            {
+                return Ok(analysis);
+            }
+        }
         let target = if intent == Intent::FollowUp {
-            let candidates = tile_candidates(open_tiles);
             if candidates.is_empty() {
                 if text_rules::has_bare_reference(&input.original()) && context.is_empty() {
                     SuggestedTarget::Unresolved { probability: 1.0 }
@@ -965,6 +1034,132 @@ mod tests {
             );
             assert!(result.questions.is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn hybrid_topic_is_supported_by_speech_and_keeps_the_original_words() {
+        let mut calendar = tile(8, 2);
+        calendar.title = "Team calendar reminders".into();
+        let mut mail = tile(9, 1);
+        mail.title = "Mail server".into();
+        mail.excerpt = "outbox retry".into();
+        let normalizer = TermNormalizer::new("", "outbox=аутбокс");
+        let check = |prior, text, intent, score| {
+            let input = AnalysisInput {
+                context: vec![segment(2, prior)],
+                target: vec![segment(3, text)],
+            };
+            hybrid_followup(
+                &input,
+                &input.context,
+                intent,
+                score,
+                &[&calendar, &mail],
+                &normalizer,
+            )
+        };
+        let previous = "We enabled team calendar reminders.";
+        let reference = check(previous, "How does it work", Intent::Task, 0.91).unwrap();
+        assert_eq!(reference.intent, Intent::FollowUp);
+        assert_eq!(reference.answer_probability, 0.91);
+        assert_eq!(reference.questions[0].source_segment_ids, [3, 2]);
+        assert_eq!(reference.context_segments[0].text, previous);
+        assert!(matches!(
+            reference.suggested_target,
+            SuggestedTarget::Tile { tile_id: 8, .. }
+        ));
+        let mixed = "А если mail server отключит аутбокс";
+        let question = check(previous, mixed, Intent::Question, 0.94).unwrap();
+        assert_eq!(question.questions[0].text, mixed);
+        assert!(matches!(
+            question.questions[0].suggested_target,
+            SuggestedTarget::Tile { tile_id: 9, .. }
+        ));
+        let tied = check(
+            "Team calendar reminders or mail server retry?",
+            "How does it work?",
+            Intent::Question,
+            0.91,
+        )
+        .unwrap();
+        assert!(matches!(
+            tied.questions[0].suggested_target,
+            SuggestedTarget::Unresolved { .. }
+        ));
+        assert_eq!(tied.questions[0].suggested_target, tied.suggested_target);
+        let new = check(
+            previous,
+            "What about calendar access for external partners?",
+            Intent::FollowUp,
+            0.97,
+        )
+        .unwrap();
+        assert!(matches!(
+            new.suggested_target,
+            SuggestedTarget::NewTile { .. }
+        ));
+    }
+
+    #[test]
+    fn hybrid_topic_abstains_on_weak_evidence_or_a_broken_turn() {
+        let mut card = tile(1, 1);
+        card.title = "office accounts".into();
+        let prior = "We discussed office accounts.";
+        for (previous, text, intent, probability) in [
+            (
+                "We visited the office.",
+                "How does that work?",
+                Intent::Question,
+                0.99,
+            ),
+            (prior, "How does that work?", Intent::Statement, 0.99),
+            (prior, "How does that work?", Intent::Incomplete, 0.99),
+            (prior, "And if office accounts", Intent::Task, 0.1),
+            (prior, "How does that work...", Intent::Task, 0.99),
+            (
+                prior,
+                "How does that work? Why use office accounts?",
+                Intent::FollowUp,
+                0.99,
+            ),
+            (
+                prior,
+                "How does that work with the new mobile plan?",
+                Intent::Task,
+                0.99,
+            ),
+            (
+                prior,
+                "What about «office accounts»?",
+                Intent::FollowUp,
+                0.99,
+            ),
+            (
+                prior,
+                "How does th\u{430}t work for office accounts?",
+                Intent::FollowUp,
+                0.99,
+            ),
+        ] {
+            let input = AnalysisInput {
+                context: vec![segment(2, previous)],
+                target: vec![segment(3, text)],
+            };
+            assert!(
+                hybrid_followup(
+                    &input,
+                    &input.context,
+                    intent,
+                    probability,
+                    &[&card],
+                    &TermNormalizer::default()
+                )
+                .is_none(),
+                "{text}"
+            );
+        }
+        assert_eq!(tail_chars("你好, ёж", 2), "ёж");
+        assert_eq!(tail_chars("ёж", 0), "");
     }
 
     #[test]

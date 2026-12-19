@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-158 A follow-up can lose its topic or reuse the wrong card   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, the hybrid detector opens a separate card for a reference
+classified as a task. It can also attach a new topic on one shared word.
+The local 0.8B replay picked 26 of 36 expected destinations. Check current
+and previous speech against recent cards, keep ties separate, and preserve
+the original transcript and readiness decision.
+
 ### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, an old Maya recipe overrides a new model's request format.

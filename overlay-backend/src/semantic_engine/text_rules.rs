@@ -291,114 +291,185 @@ pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
     }
 }
 
+fn terms(text: &str) -> BTreeSet<String> {
+    const COMMON: &[&str] = &[
+        "what",
+        "about",
+        "how",
+        "would",
+        "this",
+        "that",
+        "then",
+        "when",
+        "why",
+        "with",
+        "the",
+        "and",
+        "our",
+        "for",
+        "are",
+        "can",
+        "you",
+        "they",
+        "your",
+        "was",
+        "will",
+        "does",
+        "или",
+        "для",
+        "при",
+        "его",
+        "эти",
+        "этих",
+        "чем",
+        "где",
+        "будет",
+        "это",
+        "тогда",
+        "насчёт",
+        "насчет",
+        "если",
+        "почему",
+        "как",
+        "что",
+        "работает",
+        "можно",
+    ];
+    let lowercase = text.to_lowercase();
+    spoken_words(&lowercase)
+        .filter(|word| word.chars().nth(2).is_some() && !COMMON.contains(word))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The runner-up matters: two topics can share most of their vocabulary.
+fn best_topic<'a>(
+    words: &BTreeSet<String>,
+    candidates: &[&'a OpenTileSummary],
+) -> Option<(&'a OpenTileSummary, usize, usize)> {
+    let mut best = None;
+    let (mut high, mut second) = (0, 0);
+    for &tile in candidates {
+        let mut topic = terms(&tile.title);
+        topic.extend(terms(&tile.excerpt));
+        let hits = topic.intersection(words).count();
+        if hits > high || best.is_none() {
+            second = high;
+            high = hits;
+            best = Some(tile);
+        } else {
+            second = second.max(hits);
+        }
+    }
+    best.map(|tile| (tile, high, second))
+}
+
 pub(super) fn rules_target(
     text: &str,
     context: &[Segment],
     candidates: &[&OpenTileSummary],
 ) -> SuggestedTarget {
-    fn terms(text: &str) -> BTreeSet<String> {
-        let lowercase = text.to_lowercase();
-        spoken_words(&lowercase)
-            .filter(|word| {
-                word.chars().count() >= 3
-                    && !matches!(
-                        *word,
-                        "what"
-                            | "about"
-                            | "how"
-                            | "would"
-                            | "this"
-                            | "that"
-                            | "then"
-                            | "when"
-                            | "why"
-                            | "with"
-                            | "the"
-                            | "and"
-                            | "our"
-                            | "does"
-                            | "это"
-                            | "тогда"
-                            | "насчёт"
-                            | "насчет"
-                            | "если"
-                            | "почему"
-                            | "как"
-                            | "что"
-                            | "работает"
-                            | "можно"
-                    )
-            })
-            .map(str::to_owned)
-            .collect()
-    }
-
-    if candidates.is_empty() {
-        return SuggestedTarget::Unresolved { probability: 1.0 };
-    }
-    let current_terms = terms(text);
-    let previous_terms = context
-        .last()
-        .map(|previous| terms(&previous.text))
-        .unwrap_or_default();
-    let bare = has_bare_reference(text) || current_terms.is_empty();
-    let mut best = None;
-    let mut tied = false;
-    for tile in candidates {
-        let mut tile_terms = terms(&tile.title);
-        tile_terms.extend(terms(&tile.excerpt));
-        let overlap = tile_terms
-            .intersection(if bare {
-                &previous_terms
-            } else {
-                &current_terms
-            })
-            .count();
-        match best {
-            Some((_, score)) if overlap == score => tied = true,
-            Some((_, score)) if overlap < score => {}
-            _ => {
-                best = Some((*tile, overlap));
-                tied = false;
-            }
+    let current = terms(text);
+    let bare = has_bare_reference(text) || current.is_empty();
+    let words = if bare {
+        context.last().map(|s| terms(&s.text)).unwrap_or_default()
+    } else {
+        current
+    };
+    match best_topic(&words, candidates) {
+        Some((tile, high, second)) if high > second => {
+            SuggestedTarget::for_tile(tile, if high >= 2 { 0.75 } else { 0.5 })
         }
-    }
-    match best {
-        Some((tile, score)) if !tied && score > 0 => {
-            SuggestedTarget::for_tile(tile, if score >= 2 { 0.75 } else { 0.5 })
-        }
-        Some((_, 0)) if !bare && current_terms.len() >= 2 => {
+        Some((_, 0, _)) if !bare && words.len() >= 2 => {
             SuggestedTarget::NewTile { probability: 0.65 }
         }
         _ => SuggestedTarget::Unresolved { probability: 1.0 },
     }
 }
 
+/// A positive model decision may still miss a reference or pick a card
+/// on a shared noun alone. Leave weak evidence to the regular model route.
+pub(super) fn followup_target(
+    text: &str,
+    previous: &str,
+    intent: Intent,
+    candidates: &[&OpenTileSummary],
+) -> Option<SuggestedTarget> {
+    let bare = has_bare_reference(text);
+    let reference =
+        bare || (starts_question(text) && mentions_context(text)) || contextual_question(text);
+    let conditional = conditional_followup(text);
+    if intent != Intent::FollowUp && !reference && !conditional {
+        return None;
+    }
+    let current = terms(text);
+    let (tile, hits, second) = best_topic(&current, candidates)?;
+    let lower = text.to_lowercase();
+    let about = [
+        "what about ",
+        "how about ",
+        "а что насчёт ",
+        "а что насчет ",
+    ]
+    .iter()
+    .any(|prefix| lower.trim_start().starts_with(prefix));
+    // A new qualifier can change the subject even when the old noun recurs.
+    if about && !reference && hits <= 1 && current.len() >= 3 {
+        return Some(SuggestedTarget::NewTile { probability: 1.0 });
+    }
+    if hits >= 2 && hits > second && second < 2 && (!about || hits * 2 > current.len()) {
+        return Some(SuggestedTarget::for_tile(tile, 0.75));
+    }
+    if !reference && !conditional {
+        return None;
+    }
+    let unresolved = Some(SuggestedTarget::Unresolved { probability: 1.0 });
+    if second >= 2 || (hits > 0 && hits == second) {
+        return unresolved;
+    }
+    // Only borrow the previous subject for a reference, or when a
+    // conditional independently names the same topic in both turns.
+    if hits == 0 && (!reference || (!bare && current.len() > 2)) {
+        return None;
+    }
+    let (prior, support, rival) = best_topic(&terms(previous), candidates)?;
+    if rival >= 2 || (support > 0 && support == rival) {
+        return unresolved;
+    }
+    if support >= 2 && (hits == 0 || prior.tile_id == tile.tile_id) {
+        return Some(SuggestedTarget::for_tile(prior, 0.75));
+    }
+    None
+}
+
 // Even a full-length question may refer back to a specific answer.
 // Keep target resolution on the model path in that case.
 pub(super) fn standalone_question(text: &str) -> bool {
-    starts_question(text)
-        && !spoken_words(&text.to_lowercase()).any(|word| {
-            matches!(
-                word,
-                "это"
-                    | "эту"
-                    | "этого"
-                    | "этом"
-                    | "этим"
-                    | "оно"
-                    | "него"
-                    | "его"
-                    | "там"
-                    | "тогда"
-                    | "that"
-                    | "this"
-                    | "it"
-                    | "those"
-                    | "these"
-                    | "they"
-            )
-        })
+    starts_question(text) && !mentions_context(text)
+}
+
+fn mentions_context(text: &str) -> bool {
+    spoken_words(&text.to_lowercase()).any(|word| {
+        matches!(
+            word,
+            "это"
+                | "эту"
+                | "этого"
+                | "этом"
+                | "этим"
+                | "оно"
+                | "него"
+                | "его"
+                | "там"
+                | "тогда"
+                | "that"
+                | "this"
+                | "it"
+                | "those"
+                | "these"
+                | "they"
+        )
+    })
 }
 
 fn starts_question(text: &str) -> bool {
