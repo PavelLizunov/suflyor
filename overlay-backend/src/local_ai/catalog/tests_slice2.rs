@@ -1960,6 +1960,7 @@ fn stale_maya_recipe_does_not_leak_policy_to_unrelated_model() {
     let ep = stale.ai_endpoint(false);
     let policy = ep.local_policy.as_ref().unwrap();
     assert!(policy.recipe_id.is_none());
+    assert_eq!(policy.engine, Some(EngineId::Maya));
     assert_eq!(
         resolve_thinking(policy, RequestMode::FastLive),
         ResolvedThinking::Disable

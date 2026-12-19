@@ -165,42 +165,34 @@ impl EngineCatalog {
         legacy_local_thinking: bool,
         model_id: &str,
     ) -> LocalRequestPolicy {
-        if let Some(recipe) = recipe_id.and_then(|id| self.recipe(id)) {
-            let model_trimmed = model_id.trim();
-            let recipe_matches_model = recipe.model_id.eq_ignore_ascii_case(model_trimmed)
-                || (recipe.engine == EngineId::Plinth
-                    && recipe.model_id.eq_ignore_ascii_case("auto"));
-            if recipe_matches_model {
-                return LocalRequestPolicy {
-                    recipe_id: Some(recipe.id.clone()),
-                    engine: Some(recipe.engine),
-                    fast: recipe.fast,
-                    deep: recipe.deep,
-                    override_mode,
-                    legacy_local_thinking,
-                    wire: recipe.capabilities.thinking_wire,
-                    short_reasoning_budget_tokens: recipe.short_reasoning_budget_tokens,
-                    is_guided_inkling: matches!(
-                        recipe.model_id.as_str(),
-                        "inkling-2-mini-sq-10" | "inkling-2-mini-sq-15"
-                    ),
-                };
-            }
+        let legacy = LocalRequestPolicy::legacy(legacy_local_thinking);
+        let Some(recipe) = recipe_id.and_then(|id| self.recipe(id.trim())) else {
+            return legacy;
+        };
+        let gateway_auto =
+            recipe.engine == EngineId::Plinth && recipe.model_id.eq_ignore_ascii_case("auto");
+        if !gateway_auto && !recipe.model_id.eq_ignore_ascii_case(model_id.trim()) {
+            // Model settings are specific to the recipe, but an attached
+            // engine remains external even on a port also used by llama.cpp.
+            return LocalRequestPolicy {
+                engine: matches!(recipe.engine, EngineId::Maya | EngineId::Plinth)
+                    .then_some(recipe.engine),
+                ..legacy
+            };
         }
-
-        // Without a matching catalog recipe, stay on conservative legacy
-        // wire settings; confirmed Strata Inkling servers still receive their
-        // server-specific hints via `local_server::apply_kind_hints`.
         LocalRequestPolicy {
-            recipe_id: None,
-            engine: None,
-            fast: ThinkingPolicy::ForceOff,
-            deep: ThinkingPolicy::FollowUser,
-            override_mode: None,
+            recipe_id: Some(recipe.id.clone()),
+            engine: Some(recipe.engine),
+            fast: recipe.fast,
+            deep: recipe.deep,
+            override_mode,
             legacy_local_thinking,
-            wire: ThinkingWireSupport::llama_cpp(),
-            short_reasoning_budget_tokens: None,
-            is_guided_inkling: false,
+            wire: recipe.capabilities.thinking_wire,
+            short_reasoning_budget_tokens: recipe.short_reasoning_budget_tokens,
+            is_guided_inkling: matches!(
+                recipe.model_id.as_str(),
+                "inkling-2-mini-sq-10" | "inkling-2-mini-sq-15"
+            ),
         }
     }
 }
