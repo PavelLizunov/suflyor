@@ -34,7 +34,7 @@ Ui.BarWidget {
     : (!effectiveService.running || effectiveService.stealthRequested)
   readonly property var hostWindow: root.QsWindow.window
   readonly property point markPosition: {
-    markWatcher.transform
+    const transform = markWatcher.transform // Invalidate when the bar moves.
     return root.hostWindow ? root.mapToItem(root.hostWindow.contentItem, 0, 0) : Qt.point(0, 0)
   }
   TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }

@@ -20,7 +20,7 @@ Item {
 
   // id -> RemoteWindow. Reassigned on open/close so `windowList` bindings update.
   property var windows: ({})
-  property var windowList: []
+  readonly property var windowList: Object.values(client.windows)
   // suflyord takes every Suflyor surface off screen around a screen capture.
   property bool concealed: false
   // "Theme.is-light" -> value, from `global` messages.
@@ -37,13 +37,6 @@ Item {
 
   signal invoked(var win, string name, var args)
   signal moveRequested(string winId, real dx, real dy)
-
-  function byType(type) {
-    var out = []
-    for (var i = 0; i < client.windowList.length; i++)
-      if (client.windowList[i].type === type) out.push(client.windowList[i])
-    return out
-  }
 
   function first(type) {
     return client.windowList.find(w => w.type === type) || null
@@ -90,17 +83,15 @@ Item {
   }
 
   function handle(message) {
-    var w = message.win ? client.windows[message.win] : null
+    let w = message.win ? client.windows[message.win] : null
     switch (message.t) {
     case "open":
-      if (!w) {
-        w = windowComponent.createObject(client, { winId: message.win, type: message.type })
-        var next = Object.assign({}, client.windows)
-        next[message.win] = w
-        client.windows = next
-        client.windowList = Object.values(next)
-      }
+      if (!w) w = windowComponent.createObject(client, { winId: message.win, type: message.type })
+      if (!w) return
       w.replace(message.props || {}, !!message.visible, message.geometry || null)
+      // Publish a complete window so a newly created view sees its initial state.
+      if (!client.windows[message.win])
+        client.windows = Object.assign({}, client.windows, { [message.win]: w })
       break
     case "prop":
       if (w) w.update(message.name, message.value)
@@ -114,10 +105,9 @@ Item {
       break
     case "close":
       if (w) {
-        var rest = Object.assign({}, client.windows)
+        const rest = Object.assign({}, client.windows)
         delete rest[message.win]
         client.windows = rest
-        client.windowList = Object.values(rest)
         w.destroy()
       }
       break
@@ -129,7 +119,7 @@ Item {
       client.globalsRev++
       break
     case "ret":
-      var done = client.pending[message.id]
+      const done = client.pending[message.id]
       delete client.pending[message.id]
       if (done) done(message.value, message.error || "")
       break
@@ -153,15 +143,14 @@ Item {
   function failPending() {
     var calls = client.pending
     client.pending = ({})
-    for (var id in calls) calls[id](null, "Suflyor stopped")
+    for (const id in calls) calls[id](null, "Suflyor stopped")
     client.ready = false
     client.concealed = false
     client.globals = ({})
     client.globalsRev++
     var old = client.windowList
     client.windows = ({})
-    client.windowList = []
-    for (var i = 0; i < old.length; i++) old[i].destroy()
+    for (const win of old) win.destroy()
   }
 
   // A fresh Socket for every attempt: one whose connection was refused does not retry when
