@@ -5,7 +5,8 @@
 //! Stage all channels and the playback mask before publishing any of them.
 //! Keep every source until the entire destination is verified and durable.
 //! A retry after interrupted publication compares existing copies byte for byte.
-use anyhow::{bail, ensure, Context, Result};
+use crate::recorder::{MIC_WAV, SYSTEM_WAV};
+use anyhow::{ensure, Context, Result};
 use flac_codec::{
     byteorder::LittleEndian,
     decode::{FlacByteReader, Metadata},
@@ -19,7 +20,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CHANNELS: [(&str, &str); 2] = [("mic.wav", "mic.flac"), ("system.wav", "system.flac")];
+const CHANNELS: [(&str, &str); 2] = [(MIC_WAV, "mic.flac"), (SYSTEM_WAV, "system.flac")];
 const SIDECAR_FILES: [&str; 1] = [crate::recorder::TTS_MASK_FILE];
 const CANONICAL_WAV_HEADER_LEN: u64 = 44;
 
@@ -517,18 +518,18 @@ fn apply(root: &Path, id: &str, op: Operation) -> Result<()> {
     }
     for d in [live, cold] {
         if normal(&d, true)? {
-            match fs::remove_dir(&d) {
-                Ok(()) => {}
-                Err(e)
-                    if matches!(
-                        e.kind(),
-                        io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotFound
-                    ) => {}
-                Err(e) => bail!(e),
-            }
+            remove_if_empty(&d)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn remove_if_empty(dir: &Path) -> io::Result<()> {
+    use io::ErrorKind::{DirectoryNotEmpty, NotFound};
+    match fs::remove_dir(dir) {
+        Err(e) if matches!(e.kind(), DirectoryNotEmpty | NotFound) => Ok(()),
+        result => result,
+    }
 }
 
 #[cfg(test)]

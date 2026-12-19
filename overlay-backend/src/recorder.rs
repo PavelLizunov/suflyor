@@ -57,6 +57,9 @@ const WRITER_QUEUE: usize = 256;
 /// Canonical `hound` WAV header length (RIFF + fmt(16) + data) in bytes.
 const WAV_HEADER_LEN: u64 = 44;
 
+pub(crate) const MIC_WAV: &str = "mic.wav";
+pub(crate) const SYSTEM_WAV: &str = "system.wav";
+const RECORDING_FILES: [&str; 3] = [MIC_WAV, SYSTEM_WAV, TTS_MASK_FILE];
 pub const TTS_MASK_FILE: &str = "tts-mask-v1.jsonl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,8 +416,8 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
         match msg {
             RecMsg::Chunk(source, pcm, timestamp_ms, tts_suppressed) => {
                 let (ch, name) = match source {
-                    AudioSource::Mic => (&mut mic, "mic.wav"),
-                    AudioSource::System => (&mut sys, "system.wav"),
+                    AudioSource::Mic => (&mut mic, MIC_WAV),
+                    AudioSource::System => (&mut sys, SYSTEM_WAV),
                 };
                 let written = ch.write_chunk(dir, name, spec, &pcm, timestamp_ms);
                 if tts_suppressed && !mask_failed {
@@ -451,8 +454,8 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
             RecMsg::Stop => break,
         }
     }
-    mic.finalize("mic.wav");
-    sys.finalize("system.wav");
+    mic.finalize(MIC_WAV);
+    sys.finalize(SYSTEM_WAV);
     log::debug!("audio-recorder thread exit: {}", dir.display());
 }
 
@@ -509,6 +512,19 @@ fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
 struct RecordingInfo {
     modified: SystemTime,
     bytes: u64,
+    present: [bool; RECORDING_FILES.len()],
+}
+
+impl RecordingInfo {
+    fn remove(self, path: &Path) -> std::io::Result<()> {
+        // Never recursively remove a user's notes or a file added after scanning.
+        for (name, present) in RECORDING_FILES.into_iter().zip(self.present) {
+            if present {
+                std::fs::remove_file(path.join(name))?;
+            }
+        }
+        crate::recording_storage::remove_if_empty(path)
+    }
 }
 
 // Windows DirEntry timestamps can be stale. On Unix, writes to an existing
@@ -518,13 +534,22 @@ fn recording_info(path: &Path) -> Option<RecordingInfo> {
     let mut info = RecordingInfo {
         modified: plain_metadata(path, true).ok()?.modified().ok()?,
         bytes: 0,
+        present: [false; RECORDING_FILES.len()],
     };
+    let mut empty = true;
     for entry in std::fs::read_dir(path).ok()? {
-        let meta = plain_metadata(&entry.ok()?.path(), false).ok()?;
+        let entry = entry.ok()?;
+        empty = false;
+        let name = entry.file_name();
+        let Some(index) = RECORDING_FILES.iter().position(|&file| name == file) else {
+            continue;
+        };
+        let meta = plain_metadata(&entry.path(), false).ok()?;
+        info.present[index] = true;
         info.modified = info.modified.max(meta.modified().ok()?);
         info.bytes = info.bytes.checked_add(meta.len())?;
     }
-    Some(info)
+    (empty || info.present.contains(&true)).then_some(info)
 }
 
 fn lease_for_pruning(root: &Path, path: &Path, scanned: RecordingInfo) -> Option<RecordingLease> {
@@ -582,7 +607,7 @@ fn prune_recordings_at(
         let Some(_lease) = lease_for_pruning(root, &path, info) else {
             continue;
         };
-        match std::fs::remove_dir_all(&path) {
+        match info.remove(&path) {
             Ok(()) => {
                 total = total.saturating_sub(info.bytes);
                 removed += 1;
@@ -652,14 +677,8 @@ pub fn repair_unfinalized_in(root: &Path, min_age: std::time::Duration) -> Resul
         let Some(_lease) = RecordingLease::acquire(&sdir) else {
             continue;
         };
-        let Ok(files) = std::fs::read_dir(&sdir) else {
-            continue;
-        };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("wav") {
-                continue;
-            }
+        for name in [MIC_WAV, SYSTEM_WAV] {
+            let p = sdir.join(name);
             let Ok(modified) = plain_metadata(&p, false).and_then(|m| m.modified()) else {
                 continue;
             };
@@ -1112,7 +1131,7 @@ mod tests {
         let root = tmp.path().to_path_buf();
         let sdir = root.join("s");
         std::fs::create_dir_all(&sdir).unwrap();
-        let foreign = sdir.join("foreign.wav");
+        let foreign = sdir.join("mic.wav");
         let mut bytes = vec![0u8; 64];
         bytes[0..4].copy_from_slice(b"RIFF");
         bytes[4..8].copy_from_slice(&999u32.to_le_bytes()); // wrong riff size
@@ -1131,6 +1150,39 @@ mod tests {
             foreign_before,
             "foreign WAV must be byte-identical after the sweep"
         );
+    }
+
+    #[test]
+    fn maintenance_leaves_imports_and_notes_untouched() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let dir = root.join("mixed");
+        std::fs::create_dir(&dir)?;
+        let other = dir.join("import.wav");
+        test_recording(&other, 20);
+        let mut bytes = std::fs::read(&other)?;
+        bytes[4..8].fill(0);
+        std::fs::write(&other, &bytes)?;
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, b"keep")?;
+        let mic = dir.join("mic.wav");
+        test_recording(&mic, 8);
+        std::fs::write(dir.join(TTS_MASK_FILE), b"{}")?;
+
+        assert_eq!(repair_unfinalized_in(root, Duration::ZERO)?, 0);
+        let future = SystemTime::now() + Duration::from_secs(2 * 86_400);
+        assert_eq!(
+            prune_recordings_at(root, 0, 1, 0, Duration::ZERO, future)?,
+            1
+        );
+        assert!(!mic.exists() && !dir.join(TTS_MASK_FILE).exists());
+        assert_eq!(std::fs::read(other)?, bytes);
+        assert_eq!(std::fs::read(notes)?, b"keep");
+        assert_eq!(
+            prune_recordings_at(root, 0, 1, 0, Duration::ZERO, future)?,
+            0
+        );
+        Ok(())
     }
 
     #[test]
@@ -1534,7 +1586,7 @@ mod tests {
 
         let sdir = root.join("session");
         std::fs::create_dir_all(&sdir).unwrap();
-        symlink(&outside, sdir.join("linked.wav")).unwrap();
+        symlink(&outside, sdir.join("system.wav")).unwrap();
         assert_eq!(
             repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
             0

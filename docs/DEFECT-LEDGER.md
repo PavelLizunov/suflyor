@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-165 Automatic recording maintenance can change unrelated files   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, startup attempts to repair every WAV file in each session
+directory. Automatic cleanup recursively removes that directory, including
+personal notes or imported audio. Restrict maintenance to the two recorder
+channels and their playback metadata. Keep unrelated files out of the budget.
+
 ### D-164 A late connection can cancel Quit on Omarchy   Severity: P2   Status: Candidate
 
 On `5f0c5d07` the service clears the saved stop request on any connection.
