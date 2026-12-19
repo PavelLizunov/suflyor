@@ -193,15 +193,9 @@ pub(crate) fn open_settings(
         populate_diagnostics(existing, cfg);
         {
             let snap = cfg.read();
-            // A hidden Settings window still owns its unsaved draft.
-            let draft = existing.get_meeting_context_input();
-            let keep_draft = draft != existing.get_saved_profile_context()
-                && existing.get_saved_profile_context().as_str() == snap.meeting_context
-                && existing.get_active_profile_index()
-                    == snap.active_profile_index().map_or(-1, |i| i as i32);
-            refresh_profiles(existing, &snap);
-            if keep_draft {
-                existing.set_meeting_context_input(draft);
+            // Keep both a hidden draft and the revision it was edited from.
+            if !profile_editor_in_use(existing) {
+                refresh_profiles(existing, &snap);
             }
             populate_component_rows(existing, &snap);
         }
@@ -1889,16 +1883,26 @@ fn reset_component_install_state(win: &SettingsWindow) {
     win.set_component_busy_label(SharedString::from(""));
 }
 
-/// Push the multi-profile state into the Settings UI: the profile-name list, the
-/// active index, and the active profile's context into the editor. Called on open
-/// and after every add/select/rename/delete so the picker never drifts from cfg.
-pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config::Config) {
+pub(crate) fn profile_editor_in_use(win: &SettingsWindow) -> bool {
+    win.get_context_processing()
+        || win.get_context_dictating()
+        || win.get_meeting_context_input() != win.get_saved_profile_context()
+}
+
+pub(crate) fn refresh_profile_names(win: &SettingsWindow, c: &config::Config) {
     let names: Vec<SharedString> = c
         .context_profiles
         .iter()
         .map(|p| SharedString::from(p.name.as_str()))
         .collect();
     win.set_profile_names(ModelRc::new(VecModel::from(names)));
+}
+
+/// Push the multi-profile state into the Settings UI: the profile-name list, the
+/// active index, and the active profile's context into the editor. Called on open
+/// and after every add/select/rename/delete so the picker never drifts from cfg.
+pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config::Config) {
+    refresh_profile_names(win, c);
     win.set_saved_profile_context(c.meeting_context.as_str().into());
     win.set_profile_templates(ModelRc::new(VecModel::from(
         profile_editor::template_names(c.ui_is_ru()),
@@ -1912,15 +1916,9 @@ pub(crate) fn refresh_profiles(win: &SettingsWindow, c: &overlay_backend::config
     win.set_deleted_profiles(ModelRc::new(VecModel::from(deleted)));
     win.set_restore_profile_index(0);
     win.set_profile_trash_confirm(0);
-    // Default to the first profile (0) when profiles exist but none is marked
-    // active (e.g. after deleting the active one): otherwise the ComboBox bound
-    // to -1 shows blank AND Rename/Delete stay disabled though selectable
-    // profiles exist (audit #28). -1 only when there are no profiles at all.
-    win.set_active_profile_index(match c.active_profile_index() {
-        Some(i) => i as i32,
-        None if !c.context_profiles.is_empty() => 0,
-        None => -1,
-    });
+    // An external client may have created an inactive profile. Showing it
+    // as selected would invite writing the wrong notes into that profile.
+    win.set_active_profile_index(c.active_profile_index().map_or(-1, |i| i as i32));
     win.set_meeting_context_input(SharedString::from(c.meeting_context.as_str()));
 }
 

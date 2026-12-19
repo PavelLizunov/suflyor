@@ -453,6 +453,7 @@ pub(crate) fn wire_hermes_settings(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         win.on_hermes_prepare_profile(move |seed| {
             let ru = cfg_c.read().ui_is_ru();
             let seed = seed.trim().to_string();
@@ -470,40 +471,113 @@ pub(crate) fn wire_hermes_settings(
             } else {
                 "Hermes is preparing a profile… (this may take a while)"
             }));
-            let (url, key) = {
+            use std::sync::atomic::Ordering;
+            if busy.swap(true, Ordering::AcqRel) {
+                return;
+            }
+            let busy = busy.clone();
+            let (url, key, original) = {
                 let c = cfg_c.read();
-                (c.hermes_api_url.clone(), c.hermes_api_key.clone())
+                (
+                    c.hermes_api_url.clone(),
+                    c.hermes_api_key.clone(),
+                    (c.active_profile.clone(), c.meeting_context.clone()),
+                )
             };
-            let cfg_save = cfg_c.clone();
-            let weak_res = w.as_weak();
+            let shared = cfg_c.clone();
+            let weak = w.as_weak();
             std::thread::spawn(move || {
-                let status = run_prepare_profile(&url, &key, &seed, &cfg_save);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = weak_res.upgrade() {
-                        // Refresh the profile list + status on success.
-                        {
-                            let snap = cfg_save.read();
-                            super::refresh_profiles(&w, &snap);
+                let result = run_prepare_profile(&url, &key, &seed, ru);
+                let _ = weak.upgrade_in_event_loop(move |w| {
+                    busy.store(false, Ordering::Release);
+                    let message = match result {
+                        Ok(text) => {
+                            let mut c = shared.write();
+                            let activate = w.get_hermes_profile_seed().trim() == seed
+                                && !super::profile_editor_in_use(&w)
+                                && original.0 == c.active_profile
+                                && original.1 == c.meeting_context;
+                            match save_prepared_profile(
+                                &mut c,
+                                &seed,
+                                text,
+                                activate,
+                                overlay_backend::config::save,
+                            ) {
+                                Ok(name) if activate => {
+                                    super::refresh_profiles(&w, &c);
+                                    if ru {
+                                        format!("Активный профиль — {name}")
+                                    } else {
+                                        format!("Active profile — {name}")
+                                    }
+                                }
+                                Ok(name) => {
+                                    super::refresh_profile_names(&w, &c);
+                                    if ru {
+                                        format!("Профиль «{name}» сохранён отдельно.")
+                                    } else {
+                                        format!("Profile “{name}” saved separately.")
+                                    }
+                                }
+                                Err(_) => if ru {
+                                    "Не удалось сохранить профиль."
+                                } else {
+                                    "Could not save the profile."
+                                }
+                                .to_owned(),
+                            }
                         }
-                        w.set_hermes_profile_status(SharedString::from(status));
-                    }
+                        Err(message) => message,
+                    };
+                    w.set_hermes_profile_status(message.into());
                 });
             });
         });
     }
 }
 
-/// Off-thread: ask Hermes to research `seed` into a call-profile context, then
-/// upsert it as a new ACTIVE profile in config. Returns a localized status line.
-/// `profile_name` is derived from the seed's first line (capped), so re-prepping
-/// the same seed updates the same profile instead of piling up duplicates.
-fn run_prepare_profile(
-    url: &str,
-    key: &str,
+/// The seed can repeat or share a truncated prefix with a hand-written
+/// profile. Reuse identical results and never replace a different context.
+fn save_prepared_profile(
+    c: &mut overlay_backend::config::Config,
     seed: &str,
-    cfg: &overlay_backend::config::SharedConfig,
-) -> String {
-    let ru = cfg.read().ui_is_ru();
+    text: String,
+    activate: bool,
+    persist: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<String> {
+    let mut next = c.clone();
+    let base = profile_name_from_seed(seed);
+    let index = next
+        .context_profiles
+        .iter()
+        .position(|p| {
+            p.context == text
+                && (p.name == base
+                    || p.name
+                        .strip_prefix(&base)
+                        .and_then(|s| s.strip_prefix(" ("))
+                        .and_then(|s| s.strip_suffix(')'))
+                        .is_some_and(|suffix| suffix.parse::<usize>().is_ok()))
+        })
+        .unwrap_or_else(|| {
+            next.context_profiles
+                .push(overlay_backend::config::ContextProfile {
+                    name: next.unique_profile_name(&base),
+                    context: text,
+                });
+            next.context_profiles.len() - 1
+        });
+    if activate {
+        next.select_profile(index);
+    }
+    let name = next.context_profiles[index].name.clone();
+    persist(&next)?;
+    *c = next;
+    Ok(name)
+}
+
+fn run_prepare_profile(url: &str, key: &str, seed: &str, ru: bool) -> Result<String, String> {
     let prompt = format!(
         "Ты помогаешь подготовиться к рабочему созвону/собеседованию. По вводной ниже \
          собери КОМПАКТНУЮ справку-контекст (на русском), которую ассистент будет \
@@ -514,60 +588,31 @@ fn run_prepare_profile(
         role: "user".to_string(),
         content: overlay_backend::ai::MessageContent::Text(prompt),
     }];
-    let rt = match tokio::runtime::Builder::new_current_thread()
+    let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-    {
-        Ok(rt) => rt,
-        Err(e) => {
-            return if ru {
-                format!("Не удалось запустить обработку: {e}")
-            } else {
-                format!("Could not start processing: {e}")
-            }
-        }
-    };
-    // Non-streaming collect; big token budget (the qwen-kit handoff: a thinking
-    // model needs ≥3000 or content comes back empty). Generous — this is slow.
-    let answer = rt.block_on(async {
-        overlay_backend::ai::complete(url, key, "hermes-agent", messages, 8000).await
-    });
-    match answer {
-        Ok(text) if !text.trim().is_empty() => {
-            let name = profile_name_from_seed(seed);
-            let mut c = cfg.write();
-            match c.context_profiles.iter_mut().find(|p| p.name == name) {
-                Some(p) => p.context = text.clone(),
-                None => c
-                    .context_profiles
-                    .push(overlay_backend::config::ContextProfile {
-                        name: name.clone(),
-                        context: text.clone(),
-                    }),
-            }
-            c.active_profile = Some(name.clone());
-            c.meeting_context = text;
-            let _ = overlay_backend::config::save(&c);
-            if ru {
-                format!("Профиль «{name}» создан и активен")
-            } else {
-                format!("Profile {name} created and active")
-            }
-        }
-        Ok(_) => if ru {
+        .map_err(|error| super::status_copy::check_not_started(ru, &error))?;
+    // A thinking model needs enough room for the visible answer.
+    match rt.block_on(overlay_backend::ai::complete(
+        url,
+        key,
+        "hermes-agent",
+        messages,
+        8000,
+    )) {
+        Ok(text) if !text.trim().is_empty() => Ok(text),
+        Ok(_) => Err(if ru {
             "Hermes вернул пустой ответ"
         } else {
             "Hermes returned an empty answer"
         }
-        .to_string(),
-        Err(e) => if ru {
-            format!("Ошибка Hermes: {e:#}")
+        .to_owned()),
+        Err(_) => Err(if ru {
+            "Hermes не смог подготовить профиль. Проверьте подключение."
         } else {
-            format!("Hermes error: {e:#}")
+            "Hermes could not prepare the profile. Check the connection."
         }
-        .chars()
-        .take(120)
-        .collect(),
+        .to_owned()),
     }
 }
 
@@ -675,6 +720,31 @@ mod tests {
             bridge_port_error_label(false),
             "port: enter a number 1–65535"
         );
+    }
+
+    #[test]
+    fn a_late_result_keeps_the_active_profile_and_a_failed_save_changes_nothing(
+    ) -> anyhow::Result<()> {
+        let mut c = overlay_backend::config::Config::defaults();
+        c.add_profile("Review");
+        c.save_active_context("My notes");
+        let save = |cfg: &mut _, activate| {
+            super::save_prepared_profile(cfg, "Review", "Prepared".into(), activate, |_| Ok(()))
+        };
+        assert_eq!(save(&mut c, false)?, "Review (2)");
+        assert_eq!(c.meeting_context, "My notes");
+        assert_eq!(c.active_profile.as_deref(), Some("Review"));
+        let failed = super::save_prepared_profile(&mut c, "New", "New notes".into(), true, |_| {
+            anyhow::bail!("write failed")
+        });
+        assert!(failed.is_err());
+        assert_eq!(c.context_profiles.len(), 2);
+        assert_eq!(c.meeting_context, "My notes");
+        assert_eq!(save(&mut c, true)?, "Review (2)");
+        assert_eq!(c.context_profiles.len(), 2);
+        assert_eq!(c.meeting_context, "Prepared");
+        assert_eq!(c.context_profiles[0].context, "My notes");
+        Ok(())
     }
 
     #[test]

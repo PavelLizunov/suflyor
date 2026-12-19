@@ -39,6 +39,17 @@ pub(super) fn template_names(ru: bool) -> Vec<SharedString> {
     .collect()
 }
 
+fn displayed_profile(w: &SettingsWindow) -> Option<SharedString> {
+    use slint::Model;
+    let index = usize::try_from(w.get_active_profile_index()).ok()?;
+    w.get_profile_names().row_data(index)
+}
+
+fn same_revision(w: &SettingsWindow, c: &config::Config) -> bool {
+    displayed_profile(w).as_deref() == c.active_profile.as_deref()
+        && w.get_saved_profile_context().as_str() == c.meeting_context
+}
+
 pub(super) fn can_switch(w: &SettingsWindow, c: &config::Config) -> bool {
     let ru = c.ui_is_ru();
     let msg = if w.get_context_dictating() || w.get_context_processing() {
@@ -47,11 +58,18 @@ pub(super) fn can_switch(w: &SettingsWindow, c: &config::Config) -> bool {
         } else {
             "Finish dictation or processing first."
         }
-    } else if w.get_meeting_context_input().as_str() != c.meeting_context {
+    } else if w.get_meeting_context_input() != w.get_saved_profile_context() {
         if ru {
             "Сохраните изменения или отмените их перед сменой профиля."
         } else {
             "Save or discard your edits before switching profiles."
+        }
+    } else if !same_revision(w, c) {
+        refresh_profiles(w, c);
+        if ru {
+            "Профиль изменился. Проверьте текст и повторите действие."
+        } else {
+            "The profile changed. Check the text and try again."
         }
     } else {
         return true;
@@ -72,21 +90,52 @@ enum Edit {
 }
 
 fn apply(w: &SettingsWindow, shared: &config::SharedConfig, edit: Edit) {
+    apply_with(w, shared, edit, config::save)
+}
+
+fn apply_with(
+    w: &SettingsWindow,
+    shared: &config::SharedConfig,
+    edit: Edit,
+    persist: impl FnOnce(&config::Config) -> anyhow::Result<()>,
+) {
     let mut c = shared.write();
     let ru = c.ui_is_ru();
     let tr = |en, ru_text| if ru { ru_text } else { en };
     let reset_picker =
         || w.set_active_profile_index(c.active_profile_index().map_or(-1, |i| i as i32));
     if !matches!(edit, Edit::Save(_)) && !can_switch(w, &c) {
-        reset_picker();
+        if !super::profile_editor_in_use(w) {
+            reset_picker();
+        }
         return;
     }
     let mut next = c.clone();
     let clear_name = matches!(edit, Edit::Add(..) | Edit::Rename(_));
     let result = match edit {
         Edit::Save(text) => {
+            // A call assistant can change the active profile while the
+            // editor is hidden. Neither copy may overwrite the other.
+            let conflict = !same_revision(w, &c);
+            if conflict {
+                if text == w.get_saved_profile_context() {
+                    refresh_profiles(w, &c);
+                    return;
+                }
+                let base = displayed_profile(w);
+                let name =
+                    next.unique_profile_name(base.as_deref().unwrap_or(tr("Draft", "Черновик")));
+                next.add_profile(&name);
+            }
             next.save_active_context(&text);
-            Some(tr("Saved", "Сохранено"))
+            Some(if conflict {
+                tr(
+                    "The profile changed. Your edits were saved separately.",
+                    "Профиль изменился. Ваши правки сохранены отдельно.",
+                )
+            } else {
+                tr("Saved", "Сохранено")
+            })
         }
         Edit::Select(i) if (i as usize) < next.context_profiles.len() => {
             next.select_profile(i as usize);
@@ -149,8 +198,10 @@ fn apply(w: &SettingsWindow, shared: &config::SharedConfig, edit: Edit) {
         );
         return;
     };
-    if config::save(&next).is_err() {
-        reset_picker();
+    if persist(&next).is_err() {
+        if !super::profile_editor_in_use(w) {
+            reset_picker();
+        }
         w.set_meeting_context_result(
             tr(
                 "Could not save. Your edits are still here.",
@@ -199,4 +250,38 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &config::SharedConfig) {
     win.on_profile_purge(move |i| purge(Edit::Purge(i)));
     let clear_trash = handler();
     win.on_profile_clear_trash(move || clear_trash(Edit::ClearTrash));
+}
+
+#[cfg(all(test, not(feature = "remote-ui")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_profile_does_not_overwrite_a_hidden_draft() -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let w = SettingsWindow::new()?;
+        let mut c = config::Config::defaults();
+        c.add_profile("First");
+        c.save_active_context("Original");
+        refresh_profiles(&w, &c);
+        w.set_meeting_context_input("Edited".into());
+        assert!(super::super::profile_editor_in_use(&w));
+        c.add_profile("Second");
+        c.save_active_context("External update");
+        let shared = std::sync::Arc::new(c.into());
+        let save = || Edit::Save(w.get_meeting_context_input());
+        apply_with(&w, &shared, save(), |_| anyhow::bail!("write failed"));
+        assert_eq!(w.get_meeting_context_input(), "Edited");
+        assert_eq!(w.get_active_profile_index(), 0);
+        assert_eq!(shared.read().context_profiles.len(), 2);
+        apply_with(&w, &shared, save(), |_| Ok(()));
+        let saved = shared.read();
+        assert_eq!(saved.context_profiles[0].context, "Original");
+        assert_eq!(saved.context_profiles[1].context, "External update");
+        assert_eq!(saved.active_profile.as_deref(), Some("First (2)"));
+        assert_eq!(saved.meeting_context, "Edited");
+        assert_eq!(w.get_active_profile_index(), 2);
+        assert!(!super::super::profile_editor_in_use(&w));
+        Ok(())
+    }
 }
