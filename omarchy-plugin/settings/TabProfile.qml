@@ -15,11 +15,11 @@ Column {
   readonly property int profileIndex: win ? win.prop("active-profile-index", -1) : -1
   readonly property string profileName: win ? win.prop("profile-name-input", "") : ""
   readonly property string context: win ? win.prop("meeting-context-input", "") : ""
-  readonly property bool dictating: win ? win.prop("context-dictating", false) : false
-  readonly property bool processing: win ? win.prop("context-processing", false) : false
+  readonly property string task: root.p("profile-task", "idle")
+  readonly property bool idle: root.task === "idle"
   readonly property string result: win ? win.prop("meeting-context-result", "") : ""
   readonly property bool dirty: root.context !== root.p("saved-profile-context", "")
-  readonly property bool ready: !root.dictating && !root.processing && !root.dirty
+  readonly property bool ready: root.idle && !root.dirty
   function set(key, value) {
     if (root.win && root.service) root.service.client.set(root.win.winId, key, value)
   }
@@ -167,7 +167,7 @@ Column {
       C.SettingsButton {
         compact: true
         text: root.tr("Discard changes")
-        enabled: !root.processing && !root.dictating
+        enabled: root.idle
         onClicked: {
           root.set("meeting-context-input", root.p("saved-profile-context", ""))
           root.set("meeting-context-result", "")
@@ -177,7 +177,7 @@ Column {
     C.StatusLine { text: root.result; tone: "accent" }
     C.SettingsTextEdit {
       id: editor
-      readOnly: root.processing
+      readOnly: root.task === "structuring"
       text: root.context
       placeholderText: root.service ? root.service.tr("e.g. SRE interview; brief answers, AWS examples.", []) : ""
       onEdited: function(text) {
@@ -188,21 +188,22 @@ Column {
     }
     C.SettingsButtonsRow {
       C.SettingsButton {
-        iconName: root.dictating ? "stop" : "mic"
-        text: root.service ? root.service.tr(root.dictating ? "Stop recording" : "Dictate", []) : ""
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-dictate-clicked", [])
+        iconName: root.task === "recording" ? "stop" : "mic"
+        text: root.tr(root.task === "transcribing" ? "Transcribing…" : root.task === "recording" ? "Stop recording" : "Dictate")
+        enabled: root.idle || root.task === "recording"
+        onClicked: root.call("context-dictate-clicked")
       }
       C.SettingsButton {
         iconName: "check"
-        enabled: !root.processing && !root.dictating
-        text: root.service ? root.service.tr("Save context", []) : ""
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "meeting-context-save", [root.context])
+        enabled: root.idle
+        text: root.tr("Save context")
+        onClicked: root.call("meeting-context-save", [root.context])
       }
       C.SettingsButton {
         iconName: "ai"
-        text: root.service ? root.service.tr(root.processing ? "Structuring…" : "Structure via AI", []) : ""
-        enabled: !root.processing
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "context-process-clicked", [])
+        text: root.tr(root.task === "structuring" ? "Structuring…" : "Structure via AI")
+        enabled: root.idle
+        onClicked: root.call("context-process-clicked")
       }
     }
   }

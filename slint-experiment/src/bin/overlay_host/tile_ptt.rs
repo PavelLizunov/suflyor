@@ -1,7 +1,6 @@
 //! Push-to-talk (PTT) ask flow carved out of `tile_ask.rs` (the `tile_ask`
-//! split — see `docs/overlay-host-modular-structure-current.md`). The 30s
-//! lost-pointer-up watchdog (`spawn_ptt_watchdog`), the generic PTT tile-error
-//! helper (`ptt_tile_error`), and the per-PTT ask entrypoint (`fire_ptt_ask`)
+//! split — see `docs/overlay-host-modular-structure-current.md`). The generic
+//! PTT tile-error helper (`ptt_tile_error`) and the per-PTT ask (`fire_ptt_ask`)
 //! that records + transcribes off the UI thread then streams the answer into
 //! its own tile via the independent `PttStreamSink`. Reached from `main`'s
 //! hotkey dispatch through the `use tile_ptt::*;` re-export.
@@ -11,24 +10,12 @@ use super::{
     ai, apply_tile_hwnd_with_monitor, audio, classify_ai_error, journal, markdown,
     present_tile_window, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx,
     select_recent_labeled, show_mlx_runtime_error, stt, user_turn_markdown, warn_if_over_cost_cap,
-    wire_tile_drag, Arc, AskRoute, AtomicBool, ComponentHandle, Duration, MarkdownBlock, ModelRc,
-    Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
+    wire_tile_drag, Arc, AskRoute, ComponentHandle, MarkdownBlock, ModelRc, Ordering,
+    OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
     SharedString, TileWindow, TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ,
     TILE_DISPLAY_SEQ,
 };
 use overlay_backend::config::SttBackendCfg;
-/// Phase E6 v42 — hard cap on a push-to-record hold (30 s). Backstop for a
-/// lost pointer-up (alt-tab / focus loss mid-hold): without it the record
-/// thread would loop forever on the stop flag and the PTT guard would stay
-/// stuck, permanently blocking the feature. Forcing `stop` after the cap
-/// makes the thread finish + ship its PCM, which the drain timer uses to
-/// self-heal the guard.
-pub(crate) fn spawn_ptt_watchdog(stop: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(30));
-        stop.store(true, Ordering::Release);
-    });
-}
 
 fn ptt_initial_copy(is_ru: bool) -> (&'static str, &'static str, &'static str, &'static str) {
     if is_ru {

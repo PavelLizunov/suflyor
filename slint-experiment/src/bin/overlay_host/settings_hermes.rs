@@ -165,6 +165,7 @@ pub(crate) fn apply_bridge_state(cfg: &overlay_backend::config::SharedConfig) ->
 pub(crate) fn wire_hermes_settings(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
+    runtime: &tokio::runtime::Handle,
 ) {
     // -- seed fields from config --
     {
@@ -399,6 +400,7 @@ pub(crate) fn wire_hermes_settings(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let runtime = runtime.clone();
         win.on_hermes_api_test(move || {
             let ru = cfg_c.read().ui_is_ru();
             let Some(w) = weak.upgrade() else { return };
@@ -412,38 +414,27 @@ pub(crate) fn wire_hermes_settings(
                 (c.hermes_api_url.clone(), c.hermes_api_key.clone())
             };
             let weak_res = w.as_weak();
-            std::thread::spawn(move || {
+            runtime.spawn(async move {
                 let messages = vec![overlay_backend::ai::ChatMessage {
                     role: "user".to_string(),
                     content: overlay_backend::ai::MessageContent::Text(
                         "Ответь одним словом: ok".to_string(),
                     ),
                 }];
-                let msg = match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => match rt.block_on(overlay_backend::ai::complete(
-                        &url,
-                        &key,
-                        "hermes-agent",
-                        messages,
-                        16,
-                    )) {
+                let msg =
+                    match overlay_backend::ai::complete(&url, &key, "hermes-agent", messages, 16)
+                        .await
+                    {
                         Ok(_) => if ru {
                             "Агент ответил"
                         } else {
                             "Agent replied"
                         }
-                        .to_string(),
+                        .to_owned(),
                         Err(e) => super::status_copy::connection_failed(ru, &format!("{e:#}")),
-                    },
-                    Err(e) => super::status_copy::check_not_started(ru, &e),
-                };
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = weak_res.upgrade() {
-                        w.set_hermes_api_test_result(SharedString::from(msg));
-                    }
+                    };
+                let _ = weak_res.upgrade_in_event_loop(move |w| {
+                    w.set_hermes_api_test_result(SharedString::from(msg));
                 });
             });
         });
@@ -454,6 +445,7 @@ pub(crate) fn wire_hermes_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         let busy = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let runtime = runtime.clone();
         win.on_hermes_prepare_profile(move |seed| {
             let ru = cfg_c.read().ui_is_ru();
             let seed = seed.trim().to_string();
@@ -486,8 +478,8 @@ pub(crate) fn wire_hermes_settings(
             };
             let shared = cfg_c.clone();
             let weak = w.as_weak();
-            std::thread::spawn(move || {
-                let result = run_prepare_profile(&url, &key, &seed, ru);
+            runtime.spawn(async move {
+                let result = run_prepare_profile(&url, &key, &seed, ru).await;
                 let _ = weak.upgrade_in_event_loop(move |w| {
                     busy.store(false, Ordering::Release);
                     let message = match result {
@@ -513,7 +505,10 @@ pub(crate) fn wire_hermes_settings(
                                     }
                                 }
                                 Ok(name) => {
-                                    super::refresh_profile_names(&w, &c);
+                                    // A new list could silently reassign an older draft's index.
+                                    if !super::profile_editor_in_use(&w) {
+                                        super::refresh_profiles(&w, &c);
+                                    }
                                     if ru {
                                         format!("Профиль «{name}» сохранён отдельно.")
                                     } else {
@@ -577,7 +572,7 @@ fn save_prepared_profile(
     Ok(name)
 }
 
-fn run_prepare_profile(url: &str, key: &str, seed: &str, ru: bool) -> Result<String, String> {
+async fn run_prepare_profile(url: &str, key: &str, seed: &str, ru: bool) -> Result<String, String> {
     let prompt = format!(
         "Ты помогаешь подготовиться к рабочему созвону/собеседованию. По вводной ниже \
          собери КОМПАКТНУЮ справку-контекст (на русском), которую ассистент будет \
@@ -588,18 +583,8 @@ fn run_prepare_profile(url: &str, key: &str, seed: &str, ru: bool) -> Result<Str
         role: "user".to_string(),
         content: overlay_backend::ai::MessageContent::Text(prompt),
     }];
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(|error| super::status_copy::check_not_started(ru, &error))?;
     // A thinking model needs enough room for the visible answer.
-    match rt.block_on(overlay_backend::ai::complete(
-        url,
-        key,
-        "hermes-agent",
-        messages,
-        8000,
-    )) {
+    match overlay_backend::ai::complete(url, key, "hermes-agent", messages, 8000).await {
         Ok(text) if !text.trim().is_empty() => Ok(text),
         Ok(_) => Err(if ru {
             "Hermes вернул пустой ответ"

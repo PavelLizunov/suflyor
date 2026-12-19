@@ -441,6 +441,37 @@ impl RemoteValue for PaletteResult {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ProfileTask {
+    #[default]
+    Idle,
+    Recording,
+    Transcribing,
+    Structuring,
+}
+impl RemoteValue for ProfileTask {
+    fn to_json(&self) -> Value {
+        Value::String(
+            match self {
+                Self::Idle => "idle",
+                Self::Recording => "recording",
+                Self::Transcribing => "transcribing",
+                Self::Structuring => "structuring",
+            }
+            .into(),
+        )
+    }
+    fn from_json(v: &Value) -> Option<Self> {
+        match v.as_str()? {
+            "idle" => Some(Self::Idle),
+            "recording" => Some(Self::Recording),
+            "transcribing" => Some(Self::Transcribing),
+            "structuring" => Some(Self::Structuring),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueueQuestionItem {
     pub answered_number: i32,
@@ -4695,8 +4726,6 @@ struct SettingsWindowProps {
     component_busy_label: slint::SharedString,
     component_busy_phase: i32,
     component_rows: slint::ModelRc<ComponentRow>,
-    context_dictating: bool,
-    context_processing: bool,
     db_clear_armed: slint::SharedString,
     db_repair_status: slint::SharedString,
     deleted_profiles: slint::ModelRc<slint::SharedString>,
@@ -4837,6 +4866,7 @@ struct SettingsWindowProps {
     profile_io_result: slint::SharedString,
     profile_name_input: slint::SharedString,
     profile_names: slint::ModelRc<slint::SharedString>,
+    profile_task: ProfileTask,
     profile_template_index: i32,
     profile_templates: slint::ModelRc<slint::SharedString>,
     profile_trash_confirm: i32,
@@ -5117,8 +5147,6 @@ impl Default for SettingsWindowProps {
             component_busy_phase: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             component_rows: <slint::ModelRc<ComponentRow>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
-            context_dictating: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
-            context_processing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             db_clear_armed: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             db_repair_status: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -5331,6 +5359,7 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             profile_names: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
+            profile_task: <ProfileTask>::from_json(&serde_json::json!("idle")).unwrap_or_default(),
             profile_template_index: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
             profile_templates: Default::default(),
             profile_trash_confirm: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
@@ -6432,20 +6461,6 @@ impl SettingsWindow {
     pub fn get_component_rows(&self) -> slint::ModelRc<ComponentRow> {
         self.0.props.borrow().component_rows.clone()
     }
-    pub fn set_context_dictating(&self, value: bool) {
-        self.0.base.send_prop("context-dictating", value.to_json());
-        self.0.props.borrow_mut().context_dictating = value;
-    }
-    pub fn get_context_dictating(&self) -> bool {
-        self.0.props.borrow().context_dictating.clone()
-    }
-    pub fn set_context_processing(&self, value: bool) {
-        self.0.base.send_prop("context-processing", value.to_json());
-        self.0.props.borrow_mut().context_processing = value;
-    }
-    pub fn get_context_processing(&self) -> bool {
-        self.0.props.borrow().context_processing.clone()
-    }
     pub fn set_db_clear_armed(&self, value: slint::SharedString) {
         self.0.base.send_prop("db-clear-armed", value.to_json());
         self.0.props.borrow_mut().db_clear_armed = value;
@@ -7517,6 +7532,13 @@ impl SettingsWindow {
     }
     pub fn get_profile_names(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().profile_names.clone()
+    }
+    pub fn set_profile_task(&self, value: ProfileTask) {
+        self.0.base.send_prop("profile-task", value.to_json());
+        self.0.props.borrow_mut().profile_task = value;
+    }
+    pub fn get_profile_task(&self) -> ProfileTask {
+        self.0.props.borrow().profile_task.clone()
     }
     pub fn set_profile_template_index(&self, value: i32) {
         self.0
@@ -11487,8 +11509,6 @@ impl RemoteObject for SettingsWindowInner {
             p.component_busy_phase.to_json(),
         );
         m.insert("component-rows".into(), p.component_rows.to_json());
-        m.insert("context-dictating".into(), p.context_dictating.to_json());
-        m.insert("context-processing".into(), p.context_processing.to_json());
         m.insert("db-clear-armed".into(), p.db_clear_armed.to_json());
         m.insert("db-repair-status".into(), p.db_repair_status.to_json());
         m.insert("deleted-profiles".into(), p.deleted_profiles.to_json());
@@ -11767,6 +11787,7 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("profile-io-result".into(), p.profile_io_result.to_json());
         m.insert("profile-name-input".into(), p.profile_name_input.to_json());
         m.insert("profile-names".into(), p.profile_names.to_json());
+        m.insert("profile-task".into(), p.profile_task.to_json());
         m.insert(
             "profile-template-index".into(),
             p.profile_template_index.to_json(),
@@ -12371,12 +12392,6 @@ impl RemoteObject for SettingsWindowInner {
                 p.component_rows =
                     <slint::ModelRc<ComponentRow>>::from_json(value).ok_or("bad value")?
             }
-            "context-dictating" => {
-                p.context_dictating = <bool>::from_json(value).ok_or("bad value")?
-            }
-            "context-processing" => {
-                p.context_processing = <bool>::from_json(value).ok_or("bad value")?
-            }
             "db-clear-armed" => {
                 p.db_clear_armed = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
@@ -12779,6 +12794,9 @@ impl RemoteObject for SettingsWindowInner {
             "profile-names" => {
                 p.profile_names =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+            }
+            "profile-task" => {
+                p.profile_task = <ProfileTask>::from_json(value).ok_or("bad value")?
             }
             "profile-template-index" => {
                 p.profile_template_index = <i32>::from_json(value).ok_or("bad value")?

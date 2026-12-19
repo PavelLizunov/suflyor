@@ -525,6 +525,9 @@ msgstr "Диктовать"
 msgid "Stop recording"
 msgstr "Остановить запись"
 
+msgid "Transcribing…"
+msgstr "Распознаю речь…"
+
 msgid "Structure via AI"
 msgstr "Упорядочить (AI)"
 

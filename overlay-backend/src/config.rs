@@ -822,8 +822,12 @@ impl Config {
     /// Materialize unnamed notes on the first save, before another profile
     /// can replace the live field. Old configurations use the same migration.
     fn retain_unnamed_context(&mut self) -> bool {
-        if self.meeting_context.trim().is_empty() || self.active_profile_index().is_some() {
+        if self.active_profile_index().is_some() {
             return false;
+        }
+        if self.meeting_context.trim().is_empty() {
+            // Do not leave a dangling selection that no picker row can match.
+            return self.active_profile.take().is_some();
         }
         let name = if let Some(profile) = self
             .context_profiles
@@ -2494,6 +2498,8 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
 }
 
 fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config {
+    // A full import is already live before the next startup migration.
+    cfg.retain_unnamed_context();
     // Deep lock is machine-local runtime state (the managed server on THIS PC
     // being unloaded) — a transferred profile must neither lock nor unlock
     // this machine. Local persistence (load/save) still carries it.

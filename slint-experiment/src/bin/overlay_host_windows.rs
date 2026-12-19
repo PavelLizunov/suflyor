@@ -138,7 +138,7 @@ mod capture_watchdog;
 // (`AskRoute`/`LiveRoute`/`live_route`), the per-tile wiring + placement helpers
 // (`wire_copy`/`wire_voice_followup`/`wire_escalate`/`wire_tile_drag`/
 // `present_tile_window`/`apply_tile_hwnd_with_monitor`/`toggle_tile_maximize`/
-// `ptt_tile_error`/`spawn_ptt_watchdog`), and the 📋-copy/conversation-format
+// `ptt_tile_error`), and the 📋-copy/conversation-format
 // helpers (+ their unit tests) live in their own file alongside the binary.
 // `use tile_controller::*;` re-exports them so `main`'s hotkey DISPATCH +
 // bar-chip wiring + the spawn-tile / voice-follow-up drain timers resolve
@@ -169,7 +169,7 @@ use tile_copy::*;
 // entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 // `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
 // `fire_regenerate`/`wire_escalate`/`wire_voice_followup`),
-// the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and the cost/
+// the PTT helpers (`ptt_tile_error`), and the cost/
 // transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 // `select_recent_labeled`). `main`'s hotkey DISPATCH + bar-chip wiring resolve
 // these via `use tile_ask::*;`. The STREAM-WRITE side (`OverlayBarBridge` +
@@ -207,6 +207,9 @@ use mlx_lifecycle::*;
 #[path = "overlay_host/tile_ptt.rs"]
 mod tile_ptt;
 use tile_ptt::*;
+
+#[path = "overlay_host/voice_input.rs"]
+mod voice_input;
 
 // `tile_followup.rs` — the tile continuation surfaces (follow-up reframe + the
 // `6ffbc40` fix, `fire_followup_ask` / `fire_regenerate`, `wire_escalate` /
@@ -3069,12 +3072,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
     // ===== Phase E6 v42 — push-to-record (hold mic/sys → STT → AI tile) =====
     //
-    // Hold a record button → a std::thread runs audio::record_source_until_
-    // stop with a shared stop flag (one PTT at a time). Release flips the
-    // flag; the thread finishes and ships the PCM through ptt_pcm_tx. A
-    // UI-thread Timer drains it (TileWindow isn't Send — same constraint as
-    // the spawn channel) and calls fire_ptt_ask, which transcribes via Groq
-    // then streams the AI answer into a tile (same path as F9).
+    // Hold one source at a time. Each completed recording wakes the UI
+    // once, and the stop flag also identifies its original press.
     struct PttRec {
         is_mic: bool,
         stop: Arc<AtomicBool>,
@@ -3091,6 +3090,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let state_busy = state.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_mic_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return; // one PTT at a time
@@ -3133,15 +3133,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             let tx = tx.clone();
             let id = stop.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let pcm = audio::record_source_until_stop(
-                    audio::AudioSource::Mic,
-                    mic_dev,
-                    sys_dev,
-                    stop,
-                );
-                drop(mic_guard); // M2 — free the mic before transcription (RAII: also released on a record-thread panic)
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _mic = mic_guard;
+                    audio::record_source_until_stop(
+                        audio::AudioSource::Mic,
+                        mic_dev,
+                        sys_dev,
+                        signal,
+                    )
+                })
+                .await;
                 let _ = tx.send((audio::AudioSource::Mic, id, pcm));
             });
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
@@ -3170,6 +3172,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let slint_rt_p = slint_rt.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_sys_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return;
@@ -3204,28 +3207,28 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let tx = tx.clone();
             let id = stop.clone();
             let slint_rt_for_record = slint_rt_p.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let _aux_guard = aux_guard;
-                let pcm = if use_session_stream {
-                    while !stop.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(20));
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _aux_guard = aux_guard;
+                    if use_session_stream {
+                        while !signal.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Ok(
+                            slint_session::finish_system_audio_collector(&slint_rt_for_record)
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        audio::record_source_until_stop(
+                            audio::AudioSource::System,
+                            mic_dev,
+                            sys_dev,
+                            signal,
+                        )
                     }
-                    slint_session::finish_system_audio_collector(&slint_rt_for_record)
-                        .unwrap_or_default()
-                } else {
-                    audio::record_source_until_stop(
-                        audio::AudioSource::System,
-                        mic_dev,
-                        sys_dev,
-                        stop,
-                    )
-                    .unwrap_or_else(|e| {
-                        eprintln!("[overlay-host] PTT sys record failed: {e:#}");
-                        Vec::new()
-                    })
-                };
-                let _ = tx.send((audio::AudioSource::System, id, Ok(pcm)));
+                })
+                .await;
+                let _ = tx.send((audio::AudioSource::System, id, pcm));
             });
             eprintln!(
                 "[overlay-host] PTT sys — recording (hold, session_stream={use_session_stream})…"
@@ -3250,7 +3253,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
     // UI-thread drain: transcribe + ask for each finished recording.
-    let ptt_timer = Timer::default();
     {
         let bridge_p = bridge.clone();
         let events_p = events.clone();
@@ -3261,8 +3263,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let ptt_state_t = ptt_state.clone();
         let state_p = state.clone();
         let weak = overlay.as_weak();
-        ptt_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((source, rec_id, recording)) = ptt_pcm_rx.try_recv() {
+        slint::spawn_local(async move {
+            while let Some((source, rec_id, recording)) = ptt_pcm_rx.recv().await {
                 // Self-heal: if this finished recording is still the active
                 // slot (e.g. a pointer-up was lost mid-hold and the 30 s
                 // watchdog stopped it), clear the guard so PTT isn't
@@ -3284,12 +3286,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let pcm = match recording {
                     Ok(pcm) => pcm,
                     Err(error) => {
-                        eprintln!("[overlay-host] PTT mic record failed: {error:#}");
                         if !newer_recording {
-                            let ru = cfg_p.read().ui_is_ru();
-                            if let (Some(o), Some(message)) =
-                                (weak.upgrade(), diagnostics::mic_record_error(&error, ru))
-                            {
+                            let message =
+                                voice_input::recording_error(&error, cfg_p.read().ui_is_ru());
+                            if let Some(o) = weak.upgrade() {
                                 o.set_status_text(SharedString::from(message));
                                 o.set_status_tone(crate::ui::StatusTone::Warning);
                                 let weak_revert = weak.clone();
@@ -3327,7 +3327,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     &weak,
                 );
             }
-        });
+        })
+        .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     }
 
     // ===== Stealth toggle on overlay bar =====
@@ -3944,6 +3945,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // Phase 1 (§5.1) — the Settings-tab stealth toggle + scheme switch (and
         // its nested "Run setup wizard") reach every open window via this registry.
         let registry_settings = registry.clone();
+        let settings_rt = rt_handle.clone();
         overlay.on_open_settings_clicked(move || {
             open_settings(
                 &s,
@@ -3952,6 +3954,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 &cfg_for_settings,
                 &overlay_weak,
                 &registry_settings,
+                &settings_rt,
             );
         });
     }

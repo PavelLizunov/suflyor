@@ -46,7 +46,14 @@ fn tile_conversation_fixes_stay_wired() {
     assert!(tile.contains("if root.select-mode && !root.capture-pending : TextEdit"));
     assert!(tile.contains("block.kind == 5 && block.lang == \"user\""));
     assert!(overlay.contains("callback restore-tile-clicked();"));
-    assert!(host.contains("tile.on_followup_submitted"));
+    let dialog = include_str!("../src/bin/overlay_host/tile_followup.rs");
+    let read = include_str!("../src/bin/overlay_host/read_aloud.rs");
+    assert!(host.contains("wire_answer_dialog("));
+    assert!(read.contains("wire_answer_dialog("));
+    assert!(dialog.contains("tile.on_followup_submitted"));
+    assert!(dialog.contains("wire_voice_followup(tile,"));
+    assert!(read.contains("LAST_CLOSED_READ_TILE"));
+    assert!(host.contains("overlay.on_restore_tile_clicked"));
     assert!(host.contains("LAST_CLOSED_READ_TILE"));
 }
 

@@ -2756,6 +2756,32 @@ fn p100_vision_is_a_separate_explicit_scoped_route() {
 }
 
 #[test]
+fn importing_unnamed_notes_preserves_them_before_adding_a_profile() {
+    let mut old = Config::defaults();
+    old.ui_language = "en".into();
+    old.meeting_context = "Keep these notes".into();
+    let mut imported = preserve_local_import_state(old, false);
+    imported.add_profile("Work");
+    assert_eq!(imported.context_profiles.len(), 2);
+    assert!(imported.meeting_context.is_empty());
+    imported.select_profile(0);
+    assert_eq!(imported.active_profile.as_deref(), Some("Main"));
+    assert_eq!(imported.meeting_context, "Keep these notes");
+}
+
+#[test]
+fn a_missing_active_profile_does_not_block_the_imported_picker() {
+    let mut old = Config::defaults();
+    old.add_profile("Available");
+    old.active_profile = Some("Removed".into());
+    let mut imported = preserve_local_import_state(old, false);
+    assert!(imported.active_profile.is_none());
+    assert!(!imported.retain_unnamed_context());
+    imported.select_profile(0);
+    assert_eq!(imported.active_profile.as_deref(), Some("Available"));
+}
+
+#[test]
 fn portable_export_omits_deleted_profiles() {
     let mut c = Config::defaults();
     c.add_profile("SecretTrash");

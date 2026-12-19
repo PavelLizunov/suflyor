@@ -825,6 +825,7 @@
  "Token (plugin installation writes it into Hermes):": "Токен (установка плагина запишет его в Hermes):",
  "Token entered": "Токен введён",
  "Total cost: ${}": "Общая стоимость: ${}",
+ "Transcribing…": "Распознаю речь…",
  "Transcript": "Стенограмма",
  "Transcript not saved": "Стенограмма не сохранена",
  "Translation": "Перевод",

@@ -28,7 +28,7 @@
 //! glob): the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
 //! entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 //! `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-//! `fire_regenerate`/`wire_escalate`/`wire_voice_followup`), the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and
+//! `fire_regenerate`/`wire_escalate`/`wire_voice_followup`), the PTT error helper (`ptt_tile_error`), and
 //! the cost/transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 //! `select_recent_labeled`).
 //!

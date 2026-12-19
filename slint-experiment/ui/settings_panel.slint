@@ -29,6 +29,8 @@ import {
 } from "settings_controls.slint";
 export { DarkCheck }
 
+export enum ProfileTask { idle, recording, transcribing, structuring }
+
 // The native ComboBox clamps its index to zero on a model reset. Row zero
 // represents the prompt, while model-index addresses only advertised IDs.
 component OptionalModelPicker inherits SettingsComboBox {
@@ -809,7 +811,8 @@ export component SettingsWindow inherits Window {
     in-out property <int> profile-trash-confirm: 0;
     in-out property <string> saved-profile-context;
     private property <bool> profile-dirty: root.meeting-context-input != root.saved-profile-context;
-    private property <bool> profile-ready: !root.context-processing && !root.context-dictating && !root.profile-dirty;
+    private property <bool> profile-idle: root.profile-task == ProfileTask.idle;
+    private property <bool> profile-ready: root.profile-idle && !root.profile-dirty;
     callback profile-restore(int);
     callback profile-purge(int);
     callback profile-clear-trash();
@@ -873,17 +876,9 @@ export component SettingsWindow inherits Window {
     callback suppress-tiles-changed(bool);
     in-out property <string> trigger-keywords-input: "";
     callback trigger-keywords-save(string);
-    // Phase E6 v43 — "Structure via AI" button: sends the current context
-    // text to the AI with a profile-structuring prompt; Rust replaces the
-    // field with the cleaned result. context-processing dims the button
-    // while the AI call is in flight.
-    in-out property <bool> context-processing: false;
+    // Stop ends audio capture. The same profile still owns its pending transcript.
+    in-out property <ProfileTask> profile-task: ProfileTask.idle;
     callback context-process-clicked();
-    // Phase E6 v43 — voice dictation INTO the context field: click to
-    // start recording the mic, click again to stop; Rust transcribes
-    // (Groq) and appends the text to the editor. context-dictating drives
-    // the red "stop" state.
-    in-out property <bool> context-dictating: false;
     callback context-dictate-clicked();
 
     // Phase E6 v38 — interface-language selector. ui-language-index
@@ -2752,7 +2747,7 @@ export component SettingsWindow inherits Window {
                             Text { text: @tr("Unsaved changes"); color: Theme.warning; vertical-alignment: center; horizontal-stretch: 1; }
                             Button {
                                 text: @tr("Discard changes");
-                                enabled: !root.context-processing && !root.context-dictating;
+                                enabled: root.profile-idle;
                                 clicked => { root.meeting-context-input = root.saved-profile-context; root.meeting-context-result = ""; }
                             }
                         }
@@ -2766,7 +2761,7 @@ export component SettingsWindow inherits Window {
                         // cfg.meeting_context (was a dead placeholder box).
                         TextEdit {
                             text <=> root.meeting-context-input;
-                            read-only: root.context-processing;
+                            read-only: root.profile-task == ProfileTask.structuring;
                             edited => { root.meeting-context-result = ""; }
                             wrap: word-wrap;
                             min-height: 220px;
@@ -2782,8 +2777,9 @@ export component SettingsWindow inherits Window {
                                 min-width: 0px;
                                 preferred-width: 0px;
                                 horizontal-stretch: 1;
-                                text: root.context-dictating
-                                    ? @tr("Stop recording")
+                                enabled: root.profile-idle || root.profile-task == ProfileTask.recording;
+                                text: root.profile-task == ProfileTask.transcribing ? @tr("Transcribing…")
+                                    : root.profile-task == ProfileTask.recording ? @tr("Stop recording")
                                     : @tr("Dictate");
                                 clicked => { root.context-dictate-clicked(); }
                             }
@@ -2792,7 +2788,7 @@ export component SettingsWindow inherits Window {
                                 preferred-width: 0px;
                                 horizontal-stretch: 1;
                                 text: @tr("Save context");
-                                enabled: !root.context-processing && !root.context-dictating;
+                                enabled: root.profile-idle;
                                 clicked => { root.meeting-context-save(root.meeting-context-input); }
                             }
                             // Phase E6 v43 — structure the context via AI.
@@ -2800,10 +2796,10 @@ export component SettingsWindow inherits Window {
                                 min-width: 0px;
                                 preferred-width: 0px;
                                 horizontal-stretch: 1;
-                                text: root.context-processing
+                                text: root.profile-task == ProfileTask.structuring
                                     ? @tr("Structuring…")
                                     : @tr("Structure via AI");
-                                enabled: !root.context-processing;
+                                enabled: root.profile-idle;
                                 clicked => { root.context-process-clicked(); }
                             }
                         }

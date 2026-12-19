@@ -429,14 +429,10 @@ pub(super) fn speech_connection_failed(ru: bool, error: &anyhow::Error) -> Strin
     connection_failed(ru, &format!("{error:#}"))
 }
 
-/// One plain line for a failed connection test. The full error chain can carry
-/// URLs, paths and library jargon, so it goes to the log, not the screen.
+/// Classify the error once. Never log the original address, path or response.
 pub(super) fn connection_failed(ru: bool, chain: &str) -> String {
-    log::warn!("connection test failed: {chain}");
-    let has = |needles: &[&str]| {
-        let lower = chain.to_lowercase();
-        needles.iter().any(|n| lower.contains(n))
-    };
+    let lower = chain.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     let (ru_text, en_text) = if has(&["no groq api key", "no api key", "missing api key"]) {
         (
             "Нет ключа: добавьте его в Настройках",
@@ -464,6 +460,7 @@ pub(super) fn connection_failed(ru: bool, chain: &str) -> String {
             "Could not connect: check the address, key and model",
         )
     };
+    log::warn!("connection test failed: {en_text}");
     if ru { ru_text } else { en_text }.to_string()
 }
 

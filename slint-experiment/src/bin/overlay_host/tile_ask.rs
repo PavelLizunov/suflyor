@@ -20,8 +20,8 @@
 //!   `fire_regenerate` (🔄 / 🧠), `wire_escalate` (🧠 cloud), `wire_voice_followup`
 //!   (🎤), and the send-time `reframe_for_send` (the escalate→
 //!   follow-up root-cause fix, commit `6ffbc40`);
-//! - `tile_ptt` — `fire_ptt_ask` (push-to-talk), `spawn_ptt_watchdog` (the 30 s
-//!   lost-pointer-up backstop), `ptt_tile_error`;
+//! - `tile_ptt` — `fire_ptt_ask` (push-to-talk) and `ptt_tile_error`;
+//! - `voice_input` — recording, automatic stop and dictation;
 //! - `tile_cost` — `warn_if_over_cost_cap`, `cost_cap_reason`,
 //!   `select_recent_labeled`.
 //!

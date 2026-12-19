@@ -9,15 +9,15 @@
 //! references resolve through the crate root.
 //!
 //! NOTE (§7): the crate-root symbols this module uses are imported below.
+use super::voice_input::Dictation;
 use super::{
-    ai, audio, gated_events, install_streaming_tile, journal, message_text, resolve_route_endpoint,
+    ai, gated_events, install_streaming_tile, journal, message_text, resolve_route_endpoint,
     route_needs_mlx, semantic_answer_callback, show_mlx_runtime_error, strip_followup_directives,
-    stt, sync_live_tile_registry, to_md_blocks, try_acquire_mic, warn_if_over_cost_cap, Arc,
-    AskRoute, AtomicBool, ComponentHandle, LiveRoute, MarkdownBlock, ModelRc, Ordering,
-    OverlayBarBridge, PttStreamSink, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString,
-    StreamingTile, TileAnswerCallback, TileStreamOwner, TileWindow, TileWindows, VecModel,
+    sync_live_tile_registry, to_md_blocks, warn_if_over_cost_cap, Arc, AskRoute, AtomicBool,
+    ComponentHandle, LiveRoute, MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, PttStreamSink,
+    RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, StreamingTile, TileAnswerCallback,
+    TileStreamOwner, TileWindow, TileWindows, VecModel,
 };
-use overlay_backend::config::SttBackendCfg;
 use overlay_backend::semantic_engine::{live::SelectedQuestion, SemanticSource};
 use slint_replay::runtime_state::lock;
 
@@ -239,14 +239,13 @@ fn reframe_for_send(
     ]
 }
 
-/// The audio backend is blocking. Dropping a cancelled async request must
-/// signal the recorder even when its blocking worker has already started.
-struct StopRecording(Arc<AtomicBool>);
-
-impl Drop for StopRecording {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
-    }
+fn show_transcribing(tile: &TileWindow, ru: bool) {
+    tile.set_voice_recording(false);
+    tile.set_source_label(SharedString::from(if ru {
+        "STT · распознаю…"
+    } else {
+        "STT · transcribing…"
+    }));
 }
 
 fn wire_voice_followup(
@@ -269,48 +268,20 @@ fn wire_voice_followup(
             if let Some(stop) = voice_stop.take() {
                 stop.store(true, Ordering::Release);
             }
-            t.set_voice_recording(false);
-            t.set_source_label(SharedString::from(if ru {
-                "STT · распознаю…"
-            } else {
-                "STT · transcribing…"
-            }));
+            show_transcribing(&t, ru);
             return;
         }
         if t.get_followup_busy() {
             return;
         }
-        // Toggle ON — snapshot STT config, then record on a thread.
-        let (mic_dev, stt_backend, stt_language, trigger_keywords, meeting_context) = {
-            let c = cfg_c.read();
-            (
-                c.mic_capture_device(),
-                c.stt_backend(),
-                c.stt_language.clone(),
-                c.trigger_keywords.clone(),
-                c.meeting_context.clone(),
-            )
+        let (input, stop) = match Dictation::begin(&cfg_c.read()) {
+            Ok(input) => input,
+            Err(message) => {
+                t.set_source_label(message.into());
+                return;
+            }
         };
-        if matches!(&stt_backend, SttBackendCfg::Cloud { api_key, .. } if api_key.is_empty()) {
-            // No STT key — generic message (never leak endpoint/secret).
-            t.set_source_label(SharedString::from(if ru {
-                "STT · нет ключа"
-            } else {
-                "STT · no API key"
-            }));
-            return;
-        }
-        // M2 — only one mic capture at a time across all recorders.
-        let Some(mic_guard) = try_acquire_mic() else {
-            t.set_source_label(SharedString::from(if ru {
-                "STT · микрофон занят"
-            } else {
-                "STT · microphone busy"
-            }));
-            return;
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        voice_stop.replace(Some(stop.clone()));
+        voice_stop.replace(Some(stop));
         t.set_followup_busy(true);
         t.set_voice_recording(true);
         t.set_source_label(SharedString::from(if ru {
@@ -318,69 +289,40 @@ fn wire_voice_followup(
         } else {
             "Recording… (click the stop icon)"
         }));
-        let guard = StopRecording(stop.clone());
         let weak = weak.clone();
-        let task =
-            runtime.spawn(async move {
-                let mut capture = tokio::task::spawn_blocking(move || {
-                    let _mic_guard = mic_guard;
-                    audio::record_source_until_stop(audio::AudioSource::Mic, mic_dev, None, stop)
-                });
-                // Bound a lost pointer-up without spawning a sleeping OS thread.
-                let recording =
-                    match tokio::time::timeout(std::time::Duration::from_secs(30), &mut capture)
-                        .await
-                    {
-                        Ok(value) => value,
-                        Err(_) => {
-                            guard.0.store(true, Ordering::Release);
-                            capture.await
+        let task = runtime.spawn(async move {
+            let task_id = tokio::task::id();
+            let progress = weak.clone();
+            let result = input
+                .transcribe(move || {
+                    let _ = progress.upgrade_in_event_loop(move |tile| {
+                        if super::tile_task_is_current(tile_id, task_id)
+                            && tile.get_voice_recording()
+                        {
+                            show_transcribing(&tile, ru);
                         }
-                    };
-                drop(guard);
-                let result = match recording {
-                    Ok(Ok(pcm)) if pcm.len() >= 4800 => {
-                        let prompt = stt::build_whisper_prompt(&trigger_keywords, &meeting_context);
-                        stt::transcribe_once(
-                            &stt_backend,
-                            &pcm,
-                            stt_language.as_deref(),
-                            prompt.as_deref(),
-                        )
-                        .await
-                        .map_err(|error| {
-                            error
-                                .downcast_ref::<overlay_backend::RateLimit>()
-                                .map(|limit| {
-                                    slint_replay::app_state::speech_rate_limit_text(*limit, ru)
-                                })
-                        })
+                    });
+                })
+                .await;
+            let _ = weak.upgrade_in_event_loop(move |tile| {
+                if !super::tile_task_is_current(tile_id, task_id) {
+                    return;
+                }
+                tile.set_voice_recording(false);
+                tile.set_followup_busy(false);
+                match result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        tile.invoke_followup_submitted(text.into())
                     }
-                    Ok(Err(error)) => {
-                        Err(super::diagnostics::mic_record_error(&error, ru).map(str::to_owned))
-                    }
-                    _ => Err(None),
-                };
-                let task_id = tokio::task::id();
-                let _ = weak.upgrade_in_event_loop(move |tile| {
-                    if !super::tile_task_is_current(tile_id, task_id) {
-                        return;
-                    }
-                    tile.set_voice_recording(false);
-                    tile.set_followup_busy(false);
-                    match result {
-                        Ok(text) if !text.trim().is_empty() => {
-                            tile.invoke_followup_submitted(text.into())
-                        }
-                        Err(Some(message)) => tile.set_source_label(message.into()),
-                        _ => tile.set_source_label(SharedString::from(if ru {
-                            "STT · ничего не распознано"
-                        } else {
-                            "STT · no speech recognized"
-                        })),
-                    }
-                });
+                    Err(message) => tile.set_source_label(message.into()),
+                    _ => tile.set_source_label(SharedString::from(if ru {
+                        "STT · ничего не распознано"
+                    } else {
+                        "STT · no speech recognized"
+                    })),
+                }
             });
+        });
         super::register_tile_stream(tile_id, task.abort_handle());
     });
 }
@@ -1066,7 +1008,7 @@ mod tests {
         let id = crate::next_tile_id();
         crate::open_tile_request(id);
         let stop = Arc::new(AtomicBool::new(false));
-        let guard = StopRecording(stop.clone());
+        let guard = crate::voice_input::StopRecording(stop.clone());
         let task = tokio::spawn(async move {
             let _guard = guard;
             std::future::pending::<()>().await;

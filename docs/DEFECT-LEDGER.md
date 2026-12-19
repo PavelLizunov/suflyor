@@ -8,6 +8,53 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-172 Profile editing assumes an interview in Russian   Severity: P2   Status: Candidate
+
+On `5f0c5d07` automatic editing requests an interview profile in Russian
+for every template and language. The local endpoint check also rejects
+subscription answers, which have no user-entered address. Keep the
+original purpose and language and use the Settings readiness check.
+
+### D-171 The follow-up guard looks in the old controller   Severity: P3   Status: Candidate
+
+The Windows check on `1b237c13` still expects a separate submission
+callback in the host. Verify that both ordinary and read-aloud tiles use
+the shared text and voice handlers and retain restoration coverage.
+
+### D-170 Push-to-talk errors can look like a silent recording   Severity: P2   Status: Candidate
+
+On `5f0c5d07` a system recording failure becomes an empty sample and most
+microphone failures end without a visible message. Show a short error for
+the current recording, keep device details out of logs and avoid polling
+a result queue while idle.
+
+### D-169 Failed connection tests can log private details   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the connection test logs the original error, including
+addresses and local paths. Log only the same generic reason that the
+user can see. Keep the existing failure categories.
+
+### D-168 An open editor can address a different profile after import   Severity: P1   Status: Candidate
+
+On `e410ee1f` replacing profiles A and B with A and C can leave B in
+the picker while a click selects C. A pending trash action can also
+target a replacement. A missing active name can block every selection.
+Clear dangling names, refresh idle editors and reject outdated selections
+without discarding a pending draft.
+
+### D-167 Import can drop the first saved notes from an older version   Severity: P1   Status: Candidate
+
+On `e410ee1f` importing a full settings file bypasses the migration of
+unnamed notes. Creating a new profile then overwrites them. Apply the
+same migration as at startup before saving the imported settings.
+
+### D-166 Dictation can land in the wrong profile   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, Stop releases the profile picker before transcription
+finishes. The reply appends to whichever profile is visible at that time.
+Dictation and automatic editing can also run together and overwrite each
+other's results. Keep the editor assigned to one task until its result arrives.
+
 ### D-165 Automatic recording maintenance can change unrelated files   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, startup attempts to repair every WAV file in each session

@@ -592,6 +592,14 @@
         }
       }
     },
+    "ProfileTask": {
+      "enum": [
+        "idle",
+        "recording",
+        "transcribing",
+        "structuring"
+      ]
+    },
     "QueueQuestionItem": {
       "struct": {
         "answered-number": {
@@ -5096,20 +5104,6 @@
             }
           }
         },
-        "context-dictating": {
-          "default": false,
-          "dir": "in-out",
-          "type": {
-            "prim": "bool"
-          }
-        },
-        "context-processing": {
-          "default": false,
-          "dir": "in-out",
-          "type": {
-            "prim": "bool"
-          }
-        },
         "db-clear-armed": {
           "default": "",
           "dir": "in-out",
@@ -6095,6 +6089,13 @@
             "array": {
               "prim": "string"
             }
+          }
+        },
+        "profile-task": {
+          "default": "idle",
+          "dir": "in-out",
+          "type": {
+            "ref": "ProfileTask"
           }
         },
         "profile-template-index": {
