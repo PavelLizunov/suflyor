@@ -59,42 +59,62 @@ fn tile_native_setup_retries_mapping_without_reviving_a_closed_window() {
 #[test]
 fn tile_close_does_not_depend_on_a_destroyed_native_surface() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for relative in [
-        "src/bin/overlay_host_windows.rs",
-        "src/bin/overlay_host/tile_ask.rs",
-        "src/bin/overlay_host/tile_ptt.rs",
-        "src/bin/overlay_host/read_aloud.rs",
-        "src/bin/overlay_host/vision_capture.rs",
-        "src/bin/overlay_host/aux_windows/archive.rs",
+    for (relative, helper) in [
+        ("src/bin/overlay_host_windows.rs", "wire_answer_close("),
+        ("src/bin/overlay_host/tile_ask.rs", "wire_answer_close("),
+        ("src/bin/overlay_host/tile_ptt.rs", "wire_answer_close("),
+        ("src/bin/overlay_host/read_aloud.rs", "wire_tile_close("),
+        (
+            "src/bin/overlay_host/vision_capture.rs",
+            "wire_answer_close(",
+        ),
+        (
+            "src/bin/overlay_host/aux_windows/archive.rs",
+            "wire_tile_close(",
+        ),
     ] {
         let source = std::fs::read_to_string(root.join(relative)).unwrap();
         assert!(
             !source.contains("let close_hwnd ="),
             "surface-dependent close: {relative}"
         );
-        assert!(
-            source.contains("item.get_sequence() != sequence"),
-            "stable close identity: {relative}"
-        );
+        assert!(source.contains(helper), "missing shared close: {relative}");
     }
+    let window = include_str!("../src/bin/overlay_host/tile_window.rs");
+    let close = window
+        .split_once("fn wire_tile_close(")
+        .unwrap()
+        .1
+        .split_once("fn place_tile(")
+        .unwrap()
+        .0;
+    assert!(close.contains("item.get_sequence() != sequence"));
+    assert!(!close.contains("grab_hwnd("));
+    assert!(close.contains("owner.cancel_tile_request(&tile)"));
+    assert!(close.contains("owner.drop_conversation(tile.get_convo_id())"));
 }
 
 #[test]
 fn closing_a_vision_tile_aborts_its_registered_request() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let source =
-        std::fs::read_to_string(root.join("src/bin/overlay_host/vision_capture.rs")).unwrap();
+    let source = include_str!("../src/bin/overlay_host/vision_capture.rs");
     assert!(source.contains("tile.set_tile_id(tile_id)"));
-    assert!(source.contains("super::register_tile_stream(tile_id, task.abort_handle())"));
-    let close = source
-        .split_once("tile.on_close_clicked(move || {")
+    assert_eq!(
+        source
+            .matches("super::register_tile_stream(tile_id, task.abort_handle())")
+            .count(),
+        2
+    );
+    assert!(source.contains("!super::tile_request_open(tile_id)"));
+    let controller = include_str!("../src/bin/overlay_host/tile_controller.rs");
+    let cancel = controller
+        .split_once("fn cancel_tile_request(")
         .unwrap()
-        .1;
-    assert!(close
-        .trim_start()
-        .starts_with("super::abort_tile_stream(tile_id);"));
-    let controller =
-        std::fs::read_to_string(root.join("src/bin/overlay_host/tile_controller.rs")).unwrap();
+        .1
+        .split_once("fn cancel_pending_tiles(")
+        .unwrap()
+        .0;
+    assert!(cancel.contains("super::abort_tile_stream(id)"));
+    assert!(cancel.contains("super::stop_if_speaking(tile.get_convo_id())"));
     assert!(controller.contains("impl Drop for PttStreamSink"));
     assert!(controller.contains("if self.in_flight.swap(false, Ordering::SeqCst)"));
     assert!(controller.contains("self.finish_in_flight();"));

@@ -383,66 +383,108 @@ pub(crate) fn wire_voice_followup(
     });
 }
 
-/// V0.8.0 (Поток D, item B) — wire the per-tile 🧠 "ask the smart cloud model"
-/// button. Shown ONLY when this tile's answer came from the LOCAL model (cloud→
-/// cloud escalation is pointless); clicking re-runs the SAME question on the
-/// cloud bridge via `fire_regenerate(.., Cloud)`, replacing the answer in place.
-/// One-shot — does not change the persistent provider.
-///
-/// V0.8.1 — also flips the tile's shared `route` cell to Cloud, so the rest of
-/// the conversation (text follow-up / 🔄 / 🎤) stays in the cloud after one
-/// escalation — sticky-cloud, matching Shift+F9. (The user noticed continuing
-/// the dialog fell back to the local model.)
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wire_escalate(
+/// All conversational tiles read the current route at click time. A selected
+/// passage, local OCR and an incomplete summary can be discussed but not rerun.
+pub(crate) fn wire_answer_dialog(
     tile: &TileWindow,
-    convo_id: i32,
-    route: &LiveRoute,
+    initial: AskRoute,
+    can_reask: bool,
     bridge: &Arc<OverlayBarBridge>,
     events: &Arc<dyn RuntimeEvents>,
-    cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
     rt_handle: &tokio::runtime::Handle,
 ) {
-    // Only offer escalation when the live answer endpoint is local (otherwise the
-    // answer is already cloud and 🧠 is a no-op upgrade) AND a cloud bearer is
-    // configured: escalation routes to the cloud bridge (`ai_endpoint_cloud`), so
-    // for a local-only user who never set `ai_bearer` the button would fail with a
-    // generic error every time — don't offer a dead affordance to that cohort.
-    {
-        let c = cfg.read();
-        if !c.ai_endpoint(false).is_local || c.ai_bearer.trim().is_empty() {
-            return;
+    let convo_id = tile.get_convo_id();
+    let live = super::live_route(initial);
+    wire_voice_followup(tile, convo_id, live.clone(), &bridge.cfg);
+    super::wire_copy(tile, convo_id, bridge);
+    super::wire_speak(tile, convo_id, bridge);
+    tile.set_can_regenerate(can_reask);
+    if can_reask && initial == AskRoute::Text && bridge.cfg.read().ai_endpoint(false).is_local {
+        wire_escalate(
+            tile,
+            Some(live.clone()),
+            bridge,
+            events,
+            slint_rt,
+            rt_handle,
+        );
+    }
+
+    let weak = tile.as_weak();
+    let bridge = bridge.clone();
+    let events = events.clone();
+    let runtime = slint_rt.clone();
+    let handle = rt_handle.clone();
+    let send = move |question: Option<String>| {
+        let route = live.get();
+        if let Some(text) = question {
+            fire_followup_ask(
+                (convo_id, text),
+                weak.clone(),
+                &bridge,
+                &events,
+                &bridge.cfg,
+                &runtime,
+                &handle,
+                route,
+            );
+        } else {
+            fire_regenerate(
+                convo_id,
+                weak.clone(),
+                &bridge,
+                &events,
+                &bridge.cfg,
+                &runtime,
+                &handle,
+                route,
+            );
         }
+    };
+    if can_reask {
+        let regenerate = send.clone();
+        tile.on_regenerate_clicked(move || regenerate(None));
+    }
+    tile.on_followup_submitted(move |text| send(Some(text.to_string())));
+}
+
+/// Only text conversations stay in the cloud. Escalating a screenshot is a
+/// single request and must not reroute the next question or voice message.
+pub(crate) fn wire_escalate(
+    tile: &TileWindow,
+    sticky_route: Option<LiveRoute>,
+    bridge: &Arc<OverlayBarBridge>,
+    events: &Arc<dyn RuntimeEvents>,
+    slint_rt: &SharedSlintRuntime,
+    rt_handle: &tokio::runtime::Handle,
+) {
+    if bridge.cfg.read().ai_bearer.trim().is_empty() {
+        return;
     }
     tile.set_can_escalate(true);
     let weak = tile.as_weak();
-    let route_c = route.clone();
-    let bridge_c = bridge.clone();
-    let events_c = events.clone();
-    let cfg_c = cfg.clone();
-    let slint_rt_c = slint_rt.clone();
-    let rt_handle_c = rt_handle.clone();
+    let bridge = bridge.clone();
+    let events = events.clone();
+    let runtime = slint_rt.clone();
+    let handle = rt_handle.clone();
     tile.on_escalate_clicked(move || {
-        // V0.8.1 — make the WHOLE conversation sticky-cloud from here on.
-        route_c.set(AskRoute::Cloud);
-        // Mark the tile as cloud-escalated (review NIT-1) so it's visible the
-        // answer now came off-box — parity with the Shift+F9 🧠 badge. Egress is
-        // a conscious action (the user clicked 🧠); this just makes it legible.
-        if let Some(t) = weak.upgrade() {
-            t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
-                cfg_c.read().ui_is_ru(),
-            )));
-            t.set_trigger_tone(crate::ui::TileTone::Sky);
+        let Some(t) = weak.upgrade() else { return };
+        if let Some(route) = &sticky_route {
+            route.set(AskRoute::Cloud);
         }
+        t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
+            bridge.cfg.read().ui_is_ru(),
+        )));
+        t.set_trigger_tone(crate::ui::TileTone::Sky);
         fire_regenerate(
-            convo_id,
+            t.get_convo_id(),
             weak.clone(),
-            &bridge_c,
-            &events_c,
-            &cfg_c,
-            &slint_rt_c,
-            &rt_handle_c,
+            &bridge,
+            &events,
+            &bridge.cfg,
+            &runtime,
+            &handle,
             AskRoute::Cloud,
         );
     });

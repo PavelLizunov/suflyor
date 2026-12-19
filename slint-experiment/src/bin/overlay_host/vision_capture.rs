@@ -2,15 +2,13 @@
 //! The Windows and macOS picker is reused. Each display owns one frame.
 //! Linux uses the native region selector instead.
 use super::{
-    ai, apply_tile_hwnd_with_monitor, fire_followup_ask, fire_regenerate, grab_hwnd, journal,
-    live_route, markdown, present_tile_window, ptt_tile_error, refresh_open_tiles,
-    resolve_route_endpoint, route_needs_mlx, set_always_on_top, set_stealth,
-    show_mlx_runtime_error, surface_stealth_unavailable, toggle_tile_maximize, user_turn_markdown,
-    vision, wire_copy, wire_speak, wire_tile_drag, wire_voice_followup, Arc, AskRoute,
-    CaptureOverlay, ComponentHandle, MarkdownBlock, ModelRc, MonitorHint, Ordering,
-    OverlayBarBridge, OverlayBarWindow, PttStreamSink, Rc, RefCell, RuntimeEvents,
-    SharedSlintRuntime, SharedString, TileKind, TileSpec, TileWindow, TileWindows, VecModel,
-    CONVO_SEQ, TILE_DISPLAY_SEQ,
+    ai, apply_tile_hwnd_with_monitor, grab_hwnd, journal, markdown, present_tile_window,
+    ptt_tile_error, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, set_always_on_top,
+    set_stealth, show_mlx_runtime_error, surface_stealth_unavailable, user_turn_markdown, vision,
+    wire_tile_drag, Arc, AskRoute, CaptureOverlay, ComponentHandle, MarkdownBlock, ModelRc,
+    MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink, Rc, RefCell,
+    RuntimeEvents, SharedSlintRuntime, SharedString, TileKind, TileSpec, TileWindow, TileWindows,
+    VecModel, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
 
 /// Build a Slint RGBA image from a top-down BGRA capture. Alpha is forced
@@ -618,135 +616,19 @@ pub(crate) fn launch_vision_for_bgra(
         lang: SharedString::from(""),
         marked: false,
     }])));
-    let weak_close = tile.as_weak();
-    let vec_for_close = tiles.clone();
-    let weak_overlay_close = weak_overlay.clone();
-    let bridge_for_close = bridge.clone();
-    tile.on_close_clicked(move || {
-        super::abort_tile_stream(tile_id);
-        if let Some(t) = weak_close.upgrade() {
-            bridge_for_close.cancel_tile_request(&t);
-            // Closing the tile that's being read aloud must silence it.
-            super::stop_if_speaking(t.get_convo_id());
-            // FIX #8 — prune this tile's conversation (no-op if none).
-            bridge_for_close.drop_conversation(t.get_convo_id());
-            let sequence = t.get_sequence();
-            let _ = t.hide();
-            slint_replay::win32::force_hide(t.window());
-            vec_for_close
-                .borrow_mut()
-                .retain(|item| item.get_sequence() != sequence);
-            refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-        }
-    });
-    let weak_pin = tile.as_weak();
-    tile.on_pin_clicked(move || {
-        if let Some(t) = weak_pin.upgrade() {
-            let new = !t.get_pinned();
-            t.set_pinned(new);
-        }
-    });
-    let weak_max = tile.as_weak();
-    tile.on_maximize_clicked(move || {
-        if let Some(t) = weak_max.upgrade() {
-            let Ok(hwnd) = grab_hwnd(t.window()) else {
-                return;
-            };
-            toggle_tile_maximize(hwnd, &t);
-        }
-    });
-    // V5 — follow-up: a question typed in the tile continues the dialog ABOUT the
-    // screenshot via the VISION endpoint (use_vision = true). The conversation
-    // PttStreamSink seeds on done already carries the image.
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        tile.on_followup_submitted(move |q| {
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                conversation_route,
-            );
-        });
+    super::wire_answer_close(&tile, bridge, tiles);
+    super::wire_answer_dialog(
+        &tile,
+        conversation_route,
+        !uses_local_ocr,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
+    );
+    if mode != vision::VisionMode::Ocr && (mlx_pending || ep.as_ref().is_some_and(|e| e.is_local)) {
+        super::wire_escalate(&tile, None, bridge, events, slint_rt, rt_handle);
     }
-    // V5 — 🔄 regenerate: re-run the screenshot query (vision endpoint) for a
-    // longer / different answer when the first one was too short.
-    tile.set_can_regenerate(true);
-    {
-        let weak_re = tile.as_weak();
-        let bridge_re = bridge.clone();
-        let events_re = events.clone();
-        let cfg_re = cfg.clone();
-        let slint_rt_re = slint_rt.clone();
-        let rt_handle_re = rt_handle.clone();
-        tile.on_regenerate_clicked(move || {
-            fire_regenerate(
-                convo_id,
-                weak_re.clone(),
-                &bridge_re,
-                &events_re,
-                &cfg_re,
-                &slint_rt_re,
-                &rt_handle_re,
-                AskRoute::Vision,
-            );
-        });
-    }
-    // ТЗ 2026-07-06 (B) — 🧠 escalate: re-send the SAME screenshot to the smart
-    // cloud. No stashing needed: the conversation already holds the base64 image
-    // (PttStreamSink seeds it on Done) and `fire_regenerate` re-sends a 1-turn
-    // convo verbatim. One-shot: vision tiles have no shared LiveRoute, so later
-    // follow-ups return to the Vision endpoint. Gate mirrors `wire_escalate` but
-    // on the VISION endpoint: only offer when the answer was local (cloud→cloud
-    // is a no-op) AND a cloud bearer exists (no dead affordance), and never on
-    // the OCR path (platform-local text has no cloud upgrade; also covers the
-    // OCR→VLM fallback, which still enters this fn with mode == Ocr).
-    if (mlx_pending || ep.as_ref().is_some_and(|e| e.is_local))
-        && !cfg.read().ai_bearer.trim().is_empty()
-        && !matches!(mode, vision::VisionMode::Ocr)
-    {
-        tile.set_can_escalate(true);
-        let weak_es = tile.as_weak();
-        let bridge_es = bridge.clone();
-        let events_es = events.clone();
-        let cfg_es = cfg.clone();
-        let slint_rt_es = slint_rt.clone();
-        let rt_handle_es = rt_handle.clone();
-        tile.on_escalate_clicked(move || {
-            // Cloud badge — parity with the text tile's 🧠 (egress stays legible).
-            if let Some(t) = weak_es.upgrade() {
-                t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
-                    cfg_es.read().ui_is_ru(),
-                )));
-                t.set_trigger_tone(crate::ui::TileTone::Sky);
-            }
-            fire_regenerate(
-                convo_id,
-                weak_es.clone(),
-                &bridge_es,
-                &events_es,
-                &cfg_es,
-                &slint_rt_es,
-                &rt_handle_es,
-                AskRoute::Cloud,
-            );
-        });
-    }
-    // V5 — 🎤 voice follow-up (record → STT → ask via the VISION endpoint, so
-    // the spoken question stays about the screenshot; escalate above is one-shot
-    // and does not re-route this).
-    wire_voice_followup(&tile, convo_id, live_route(conversation_route), cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
     let weak_for_stream = tile.as_weak();
@@ -761,7 +643,7 @@ pub(crate) fn launch_vision_for_bgra(
         let weak_ocr = weak_for_stream.clone();
         let bridge_ocr = bridge.clone();
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
-        rt_handle.spawn(async move {
+        let task = rt_handle.spawn(async move {
             let res = tokio::task::spawn_blocking(move || run_local_ocr(&bgra, w, h)).await;
             let text = match res {
                 Ok(Ok(text)) => Ok(text),
@@ -778,11 +660,21 @@ pub(crate) fn launch_vision_for_bgra(
                     Err(None)
                 }
             };
-            let _ = slint::invoke_from_event_loop(move || match text {
-                Ok(text) => super::fill_ocr_tile(weak_ocr, convo_id, &bridge_ocr, &text, ui_is_ru),
-                Err(detail) => super::fill_ocr_error_tile(weak_ocr, ui_is_ru, detail.as_deref()),
+            let _ = slint::invoke_from_event_loop(move || {
+                if !super::tile_request_open(tile_id) {
+                    return;
+                }
+                match text {
+                    Ok(text) => {
+                        super::fill_ocr_tile(weak_ocr, convo_id, &bridge_ocr, &text, ui_is_ru)
+                    }
+                    Err(detail) => {
+                        super::fill_ocr_error_tile(weak_ocr, ui_is_ru, detail.as_deref())
+                    }
+                }
             });
         });
+        super::register_tile_stream(tile_id, task.abort_handle());
         return;
     }
 

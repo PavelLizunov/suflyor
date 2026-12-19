@@ -908,19 +908,10 @@ pub(crate) fn sync_open_tiles_to_semantic(
         .semantic_tiles
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if previous.as_ref().is_some_and(|(gen, old)| {
-        *gen == generation
-            && old.len() == snapshots.len()
-            && old.iter().zip(&snapshots).all(|(old, new)| {
-                old.tile_id == new.tile_id
-                    && old.convo_id == new.convo_id
-                    && old.tile_number == new.tile_number
-                    && old.title == new.title
-                    && old.excerpt == new.excerpt
-                    && old.last_updated_ms == new.last_updated_ms
-                    && old.busy == new.busy
-            })
-    }) {
+    if previous
+        .as_ref()
+        .is_some_and(|(gen, old)| *gen == generation && old == &snapshots)
+    {
         return;
     }
     let state = lock(runtime);
@@ -985,6 +976,7 @@ impl OverlayBarBridge {
     pub(crate) fn cancel_tile_request(&self, tile: &TileWindow) {
         let id = tile.get_tile_id();
         super::abort_tile_stream(id);
+        super::stop_if_speaking(tile.get_convo_id());
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())

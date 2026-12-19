@@ -1104,8 +1104,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         .extend(started);
                 }
             }
-            if !deep_locked_at_boot && overlay_backend::local_ai::catalog::desktop::selected(&cfg_w.read()) {
-                let _ = overlay_backend::local_ai::catalog::desktop::resume(&cfg_w,false);
+            if !deep_locked_at_boot
+                && overlay_backend::local_ai::catalog::desktop::selected(&cfg_w.read())
+            {
+                let _ = overlay_backend::local_ai::catalog::desktop::resume(&cfg_w, false);
             }
             // Best-effort llama launch on the current engine. The watchdog loop
             // below also (re)starts it, but doing it here means local AI is up
@@ -2184,14 +2186,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     continue;
                 };
                 if req.action == SpawnAction::Drop {
-                    bridge_for_poll.cancel_tile_request(&tile);
-                    let sequence = tile.get_sequence();
-                    let _ = tile.hide();
-                    slint_replay::win32::force_hide(tile.window());
-                    tiles_for_poll
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
+                    tile.invoke_close_clicked();
                     continue;
                 }
                 Some(tile)
@@ -2294,60 +2289,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // Phase E6 v20 — apply saved tile opacity from config so
             // new auto-tiles inherit the user's last slider setting.
             tile.set_body_opacity(cfg_for_poll.read().tile_body_opacity);
-            let weak_tile = tile.as_weak();
-            // Phase E6 v17 — capture the vec so close-handler can
-            // REMOVE the tile (not just hide). Previous version
-            // only called tile.hide() — TileWindow Strong stayed
-            // in the Vec → Slint kept dispatching to dead windows
-            // → UI thread saturated after 30+ tiles. User: "у
-            // меня зависла основная панель".
-            let vec_for_close = tiles_for_poll.clone();
-            let weak_overlay_close = weak_overlay_poll.clone();
-            let bridge_for_close = bridge_for_poll.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) close_clicked fired");
-                if let Some(t) = weak_tile.upgrade() {
-                    bridge_for_close.cancel_tile_request(&t);
-                    // FIX #8 — prune this tile's conversation (no-op if none).
-                    bridge_for_close.drop_conversation(t.get_convo_id());
-                    let sequence = t.get_sequence();
-                    let _ = t.hide();
-                    slint_replay::win32::force_hide(t.window());
-                    let before = vec_for_close.borrow().len();
-                    vec_for_close
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    let after = vec_for_close.borrow().len();
-                    eprintln!("[overlay-host]   dropped from vec: before={before} after={after}");
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            // Phase E6 v17 — pin toggles visual state. Pinned tiles
-            // stay around even when session stops (auto-hide skips
-            // them). User: "кнопка pin не работает".
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) pin_clicked fired");
-                if let Some(t) = weak_pin.upgrade() {
-                    let new = !t.get_pinned();
-                    t.set_pinned(new);
-                    eprintln!("[overlay-host]   pinned -> {new}");
-                }
-            });
-            // Phase E6 v17 — maximize toggles tile size. User: "нет
-            // функционала развернуть, нужно отдельной кнопкой или
-            // даб-кликом". Win32 SetWindowPos honours new size; we
-            // store the previous rect in app_state for restore.
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) maximize_clicked fired");
-                if let Some(t) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(t.window()) else {
-                        return;
-                    };
-                    toggle_tile_maximize(hwnd, &t);
-                }
-            });
+            wire_answer_close(&tile, &bridge_for_poll, &tiles_for_poll);
             // V5 — auto-tiles (auto-detector / F3 reask / F6 manual) carry a
             // COMPLETE answer, not a stream, so seed the conversation manually
             // so follow-up + 🔄 + 🎤 work exactly like F9. Only AI-answer kinds
@@ -2504,7 +2446,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // Seed + un-busy ONLY if that exact tile still exists — a tile
                             // closed mid-build must not get a late, orphaned conversation.
                             // FIX #8 — bounded insert (caps + half-evicts the map).
-                            if let Some(t) = weak_seed.upgrade() {
+                            if let Some(t) = weak_seed.upgrade().filter(|t| {
+                                t.get_convo_id() == convo_id && tile_request_open(t.get_tile_id())
+                            }) {
                                 bridge_seed.store_conversation(
                                     convo_id,
                                     ConvoState::new(messages, rendered),
@@ -2514,78 +2458,19 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         });
                     });
                 }
-                // V0.8.1 — per-tile live route (sticky-cloud after 🧠).
-                let live = live_route(AskRoute::Text);
-                {
-                    let weak_fu = tile.as_weak();
-                    let bridge_fu = bridge_for_poll.clone();
-                    let events_fu = events_for_poll.clone();
-                    let cfg_fu = cfg_for_poll.clone();
-                    let slint_rt_fu = slint_rt_for_poll.clone();
-                    let rt_handle_fu = rt_handle_for_poll.clone();
-                    let live_fu = live.clone();
-                    tile.on_followup_submitted(move |q| {
-                        fire_followup_ask(
-                            (convo_id, q.to_string()),
-                            weak_fu.clone(),
-                            &bridge_fu,
-                            &events_fu,
-                            &cfg_fu,
-                            &slint_rt_fu,
-                            &rt_handle_fu,
-                            live_fu.get(),
-                        );
-                    });
-                }
-                // v0.12.2 — Summary now seeds a REAL [summary-prompt, transcript]
-                // dialog (above), so its 🔄/🧠 rebuild the summary correctly — they
-                // get re-enabled. Debrief stays gated: its mic-only snapshot is not
-                // retained after the coaching call, so there's nothing to rebuild
-                // from, and a bare-title re-ask would still fail. (For Summary the
-                // bar button rebuilds over the LIVE transcript; the tile 🔄 rebuilds
-                // over the transcript frozen into this tile's dialog — distinct.)
-                // `summary_seed_has_transcript` is always true off the Summary path;
-                // it only suppresses reask for a Summary tile whose seed came back
-                // empty (rare session-restart race — review v0.12.2 minor).
+                // A debrief has no replayable mic snapshot. A summary requires
+                // its original transcript before it can be regenerated.
                 let allow_reask =
                     !matches!(req.kind, TileKind::Debrief) && summary_seed_has_transcript;
-                if allow_reask {
-                    tile.set_can_regenerate(true);
-                    let weak_re = tile.as_weak();
-                    let bridge_re = bridge_for_poll.clone();
-                    let events_re = events_for_poll.clone();
-                    let cfg_re = cfg_for_poll.clone();
-                    let slint_rt_re = slint_rt_for_poll.clone();
-                    let rt_handle_re = rt_handle_for_poll.clone();
-                    let live_re = live.clone();
-                    tile.on_regenerate_clicked(move || {
-                        fire_regenerate(
-                            convo_id,
-                            weak_re.clone(),
-                            &bridge_re,
-                            &events_re,
-                            &cfg_re,
-                            &slint_rt_re,
-                            &rt_handle_re,
-                            live_re.get(),
-                        );
-                    });
-                }
-                wire_voice_followup(&tile, convo_id, live.clone(), &cfg_for_poll);
-                wire_copy(&tile, convo_id, &bridge_for_poll);
-                wire_speak(&tile, convo_id, &bridge_for_poll);
-                if allow_reask {
-                    wire_escalate(
-                        &tile,
-                        convo_id,
-                        &live,
-                        &bridge_for_poll,
-                        &events_for_poll,
-                        &cfg_for_poll,
-                        &slint_rt_for_poll,
-                        &rt_handle_for_poll,
-                    );
-                }
+                wire_answer_dialog(
+                    &tile,
+                    AskRoute::Text,
+                    allow_reask,
+                    &bridge_for_poll,
+                    &events_for_poll,
+                    &slint_rt_for_poll,
+                    &rt_handle_for_poll,
+                );
             }
             // v0.18.6 — a summary Error tile that carries a session id gets a
             // working «Повторить» button. It resumes from the PERSISTED conspect
@@ -3789,39 +3674,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }];
             tile.set_blocks(ModelRc::new(VecModel::from(placeholder)));
 
-            let weak_tile = tile.as_weak();
-            let vec_for_close = t.clone();
-            let weak_overlay_close = weak.clone();
-            let bridge_for_close = bridge_c.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (spawn-poll) close_clicked fired");
-                if let Some(tw) = weak_tile.upgrade() {
-                    let sequence = tw.get_sequence();
-                    let _ = tw.hide();
-                    slint_replay::win32::force_hide(tw.window());
-                    // Request ownership is independent of native surface lifetime.
-                    abort_tile_stream(tile_id);
-                    bridge_for_close.drop_conversation(tw.get_convo_id());
-                    vec_for_close.borrow_mut().retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                if let Some(tw) = weak_pin.upgrade() {
-                    let new = !tw.get_pinned();
-                    tw.set_pinned(new);
-                    eprintln!("[overlay-host] tile (spawn-poll) pin -> {new}");
-                }
-            });
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                if let Some(tw) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(tw.window()) else { return };
-                    toggle_tile_maximize(hwnd, &tw);
-                }
-            });
-
+            wire_answer_close(&tile, &bridge_c, &t);
             present_tile_window(&tile);
             apply_tile_hwnd_with_monitor(&tile);
 

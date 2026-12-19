@@ -46,7 +46,7 @@ pub struct AnalysisInput {
     pub target: Vec<Segment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenTileSummary {
     pub tile_id: u64,
     pub convo_id: i32,

@@ -473,8 +473,7 @@ pub(in super::super) fn open_archive(
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty()
-                || current_active_session_id(&rt_del).as_deref() == Some(sid.as_str())
+            if sid.is_empty() || current_active_session_id(&rt_del).as_deref() == Some(sid.as_str())
             {
                 return;
             }
@@ -976,39 +975,10 @@ pub(super) fn spawn_content_tile(
     tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
     let speaker_id = tile_copy::wire_speak_text(&tile, body_md);
 
-    let weak_tile = tile.as_weak();
-    let vec_for_close = tiles.clone();
-    let weak_overlay_close = weak_overlay.clone();
-    tile.on_close_clicked(move || {
-        if let Some(t) = weak_tile.upgrade() {
-            crate::abort_tile_stream(t.get_tile_id());
-            tile_copy::stop_if_speaking(speaker_id);
-            let sequence = t.get_sequence();
-            let _ = t.hide();
-            slint_replay::win32::force_hide(t.window());
-            vec_for_close
-                .borrow_mut()
-                .retain(|item| item.get_sequence() != sequence);
-            refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-        }
+    crate::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
+        crate::abort_tile_stream(tile.get_tile_id());
+        tile_copy::stop_if_speaking(speaker_id);
     });
-    let weak_pin = tile.as_weak();
-    tile.on_pin_clicked(move || {
-        if let Some(t) = weak_pin.upgrade() {
-            let new = !t.get_pinned();
-            t.set_pinned(new);
-        }
-    });
-    let weak_max = tile.as_weak();
-    tile.on_maximize_clicked(move || {
-        if let Some(t) = weak_max.upgrade() {
-            let Ok(hwnd) = grab_hwnd(t.window()) else {
-                return;
-            };
-            toggle_tile_maximize(hwnd, &t);
-        }
-    });
-
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
     tiles.borrow_mut().push(tile);
