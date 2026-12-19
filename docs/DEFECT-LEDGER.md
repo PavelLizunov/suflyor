@@ -8,6 +8,25 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-163 Preparing a profile can discard a newer draft   Severity: P1   Status: Candidate
+
+On `5f0c5d07` the Hermes callback repopulates the editor even after an
+error. A delayed reply can overwrite another profile with the same name
+and the status ignores write failures. Preserve edits, isolate collisions
+and announce success only after a successful save.
+
+### D-162 External profile updates can report success without saving   Severity: P1   Status: Candidate
+
+On `5f0c5d07` a bridge update changes the in-memory profile even if the
+write fails. Editing an already active profile without a new activation
+also leaves its previous text in use. Persist and publish the change together.
+
+### D-161 First saved notes can disappear on profile creation   Severity: P1   Status: Candidate
+
+On `5f0c5d07` saving text without a named profile does not create one
+until restart. Adding a profile before restarting replaces the only copy.
+Keep the first saved notes available in the picker immediately.
+
 ### D-160 Closing all cards can leave archived speech playing   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, an archive card owns a speaker ID but has no AI conversation.

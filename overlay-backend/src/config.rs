@@ -777,17 +777,24 @@ impl Config {
         }
     }
 
+    /// Keep both copies when a profile name is already in use.
+    #[must_use]
+    pub fn unique_profile_name(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut suffix = 2;
+        while self.context_profiles.iter().any(|p| p.name == name) {
+            name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        name
+    }
+
     /// Restoring never replaces a newer profile that reused the name.
     pub fn restore_profile(&mut self, index: usize) -> bool {
         let Some(profile) = self.deleted_profiles.get(index) else {
             return false;
         };
-        let mut name = profile.name.clone();
-        let mut suffix = 2;
-        while self.context_profiles.iter().any(|p| p.name == name) {
-            name = format!("{} ({suffix})", profile.name);
-            suffix += 1;
-        }
+        let name = self.unique_profile_name(&profile.name);
         let mut restored = self.deleted_profiles.remove(index);
         restored.name = name;
         self.context_profiles.push(restored);
@@ -812,12 +819,40 @@ impl Config {
         count
     }
 
-    /// Persist edited context into the live `meeting_context` AND, if a profile
-    /// is active, into that profile so the picker and the live field never drift.
+    /// Materialize unnamed notes on the first save, before another profile
+    /// can replace the live field. Old configurations use the same migration.
+    fn retain_unnamed_context(&mut self) -> bool {
+        if self.meeting_context.trim().is_empty() || self.active_profile_index().is_some() {
+            return false;
+        }
+        let name = if let Some(profile) = self
+            .context_profiles
+            .iter()
+            .find(|p| p.context == self.meeting_context)
+        {
+            profile.name.clone()
+        } else {
+            let name = self.unique_profile_name(if self.ui_is_ru() {
+                DEFAULT_PROFILE_NAME
+            } else {
+                "Main"
+            });
+            self.context_profiles.push(ContextProfile {
+                name: name.clone(),
+                context: self.meeting_context.clone(),
+            });
+            name
+        };
+        self.active_profile = Some(name);
+        true
+    }
+
     pub fn save_active_context(&mut self, text: &str) {
         self.meeting_context = text.to_string();
         if let Some(idx) = self.active_profile_index() {
             self.context_profiles[idx].context = text.to_string();
+        } else {
+            self.retain_unnamed_context();
         }
     }
 }
@@ -2211,19 +2246,7 @@ pub fn load() -> Config {
     // error arms above; re-seeding on every empty list clobbered a user who had
     // intentionally deleted all their snippets (and rewrote config.json on
     // every launch). To restore the canned set, use Settings → reset. (#134)
-    // Migrate a pre-profiles config: if the user already has a meeting_context
-    // but no named profiles, seed it as their first profile so the new
-    // multi-profile picker has something to show + select. Non-destructive: the
-    // live meeting_context is unchanged, just mirrored into a profile.
-    if cfg.context_profiles.is_empty() && !cfg.meeting_context.trim().is_empty() {
-        cfg.context_profiles.push(ContextProfile {
-            name: DEFAULT_PROFILE_NAME.to_string(),
-            context: cfg.meeting_context.clone(),
-        });
-        cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());
-        log::info!("migrated meeting_context into a default profile");
-        dirty = true;
-    }
+    dirty |= cfg.retain_unnamed_context();
     // RC3: the former implicit empty selection meant Piper. A user who made
     // an explicit choice already has at least one of these fields populated,
     // so migrate only the untouched legacy state.

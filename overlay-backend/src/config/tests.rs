@@ -2769,6 +2769,29 @@ fn portable_export_omits_deleted_profiles() {
 }
 
 #[test]
+fn first_saved_notes_survive_profile_creation_before_restart() {
+    let mut c = Config::defaults();
+    c.save_active_context("");
+    assert!(c.context_profiles.is_empty());
+    c.save_active_context("First draft");
+    c.save_active_context("First notes");
+    assert_eq!(c.context_profiles.len(), 1);
+    assert_eq!(c.active_profile_index(), Some(0));
+    c.add_profile("Second");
+    assert!(c.meeting_context.is_empty());
+    c.select_profile(0);
+    assert_eq!(c.meeting_context, "First notes");
+    c.active_profile = None;
+    assert!(c.retain_unnamed_context());
+    assert_eq!(c.active_profile_index(), Some(0));
+    c.active_profile = Some("missing".into());
+    c.save_active_context("Recovered");
+    assert_eq!(c.context_profiles.len(), 3);
+    assert_eq!(c.context_profiles[0].context, "First notes");
+    assert!(!c.retain_unnamed_context());
+}
+
+#[test]
 fn deleted_profile_survives_reload_without_resurrecting_its_context() {
     let mut c = Config::defaults();
     c.add_profile("Demo");
