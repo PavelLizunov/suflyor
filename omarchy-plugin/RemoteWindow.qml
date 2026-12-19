@@ -22,6 +22,18 @@ QtObject {
     return value === undefined ? fallback : value
   }
 
+  // Armed sources can report capture while the session is idle or paused.
+  // Keep diagnostics and transition messages unchanged.
+  function barStatus(fallback) {
+    const status = win.prop("status-text", fallback)
+    if ((status === "recording" || status === "mic only")
+        && !win.prop("mic-recording", false) && !win.prop("sys-recording", false)) {
+      if (!win.prop("timer-active", false)) return "idle"
+      if (win.prop("session-paused", false)) return "paused"
+    }
+    return status
+  }
+
   function update(name, value) {
     if (win.props[name] === value) return
     win.props[name] = value

@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-164 A late connection can cancel Quit on Omarchy   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the service clears the saved stop request on any connection.
+The first attempt also ignores auto-connect, and pressing Start again can
+replace a live connection with pending replies. Keep the stop request until
+an explicit Start and finish stopping a daemon still starting up.
+
 ### D-163 Preparing a profile can discard a newer draft   Severity: P1   Status: Candidate
 
 On `5f0c5d07` the Hermes callback repopulates the editor even after an

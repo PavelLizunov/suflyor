@@ -46,8 +46,7 @@ Item {
   }
 
   function first(type) {
-    var list = client.byType(type)
-    return list.length ? list[0] : null
+    return client.windowList.find(w => w.type === type) || null
   }
 
   function send(message) {
@@ -169,7 +168,7 @@ Item {
   // `connected` is set again. Connected only once assigned to `sock`, because a local
   // connection can complete synchronously (the telebar client learned both).
   function reconnect() {
-    if (!client.socketPath) return
+    if (!client.autoConnect || !client.socketPath || client.connected) return
     var old = client.sock
     client.sock = socketComponent.createObject(client)
     if (old) old.destroy()
@@ -210,7 +209,8 @@ Item {
     }
   }
 
-  Component.onCompleted: client.reconnect()
+  // Let the service finish loading its saved start preference first.
+  Component.onCompleted: Qt.callLater(client.reconnect)
 
   // Retries while there is no connection, backing off to five seconds.
   Timer {

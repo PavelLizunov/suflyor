@@ -48,29 +48,6 @@ Ui.BarWidget {
     : sessionActive || recording ? Commons.Color.accent
     : Commons.Color.bar.text
 
-  function localizedStatus(status) {
-    // Source toggles can refresh the host status while no session is running.
-    if (!root.recording && (status === "recording" || status === "mic only")) {
-      if (!root.sessionActive) status = "idle"
-      else if (root.p("session-paused", false)) status = "paused"
-    }
-    switch (status) {
-    case "idle": return tr("idle")
-    case "recording": return tr("recording")
-    case "mic only": return tr("mic only")
-    case "mic muted": return tr("mic muted")
-    case "paused": return tr("paused")
-    case "wrapping up": return tr("wrapping up")
-    case "start failed": return tr("start failed")
-    case "sys ok": return tr("sys ok")
-    case "sys quiet": return tr("sys quiet")
-    case "sys silent": return tr("sys silent")
-    case "sys test failed": return tr("sys test failed")
-    case "AI unavailable": return tr("AI unavailable")
-    default: return status
-    }
-  }
-
   readonly property string tooltip: {
     if (!effectiveService) return "Suflyor"
     if (stopped) return root.tr("Suflyor is stopped") + "\n" + root.tr("Click to start")
@@ -79,7 +56,7 @@ Ui.BarWidget {
     if (!running) return root.tr("Suflyor is starting…")
     var lines = [sessionActive && p("session-name", "") ? p("session-name", "") : "Suflyor"]
     if (sessionActive) lines.push(root.tr("Stop session") + " · " + p("timer-label", ""))
-    var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : localizedStatus(p("status-text", ""))
+    var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : root.tr(root.barWin.barStatus(""))
     if (status) lines.push(status)
     return lines.join("\n")
   }

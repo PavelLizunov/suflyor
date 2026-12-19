@@ -49,7 +49,7 @@ Ui.Panel {
   readonly property bool lockMenuOpen: localLockOpen || remoteLockVisible
 
   function p(name, fallback) { return root.win ? root.win.prop(name, fallback) : fallback }
-  function tr(msgid, args) { return root.service ? root.service.tr(msgid, args || []) : msgid }
+  function tr(msgid, args) { return root.service ? root.service.tr(msgid, args) : msgid }
   function fire(name, args) {
     if (!root.ready) return
     // Release the popout's keyboard/pointer ownership before another surface opens.
@@ -81,36 +81,12 @@ Ui.Panel {
       ? root.bar.switchPanelFrom(root.hostWidget || root, direction) : false
   }
 
-  function localizedStatus(status) {
-    // mic-active/sys-active describe armed sources, not a running session.
-    // refresh_status can send these words even at startup; normalize only
-    // those capture claims, leaving diagnostics and lock-transition text intact.
-    if (!root.recording && (status === "recording" || status === "mic only")) {
-      if (!root.sessionActive) status = "idle"
-      else if (root.p("session-paused", false)) status = "paused"
-    }
-    switch (status) {
-    case "idle": return tr("idle")
-    case "recording": return tr("recording")
-    case "mic only": return tr("mic only")
-    case "mic muted": return tr("mic muted")
-    case "paused": return tr("paused")
-    case "wrapping up": return tr("wrapping up")
-    case "start failed": return tr("start failed")
-    case "sys ok": return tr("sys ok")
-    case "sys quiet": return tr("sys quiet")
-    case "sys silent": return tr("sys silent")
-    case "sys test failed": return tr("sys test failed")
-    case "AI unavailable": return tr("AI unavailable")
-    default: return status
-    }
-  }
   readonly property string presentedStatus: stopped ? tr("Stopped")
     : stopping ? tr("Stopping…")
     : failed ? tr("Could not start")
     : !ready ? tr("Suflyor is starting…")
     : p("stealth-fault", false) ? tr("[!] stealth unavailable")
-    : localizedStatus(p("status-text", "idle"))
+    : root.tr(root.win.barStatus("idle"))
   // Commons has no separate success/warning role: use accent for success/info,
   // urgent for danger and warning, muted for neutral. Words also convey state.
   readonly property color statusColor: stopped || stopping ? Commons.Color.muted

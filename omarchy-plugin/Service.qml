@@ -19,7 +19,7 @@ Item {
     // The bar and desktop shortcut open the same Settings window. Wait for
     // suflyord to publish it before navigating, and preserve unsaved edits.
     function models(): bool {
-      const bar = remoteClient.first("OverlayBarWindow")
+      const bar = root.daemonBar
       if (!root.running || !bar) return false
       const settings = remoteClient.first("SettingsWindow")
       if (settings && settings.visible) root.modelCatalogueRequested()
@@ -74,7 +74,7 @@ Item {
 
   // English msgid in, the language's text out; `{}` and `{0}` holes as in Slint's @tr.
   function tr(msgid, args) {
-    var text = root.locale === "ru" && root.catalog[msgid] ? root.catalog[msgid] : msgid
+    var text = root.locale === "ru" && typeof root.catalog[msgid] === "string" ? root.catalog[msgid] : msgid
     if (!args) return text
     var next = 0
     return text.replace(/\{(\d*)\}/g, function (_, index) {
@@ -98,22 +98,37 @@ Item {
     Quickshell.execDetached([root.binDir + "suflyord"])
   }
 
+  readonly property var daemonBar: remoteClient.first("OverlayBarWindow")
+  // Quit can arrive before the detached process has opened either socket.
+  // Only listen for its bar during startup; never start a daemon to stop it.
+  Timer { id: pendingStop; interval: 15000 }
+  onDaemonBarChanged: if (root.daemonBar && root.userStopped) root.stopBar()
+  function stopBar() {
+    pendingStop.stop()
+    remoteClient.call(root.daemonBar.winId, "quit-confirm", [])
+  }
   function quitDaemon() {
+    if (root.userStopped) return true
     layoutPrefs.stopped = true
     layoutPrefs.sync()
     root.expandedTile = ""
-    const bar = remoteClient.first("OverlayBarWindow")
-    if (bar) remoteClient.call(bar.winId, "quit-confirm", [])
-    else Quickshell.execDetached([root.binDir + "suflyord", "--command", "quit"])
+    if (root.daemonBar) root.stopBar()
+    else {
+      pendingStop.start()
+      Quickshell.execDetached([root.binDir + "suflyord", "--command", "quit"])
+    }
     return true
   }
 
   function startDaemon() {
-    layoutPrefs.stopped = false
-    layoutPrefs.sync()
-    root.daemonFailed = false
-    root.startAttempts = 0
-    root.lastStart = 0
+    if (root.userStopped || root.daemonFailed) {
+      pendingStop.stop()
+      layoutPrefs.stopped = false
+      layoutPrefs.sync()
+      root.daemonFailed = false
+      root.startAttempts = 0
+      root.lastStart = 0
+    }
     root.ensureDaemon()
     remoteClient.reconnect()
     return true
@@ -132,14 +147,8 @@ Item {
   RemoteClient {
     id: remoteClient
     locale: root.shellLocale
-    autoConnect: !root.userStopped
-    onConnectedChanged: if (connected) {
-      root.startAttempts = 0
-      if (layoutPrefs.stopped) {
-        layoutPrefs.stopped = false
-        layoutPrefs.sync()
-      }
-    }
+    autoConnect: !root.userStopped || pendingStop.running
+    onConnectedChanged: if (connected) root.startAttempts = 0
   }
 
   Core.Settings {
