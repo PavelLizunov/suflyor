@@ -43,50 +43,49 @@ struct PcmWavSpec {
     data_bytes: u64,
 }
 
+/// Header layout shared by strict archive verification and crash repair.
+/// Repair cannot trust either of the two length fields.
+pub(crate) fn pcm16_layout(hdr: &[u8; 44]) -> Option<(u16, u32)> {
+    let u16_at = |i: usize| u16::from_le_bytes([hdr[i], hdr[i + 1]]);
+    let u32_at = |i: usize| u32::from_le_bytes([hdr[i], hdr[i + 1], hdr[i + 2], hdr[i + 3]]);
+    let channels = u16_at(22);
+    let sample_rate = u32_at(24);
+    let align = u16_at(32);
+    (&hdr[0..4] == b"RIFF"
+        && &hdr[8..16] == b"WAVEfmt "
+        && &hdr[36..40] == b"data"
+        && u32_at(16) == 16
+        && u16_at(20) == 1
+        && (1..=8).contains(&channels)
+        && (1..1 << 20).contains(&sample_rate)
+        && u16_at(34) == 16
+        && align == channels * 2
+        && u32_at(28) == sample_rate * u32::from(align))
+    .then_some((channels, sample_rate))
+}
+
 fn canonical_pcm16_wav_spec(wav: &Path) -> Result<Option<PcmWavSpec>> {
     let mut file = File::open(wav)?;
     let len = file.metadata()?.len();
-    if len < CANONICAL_WAV_HEADER_LEN {
+    if len <= CANONICAL_WAV_HEADER_LEN || len - 8 > u64::from(u32::MAX) {
         return Ok(None);
     }
     let mut hdr = [0u8; 44];
     file.read_exact(&mut hdr)?;
-    if &hdr[0..4] != b"RIFF"
-        || &hdr[8..12] != b"WAVE"
-        || &hdr[12..16] != b"fmt "
-        || &hdr[36..40] != b"data"
-    {
+    let Some((channels, sample_rate)) = pcm16_layout(&hdr) else {
         return Ok(None);
-    }
-    let fmt_size = u32::from_le_bytes([hdr[16], hdr[17], hdr[18], hdr[19]]);
-    let audio_format = u16::from_le_bytes([hdr[20], hdr[21]]);
-    let channels = u16::from_le_bytes([hdr[22], hdr[23]]);
-    let sample_rate = u32::from_le_bytes([hdr[24], hdr[25], hdr[26], hdr[27]]);
-    let byte_rate = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]);
-    let block_align = u16::from_le_bytes([hdr[32], hdr[33]]);
-    let bits_per_sample = u16::from_le_bytes([hdr[34], hdr[35]]);
-    let riff_size = u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
-    let data_size = u32::from_le_bytes([hdr[40], hdr[41], hdr[42], hdr[43]]);
+    };
     let data_bytes = len - CANONICAL_WAV_HEADER_LEN;
-    if fmt_size != 16
-        || audio_format != 1
-        || !(1..=8).contains(&channels)
-        || sample_rate == 0
-        || sample_rate >= (1 << 20)
-        || bits_per_sample != 16
-        || block_align != channels * 2
-        || u64::from(byte_rate) != u64::from(sample_rate) * u64::from(block_align)
-        || u64::from(data_size) != data_bytes
-        || u64::from(riff_size) != len - 8
-        || data_bytes == 0
-        || data_bytes % u64::from(block_align) != 0
+    if hdr[4..8] != ((len - 8) as u32).to_le_bytes()
+        || hdr[40..44] != (data_bytes as u32).to_le_bytes()
+        || data_bytes % (2 * u64::from(channels)) != 0
     {
         return Ok(None);
     }
     Ok(Some(PcmWavSpec {
         channels: channels as u8,
         sample_rate,
-        bits_per_sample: u32::from(bits_per_sample),
+        bits_per_sample: 16,
         data_bytes,
     }))
 }
@@ -121,12 +120,10 @@ fn write_canonical_wav_header(out: &mut impl Write, spec: PcmWavSpec) -> Result<
 
 fn dir_has_archived_audio(dir: &Path) -> bool {
     CHANNELS.iter().any(|(wav_name, flac_name)| {
-        // If storage is temporarily unreadable, err on the side of keeping the journal/live audio.
-        dir.join(flac_name).try_exists().unwrap_or(true)
-            || dir
-                .join(format!("{wav_name}.gz"))
-                .try_exists()
-                .unwrap_or(true)
+        // Missing files are absent; unreadable or unexpected paths (including
+        // dangling links) stay archived so journal/live audio is kept.
+        normal(&dir.join(flac_name), false).unwrap_or(true)
+            || normal(&dir.join(format!("{wav_name}.gz")), false).unwrap_or(true)
     })
 }
 
@@ -181,7 +178,10 @@ pub(crate) fn archived_session_ids_in(root: &Path) -> HashSet<String> {
         return HashSet::new();
     };
     rd.flatten()
-        .filter(|e| e.path().is_dir() && dir_has_archived_audio(&e.path()))
+        .filter(|e| {
+            matches!(e.path().symlink_metadata(), Ok(meta) if meta.is_dir())
+                && dir_has_archived_audio(&e.path())
+        })
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect()
 }
@@ -200,15 +200,26 @@ pub fn change(id: &str, op: Operation) -> Result<()> {
     )
 }
 
-fn normal(path: &Path, dir: bool) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(m) => {
-            ensure!(
-                if dir { m.is_dir() } else { m.is_file() },
-                "unexpected recording path"
-            );
-            Ok(true)
+pub(crate) fn plain_metadata(path: &Path, dir: bool) -> io::Result<fs::Metadata> {
+    let metadata = path.symlink_metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const REPARSE_POINT: u32 = 0x400;
+        if metadata.file_attributes() & REPARSE_POINT != 0 {
+            return Err(io::Error::other("unexpected recording link"));
         }
+    }
+    if (dir && metadata.is_dir()) || (!dir && metadata.is_file()) {
+        Ok(metadata)
+    } else {
+        Err(io::Error::other("unexpected recording path"))
+    }
+}
+
+fn normal(path: &Path, dir: bool) -> Result<bool> {
+    match plain_metadata(path, dir) {
+        Ok(_) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
     }
@@ -248,20 +259,31 @@ fn sizes(root: &Path, id: &str) -> Result<Size> {
     }
     Ok(size)
 }
-fn verify_raw(a_path: &Path, b_path: &Path) -> Result<()> {
-    let mut fa = File::open(a_path)?;
-    let mut fb = File::open(b_path)?;
+fn verify_stream(
+    mut expected: impl Read,
+    mut actual: impl Read,
+    long: &str,
+    mismatch: &str,
+) -> Result<()> {
     let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
     loop {
-        let n = fa.read(&mut a)?;
+        let n = expected.read(&mut a)?;
         if n == 0 {
-            ensure!(fb.read(&mut b)? == 0, "sidecar length mismatch");
+            ensure!(actual.read(&mut b)? == 0, "{}", long);
             break;
         }
-        fb.read_exact(&mut b[..n])?;
-        ensure!(a[..n] == b[..n], "sidecar mismatch");
+        actual.read_exact(&mut b[..n])?;
+        ensure!(a[..n] == b[..n], "{}", mismatch);
     }
     Ok(())
+}
+fn verify_raw(a_path: &Path, b_path: &Path) -> Result<()> {
+    verify_stream(
+        File::open(a_path)?,
+        File::open(b_path)?,
+        "sidecar length mismatch",
+        "sidecar mismatch",
+    )
 }
 fn stage_sidecar(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFile>> {
     let parent = dst.parent().context("missing recording directory")?;
@@ -278,23 +300,16 @@ fn stage_sidecar(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFil
     Ok(None)
 }
 fn verify_gz(wav: &Path, gz: &Path) -> Result<()> {
-    let mut original = File::open(wav)?;
-    let mut decoded = GzDecoder::new(File::open(gz)?);
-    let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
-    loop {
-        let n = original.read(&mut a)?;
-        if n == 0 {
-            ensure!(decoded.read(&mut b)? == 0, "long archive");
-            break;
-        }
-        decoded.read_exact(&mut b[..n])?;
-        ensure!(a[..n] == b[..n], "recording mismatch");
-    }
-    Ok(())
+    verify_stream(
+        File::open(wav)?,
+        GzDecoder::new(File::open(gz)?),
+        "long archive",
+        "recording mismatch",
+    )
 }
 fn verify_flac(wav: &Path, flac: &Path) -> Result<()> {
     let spec = canonical_pcm16_wav_spec(wav)?.context("non-canonical WAV for FLAC verification")?;
-    let mut reader = FlacByteReader::endian(BufReader::new(File::open(flac)?), LittleEndian)
+    let reader = FlacByteReader::endian(BufReader::new(File::open(flac)?), LittleEndian)
         .context("open FLAC for verification")?;
     ensure!(
         reader.sample_rate() == spec.sample_rate
@@ -304,17 +319,12 @@ fn verify_flac(wav: &Path, flac: &Path) -> Result<()> {
     );
     let mut original = File::open(wav)?;
     original.seek(SeekFrom::Start(CANONICAL_WAV_HEADER_LEN))?;
-    let (mut a, mut b) = (vec![0u8; 65536], vec![0u8; 65536]);
-    loop {
-        let n = original.read(&mut a)?;
-        if n == 0 {
-            ensure!(reader.read(&mut b)? == 0, "long FLAC archive");
-            break;
-        }
-        reader.read_exact(&mut b[..n])?;
-        ensure!(a[..n] == b[..n], "FLAC recording mismatch");
-    }
-    Ok(())
+    verify_stream(
+        original,
+        reader,
+        "long FLAC archive",
+        "FLAC recording mismatch",
+    )
 }
 fn stage_gz(wav: &Path, gz: &Path, compress: bool) -> Result<Option<tempfile::NamedTempFile>> {
     let (src, dst) = if compress { (wav, gz) } else { (gz, wav) };
@@ -632,6 +642,45 @@ mod tests {
         assert_eq!(fs::read(live.join("system.wav"))?, b"other channel");
         assert_eq!(fs::read(live.join(mask))?, b"mask");
         assert!(!cold.exists());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_archive_marker_keeps_live_audio() -> Result<()> {
+        use std::ffi::OsStr;
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let live = root.join("recordings/keep");
+        let cold = root.join("archived-recordings/keep");
+        fs::create_dir_all(&live)?;
+        fs::create_dir_all(&cold)?;
+        fs::write(live.join("mic.wav"), b"precious")?;
+        // A dangling archive link is not readable audio; treating it as absent
+        // would let retention prune the only playable copy.
+        symlink(cold.join("missing-target"), cold.join("mic.flac"))?;
+        assert!(has_archive(root, OsStr::new("keep")));
+        assert!(archived_session_ids_in(root).contains("keep"));
+        let newer = root.join("recordings/newer");
+        fs::create_dir_all(&newer)?;
+        fs::write(newer.join("mic.wav"), b"new")?;
+        File::options()
+            .write(true)
+            .open(newer.join("mic.wav"))?
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))?;
+        assert_eq!(
+            crate::recorder::prune_old_recordings_in(
+                &root.join("recordings"),
+                1,
+                std::time::Duration::ZERO
+            )?,
+            0
+        );
+        assert_eq!(fs::read(live.join("mic.wav"))?, b"precious");
+        assert!(apply(root, "keep", Operation::Restore).is_err());
+        assert_eq!(fs::read(live.join("mic.wav"))?, b"precious");
         Ok(())
     }
 

@@ -8,6 +8,26 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-154 Earlier playback masks can overflow at a later seek   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a mask ending before the requested audio block subtracts a
+larger window start before the overlap check discards it. A short WAV with
+a large declared length also makes the decoder repeat errors until the
+declared sample count is reached. Stop at the first incomplete sample.
+
+### D-153 An incomplete WAV header can outlive startup repair   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a correct data length hides an incorrect RIFF length. Share
+the PCM format checks with the lossless archive and repair only whole frames
+under the recording lock.
+
+### D-152 An old directory can contain a live recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, retention checks the directory timestamp alone. Writing more
+samples does not necessarily change that timestamp. The recording thread
+also holds no archive lock. Exclude busy or ambiguous paths, include channel
+timestamps and recheck immediately before deletion.
+
 ### D-151 Closing an automatic answer can leave speech playing   Severity: P2   Status: Candidate
 
 On `5f0c5d07`, automatic and F3 answers close without stopping their
