@@ -729,7 +729,7 @@ fn start_session_inner(
                 max_total_mb,
             ) {
                 Ok(recorder) => {
-                    log_info(&format!("audio recording → {}", recorder.dir().display()));
+                    log_info("audio recording started");
                     Some(recorder)
                 }
                 Err(e) => {

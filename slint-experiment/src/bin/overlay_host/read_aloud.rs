@@ -92,6 +92,17 @@ pub(super) fn spawn_text_tile(
     super::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
         owner.cancel_tile_request(&tile);
         if tile.get_followup_busy() {
+            // The stream temporarily renders a draft with an ellipsis. Only
+            // completed answers are part of the conversation that Undo restores.
+            let previous = owner
+                .conversations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tile.get_convo_id())
+                .map(|state| state.rendered.clone());
+            if let Some(text) = previous {
+                tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(&text))));
+            }
             tile.set_followup_busy(false);
             tile.set_source_label(SharedString::from(if owner.cfg.read().ui_is_ru() {
                 "озвучка"

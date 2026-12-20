@@ -125,15 +125,7 @@ fn create_recording(
     path: &Path,
     spec: hound::WavSpec,
 ) -> hound::Result<hound::WavWriter<BufWriter<File>>> {
-    // A session owns fresh files only. Never truncate a previous recording or follow a link.
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    hound::WavWriter::new(BufWriter::new(options.open(path)?), spec)
+    hound::WavWriter::new(BufWriter::new(crate::paths::create_private(path)?), spec)
 }
 
 impl SessionRecorder {
@@ -144,8 +136,8 @@ impl SessionRecorder {
     /// leaves just one file.
     ///
     /// # Errors
-    /// Returns Err if the recordings directory can't be created or the writer
-    /// thread can't be spawned. Callers treat this as "record disabled this
+    /// Returns Err if storage is unavailable, the ID already has a recording,
+    /// or the writer cannot be started. Callers treat this as "record disabled this
     /// session" — it must NOT abort the session.
     pub fn start(
         session_id: &str,
@@ -184,6 +176,19 @@ impl SessionRecorder {
 
     fn spawn_writer(dir: PathBuf) -> Result<Self> {
         let lease = RecordingLease::acquire(&dir).context("recording directory in use")?;
+        plain_metadata(&dir, true)?;
+        if let (Some(root), Some(id)) = (dir.parent(), dir.file_name()) {
+            anyhow::ensure!(!is_archived_session(root, id), "recording already archived");
+        }
+        // Opening each channel lazily is safe only when both belong to this
+        // session. A dangling link or leftover mask also occupies the name.
+        for name in RECORDING_FILES {
+            match dir.join(name).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+                Ok(_) => anyhow::bail!("recording already exists"),
+            }
+        }
         let (tx, rx) = sync_channel::<RecMsg>(WRITER_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
         let dir_for_thread = dir.clone();
@@ -191,7 +196,7 @@ impl SessionRecorder {
             .name("audio-recorder".into())
             .spawn(move || writer_loop(&rx, &dir_for_thread))
             .context("spawn audio-recorder thread")?;
-        log::info!("audio recorder started: {}", dir.display());
+        log::info!("audio recorder started");
         Ok(Self {
             tx: Some(tx),
             dropped,
@@ -427,7 +432,7 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
                             AudioSource::System => "system",
                         };
                         if mask.is_none() {
-                            match crate::paths::open_owner_only_append(&dir.join(TTS_MASK_FILE)) {
+                            match crate::paths::create_private(&dir.join(TTS_MASK_FILE)) {
                                 Ok(file) => mask = Some(BufWriter::new(file)),
                                 Err(error) => {
                                     log::warn!("recorder: cannot create TTS mask: {error}");
@@ -1437,36 +1442,18 @@ mod tests {
         assert_eq!(mode, 0o600);
     }
 
-    #[cfg(unix)]
     #[test]
-    fn tts_mask_repairs_existing_mode_before_appending_without_truncation() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(TTS_MASK_FILE);
+    fn mask_appearing_after_start_is_never_overwritten_or_extended() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let rec = SessionRecorder::start_in(tmp.path().to_owned())?;
+        let mask = tmp.path().join(TTS_MASK_FILE);
         let previous = b"{\"source\":\"mic\",\"start_sample\":0,\"end_sample\":320}\n";
-        std::fs::write(&path, previous).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        let recorder = SessionRecorder::start_in(tmp.path().to_owned()).unwrap();
-        recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &[7; 320], 20), true);
-        drop(recorder);
-
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert!(std::fs::read(&path).unwrap().starts_with(previous));
-        let spans = load_tts_mask_in(tmp.path()).unwrap();
-        assert_eq!(spans.len(), 2);
-        assert_eq!(
-            spans[1],
-            TtsMaskSpan {
-                source: AudioSource::System,
-                start_sample: 0,
-                end_sample: 320,
-            }
-        );
+        std::fs::write(&mask, previous)?;
+        rec.feed_with_tts_mask(&chunk_ts(AudioSource::System, &[7; 320], 20), true);
+        drop(rec);
+        assert_eq!(std::fs::read(mask)?, previous);
+        assert_eq!(load_tts_mask_in(tmp.path())?.len(), 1);
+        Ok(())
     }
 
     #[test]
@@ -1607,6 +1594,28 @@ mod tests {
         file.set_times(std::fs::FileTimes::new().set_modified(future))
             .unwrap();
         assert!(recording_info(&dir).unwrap().modified >= future);
+    }
+
+    #[test]
+    fn reused_session_never_combines_channel_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for name in RECORDING_FILES {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir)?;
+            std::fs::write(dir.join(name), b"preserve")?;
+            assert!(
+                SessionRecorder::start_in(dir.clone()).is_err(),
+                "accepted {name}"
+            );
+            assert_eq!(std::fs::read(dir.join(name))?, b"preserve");
+            assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+            std::fs::remove_file(dir.join(name))?;
+            let retry = SessionRecorder::start_in(dir.clone())?;
+            retry.feed(&chunk(AudioSource::System, &[1, 2, 3]));
+            drop(retry);
+            assert!(dir.join(SYSTEM_WAV).exists());
+        }
+        Ok(())
     }
 
     #[test]

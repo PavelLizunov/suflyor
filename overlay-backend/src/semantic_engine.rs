@@ -1101,6 +1101,35 @@ mod tests {
     }
 
     #[test]
+    fn helper_verbs_cannot_outvote_the_topic_of_a_pronoun() {
+        let mut calendar = tile(8, 1);
+        calendar.title = "Team calendar reminders".into();
+        let mut mail = tile(9, 2);
+        mail.excerpt = "Use TLS to make SMTP work reliably".into();
+        let input = AnalysisInput {
+            context: vec![segment(1, "Enable team calendar reminders.")],
+            target: vec![segment(2, "What does it use and how does it work?")],
+        };
+        let result = hybrid_followup(
+            &input,
+            &input.context,
+            Intent::Question,
+            0.94,
+            &[&mail, &calendar],
+            &TermNormalizer::new("", ""),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                result.suggested_target,
+                SuggestedTarget::Tile { tile_id: 8, .. }
+            ),
+            "{:?}",
+            result.suggested_target
+        );
+    }
+
+    #[test]
     fn hybrid_topic_abstains_on_weak_evidence_or_a_broken_turn() {
         let mut card = tile(1, 1);
         card.title = "office accounts".into();

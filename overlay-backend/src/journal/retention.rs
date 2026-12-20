@@ -10,11 +10,24 @@ pub fn prune_old_sessions(dir: &Path, keep: usize) -> Result<usize> {
 }
 
 pub fn prune_old_sessions_with_size_cap(dir: &Path, keep: usize, max_bytes: u64) -> Result<usize> {
+    prune_except(dir, keep, max_bytes, None)
+}
+
+/// A new journal is still empty and may not have the newest timestamp.
+/// Its caller reserves one place for it regardless of the system clock.
+pub(super) fn prune_except(
+    dir: &Path,
+    keep: usize,
+    max_bytes: u64,
+    active: Option<&Path>,
+) -> Result<usize> {
     let mut entries: Vec<(SystemTime, u64, PathBuf)> = Vec::new();
     for e in std::fs::read_dir(dir).context("read sessions dir")? {
         let Ok(e) = e else { continue };
         let path = e.path();
-        if path.extension().and_then(|x| x.to_str()) != Some("jsonl") {
+        if active == Some(path.as_path())
+            || path.extension().and_then(|x| x.to_str()) != Some("jsonl")
+        {
             continue;
         }
         // Keep the rebuildable source of an archived transcript alongside

@@ -81,6 +81,24 @@ fn event_serializes_with_kind_tag() {
 }
 
 #[test]
+fn new_session_survives_an_older_log_with_a_future_timestamp() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().join("sessions");
+    std::fs::create_dir(&dir)?;
+    let old = dir.join("previous.jsonl");
+    let future = std::time::SystemTime::now() + Duration::from_secs(3600);
+    std::fs::File::create(&old)?.set_modified(future)?;
+    let journal = Journal::open_in(&dir, 1, 0)?;
+    let live = journal.current_path().unwrap();
+    journal.write(&JournalEvent::SessionStop { unix_ms: 42 });
+    journal.shutdown(Duration::from_secs(2))?;
+    assert!(live.exists(), "the newly opened transcript was deleted");
+    assert!(std::fs::read_to_string(live)?.contains("session_stop"));
+    assert!(!old.exists());
+    Ok(())
+}
+
+#[test]
 fn default_journal_write_is_noop() {
     // No file opened — write must not panic.
     let j = Journal::default();

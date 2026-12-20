@@ -291,30 +291,70 @@ pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
     }
 }
 
+// Words allowed around a bare reference must not count as independent
+// evidence that a question belongs to some other card.
+fn reference_filler(word: &str) -> bool {
+    matches!(
+        word,
+        "а" | "и"
+            | "в"
+            | "во"
+            | "на"
+            | "ну"
+            | "как"
+            | "что"
+            | "зачем"
+            | "почему"
+            | "где"
+            | "делается"
+            | "сделать"
+            | "достигается"
+            | "работает"
+            | "работать"
+            | "будет"
+            | "можно"
+            | "and"
+            | "but"
+            | "so"
+            | "what"
+            | "why"
+            | "how"
+            | "when"
+            | "where"
+            | "is"
+            | "do"
+            | "does"
+            | "did"
+            | "could"
+            | "can"
+            | "would"
+            | "work"
+            | "works"
+            | "happen"
+            | "happens"
+            | "about"
+            | "then"
+            | "help"
+            | "use"
+            | "using"
+            | "we"
+            | "you"
+    )
+}
+
 fn terms(text: &str) -> BTreeSet<String> {
     const COMMON: &[&str] = &[
-        "what",
-        "about",
-        "how",
-        "would",
         "this",
         "that",
-        "then",
-        "when",
-        "why",
         "with",
         "the",
-        "and",
         "our",
         "for",
         "are",
-        "can",
-        "you",
         "they",
         "your",
         "was",
         "will",
-        "does",
         "или",
         "для",
         "при",
@@ -322,22 +362,17 @@ fn terms(text: &str) -> BTreeSet<String> {
         "эти",
         "этих",
         "чем",
-        "где",
-        "будет",
         "это",
         "тогда",
         "насчёт",
         "насчет",
         "если",
-        "почему",
-        "как",
-        "что",
-        "работает",
-        "можно",
     ];
     let lowercase = text.to_lowercase();
     spoken_words(&lowercase)
-        .filter(|word| word.chars().nth(2).is_some() && !COMMON.contains(word))
+        .filter(|word| {
+            word.chars().nth(2).is_some() && !reference_filler(word) && !COMMON.contains(word)
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -347,6 +382,9 @@ fn best_topic<'a>(
     words: &BTreeSet<String>,
     candidates: &[&'a OpenTileSummary],
 ) -> Option<(&'a OpenTileSummary, usize, usize)> {
+    if words.is_empty() {
+        return candidates.first().map(|&tile| (tile, 0, 0));
+    }
     let mut best = None;
     let (mut high, mut second) = (0, 0);
     for &tile in candidates {
@@ -402,7 +440,7 @@ pub(super) fn followup_target(
     if intent != Intent::FollowUp && !reference && !conditional {
         return None;
     }
-    let current = terms(text);
+    let current = if bare { BTreeSet::new() } else { terms(text) };
     let (tile, hits, second) = best_topic(&current, candidates)?;
     let lower = text.to_lowercase();
     let about = [
@@ -568,52 +606,7 @@ pub(super) fn has_bare_reference(text: &str) -> bool {
             referent = true;
             continue;
         }
-        if !matches!(
-            word,
-            "а" | "и"
-                | "в"
-                | "во"
-                | "на"
-                | "ну"
-                | "как"
-                | "что"
-                | "зачем"
-                | "почему"
-                | "где"
-                | "делается"
-                | "сделать"
-                | "достигается"
-                | "работает"
-                | "работать"
-                | "будет"
-                | "можно"
-                | "and"
-                | "but"
-                | "so"
-                | "what"
-                | "why"
-                | "how"
-                | "when"
-                | "where"
-                | "is"
-                | "do"
-                | "does"
-                | "did"
-                | "could"
-                | "can"
-                | "would"
-                | "work"
-                | "works"
-                | "happen"
-                | "happens"
-                | "about"
-                | "then"
-                | "help"
-                | "use"
-                | "using"
-                | "we"
-                | "you"
-        ) {
+        if !reference_filler(word) {
             return false;
         }
     }

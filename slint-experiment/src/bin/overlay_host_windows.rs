@@ -3440,6 +3440,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         overlay.on_restore_tile_clicked(move || {
             let restored = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().take());
             if let Some(tile) = restored {
+                // Keep the window and conversation, but reject queued callbacks
+                // from the request that was cancelled when the window closed.
+                tile.set_tile_id(next_tile_id());
                 open_tile_request(tile.get_tile_id());
                 present_tile_window(&tile);
                 apply_tile_hwnd_with_monitor(&tile);

@@ -8,6 +8,33 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-177 Retention can remove the just-opened transcript   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a previous file dated in the future can sort ahead of the
+new session. With a one-session limit the open journal can disappear.
+Reserve a place for the new session before pruning the older files.
+
+### D-176 Restoring a card revives a cancelled question   Severity: P1   Status: Candidate
+
+On Windows `1b237c13` closing a read-aloud card during an answer and
+restoring it leaves the cancelled question and a permanent ellipsis in
+both languages. Restore the last completed conversation and ignore any
+callbacks queued before closing.
+
+### D-175 A pronoun can attach to another card on two generic verbs   Severity: P2   Status: Candidate
+
+On `5bc40fa5`, “What does it use and how does it work?” can prefer an
+unrelated card containing “use” and “work”. A bare reference should take
+its subject from the preceding turn. Do not use those verbs as evidence.
+
+### D-174 Reusing a session name can mix unrelated recordings   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a repeated timestamp can append to an older journal and
+a recorder reports success even if a previous channel prevents creation.
+A microphone from one recording and the system channel of another can
+then appear together. Allocate a unique journal and reject existing
+recordings before starting a writer.
+
 ### D-173 Closing Settings can leave the microphone recording   Severity: P1   Status: Candidate
 
 On `bdad39ad` closing the reusable Settings window during dictation hides
