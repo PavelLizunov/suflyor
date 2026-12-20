@@ -221,3 +221,9 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | Path before removal | Revision that holds it | Removed in |
 |---|---|---|
 | docs/audit-2026-12-20-questions-capture/ | de0f305a020533656a0cbd62825e0111f71a8e16 | RC review closeout |
+
+## Profile dictation, recording safety and RC review (2026-12-20)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-20-profile-dictation/ | dffb42302ca815ba58de98bf2e22183fdacb09d3 | RC review closeout |
