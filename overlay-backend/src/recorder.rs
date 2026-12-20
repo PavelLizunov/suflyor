@@ -862,12 +862,29 @@ mod tests {
         let target = shared.join("existing");
         std::fs::write(&target, b"saved").unwrap();
         symlink(&target, dir.join("system.wav")).unwrap();
+        assert!(SessionRecorder::start_in(dir.clone()).is_err());
+        assert!(!dir.join("mic.wav").exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        std::fs::remove_file(dir.join("system.wav")).unwrap();
         {
             let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
             recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
             recorder.feed(&chunk(AudioSource::System, &[1, 2]));
         }
         assert_eq!(mode(&dir.join("mic.wav")), 0o600);
+        assert_eq!(mode(&dir.join("system.wav")), 0o600);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&shared), 0o755);
+        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        let late = prepare_recording_dir(&root, "late_link").unwrap();
+        {
+            let recorder = SessionRecorder::start_in(late.clone()).unwrap();
+            symlink(&target, late.join("system.wav")).unwrap();
+            recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
+            recorder.feed(&chunk(AudioSource::System, &[1, 2]));
+        }
+        assert_eq!(mode(&late.join("mic.wav")), 0o600);
         assert_eq!(std::fs::read(&target).unwrap(), b"saved");
         symlink(&shared, root.join("alias")).unwrap();
         assert!(prepare_recording_dir(&root, "alias").is_err());
