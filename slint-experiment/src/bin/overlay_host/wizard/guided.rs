@@ -1,10 +1,18 @@
-#[cfg(windows)]
+#[cfg(any(windows, all(target_os = "linux", feature = "remote-ui")))]
 #[path = "guided/automatic.rs"]
 mod automatic;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "remote-ui")
+))]
 #[path = "guided/p100.rs"]
 mod p100;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "remote-ui")
+))]
 #[path = "guided/speech.rs"]
 mod speech;
 use super::{config, ComponentHandle, SharedString, WizardWindow};
@@ -100,7 +108,10 @@ fn progress_caption(progress: &Progress, ru: bool) -> Option<String> {
         Progress::Bytes { label, done, total } if *total > 0 => {
             let percent = done.saturating_mul(100).checked_div(*total)?.min(100);
             if label == "Checking GGUF" {
-                return Some(format!("{}: {percent}%", text(ru, "Verifying the model file", "Проверяем файл модели")));
+                return Some(format!(
+                    "{}: {percent}%",
+                    text(ru, "Verifying the model file", "Проверяем файл модели")
+                ));
             }
             let label = printable_label(label).unwrap_or_else(|| {
                 if ru {
@@ -170,22 +181,38 @@ fn step_caption(step: &str, ru: bool) -> Option<String> {
             step.to_string()
         });
     }
-    if matches!(step, "Starting whisper-server :8081" | "Waiting for whisper-server") {
-        return Some(text(ru, "Loading the Whisper speech model…", "Загружаем речевую модель Whisper в память…").into());
+    if matches!(
+        step,
+        "Starting whisper-server :8081" | "Waiting for whisper-server"
+    ) {
+        return Some(
+            text(
+                ru,
+                "Loading the Whisper speech model…",
+                "Загружаем речевую модель Whisper в память…",
+            )
+            .into(),
+        );
     }
     let speech = match step {
         "Verifying the Whisper download" => Some("Проверяем загруженные файлы Whisper"),
-        "Preparing local English speech recognition" => Some("Готовим распознавание английской речи"),
+        "Preparing local English speech recognition" => {
+            Some("Готовим распознавание английской речи")
+        }
         "Speak the verification phrase now" => Some("Произнесите проверочную фразу сейчас"),
         "Checking the selected output device" => Some("Проверяем системный звук"),
         "Recognizing the verification phrase" => Some("Распознаём проверочную фразу"),
-        "Downloading the Russian speech model" => Some("Загружаем модель распознавания русской речи"),
+        "Downloading the Russian speech model" => {
+            Some("Загружаем модель распознавания русской речи")
+        }
         "Loading the Russian speech model" => Some("Запускаем распознавание русской речи"),
         "Trying the CPU engine" => Some("Проверяем сборку движка для процессора"),
         "Checking Strata hardware" => Some("Проверяем совместимость оборудования со Strata"),
         _ => None,
     };
-    if let Some(translated) = speech {return Some(if ru { translated } else {step}.to_owned());}
+    if let Some(translated) = speech {
+        return Some(if ru { translated } else { step }.to_owned());
+    }
     if step == "Starting Strata" {
         return Some(if ru {
             "Запуск Strata".to_string()
@@ -250,9 +277,13 @@ pub(super) fn wire(
     cancelled: &Arc<AtomicBool>,
 ) {
     let plans = Arc::new(Mutex::new(None::<Plan>));
-    #[cfg(windows)]
+    #[cfg(any(windows, all(target_os = "linux", feature = "remote-ui")))]
     automatic::wire(win, cfg, state, cancelled);
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(
+        windows,
+        target_os = "macos",
+        all(target_os = "linux", feature = "remote-ui")
+    ))]
     p100::wire(win, cfg, state, cancelled);
     {
         let (weak, cfg, plans, cancelled) =
@@ -417,8 +448,7 @@ fn prior_engine(before: &config::Config) -> Prior {
             return Prior::Strata(dir, config);
         }
     }
-    if local_ai::is_managed_llama_endpoint(&before.ai_local_base_url) && local_ai::llama_reachable()
-    {
+    if local_ai::is_managed_llama_config(before) && local_ai::llama_reachable() {
         return Prior::Llama(ManagedLlamaChoice::from_config(
             &before.ai_local_model,
             before.ai_local_quality,

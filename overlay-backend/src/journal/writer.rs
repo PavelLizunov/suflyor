@@ -1,4 +1,4 @@
-use super::retention::{prune_old_sessions_with_size_cap, KEEP_LAST_SESSIONS, MAX_TOTAL_BYTES};
+use super::retention::{prune_except, KEEP_LAST_SESSIONS, MAX_TOTAL_BYTES};
 use super::time::{chrono_like_stamp, now_unix_ms};
 use super::types::{JournalEvent, SessionCounters};
 use anyhow::{Context, Result};
@@ -11,6 +11,28 @@ use tokio::sync::mpsc;
 pub fn sessions_dir() -> Result<PathBuf> {
     let root = crate::paths::data_root().context("no config dir")?;
     Ok(root.join("sessions"))
+}
+
+/// Preserve the sortable name and its six-digit suffix on clock collisions.
+/// A transcript can age out before the corresponding audio.
+fn create_journal(dir: &Path, stamp: &str, seed: u32) -> std::io::Result<(PathBuf, std::fs::File)> {
+    for offset in 0..=0xFF_FFFF {
+        let suffix = seed.wrapping_add(offset) & 0xFF_FFFF;
+        let id = format!("{stamp}_{suffix:06x}");
+        if dir.parent().is_some_and(|root| {
+            root.join("recordings").join(&id).exists()
+                || root.join("archived-recordings").join(&id).exists()
+        }) {
+            continue;
+        }
+        let path = dir.join(format!("{id}.jsonl"));
+        match crate::paths::create_private(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 #[derive(Clone, Default)]
@@ -74,19 +96,16 @@ impl Journal {
     /// `open_new_session_with_limits` with the sessions directory as a parameter (test seam).
     pub(crate) fn open_in(dir: &Path, keep_sessions: usize, max_bytes: u64) -> Result<Self> {
         crate::paths::ensure_private_dir(dir).context("create sessions dir")?;
-        let stamp = chrono_like_stamp();
-        let rand: u32 = (now_unix_ms() & 0xFFFFFF) as u32;
-        let path = dir.join(format!("{stamp}_{rand:06x}.jsonl"));
-
-        let file = crate::paths::open_private_append(&path).context("open journal file")?;
-        log::info!("journal opened: {}", path.display());
+        let (path, file) = create_journal(dir, &chrono_like_stamp(), now_unix_ms() as u32)
+            .context("create journal file")?;
+        log::info!("journal opened");
 
         let keep = if keep_sessions == 0 {
             usize::MAX
         } else {
-            keep_sessions
+            keep_sessions - 1
         };
-        match prune_old_sessions_with_size_cap(dir, keep, max_bytes) {
+        match prune_except(dir, keep, max_bytes, Some(&path)) {
             Ok(n) if n > 0 => log::info!("journal pruned {n} old session(s)"),
             Ok(_) => {}
             Err(e) => log::warn!("journal prune failed (non-fatal): {e:#}"),
@@ -325,4 +344,20 @@ pub(crate) fn bump_counters(c: &mut SessionCounters, event: &JournalEvent<'_>) {
         | JournalEvent::SessionStop { .. }
         | JournalEvent::SessionSummary { .. } => {}
     }
+}
+
+#[test]
+fn same_timestamp_preserves_transcripts_and_detached_audio() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let logs = temp.path().join("sessions");
+    std::fs::create_dir(&logs)?;
+    std::fs::create_dir_all(temp.path().join("recordings/test_000000"))?;
+    std::fs::create_dir_all(temp.path().join("archived-recordings/test_000001"))?;
+    let (first, mut file) = create_journal(&logs, "test", 0xFF_FFFF)?;
+    file.write_all(b"first")?;
+    drop(file);
+    let (second, _) = create_journal(&logs, "test", 0xFF_FFFF)?;
+    assert_eq!(second, logs.join("test_000002.jsonl"));
+    assert_eq!(std::fs::read(first)?, b"first");
+    Ok(())
 }

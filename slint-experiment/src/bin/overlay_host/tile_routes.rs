@@ -56,6 +56,7 @@ impl AskRoute {
                     model: String::new(),
                     reasoning_effort: None,
                     is_local: false,
+                    local_policy: None,
                 }
             }),
             AskRoute::Cloud => c.ai_endpoint_cloud(),

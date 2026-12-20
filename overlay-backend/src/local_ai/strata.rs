@@ -31,10 +31,10 @@ use anyhow::{bail, Context, Result};
 mod catalogue;
 pub use catalogue::*;
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[path = "strata_tune.rs"]
 mod tune;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub use tune::tuned_meeting_config;
 
 #[path = "strata_vision.rs"]
@@ -512,6 +512,24 @@ fn config_selects_profile(config: &Path, profile: StrataSetupProfile) -> bool {
         && !cfg["args"]
             .as_array()
             .is_some_and(|args| args.iter().any(|arg| arg.as_str() == Some("--vision")))
+}
+
+/// Canonical runtime directory and run config path for a managed Strata profile
+/// (matching `profile_location` without requiring files on disk yet).
+pub(crate) fn strata_profile_paths(root: &Path, profile: StrataSetupProfile) -> (PathBuf, PathBuf) {
+    let install = strata_install_dir(root);
+    (
+        strata_runtime_dir(&install),
+        profile_config(&install, profile),
+    )
+}
+
+/// Verified runtime folder and run config of one managed profile on disk.
+pub(crate) fn strata_profile_location(
+    root: &Path,
+    profile: StrataSetupProfile,
+) -> Option<(PathBuf, PathBuf)> {
+    profile_location(root, profile)
 }
 
 /// The exact runtime folder and run config of one managed profile. Never the
@@ -1931,6 +1949,14 @@ pub fn verify_strata_model(model: &str) -> Option<String> {
     strata_completion(model, "120", 256)
 }
 
+/// PID of the currently running app-owned Strata child, if alive.
+#[must_use]
+pub(crate) fn running_strata_pid() -> Option<u32> {
+    let mut guard = STRATA_CHILD.lock().unwrap_or_else(|p| p.into_inner());
+    let child = guard.as_mut()?;
+    matches!(child.try_wait(), Ok(None)).then(|| child.id())
+}
+
 /// True while the server this process started is alive.
 #[must_use]
 pub fn strata_running() -> bool {
@@ -2189,6 +2215,9 @@ pub fn start_strata_at(
     if same_install && strata_running() && strata_answers_for(&expected) {
         return StrataStart::Ready;
     }
+    if super::catalog::desktop::stop_before_launch_locked().is_err() {
+        return StrataStart::FailedToStart;
+    }
     stop_strata();
     // Our just-stopped child may hold the port for a moment; a foreign
     // listener keeps answering and is reported busy, never adopted.
@@ -2318,10 +2347,15 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
+    let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
     cfg.ai_local_model = model_id.to_string();
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_quality = false;
+    if route_changed {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     // Preserve an explicitly enabled encoder; merely downloading it never
     // declares image capability or changes the screenshot route.
     cfg.ai_local_vision &= strata_vision_available(&super::default_root());

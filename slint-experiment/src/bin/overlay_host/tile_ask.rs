@@ -18,10 +18,10 @@
 //!   `LiveRoute` (sticky-cloud after 🧠 / Shift+F9) + `live_route`;
 //! - `tile_followup` — `fire_followup_ask` (in-tile continue-dialog),
 //!   `fire_regenerate` (🔄 / 🧠), `wire_escalate` (🧠 cloud), `wire_voice_followup`
-//!   (🎤 + `VFU_TX`), and the send-time `reframe_for_send` (the escalate→
+//!   (🎤), and the send-time `reframe_for_send` (the escalate→
 //!   follow-up root-cause fix, commit `6ffbc40`);
-//! - `tile_ptt` — `fire_ptt_ask` (push-to-talk), `spawn_ptt_watchdog` (the 30 s
-//!   lost-pointer-up backstop), `ptt_tile_error`;
+//! - `tile_ptt` — `fire_ptt_ask` (push-to-talk) and `ptt_tile_error`;
+//! - `voice_input` — recording, automatic stop and dictation;
 //! - `tile_cost` — `warn_if_over_cost_cap`, `cost_cap_reason`,
 //!   `select_recent_labeled`.
 //!
@@ -40,16 +40,14 @@
 //! Imports: explicit `use super::{…}` (narrowed from the original extraction
 //! glob).
 use super::{
-    ai, apply_tile_hwnd_with_monitor, cost_cap_reason, fire_followup_ask, fire_regenerate,
-    gated_events, grab_hwnd, install_streaming_tile, journal, live_route, present_tile_window,
-    refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, select_recent_labeled,
-    semantic_answer_callback, semantic_transcript_context, show_mlx_runtime_error,
-    spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks, toggle_tile_maximize,
-    user_turn_markdown, wire_copy, wire_escalate, wire_speak, wire_tile_drag, wire_voice_followup,
-    Arc, AskRoute, ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarBridge,
-    OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime, SharedString,
-    StreamingTile, TileAnswerCallback, TileKind, TileSpec, TileStreamOwner, TileWindow,
-    TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    ai, apply_tile_hwnd_with_monitor, cost_cap_reason, gated_events, install_streaming_tile,
+    journal, present_tile_window, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx,
+    select_recent_labeled, semantic_answer_callback, semantic_transcript_context,
+    show_mlx_runtime_error, spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks,
+    user_turn_markdown, wire_tile_drag, Arc, AskRoute, ComponentHandle, ModelRc, MonitorHint,
+    Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
+    SharedString, StreamingTile, TileAnswerCallback, TileKind, TileSpec, TileStreamOwner,
+    TileWindow, TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
 use overlay_backend::semantic_engine::live::SelectedQuestion;
 use slint_replay::runtime_state::{lock, until_session_changes};
@@ -557,107 +555,8 @@ fn fire_f9_ask_inner(
         "{initial_prefix}{}",
         crate::tile_text::asking_body(tile_is_ru)
     )))));
-    let weak_close = tile.as_weak();
-    let vec_for_close = tiles.clone();
-    let weak_overlay_close = weak_overlay.clone();
-    let bridge_for_close = bridge.clone();
-    tile.on_close_clicked(move || {
-        eprintln!("[overlay-host] tile (F9) close_clicked fired");
-        if let Some(t) = weak_close.upgrade() {
-            bridge_for_close.cancel_tile_request(&t);
-            // Closing the tile that's being read aloud must silence it.
-            super::stop_if_speaking(t.get_convo_id());
-            // FIX #8 — prune this tile's conversation (no-op if none).
-            bridge_for_close.drop_conversation(t.get_convo_id());
-            let sequence = t.get_sequence();
-            let _ = t.hide();
-            slint_replay::win32::force_hide(t.window());
-            vec_for_close
-                .borrow_mut()
-                .retain(|item| item.get_sequence() != sequence);
-            refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-        }
-    });
-    let weak_pin = tile.as_weak();
-    tile.on_pin_clicked(move || {
-        eprintln!("[overlay-host] tile (F9) pin_clicked fired");
-        if let Some(t) = weak_pin.upgrade() {
-            let new = !t.get_pinned();
-            t.set_pinned(new);
-        }
-    });
-    let weak_max = tile.as_weak();
-    tile.on_maximize_clicked(move || {
-        eprintln!("[overlay-host] tile (F9) maximize_clicked fired");
-        if let Some(t) = weak_max.upgrade() {
-            let Ok(hwnd) = grab_hwnd(t.window()) else {
-                return;
-            };
-            toggle_tile_maximize(hwnd, &t);
-        }
-    });
-    // V0.8.1 — shared per-tile live route (Text/Cloud). Shift+F9 seeds Cloud;
-    // 🧠-escalate flips it to Cloud; the continuation surfaces below read it at
-    // click time so the conversation stays sticky-cloud after one escalation.
-    let live = live_route(route);
-    // Phase E6 v45 — continue-dialog: a follow-up question reuses this
-    // tile's conversation + streams the reply below the thread.
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        let live_fu = live.clone();
-        tile.on_followup_submitted(move |q| {
-            // V0.8.1 — read the LIVE route at click time (Cloud after 🧠 or
-            // Shift+F9, else Text).
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                live_fu.get(),
-            );
-        });
-    }
-    // V5 — 🔄 regenerate, available on every answer tile (re-runs via the text
-    // endpoint for F9/PTT tiles, vision endpoint for F8 tiles).
-    tile.set_can_regenerate(true);
-    {
-        let weak_re = tile.as_weak();
-        let bridge_re = bridge.clone();
-        let events_re = events.clone();
-        let cfg_re = cfg.clone();
-        let slint_rt_re = slint_rt.clone();
-        let rt_handle_re = rt_handle.clone();
-        let live_re = live.clone();
-        tile.on_regenerate_clicked(move || {
-            fire_regenerate(
-                convo_id,
-                weak_re.clone(),
-                &bridge_re,
-                &events_re,
-                &cfg_re,
-                &slint_rt_re,
-                &rt_handle_re,
-                live_re.get(),
-            );
-        });
-    }
-    // V5 — 🎤 voice follow-up. Reads the live route (sticky-cloud aware).
-    wire_voice_followup(&tile, convo_id, live.clone(), cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
-    // V0.8.0 (Поток D) — 🧠 escalate to cloud (only shown if the answer is local).
-    // V0.8.1 — also flips `live` to Cloud so the rest of the dialog stays cloud.
-    wire_escalate(
-        &tile, convo_id, &live, bridge, events, cfg, slint_rt, rt_handle,
-    );
+    super::wire_answer_close(&tile, bridge, tiles);
+    super::wire_answer_dialog(&tile, route, true, bridge, events, slint_rt, rt_handle);
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
     let tile_id = tile.get_tile_id();
@@ -839,6 +738,7 @@ fn fire_f9_ask_inner(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // BLOCKING — off the event loop: fold in approved memory + build prompt.
         let meeting_context = overlay_backend::memory::context_for_meeting(
             &meeting_context,
@@ -988,6 +888,7 @@ fn fire_f9_ask_inner(
                             model: model.clone(),
                             reasoning_effort,
                             is_local,
+                            local_policy,
                         },
                         messages,
                         AI_STREAM_MAX_TOKENS,

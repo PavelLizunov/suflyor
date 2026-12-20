@@ -9,8 +9,9 @@
 //! prompt to any other request, so during a session the prompt is read again
 //! in the background once the other request is done ("primed").
 
-use super::control::{apply_local_no_think, http_client};
+use super::control::{apply_local_policy, http_client_for_endpoint, http_client_for_url};
 use super::types::{AiEndpoint, AiProtocol, ChatMessage, MessageContent};
+use crate::local_ai::catalog::RequestMode;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,7 +72,7 @@ fn server_root(base_url: &str) -> &str {
 }
 
 async fn get_json(url: &str) -> Option<Value> {
-    let resp = http_client()
+    let resp = http_client_for_url(url)
         .get(url)
         .timeout(PROBE_TIMEOUT)
         .send()
@@ -342,9 +343,10 @@ pub async fn prime_hot_prompt() {
     };
     // The session may have stopped, or deep lock come on, since the snapshot.
     if HOT_ID.load(Ordering::SeqCst) != id
-        || crate::deep_lock::endpoint_blocked(
+        || crate::deep_lock::endpoint_blocked_for_policy(
             crate::deep_lock::deep_lock_active(),
             &endpoint.base_url,
+            endpoint.local_policy.as_ref(),
         )
     {
         return;
@@ -359,7 +361,7 @@ pub async fn prime_hot_prompt() {
         "max_tokens": 1,
         "stream": false,
     });
-    apply_local_no_think(&mut body, false);
+    apply_local_policy(&mut body, &endpoint, RequestMode::FastLive);
     if kind == ServerKind::Strata {
         if let Some(obj) = body.as_object_mut() {
             obj.insert("strata_prefix".into(), json!({ "message": 1, "chars": 1 }));
@@ -368,7 +370,9 @@ pub async fn prime_hot_prompt() {
     let url = format!("{}/{path}", endpoint.base_url.trim_end_matches('/'));
     let t0 = std::time::Instant::now();
     let sent = super::provider::authorize(
-        http_client().post(&url).timeout(Duration::from_secs(20)),
+        http_client_for_endpoint(&endpoint)
+            .post(&url)
+            .timeout(Duration::from_secs(20)),
         endpoint.protocol,
         &endpoint.bearer,
     )
@@ -404,7 +408,7 @@ pub async fn keep_model_loaded() {
     }
     let url = format!("{}/api/generate", server_root(&endpoint.base_url));
     let body = json!({ "model": endpoint.model, "keep_alive": "30m" });
-    match http_client()
+    match http_client_for_endpoint(&endpoint)
         .post(&url)
         .timeout(Duration::from_secs(120))
         .json(&body)

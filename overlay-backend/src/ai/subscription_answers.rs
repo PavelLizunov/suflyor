@@ -178,6 +178,7 @@ mod tests {
                 128,
                 true,
                 false,
+                crate::local_ai::catalog::RequestMode::Deep,
                 tx,
                 0,
                 std::time::Instant::now(),

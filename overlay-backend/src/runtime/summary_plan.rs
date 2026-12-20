@@ -21,10 +21,22 @@ pub(super) const SUMMARY_CONTEXT_RESERVE_TOKENS: u64 = 256;
 pub(super) fn managed_summary_context(
     is_local: bool,
     base_url: &str,
+    local_recipe: Option<&str>,
     prefer_quality: bool,
     context_config: &str,
 ) -> Option<u32> {
-    (is_local && crate::local_ai::is_managed_llama_endpoint(base_url)).then(|| {
+    let is_external = local_recipe
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(
+            |recipe_id| match crate::local_ai::catalog::active_catalog_engine_for_recipe(recipe_id)
+            {
+                Some(crate::local_ai::catalog::EngineId::LlamaCpp) => false,
+                Some(_) => true,
+                None => recipe_id.starts_with("maya-") || recipe_id.starts_with("plinth-"),
+            },
+        );
+    (is_local && !is_external && crate::local_ai::is_managed_llama_endpoint(base_url)).then(|| {
         let profile = crate::local_ai::current_server_profile(prefer_quality);
         crate::local_ai::LocalContextPreset::from_config(context_config)
             .context_tokens(profile, true)

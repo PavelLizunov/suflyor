@@ -8,6 +8,206 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-177 Retention can remove the just-opened transcript   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a previous file dated in the future can sort ahead of the
+new session. With a one-session limit the open journal can disappear.
+Reserve a place for the new session before pruning the older files.
+
+### D-176 Restoring a card revives a cancelled question   Severity: P1   Status: Candidate
+
+On Windows `1b237c13` closing a read-aloud card during an answer and
+restoring it leaves the cancelled question and a permanent ellipsis in
+both languages. Restore the last completed conversation and ignore any
+callbacks queued before closing.
+
+### D-175 A pronoun can attach to another card on two generic verbs   Severity: P2   Status: Candidate
+
+On `5bc40fa5`, “What does it use and how does it work?” can prefer an
+unrelated card containing “use” and “work”. A bare reference should take
+its subject from the preceding turn. Do not use those verbs as evidence.
+
+### D-174 Reusing a session name can mix unrelated recordings   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a repeated timestamp can append to an older journal and
+a recorder reports success even if a previous channel prevents creation.
+A microphone from one recording and the system channel of another can
+then appear together. Allocate a unique journal and reject existing
+recordings before starting a writer.
+
+### D-173 Closing Settings can leave the microphone recording   Severity: P1   Status: Candidate
+
+On `bdad39ad` closing the reusable Settings window during dictation hides
+the only Stop button. End capture on close and let the pending transcript
+reach the same unsaved draft. Reopening or closing again must never start
+another recording.
+
+### D-172 Profile editing assumes an interview in Russian   Severity: P2   Status: Candidate
+
+On `5f0c5d07` automatic editing requests an interview profile in Russian
+for every template and language. The local endpoint check also rejects
+subscription answers, which have no user-entered address. Keep the
+original purpose and language and use the Settings readiness check.
+
+### D-171 The follow-up guard looks in the old controller   Severity: P3   Status: Candidate
+
+The Windows check on `1b237c13` still expects a separate submission
+callback in the host. Verify that both ordinary and read-aloud tiles use
+the shared text and voice handlers and retain restoration coverage.
+
+### D-170 Push-to-talk errors can look like a silent recording   Severity: P2   Status: Candidate
+
+On `5f0c5d07` a system recording failure becomes an empty sample and most
+microphone failures end without a visible message. Show a short error for
+the current recording, keep device details out of logs and avoid polling
+a result queue while idle.
+
+### D-169 Failed connection tests can log private details   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the connection test logs the original error, including
+addresses and local paths. Log only the same generic reason that the
+user can see. Keep the existing failure categories.
+
+### D-168 An open editor can address a different profile after import   Severity: P1   Status: Candidate
+
+On `e410ee1f` replacing profiles A and B with A and C can leave B in
+the picker while a click selects C. A pending trash action can also
+target a replacement. A missing active name can block every selection.
+Clear dangling names, refresh idle editors and reject outdated selections
+without discarding a pending draft.
+
+### D-167 Import can drop the first saved notes from an older version   Severity: P1   Status: Candidate
+
+On `e410ee1f` importing a full settings file bypasses the migration of
+unnamed notes. Creating a new profile then overwrites them. Apply the
+same migration as at startup before saving the imported settings.
+
+### D-166 Dictation can land in the wrong profile   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, Stop releases the profile picker before transcription
+finishes. The reply appends to whichever profile is visible at that time.
+Dictation and automatic editing can also run together and overwrite each
+other's results. Keep the editor assigned to one task until its result arrives.
+
+### D-165 Automatic recording maintenance can change unrelated files   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, startup attempts to repair every WAV file in each session
+directory. Automatic cleanup recursively removes that directory, including
+personal notes or imported audio. Restrict maintenance to the two recorder
+channels and their playback metadata. Keep unrelated files out of the budget.
+
+### D-164 A late connection can cancel Quit on Omarchy   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the service clears the saved stop request on any connection.
+The first attempt also ignores auto-connect, and pressing Start again can
+replace a live connection with pending replies. Keep the stop request until
+an explicit Start and finish stopping a daemon still starting up.
+
+### D-163 Preparing a profile can discard a newer draft   Severity: P1   Status: Candidate
+
+On `5f0c5d07` the Hermes callback repopulates the editor even after an
+error. A delayed reply can overwrite another profile with the same name
+and the status ignores write failures. Preserve edits, isolate collisions
+and announce success only after a successful save.
+
+### D-162 External profile updates can report success without saving   Severity: P1   Status: Candidate
+
+On `5f0c5d07` a bridge update changes the in-memory profile even if the
+write fails. Editing an already active profile without a new activation
+also leaves its previous text in use. Persist and publish the change together.
+
+### D-161 First saved notes can disappear on profile creation   Severity: P1   Status: Candidate
+
+On `5f0c5d07` saving text without a named profile does not create one
+until restart. Adding a profile before restarting replaces the only copy.
+Keep the first saved notes available in the picker immediately.
+
+### D-160 Closing all cards can leave archived speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an archive card owns a speaker ID but has no AI conversation.
+Bulk close and eviction ignore that speech. Check the active card itself
+when closing a card and keep unrelated playback running.
+
+### D-159 A closed card can continue recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, closing a card during voice follow-up does not signal its
+microphone. The watchdog can stop it much later, transcribe it and route
+a delayed result into a reopened conversation. Cancel the recording and
+transcription with the card and reject results from a previous request.
+
+### D-158 A follow-up can lose its topic or reuse the wrong card   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, the hybrid detector opens a separate card for a reference
+classified as a task. It can also attach a new topic on one shared word.
+The local 0.8B replay picked 26 of 36 expected destinations. Check current
+and previous speech against recent cards, keep ties separate, and preserve
+the original transcript and readiness decision.
+
+### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an old Maya recipe overrides a new model's request format.
+The fit check also ignores engine restrictions and can require GPU memory
+for a supported CPU fallback. Resolve the current model and backend first.
+
+### D-156 Cancelling a gateway connection can stall   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, resolving the automatic model waits on the gateway even after
+cancellation. Include the model list request in the readiness cancellation
+path and keep the previous engine on a cancelled switch.
+
+### D-155 Switching a managed model can cancel its own launch   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, legacy llama.cpp and Strata launchers invalidate the pending
+catalog operation when stopping the old engine. Separate releasing a previous
+engine under the lifecycle lock from an explicit stop. The latter must also
+cancel pending work. Keep ownership if the engine refuses to stop.
+
+### D-154 Earlier playback masks can overflow at a later seek   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a mask ending before the requested audio block subtracts a
+larger window start before the overlap check discards it. A short WAV with
+a large declared length also makes the decoder repeat errors until the
+declared sample count is reached. Stop at the first incomplete sample.
+
+### D-153 An incomplete WAV header can outlive startup repair   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a correct data length hides an incorrect RIFF length. Share
+the PCM format checks with the lossless archive and repair only whole frames
+under the recording lock.
+
+### D-152 An old directory can contain a live recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, retention checks the directory timestamp alone. Writing more
+samples does not necessarily change that timestamp. The recording thread
+also holds no archive lock. Exclude busy or ambiguous paths, include channel
+timestamps and recheck immediately before deletion.
+
+### D-151 Closing an automatic answer can leave speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, automatic and F3 answers close without stopping their
+speech. The separate voice tile handler stops speech for the conversation.
+Use the same cancellation path for every live answer.
+
+### D-150 The last desktop remains in memory after F8   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, hiding the persistent picker retains the Slint image and the
+raw desktop captured by the callback. Both survive even after cancellation.
+Release both on selection, Esc, right-click, a tiny drag and repeated F8.
+
+### D-149 Windows F8 selection fails on the first drag   Severity: **P1**   Status: Candidate
+
+On `5f0c5d07` the Windows picker opens, but a native drag from (145,246)
+to (505,366) shows no outline and sends no image in either language.
+Right-click and Esc work. A separate Slint input test also lost a fast
+drag when no intermediate movement was delivered.
+
+### D-148 Basalt command targets a different CLI   Severity: P1   Status: Candidate
+
+The catalog candidate based on `aa73507d` supplies a directory as the model
+and uses unsupported server flags. Basalt 0.7.3 expects a .basalt file,
+`--alias` and `--max-context`. Its CLI rejects the doctor subcommand.
+Verify the installed runtime with a real answer before selecting the model.
+
 ### D-147 Cancelling a first local STT download can strand a cloud user   Severity: P1   Status: Candidate
 
 On `db2a9ae16`, selecting GigaAM in Settings persists the provider before any

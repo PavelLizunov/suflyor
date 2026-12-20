@@ -35,6 +35,7 @@
 //! player both rely on to line a transcript line up with its audio.
 
 use crate::audio::{AudioChunk, AudioSource};
+use crate::recording_storage::{plain_metadata, RecordingLease};
 use anyhow::{Context, Result};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
@@ -43,6 +44,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+use std::time::{Duration, SystemTime};
 
 /// Output sample rate — every `AudioChunk` is already 16 kHz mono i16
 /// ([`crate::audio::TARGET_SAMPLE_RATE`]).
@@ -55,6 +57,9 @@ const WRITER_QUEUE: usize = 256;
 /// Canonical `hound` WAV header length (RIFF + fmt(16) + data) in bytes.
 const WAV_HEADER_LEN: u64 = 44;
 
+pub(crate) const MIC_WAV: &str = "mic.wav";
+pub(crate) const SYSTEM_WAV: &str = "system.wav";
+const RECORDING_FILES: [&str; 3] = [MIC_WAV, SYSTEM_WAV, TTS_MASK_FILE];
 pub const TTS_MASK_FILE: &str = "tts-mask-v1.jsonl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,16 +107,16 @@ pub struct SessionRecorder {
     dropped: Arc<AtomicU64>,
     join: Option<JoinHandle<()>>,
     dir: PathBuf,
+    _lease: RecordingLease,
 }
 
 fn prepare_recording_dir(root: &Path, session_id: &str) -> Result<PathBuf> {
-    let id = Path::new(session_id);
     anyhow::ensure!(
-        id.file_name() == Some(id.as_os_str()),
+        crate::session_admin::is_safe_id(session_id),
         "invalid recording session id"
     );
     crate::paths::storage::create_dir(root, true).context("create recordings root")?;
-    let dir = root.join(id);
+    let dir = root.join(session_id);
     crate::paths::storage::create_dir(&dir, true).context("create recording session directory")?;
     Ok(dir)
 }
@@ -120,28 +125,19 @@ fn create_recording(
     path: &Path,
     spec: hound::WavSpec,
 ) -> hound::Result<hound::WavWriter<BufWriter<File>>> {
-    // A session owns fresh files only. Never truncate a previous recording or follow a link.
-    let mut options = File::options();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    hound::WavWriter::new(BufWriter::new(options.open(path)?), spec)
+    hound::WavWriter::new(BufWriter::new(crate::paths::create_private(path)?), spec)
 }
 
 impl SessionRecorder {
     /// Open a recorder for `session_id` under the per-user recordings root.
-    /// First repairs any crash-truncated WAVs from prior sessions, then (after
-    /// creating this session's dir) prunes to the newest `keep_sessions` so the
-    /// recordings folder can't grow without bound. WAV files are created lazily
+    /// Reserves the new session before repairing and pruning previous recordings.
+    /// WAV files are created lazily
     /// on the first sample of each channel, so a mic-only or system-only session
     /// leaves just one file.
     ///
     /// # Errors
-    /// Returns Err if the recordings directory can't be created or the writer
-    /// thread can't be spawned. Callers treat this as "record disabled this
+    /// Returns Err if storage is unavailable, the ID already has a recording,
+    /// or the writer cannot be started. Callers treat this as "record disabled this
     /// session" — it must NOT abort the session.
     pub fn start(
         session_id: &str,
@@ -151,41 +147,23 @@ impl SessionRecorder {
     ) -> Result<Self> {
         let root = recordings_dir()?;
         let session_dir = prepare_recording_dir(&root, session_id)?;
-        // Best-effort: a fixup failure must not block opening the recorder. The
-        // 30s grace skips a prior session still finalising after a rapid restart.
-        if let Err(e) = repair_unfinalized_in(&root, std::time::Duration::from_secs(30)) {
+        let rec = Self::spawn_writer(session_dir)?;
+        // A maintenance failure must never block a fresh recording.
+        let grace = Duration::from_secs(30);
+        if let Err(e) = repair_unfinalized_in(&root, grace) {
             log::warn!("recorder: WAV repair sweep failed (non-fatal): {e:#}");
         }
-        let rec = Self::spawn_writer(session_dir)?;
-        // Retention sweeps AFTER the new dir exists, so it's the newest and is
-        // always kept. A 30 s grace protects the just-created dir AND any prior
-        // session still finalising after a rapid restart. Best-effort — a prune
-        // failure must not abort recording. Count-based and age-based bounds
-        // (v0.15.0) are independent: whichever is set (non-zero) applies.
-        match prune_old_recordings_in(&root, keep_sessions, std::time::Duration::from_secs(30)) {
-            Ok(n) if n > 0 => log::info!("recorder: pruned {n} old recording session(s)"),
-            Ok(_) => {}
-            Err(e) => log::warn!("recorder: retention prune failed (non-fatal): {e:#}"),
-        }
-        match prune_recordings_older_than_in(&root, keep_days, std::time::Duration::from_secs(30)) {
-            Ok(n) if n > 0 => {
-                log::info!("recorder: pruned {n} recording(s) older than {keep_days} day(s)")
-            }
-            Ok(_) => {}
-            Err(e) => log::warn!("recorder: age prune failed (non-fatal): {e:#}"),
-        }
-        // Byte-budget backstop (fs-audit #5): applies even when count/age are 0
-        // ("keep all"), so raw audio can never fill the disk. 0 = unlimited.
-        match prune_recordings_over_total_in(
+        match prune_recordings_at(
             &root,
+            keep_sessions,
+            keep_days,
             max_total_mb,
-            std::time::Duration::from_secs(30),
+            grace,
+            SystemTime::now(),
         ) {
-            Ok(n) if n > 0 => {
-                log::info!("recorder: size-pruned {n} recording(s) to stay under {max_total_mb} MB")
-            }
-            Ok(_) => {}
-            Err(e) => log::warn!("recorder: size prune failed (non-fatal): {e:#}"),
+            Ok(n) if n > 0 => log::info!("recorder: pruned {n} recording session(s)"),
+            Err(e) => log::warn!("recorder: retention prune failed (non-fatal): {e:#}"),
+            _ => {}
         }
         Ok(rec)
     }
@@ -197,6 +175,20 @@ impl SessionRecorder {
     }
 
     fn spawn_writer(dir: PathBuf) -> Result<Self> {
+        let lease = RecordingLease::acquire(&dir).context("recording directory in use")?;
+        plain_metadata(&dir, true)?;
+        if let (Some(root), Some(id)) = (dir.parent(), dir.file_name()) {
+            anyhow::ensure!(!is_archived_session(root, id), "recording already archived");
+        }
+        // Opening each channel lazily is safe only when both belong to this
+        // session. A dangling link or leftover mask also occupies the name.
+        for name in RECORDING_FILES {
+            match dir.join(name).symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+                Ok(_) => anyhow::bail!("recording already exists"),
+            }
+        }
         let (tx, rx) = sync_channel::<RecMsg>(WRITER_QUEUE);
         let dropped = Arc::new(AtomicU64::new(0));
         let dir_for_thread = dir.clone();
@@ -204,12 +196,13 @@ impl SessionRecorder {
             .name("audio-recorder".into())
             .spawn(move || writer_loop(&rx, &dir_for_thread))
             .context("spawn audio-recorder thread")?;
-        log::info!("audio recorder started: {}", dir.display());
+        log::info!("audio recorder started");
         Ok(Self {
             tx: Some(tx),
             dropped,
             join: Some(join),
             dir,
+            _lease: lease,
         })
     }
 
@@ -428,8 +421,8 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
         match msg {
             RecMsg::Chunk(source, pcm, timestamp_ms, tts_suppressed) => {
                 let (ch, name) = match source {
-                    AudioSource::Mic => (&mut mic, "mic.wav"),
-                    AudioSource::System => (&mut sys, "system.wav"),
+                    AudioSource::Mic => (&mut mic, MIC_WAV),
+                    AudioSource::System => (&mut sys, SYSTEM_WAV),
                 };
                 let written = ch.write_chunk(dir, name, spec, &pcm, timestamp_ms);
                 if tts_suppressed && !mask_failed {
@@ -439,7 +432,7 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
                             AudioSource::System => "system",
                         };
                         if mask.is_none() {
-                            match crate::paths::open_owner_only_append(&dir.join(TTS_MASK_FILE)) {
+                            match crate::paths::create_private(&dir.join(TTS_MASK_FILE)) {
                                 Ok(file) => mask = Some(BufWriter::new(file)),
                                 Err(error) => {
                                     log::warn!("recorder: cannot create TTS mask: {error}");
@@ -466,8 +459,8 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
             RecMsg::Stop => break,
         }
     }
-    mic.finalize("mic.wav");
-    sys.finalize("system.wav");
+    mic.finalize(MIC_WAV);
+    sys.finalize(SYSTEM_WAV);
     log::debug!("audio-recorder thread exit: {}", dir.display());
 }
 
@@ -515,193 +508,151 @@ pub fn recordings_dir() -> Result<PathBuf> {
     Ok(root.join("recordings"))
 }
 
-/// Keep the newest `keep` session sub-directories of `root` (by directory
-/// modified-time), deleting older ones recursively. Returns the number removed.
-/// `keep == 0` means "unbounded" (no-op). A directory modified within `min_age`
-/// of now is NEVER deleted — it may be a session still recording or one still
-/// finalising after a rapid stop→start (an actively-written dir keeps bumping
-/// its mtime, so it always looks "recent"); this removes the only real teardown
-/// race (review v0.13.0). Best-effort: an undeletable dir is skipped, not fatal.
-///
-/// # Errors
-/// Returns Err only if `root` exists but can't be enumerated.
-pub fn prune_old_recordings_in(
+fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
+    root.parent()
+        .is_some_and(|data_root| crate::recording_storage::has_archive(data_root, id))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct RecordingInfo {
+    modified: SystemTime,
+    bytes: u64,
+    present: [bool; RECORDING_FILES.len()],
+}
+
+impl RecordingInfo {
+    fn remove(self, path: &Path) -> std::io::Result<()> {
+        // Never recursively remove a user's notes or a file added after scanning.
+        for (name, present) in RECORDING_FILES.into_iter().zip(self.present) {
+            if present {
+                std::fs::remove_file(path.join(name))?;
+            }
+        }
+        crate::recording_storage::remove_if_empty(path)
+    }
+}
+
+// Windows DirEntry timestamps can be stale. On Unix, writes to an existing
+// file don't touch its parent. Read both again under the lease before deletion.
+// Unknown entries, links and incomplete scans are never deletion candidates.
+fn recording_info(path: &Path) -> Option<RecordingInfo> {
+    let mut info = RecordingInfo {
+        modified: plain_metadata(path, true).ok()?.modified().ok()?,
+        bytes: 0,
+        present: [false; RECORDING_FILES.len()],
+    };
+    let mut empty = true;
+    for entry in std::fs::read_dir(path).ok()? {
+        let entry = entry.ok()?;
+        empty = false;
+        let name = entry.file_name();
+        let Some(index) = RECORDING_FILES.iter().position(|&file| name == file) else {
+            continue;
+        };
+        let meta = plain_metadata(&entry.path(), false).ok()?;
+        info.present[index] = true;
+        info.modified = info.modified.max(meta.modified().ok()?);
+        info.bytes = info.bytes.checked_add(meta.len())?;
+    }
+    (empty || info.present.contains(&true)).then_some(info)
+}
+
+fn lease_for_pruning(root: &Path, path: &Path, scanned: RecordingInfo) -> Option<RecordingLease> {
+    let lease = RecordingLease::acquire(path)?;
+    if is_archived_session(root, path.file_name()?) || recording_info(path)? != scanned {
+        return None;
+    }
+    Some(lease)
+}
+
+/// One scan for count, age and byte limits. Zero disables the corresponding
+/// limit. Process oldest first and charge only successful removals to the budget.
+fn prune_recordings_at(
     root: &Path,
     keep: usize,
-    min_age: std::time::Duration,
+    days: u32,
+    max_mb: u32,
+    grace: Duration,
+    now: SystemTime,
 ) -> Result<usize> {
-    if keep == 0 || !root.exists() {
+    if (keep == 0 && days == 0 && max_mb == 0) || !root.try_exists()? {
         return Ok(0);
     }
-    let now = std::time::SystemTime::now();
-    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(root)
-        .with_context(|| format!("read {}", root.display()))?
+    plain_metadata(root, true)?;
+    let mut recordings: Vec<_> = std::fs::read_dir(root)?
         .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let mtime = e.metadata().ok()?.modified().ok()?;
-            Some((mtime, e.path()))
+        .filter(|entry| !is_archived_session(root, &entry.file_name()))
+        .filter_map(|entry| {
+            let path = entry.path();
+            Some((recording_info(&path)?, path))
         })
         .collect();
-    if dirs.len() <= keep {
-        return Ok(0);
-    }
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.0)); // newest first
-    let mut removed = 0usize;
-    for (mtime, p) in dirs.into_iter().skip(keep) {
-        // Too-recent (or future-dated) dir → possibly still being written; skip.
-        if now
-            .duration_since(mtime)
-            .map(|age| age < min_age)
-            .unwrap_or(true)
-        {
+    recordings
+        .sort_unstable_by(|(a, p), (b, q)| a.modified.cmp(&b.modified).then_with(|| p.cmp(q)));
+    let excess = if keep == 0 {
+        0
+    } else {
+        recordings.len().saturating_sub(keep)
+    };
+    let max_age = Duration::from_secs(u64::from(days) * 86_400);
+    let budget = u64::from(max_mb) * 1024 * 1024;
+    let mut total = recordings
+        .iter()
+        .fold(0u64, |sum, (info, _)| sum.saturating_add(info.bytes));
+    let mut removed = 0;
+    for (i, (info, path)) in recordings.into_iter().enumerate() {
+        let Ok(age) = now.duration_since(info.modified) else {
+            continue;
+        };
+        let expired = days != 0 && age > max_age;
+        let over_budget = budget != 0 && total > budget && info.bytes != 0;
+        if age < grace || (i >= excess && !expired && !over_budget) {
             continue;
         }
-        match std::fs::remove_dir_all(&p) {
+        let Some(_lease) = lease_for_pruning(root, &path, info) else {
+            continue;
+        };
+        match info.remove(&path) {
             Ok(()) => {
+                total = total.saturating_sub(info.bytes);
                 removed += 1;
-                log::info!("recorder: pruned old recording {}", p.display());
             }
-            Err(e) => log::warn!("recorder: cannot prune {}: {e}", p.display()),
+            Err(e) => log::warn!("recorder: could not prune recording: {e}"),
         }
     }
     Ok(removed)
 }
 
-/// v0.15.0 — age-based retention: delete session sub-directories of `root`
-/// whose modified-time is older than `max_age_days` days. `max_age_days == 0`
-/// means "no age limit" (no-op). The same `min_age` grace as the count-based
-/// prune applies (an actively-written dir keeps bumping its mtime, so the
-/// current session is double-protected: it is both newest and recent).
-/// Best-effort: an undeletable dir is skipped, not fatal.
+/// Keep the newest `keep` sessions. Zero disables pruning.
 ///
 /// # Errors
-/// Returns Err only if `root` exists but can't be enumerated.
+/// Returns an error if the recordings root is inaccessible.
+pub fn prune_old_recordings_in(root: &Path, keep: usize, min_age: Duration) -> Result<usize> {
+    prune_recordings_at(root, keep, 0, 0, min_age, SystemTime::now())
+}
+
+/// Delete recordings strictly older than `max_age_days`. Zero disables pruning.
+///
+/// # Errors
+/// Returns an error if the recordings root is inaccessible.
 pub fn prune_recordings_older_than_in(
     root: &Path,
     max_age_days: u32,
-    min_age: std::time::Duration,
+    min_age: Duration,
 ) -> Result<usize> {
-    prune_recordings_older_than_at(root, max_age_days, min_age, std::time::SystemTime::now())
+    prune_recordings_at(root, 0, max_age_days, 0, min_age, SystemTime::now())
 }
 
-/// Test seam for [`prune_recordings_older_than_in`]: `now` is injected so a
-/// test can age fresh directories by passing a future clock instead of
-/// rewriting filesystem mtimes.
-fn prune_recordings_older_than_at(
-    root: &Path,
-    max_age_days: u32,
-    min_age: std::time::Duration,
-    now: std::time::SystemTime,
-) -> Result<usize> {
-    if max_age_days == 0 || !root.exists() {
-        return Ok(0);
-    }
-    let max_age = std::time::Duration::from_secs(u64::from(max_age_days) * 24 * 60 * 60);
-    let mut removed = 0usize;
-    for e in std::fs::read_dir(root)
-        .with_context(|| format!("read {}", root.display()))?
-        .flatten()
-    {
-        let p = e.path();
-        if !p.is_dir() {
-            continue;
-        }
-        let Some(mtime) = e.metadata().ok().and_then(|m| m.modified().ok()) else {
-            continue;
-        };
-        // Unknown / future-dated mtime → treat as recent, never delete.
-        let Ok(age) = now.duration_since(mtime) else {
-            continue;
-        };
-        if age < min_age || age <= max_age {
-            continue;
-        }
-        match std::fs::remove_dir_all(&p) {
-            Ok(()) => {
-                removed += 1;
-                log::info!("recorder: pruned aged recording {}", p.display());
-            }
-            Err(e) => log::warn!("recorder: cannot prune {}: {e}", p.display()),
-        }
-    }
-    Ok(removed)
-}
-
-/// fs-audit #5 — total-size retention: after the count/age prunes, delete the
-/// OLDEST `recordings\<id>\` dirs (by mtime) until the recordings tree is under
-/// `max_total_mb`. This is the byte-budget backstop the journal already has
-/// (`journal_max_total_mb`) but raw audio lacked — so even the "all (no limit)"
-/// count/age choice can't fill the disk. `max_total_mb == 0` means unbounded
-/// (no-op). The same `min_age` grace as the other prunes protects the
-/// just-created / still-finalising current dir. Best-effort: an undeletable dir
-/// is skipped, not fatal.
+/// Delete the oldest recordings until usage fits `max_total_mb`. Zero disables pruning.
 ///
 /// # Errors
-/// Returns Err only if `root` exists but can't be enumerated.
+/// Returns an error if the recordings root is inaccessible.
 pub fn prune_recordings_over_total_in(
     root: &Path,
     max_total_mb: u32,
-    min_age: std::time::Duration,
+    min_age: Duration,
 ) -> Result<usize> {
-    if max_total_mb == 0 || !root.exists() {
-        return Ok(0);
-    }
-    let budget = u64::from(max_total_mb) * 1024 * 1024;
-    let now = std::time::SystemTime::now();
-    let mut dirs: Vec<(std::time::SystemTime, u64, PathBuf)> = std::fs::read_dir(root)
-        .with_context(|| format!("read {}", root.display()))?
-        .flatten()
-        .filter(|e| e.path().is_dir())
-        .filter_map(|e| {
-            let p = e.path();
-            let mtime = e.metadata().ok()?.modified().ok()?;
-            Some((mtime, dir_size_bytes(&p), p))
-        })
-        .collect();
-    let total: u64 = dirs.iter().map(|d| d.1).sum();
-    if total <= budget {
-        return Ok(0);
-    }
-    dirs.sort_by_key(|d| d.0); // oldest first — delete oldest until under budget
-    let mut freed = 0u64;
-    let mut removed = 0usize;
-    for (mtime, size, p) in dirs {
-        if total.saturating_sub(freed) <= budget {
-            break;
-        }
-        // Too-recent / future-dated dir → may still be recording; skip.
-        if now
-            .duration_since(mtime)
-            .map(|age| age < min_age)
-            .unwrap_or(true)
-        {
-            continue;
-        }
-        match std::fs::remove_dir_all(&p) {
-            Ok(()) => {
-                removed += 1;
-                freed += size;
-                log::info!("recorder: size-pruned recording {}", p.display());
-            }
-            Err(e) => log::warn!("recorder: cannot size-prune {}: {e}", p.display()),
-        }
-    }
-    Ok(removed)
-}
-
-/// Shallow sum of file sizes directly under `dir` (recordings dirs hold only the
-/// flat `mic.wav` / `system.wav`, no nesting). Unreadable entries count as 0.
-fn dir_size_bytes(dir: &Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return 0;
-    };
-    entries
-        .flatten()
-        .filter_map(|e| e.metadata().ok())
-        .filter(std::fs::Metadata::is_file)
-        .map(|m| m.len())
-        .sum()
+    prune_recordings_at(root, 0, 0, max_total_mb, min_age, SystemTime::now())
 }
 
 /// Sweep `root/*/*.wav` and patch any header whose stored `data` size doesn't
@@ -721,33 +672,22 @@ pub fn repair_unfinalized_in(root: &Path, min_age: std::time::Duration) -> Resul
     }
     let now = std::time::SystemTime::now();
     let mut repaired = 0usize;
-    let sessions = std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))?;
+    plain_metadata(root, true)?;
+    let sessions = std::fs::read_dir(root)?;
     for session in sessions.flatten() {
         let sdir = session.path();
-        if !sdir.is_dir() {
+        if plain_metadata(&sdir, true).is_err() {
             continue;
         }
-        let Ok(files) = std::fs::read_dir(&sdir) else {
+        let Some(_lease) = RecordingLease::acquire(&sdir) else {
             continue;
         };
-        for f in files.flatten() {
-            let p = f.path();
-            if p.extension().and_then(|e| e.to_str()) != Some("wav") {
+        for name in [MIC_WAV, SYSTEM_WAV] {
+            let p = sdir.join(name);
+            let Ok(modified) = plain_metadata(&p, false).and_then(|m| m.modified()) else {
                 continue;
-            }
-            // Skip too-recent files (a still-writing prior session keeps bumping
-            // mtime, so it always looks recent → never touched while live).
-            let recent = f
-                .metadata()
-                .ok()
-                .and_then(|m| m.modified().ok())
-                .map(|mt| {
-                    now.duration_since(mt)
-                        .map(|age| age < min_age)
-                        .unwrap_or(true)
-                })
-                .unwrap_or(false);
-            if recent {
+            };
+            if !now.duration_since(modified).is_ok_and(|age| age >= min_age) {
                 continue;
             }
             match repair_wav_header(&p) {
@@ -783,30 +723,29 @@ fn repair_wav_header(path: &Path) -> Result<bool> {
     // rewrite the wrong offsets and corrupt someone else's file (review v0.13.0).
     let mut head = [0u8; 44];
     file.read_exact(&mut head).context("read header")?;
-    let canonical = &head[0..4] == b"RIFF"
-        && &head[8..12] == b"WAVE"
-        && &head[12..16] == b"fmt "
-        && u32::from_le_bytes([head[16], head[17], head[18], head[19]]) == 16
-        && &head[36..40] == b"data";
-    if !canonical {
+    let Some((channels, _)) = crate::recording_storage::pcm16_layout(&head) else {
         return Ok(false);
-    }
-    let data_bytes_actual = ((len - WAV_HEADER_LEN) & !1) as u32; // round to whole i16
-                                                                  // RIFF size = everything after the first 8 bytes = data + the 36-byte
-                                                                  // fmt/header remainder. Derive from the ROUNDED data size so the two agree
-                                                                  // for an odd-length crash-truncated file (review v0.13.0 minor).
-    let riff_size_actual = data_bytes_actual + 36;
-    // Read currently-stored data-chunk size (offset 40, u32 LE).
-    file.seek(SeekFrom::Start(40)).context("seek data size")?;
-    let mut cur = [0u8; 4];
-    file.read_exact(&mut cur).context("read data size")?;
-    if u32::from_le_bytes(cur) == data_bytes_actual {
+    };
+    let frame_bytes = u64::from(channels) * 2;
+    let data_u64 = (len - WAV_HEADER_LEN) / frame_bytes * frame_bytes;
+    let Ok(data_bytes_actual) = u32::try_from(data_u64) else {
+        return Ok(false);
+    };
+    // RIFF size = everything after the first 8 bytes = data + the 36-byte
+    // fmt/header remainder. Derive from the ROUNDED data size so the two agree
+    // for an odd-length crash-truncated file (review v0.13.0 minor).
+    let Some(riff_size_actual) = data_bytes_actual.checked_add(36) else {
+        return Ok(false);
+    };
+    if head[4..8] == riff_size_actual.to_le_bytes()
+        && head[40..44] == data_bytes_actual.to_le_bytes()
+    {
         return Ok(false); // already correct (finalised normally)
     }
     file.seek(SeekFrom::Start(4)).context("seek riff size")?;
     file.write_all(&riff_size_actual.to_le_bytes())
         .context("write riff size")?;
-    file.seek(SeekFrom::Start(40)).context("seek data size 2")?;
+    file.seek(SeekFrom::Start(40)).context("seek data size")?;
     file.write_all(&data_bytes_actual.to_le_bytes())
         .context("write data size")?;
     file.flush().context("flush header")?;
@@ -923,12 +862,29 @@ mod tests {
         let target = shared.join("existing");
         std::fs::write(&target, b"saved").unwrap();
         symlink(&target, dir.join("system.wav")).unwrap();
+        assert!(SessionRecorder::start_in(dir.clone()).is_err());
+        assert!(!dir.join("mic.wav").exists());
+        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        std::fs::remove_file(dir.join("system.wav")).unwrap();
         {
             let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
             recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
             recorder.feed(&chunk(AudioSource::System, &[1, 2]));
         }
         assert_eq!(mode(&dir.join("mic.wav")), 0o600);
+        assert_eq!(mode(&dir.join("system.wav")), 0o600);
+        assert_eq!(mode(&root), 0o700);
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&shared), 0o755);
+        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        let late = prepare_recording_dir(&root, "late_link").unwrap();
+        {
+            let recorder = SessionRecorder::start_in(late.clone()).unwrap();
+            symlink(&target, late.join("system.wav")).unwrap();
+            recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
+            recorder.feed(&chunk(AudioSource::System, &[1, 2]));
+        }
+        assert_eq!(mode(&late.join("mic.wav")), 0o600);
         assert_eq!(std::fs::read(&target).unwrap(), b"saved");
         symlink(&shared, root.join("alias")).unwrap();
         assert!(prepare_recording_dir(&root, "alias").is_err());
@@ -1020,7 +976,7 @@ mod tests {
         let remaining: u64 = std::fs::read_dir(root)
             .unwrap()
             .flatten()
-            .map(|e| dir_size_bytes(&e.path()))
+            .map(|e| recording_info(&e.path()).unwrap().bytes)
             .sum();
         assert!(
             remaining <= 1024 * 1024,
@@ -1091,6 +1047,20 @@ mod tests {
         );
     }
 
+    fn test_recording(path: &Path, samples: i16) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for i in 0..samples {
+            writer.write_sample(i).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
     #[test]
     fn repair_fixes_a_crash_truncated_header() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1100,19 +1070,7 @@ mod tests {
         // Write a real WAV, then CORRUPT its header sizes to simulate a crash
         // that wrote samples but never finalised (sizes still claim 0 data).
         let wav = sdir.join("system.wav");
-        {
-            let spec = hound::WavSpec {
-                channels: 1,
-                sample_rate: SAMPLE_RATE,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut w = hound::WavWriter::create(&wav, spec).unwrap();
-            for i in 0..1000i16 {
-                w.write_sample(i).unwrap();
-            }
-            w.finalize().unwrap();
-        }
+        test_recording(&wav, 1000);
         // Zero out the RIFF (offset 4) + data (offset 40) sizes.
         {
             let mut f = File::options().write(true).open(&wav).unwrap();
@@ -1195,7 +1153,7 @@ mod tests {
         let root = tmp.path().to_path_buf();
         let sdir = root.join("s");
         std::fs::create_dir_all(&sdir).unwrap();
-        let foreign = sdir.join("foreign.wav");
+        let foreign = sdir.join("mic.wav");
         let mut bytes = vec![0u8; 64];
         bytes[0..4].copy_from_slice(b"RIFF");
         bytes[4..8].copy_from_slice(&999u32.to_le_bytes()); // wrong riff size
@@ -1214,6 +1172,39 @@ mod tests {
             foreign_before,
             "foreign WAV must be byte-identical after the sweep"
         );
+    }
+
+    #[test]
+    fn maintenance_leaves_imports_and_notes_untouched() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let dir = root.join("mixed");
+        std::fs::create_dir(&dir)?;
+        let other = dir.join("import.wav");
+        test_recording(&other, 20);
+        let mut bytes = std::fs::read(&other)?;
+        bytes[4..8].fill(0);
+        std::fs::write(&other, &bytes)?;
+        let notes = dir.join("notes.txt");
+        std::fs::write(&notes, b"keep")?;
+        let mic = dir.join("mic.wav");
+        test_recording(&mic, 8);
+        std::fs::write(dir.join(TTS_MASK_FILE), b"{}")?;
+
+        assert_eq!(repair_unfinalized_in(root, Duration::ZERO)?, 0);
+        let future = SystemTime::now() + Duration::from_secs(2 * 86_400);
+        assert_eq!(
+            prune_recordings_at(root, 0, 1, 0, Duration::ZERO, future)?,
+            1
+        );
+        assert!(!mic.exists() && !dir.join(TTS_MASK_FILE).exists());
+        assert_eq!(std::fs::read(other)?, bytes);
+        assert_eq!(std::fs::read(notes)?, b"keep");
+        assert_eq!(
+            prune_recordings_at(root, 0, 1, 0, Duration::ZERO, future)?,
+            0
+        );
+        Ok(())
     }
 
     #[test]
@@ -1280,7 +1271,38 @@ mod tests {
         assert_eq!(repair_unfinalized_in(tmp.path(), z).unwrap(), 0);
     }
 
-    // ── prune_recordings_older_than_* — v0.15.0 age-based retention ──
+    fn prune_recordings_older_than_at(
+        root: &Path,
+        days: u32,
+        grace: Duration,
+        now: SystemTime,
+    ) -> Result<usize> {
+        prune_recordings_at(root, 0, days, 0, grace, now)
+    }
+
+    #[test]
+    fn combined_retention_counts_a_removal_only_once_and_keeps_recent_audio() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path();
+        let now = SystemTime::now() + Duration::from_secs(10 * 86_400);
+        for (id, days, kb) in [
+            ("expired", 8, 128),
+            ("old", 6, 512),
+            ("middle", 3, 512),
+            ("latest", 1, 512),
+        ] {
+            let dir = root.join(id);
+            std::fs::create_dir(&dir)?;
+            let wav = File::create(dir.join("mic.wav"))?;
+            wav.set_len(kb * 1024)?;
+            wav.set_modified(now - Duration::from_secs(days * 86_400))?;
+        }
+        assert_eq!(prune_recordings_at(root, 3, 7, 1, Duration::ZERO, now)?, 2);
+        assert!(!root.join("expired").exists() && !root.join("old").exists());
+        assert!(root.join("middle").is_dir() && root.join("latest").is_dir());
+        assert_eq!(prune_recordings_at(root, 3, 7, 1, Duration::ZERO, now)?, 0);
+        Ok(())
+    }
 
     #[test]
     fn age_prune_zero_days_is_noop_and_fresh_dirs_survive() {
@@ -1437,35 +1459,246 @@ mod tests {
         assert_eq!(mode, 0o600);
     }
 
+    #[test]
+    fn mask_appearing_after_start_is_never_overwritten_or_extended() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let rec = SessionRecorder::start_in(tmp.path().to_owned())?;
+        let mask = tmp.path().join(TTS_MASK_FILE);
+        let previous = b"{\"source\":\"mic\",\"start_sample\":0,\"end_sample\":320}\n";
+        std::fs::write(&mask, previous)?;
+        rec.feed_with_tts_mask(&chunk_ts(AudioSource::System, &[7; 320], 20), true);
+        drop(rec);
+        assert_eq!(std::fs::read(mask)?, previous);
+        assert_eq!(load_tts_mask_in(tmp.path())?.len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn retention_rechecks_busy_changed_and_archived_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let dir = root.join("old");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mic.wav"), b"fixture").unwrap();
+        let scanned = recording_info(&dir).unwrap();
+        let busy = RecordingLease::acquire(&dir).unwrap();
+        assert!(lease_for_pruning(&root, &dir, scanned).is_none());
+        drop(busy);
+        let before_write = RecordingInfo {
+            modified: scanned.modified - Duration::from_secs(1),
+            ..scanned
+        };
+        assert!(lease_for_pruning(&root, &dir, before_write).is_none());
+        assert!(lease_for_pruning(&root, &dir, scanned).is_some());
+        let archive = tmp.path().join("archived-recordings/old");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("mic.flac"), b"fixture").unwrap();
+        assert!(lease_for_pruning(&root, &dir, scanned).is_none());
+    }
+
+    #[test]
+    fn repair_fixes_stale_riff_size_when_data_size_matches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let sdir = root.join("s");
+        std::fs::create_dir_all(&sdir).unwrap();
+        let wav = sdir.join("system.wav");
+        test_recording(&wav, 100);
+        // A crash between the two finalize writes leaves data size correct but
+        // the RIFF size stale; the old sweep checked only the data size.
+        {
+            let mut f = File::options().write(true).open(&wav).unwrap();
+            f.seek(SeekFrom::Start(4)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+        }
+        assert_eq!(
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            1
+        );
+        let bytes = std::fs::read(&wav).unwrap();
+        let len = bytes.len() as u32;
+        assert_eq!(
+            u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+            len - 8
+        );
+        assert_eq!(
+            u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]),
+            len - 44
+        );
+        let samples = hound::WavReader::open(&wav)
+            .unwrap()
+            .into_samples::<i16>()
+            .count();
+        assert_eq!(samples, 100);
+        assert_eq!(
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn repair_skips_directory_held_by_transfer_lease() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let sdir = root.join("s");
+        std::fs::create_dir_all(&sdir).unwrap();
+        let wav = sdir.join("system.wav");
+        test_recording(&wav, 1);
+        {
+            let mut f = File::options().write(true).open(&wav).unwrap();
+            f.seek(SeekFrom::Start(40)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+        }
+        let before = std::fs::read(&wav).unwrap();
+        let lease = RecordingLease::acquire(&sdir).unwrap();
+        assert_eq!(
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            0
+        );
+        assert_eq!(std::fs::read(&wav).unwrap(), before);
+        drop(lease);
+        assert_eq!(
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            1
+        );
+    }
+
     #[cfg(unix)]
     #[test]
-    fn tts_mask_repairs_existing_mode_before_appending_without_truncation() {
-        use std::os::unix::fs::PermissionsExt;
+    fn repair_skips_symlinked_sessions_and_files() {
+        use std::os::unix::fs::symlink;
 
         let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join(TTS_MASK_FILE);
-        let previous = b"{\"source\":\"mic\",\"start_sample\":0,\"end_sample\":320}\n";
-        std::fs::write(&path, previous).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-
-        let recorder = SessionRecorder::start_in(tmp.path().to_owned()).unwrap();
-        recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &[7; 320], 20), true);
-        drop(recorder);
-
+        let root = tmp.path().join("recordings");
+        let external = tmp.path().join("external");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&external).unwrap();
+        let outside = external.join("outside.wav");
+        test_recording(&outside, 1);
+        {
+            let mut f = File::options().write(true).open(&outside).unwrap();
+            f.seek(SeekFrom::Start(40)).unwrap();
+            f.write_all(&0u32.to_le_bytes()).unwrap();
+        }
+        let before = std::fs::read(&outside).unwrap();
+        symlink(&external, root.join("linked_dir")).unwrap();
         assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            0
         );
-        assert!(std::fs::read(&path).unwrap().starts_with(previous));
-        let spans = load_tts_mask_in(tmp.path()).unwrap();
-        assert_eq!(spans.len(), 2);
+        assert_eq!(std::fs::read(&outside).unwrap(), before);
+
+        let sdir = root.join("session");
+        std::fs::create_dir_all(&sdir).unwrap();
+        symlink(&outside, sdir.join("system.wav")).unwrap();
         assert_eq!(
-            spans[1],
-            TtsMaskSpan {
-                source: AudioSource::System,
-                start_sample: 0,
-                end_sample: 320,
-            }
+            repair_unfinalized_in(&root, std::time::Duration::ZERO).unwrap(),
+            0
         );
+        assert_eq!(std::fs::read(&outside).unwrap(), before);
+    }
+
+    #[test]
+    fn recording_mtime_uses_latest_direct_file_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("s");
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("mic.wav");
+        std::fs::write(&wav, b"old").unwrap();
+        let base = recording_info(&dir).unwrap();
+        let future = base.modified + Duration::from_secs(60);
+        let file = File::options().write(true).open(&wav).unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(future))
+            .unwrap();
+        assert!(recording_info(&dir).unwrap().modified >= future);
+    }
+
+    #[test]
+    fn reused_session_never_combines_channel_files() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        for name in RECORDING_FILES {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir)?;
+            std::fs::write(dir.join(name), b"preserve")?;
+            assert!(
+                SessionRecorder::start_in(dir.clone()).is_err(),
+                "accepted {name}"
+            );
+            assert_eq!(std::fs::read(dir.join(name))?, b"preserve");
+            assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
+            std::fs::remove_file(dir.join(name))?;
+            let retry = SessionRecorder::start_in(dir.clone())?;
+            retry.feed(&chunk(AudioSource::System, &[1, 2, 3]));
+            drop(retry);
+            assert!(dir.join(SYSTEM_WAV).exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn active_recorder_rejects_second_writer_and_blocks_pruning() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let active = root.join("active");
+        let rec = SessionRecorder::start_in(active.clone()).unwrap();
+        assert!(SessionRecorder::start_in(active.clone()).is_err());
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        let other_wav = other.join("mic.wav");
+        std::fs::write(&other_wav, b"new").unwrap();
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+        File::options()
+            .write(true)
+            .open(&other_wav)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(future))
+            .unwrap();
+        assert_eq!(
+            prune_old_recordings_in(&root, 1, std::time::Duration::ZERO).unwrap(),
+            0
+        );
+        assert!(active.exists() && other.exists());
+        rec.feed(&chunk(AudioSource::Mic, &[10, 20, 30]));
+        drop(rec);
+        let saved: Vec<i16> = hound::WavReader::open(active.join("mic.wav"))
+            .unwrap()
+            .into_samples::<i16>()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(saved, vec![10, 20, 30]);
+    }
+
+    #[test]
+    fn retention_skips_partially_archived_recordings() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let archived = tmp.path().join("archived-recordings");
+        std::fs::create_dir_all(root.join("partial")).unwrap();
+        std::fs::create_dir_all(root.join("old")).unwrap();
+        std::fs::create_dir_all(root.join("fresh")).unwrap();
+        std::fs::create_dir_all(archived.join("partial")).unwrap();
+
+        std::fs::write(root.join("partial/system.wav"), vec![1u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(archived.join("partial/mic.wav.gz"), b"fixture").unwrap();
+        std::fs::write(root.join("old/mic.wav"), vec![2u8; 2 * 1024 * 1024]).unwrap();
+        std::fs::write(root.join("fresh/mic.wav"), vec![3u8; 64]).unwrap();
+
+        // Count prune (keep=1) must not delete `partial` or count it against `fresh`.
+        let removed_count = prune_old_recordings_in(&root, 1, std::time::Duration::ZERO).unwrap();
+        assert_eq!(removed_count, 1);
+        assert!(root.join("partial/system.wav").is_file());
+
+        // Age prune must also keep `partial`.
+        let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10 * 86400);
+        let removed_age =
+            prune_recordings_older_than_at(&root, 1, std::time::Duration::ZERO, future).unwrap();
+        assert_eq!(removed_age, 1);
+        assert!(root.join("partial/system.wav").is_file());
+
+        // Size prune (1 MB cap) must also skip `partial`.
+        let removed_size =
+            prune_recordings_over_total_in(&root, 1, std::time::Duration::ZERO).unwrap();
+        assert_eq!(removed_size, 0);
+        assert!(root.join("partial/system.wav").is_file());
     }
 }

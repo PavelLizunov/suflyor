@@ -212,7 +212,9 @@ Item {
       Tile.Label {
         visible: !root.p("empty", false) && !root.p("has-audio", false)
         Layout.fillWidth: true
-        text: root.service ? root.service.tr("Audio not saved", []) : ""
+        text: root.service ? root.service.tr(root.p("audio-archived", false)
+          ? "Audio is compressed in the archive. Restore it in Session archive to play."
+          : "Audio not saved", []) : ""
         color: Commons.Color.muted
         font.pixelSize: Commons.Style.font.caption
         horizontalAlignment: Text.AlignHCenter

@@ -106,6 +106,13 @@ pub(crate) fn register_tile_stream(tile_id: i32, handle: tokio::task::AbortHandl
     });
 }
 
+/// An undo may reopen the same card before a completed task reaches the UI.
+pub(crate) fn tile_task_is_current(tile_id: i32, task: tokio::task::Id) -> bool {
+    TILE_STREAMS.with(|streams| {
+        matches!(streams.borrow().get(&tile_id), Some(Some(handle)) if handle.id() == task)
+    })
+}
+
 /// Abort + forget the AI task for ONE tile (its close handler / cap-eviction).
 /// No-op for an unset id (-1) or a tile with no in-flight request.
 pub(crate) fn abort_tile_stream(tile_id: i32) {
@@ -235,6 +242,20 @@ pub(crate) fn wire_tile_drag(tile: &TileWindow) {
         tile.set_tile_id(next_tile_id());
     }
     open_tile_request(tile.get_tile_id());
+    let weak = tile.as_weak();
+    tile.on_pin_clicked(move || {
+        if let Some(t) = weak.upgrade() {
+            t.set_pinned(!t.get_pinned());
+        }
+    });
+    let weak = tile.as_weak();
+    tile.on_maximize_clicked(move || {
+        if let Some(t) = weak.upgrade() {
+            if let Ok(hwnd) = grab_hwnd(t.window()) {
+                toggle_tile_maximize(hwnd, &t);
+            }
+        }
+    });
     // Seed this tile's Theme global from the process-global scheme. Called on
     // every tile-creation path, so newly-spawned tiles inherit the live choice
     // without threading the value through 5 call sites.
@@ -458,6 +479,44 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
     super::realize_with_retries(tile, attempt, fallback);
 }
 
+/// A tile owns the callback. A weak list avoids keeping every other tile alive.
+/// The sequence remains valid even after the native window has gone away.
+pub(crate) fn wire_tile_close(
+    tile: &TileWindow,
+    tiles: &super::TileWindows,
+    overlay: &slint::Weak<super::OverlayBarWindow>,
+    retire: impl Fn(TileWindow) + 'static,
+) {
+    let weak = tile.as_weak();
+    let tiles = std::rc::Rc::downgrade(tiles);
+    let overlay = overlay.clone();
+    tile.on_close_clicked(move || {
+        let Some(tile) = weak.upgrade() else { return };
+        let sequence = tile.get_sequence();
+        let _ = tile.hide();
+        slint_replay::win32::force_hide(tile.window());
+        if let Some(tiles) = tiles.upgrade() {
+            tiles
+                .borrow_mut()
+                .retain(|item| item.get_sequence() != sequence);
+            super::refresh_open_tiles(&overlay, &tiles);
+        }
+        retire(tile);
+    });
+}
+
+pub(crate) fn wire_answer_close(
+    tile: &TileWindow,
+    bridge: &std::sync::Arc<super::OverlayBarBridge>,
+    tiles: &super::TileWindows,
+) {
+    let owner = bridge.clone();
+    wire_tile_close(tile, tiles, &bridge.overlay_weak, move |tile| {
+        owner.cancel_tile_request(&tile);
+        owner.drop_conversation(tile.get_convo_id());
+    });
+}
+
 /// Put a realized tile at (x, y). On Linux the move, pin and capture exclusion
 /// go in one compositor request: each separate `hyprctl` round trip kept a new
 /// tile centred for seconds on a busy compositor. I1 still holds there — a
@@ -485,6 +544,36 @@ mod cascade_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn closing_a_hidden_tile_retires_only_its_request_and_updates_the_bar() {
+        use std::{cell::RefCell, rc::Rc};
+        i_slint_backend_testing::init_no_event_loop();
+        let bar = crate::OverlayBarWindow::new().unwrap();
+        let tiles = Rc::new(RefCell::new(Vec::new()));
+        for sequence in [101, 102] {
+            let tile = TileWindow::new().unwrap();
+            tile.set_sequence(sequence);
+            tile.set_tile_id(next_tile_id());
+            open_tile_request(tile.get_tile_id());
+            wire_tile_close(&tile, &tiles, &bar.as_weak(), |t| {
+                abort_tile_stream(t.get_tile_id())
+            });
+            tiles.borrow_mut().push(tile);
+        }
+        assert_eq!(Rc::strong_count(&tiles), 1);
+        let first = tiles.borrow()[0].clone_strong();
+        let last = tiles.borrow()[1].clone_strong();
+        first.invoke_close_clicked();
+        assert!(!tile_request_open(first.get_tile_id()));
+        assert!(tile_request_open(last.get_tile_id()));
+        assert_eq!(tiles.borrow()[0].get_sequence(), 102);
+        assert_eq!(bar.get_open_tiles(), 1);
+        last.invoke_close_clicked();
+        assert_eq!(bar.get_open_tiles(), 0);
+        assert!(tiles.borrow().is_empty());
+    }
+
     #[tokio::test]
     async fn closed_tiles_abort_active_queued_and_late_registered_tasks_independently() {
         let first = next_tile_id();
@@ -496,6 +585,9 @@ mod cascade_tests {
         let b = pending();
         register_tile_stream(first, a.abort_handle());
         register_tile_stream(second, b.abort_handle());
+        let a_id = a.id();
+        assert!(tile_task_is_current(first, a_id));
+        assert!(!tile_task_is_current(first, b.id()));
         abort_tile_stream(first);
         assert!(a.await.unwrap_err().is_cancelled());
         assert!(
@@ -509,6 +601,8 @@ mod cascade_tests {
             late.await.unwrap_err().is_cancelled(),
             "closed prompt callback cannot restart work"
         );
+        open_tile_request(first);
+        assert!(!tile_task_is_current(first, a_id));
         abort_all_tile_streams();
         assert!(b.await.unwrap_err().is_cancelled());
         assert!(!tile_request_open(second));

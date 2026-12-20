@@ -11,12 +11,13 @@
 //! and is not offered tools again until the app restarts.
 
 use super::control::{
-    apply_local_no_think, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, transport_failure_kind,
+    apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
+    http_client_for_endpoint, transport_failure_kind,
 };
 use super::tools;
 use super::tps::record_stream_tps;
 use super::types::{AiEndpoint, AiEvent, AiProtocol, ChatMessage};
+use crate::local_ai::catalog::RequestMode;
 use anyhow::{anyhow, Context, Result};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -135,11 +136,13 @@ struct StepOutcome {
     completion_tokens: Option<u64>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn stream_agent(
     endpoint: AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
-    no_think: bool,
+    fast: bool,
+    mode: RequestMode,
     tx: mpsc::Sender<AiEvent>,
     request_id: u64,
     request_started_at: Instant,
@@ -158,7 +161,7 @@ pub(crate) async fn stream_agent(
         }
     }
     let mut defs = tools::definitions(web, &tools::today_utc());
-    if no_think {
+    if fast {
         // Fast answers used no local lookup loop; the explicit web opt-in adds only web tools.
         if let Some(defs) = defs.as_array_mut() {
             defs.retain(|tool| {
@@ -180,7 +183,7 @@ pub(crate) async fn stream_agent(
             return Ok(());
         }
         let offer_tools = step < MAX_TOOL_STEPS
-            && if no_think {
+            && if fast {
                 tool_calls < FAST_TOOL_CALLS && !fast_tool_budget.is_zero()
             } else {
                 Instant::now() < tools_until
@@ -198,7 +201,7 @@ pub(crate) async fn stream_agent(
         apply_prompt_cache(&mut body);
         apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
         apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
-        apply_local_no_think(&mut body, no_think);
+        apply_local_policy(&mut body, &endpoint, mode);
         super::local_server::apply_server_hints(&mut body, &endpoint).await;
         log::info!(
             "AI agent step {step} (model={}, msgs={}, tools={offer_tools})",
@@ -209,7 +212,9 @@ pub(crate) async fn stream_agent(
             "{}/chat/completions",
             endpoint.base_url.trim_end_matches('/')
         );
-        let mut request = http_client().post(&url).timeout(Duration::from_secs(120));
+        let mut request = http_client_for_endpoint(&endpoint)
+            .post(&url)
+            .timeout(Duration::from_secs(120));
         if !endpoint.bearer.is_empty() {
             request = request.bearer_auth(&endpoint.bearer);
         }
@@ -243,7 +248,7 @@ pub(crate) async fn stream_agent(
                     endpoint,
                     messages,
                     max_tokens,
-                    no_think,
+                    mode,
                     tx,
                     request_id,
                     request_started_at,
@@ -271,7 +276,7 @@ pub(crate) async fn stream_agent(
             }
             history.push(assistant);
             for call in &outcome.calls {
-                if no_think && (tool_calls >= FAST_TOOL_CALLS || fast_tool_budget.is_zero()) {
+                if fast && (tool_calls >= FAST_TOOL_CALLS || fast_tool_budget.is_zero()) {
                     history.push(json!({
                         "role": "tool",
                         "tool_call_id": call.id,
@@ -291,7 +296,7 @@ pub(crate) async fn stream_agent(
                     return Ok(());
                 }
                 tool_calls += 1;
-                let timeout = if no_think {
+                let timeout = if fast {
                     TOOL_TIMEOUT.min(fast_tool_budget)
                 } else {
                     TOOL_TIMEOUT

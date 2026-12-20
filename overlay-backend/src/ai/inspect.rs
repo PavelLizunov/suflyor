@@ -1,6 +1,6 @@
 use super::control::{
-    apply_local_no_think, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client, resolve_managed_mlx_endpoint, transport_failure_kind,
+    apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
+    http_client_for_endpoint, resolve_managed_mlx_endpoint, transport_failure_kind,
 };
 use super::provider;
 use super::stream::codex_failure_message;
@@ -88,6 +88,7 @@ pub async fn test_connection(base_url: String, bearer: String, model: String) ->
         model,
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     })
     .await
 }
@@ -171,14 +172,26 @@ impl std::fmt::Display for CompatibleHttpStatus {
 
 impl std::error::Error for CompatibleHttpStatus {}
 
+/// Send a multimodal or custom-message probe and require a meaningful visible
+/// text reply (not an empty HTTP 200 or reasoning-only payload).
+pub async fn probe_compatible_messages(
+    endpoint: &AiEndpoint,
+    messages: &[ChatMessage],
+) -> Result<String> {
+    inspect_completion(endpoint.clone(), messages, true).await
+}
+
 async fn inspect_completion(
     endpoint: AiEndpoint,
     messages: &[ChatMessage],
     require_answer: bool,
 ) -> Result<String> {
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint).await?;
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
     let url = format!(
@@ -186,6 +199,10 @@ async fn inspect_completion(
         endpoint.base_url.trim_end_matches('/'),
         provider::endpoint_path(endpoint.protocol)?
     );
+    let has_image = messages.iter().any(|message| {
+        matches!(&message.content, MessageContent::Parts(parts)
+            if parts.iter().any(|part| matches!(part, ContentPart::ImageUrl { .. })))
+    });
     let max_tokens = if !require_answer {
         1
     } else if endpoint
@@ -194,6 +211,8 @@ async fn inspect_completion(
         .starts_with("inkling-2-mini-")
     {
         256
+    } else if has_image {
+        64
     } else {
         32
     };
@@ -209,18 +228,23 @@ async fn inspect_completion(
     if require_answer {
         apply_prompt_cache(&mut body);
         if endpoint.is_local {
-            apply_local_no_think(&mut body, true);
+            apply_local_policy(
+                &mut body,
+                &endpoint,
+                crate::local_ai::catalog::RequestMode::Probe,
+            );
             apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
             super::local_server::apply_server_hints(&mut body, &endpoint).await;
         }
     }
-    let request = http_client()
-        .post(url)
-        .timeout(std::time::Duration::from_secs(if require_answer {
-            60
-        } else {
-            10
-        }));
+    let request =
+        http_client_for_endpoint(&endpoint)
+            .post(url)
+            .timeout(std::time::Duration::from_secs(if require_answer {
+                60
+            } else {
+                10
+            }));
     let request = provider::authorize(request, endpoint.protocol, &endpoint.bearer);
     let resp = request.json(&body).send().await.map_err(|error| {
         log::warn!(
@@ -237,11 +261,8 @@ async fn inspect_completion(
         return Ok(format!("HTTP {}", status.as_u16()));
     }
     let value: Value = resp.json().await.context("parse completion")?;
-    value
-        .pointer("/choices/0/message/content")
-        .and_then(Value::as_str)
-        .and_then(crate::local_ai::meaningful_reply_text)
-        .ok_or_else(|| anyhow!("no visible answer"))
+    let (text, _) = provider::parse_completion(endpoint.protocol, &value, 0.0);
+    crate::local_ai::meaningful_reply_text(&text).ok_or_else(|| anyhow!("no visible answer"))
 }
 
 pub async fn list_models(base_url: &str, bearer: &str) -> Result<Vec<String>> {
@@ -252,6 +273,7 @@ pub async fn list_models(base_url: &str, bearer: &str) -> Result<Vec<String>> {
         model: String::new(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     })
     .await
 }
@@ -267,11 +289,14 @@ pub async fn list_models_endpoint(endpoint: &AiEndpoint) -> Result<Vec<String>> 
         return Ok(Vec::new());
     }
     let (endpoint, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
-    {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
-    let client = http_client();
+    let client = http_client_for_endpoint(&endpoint);
     let url = format!("{}/models", endpoint.base_url.trim_end_matches('/'));
     let mut req = client.get(&url).timeout(std::time::Duration::from_secs(8));
     if !endpoint.bearer.is_empty() {

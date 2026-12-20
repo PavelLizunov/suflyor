@@ -57,6 +57,9 @@ const KNOWN_PORTS: &[(u16, &str)] = &[
     (5000, "text-generation-webui"),
     (8000, ""),
     (8090, ""),
+    (8091, "PolyStrata"),
+    (8092, "Basalt"),
+    (17870, "Plinth"),
 ];
 
 fn advertised_models(body: &str) -> Vec<String> {

@@ -1,35 +1,21 @@
 //! Push-to-talk (PTT) ask flow carved out of `tile_ask.rs` (the `tile_ask`
-//! split — see `docs/overlay-host-modular-structure-current.md`). The 30s
-//! lost-pointer-up watchdog (`spawn_ptt_watchdog`), the generic PTT tile-error
-//! helper (`ptt_tile_error`), and the per-PTT ask entrypoint (`fire_ptt_ask`)
+//! split — see `docs/overlay-host-modular-structure-current.md`). The generic
+//! PTT tile-error helper (`ptt_tile_error`) and the per-PTT ask (`fire_ptt_ask`)
 //! that records + transcribes off the UI thread then streams the answer into
 //! its own tile via the independent `PttStreamSink`. Reached from `main`'s
 //! hotkey dispatch through the `use tile_ptt::*;` re-export.
 //!
 //! NOTE (§7): the crate-root symbols this module uses are imported below.
 use super::{
-    ai, apply_tile_hwnd_with_monitor, audio, classify_ai_error, fire_followup_ask, fire_regenerate,
-    grab_hwnd, journal, live_route, markdown, present_tile_window, refresh_open_tiles,
-    resolve_route_endpoint, route_needs_mlx, select_recent_labeled, show_mlx_runtime_error, stt,
-    toggle_tile_maximize, user_turn_markdown, warn_if_over_cost_cap, wire_copy, wire_escalate,
-    wire_speak, wire_tile_drag, wire_voice_followup, Arc, AskRoute, AtomicBool, ComponentHandle,
-    Duration, MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink,
-    RuntimeEvents, SharedSlintRuntime, SharedString, TileWindow, TileWindows, VecModel,
-    AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    ai, apply_tile_hwnd_with_monitor, audio, classify_ai_error, journal, markdown,
+    present_tile_window, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx,
+    select_recent_labeled, show_mlx_runtime_error, stt, user_turn_markdown, warn_if_over_cost_cap,
+    wire_tile_drag, Arc, AskRoute, ComponentHandle, MarkdownBlock, ModelRc, Ordering,
+    OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
+    SharedString, TileWindow, TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ,
+    TILE_DISPLAY_SEQ,
 };
 use overlay_backend::config::SttBackendCfg;
-/// Phase E6 v42 — hard cap on a push-to-record hold (30 s). Backstop for a
-/// lost pointer-up (alt-tab / focus loss mid-hold): without it the record
-/// thread would loop forever on the stop flag and the PTT guard would stay
-/// stuck, permanently blocking the feature. Forcing `stop` after the cap
-/// makes the thread finish + ship its PCM, which the drain timer uses to
-/// self-heal the guard.
-pub(crate) fn spawn_ptt_watchdog(stop: Arc<AtomicBool>) {
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_secs(30));
-        stop.store(true, Ordering::Release);
-    });
-}
 
 fn ptt_initial_copy(is_ru: bool) -> (&'static str, &'static str, &'static str, &'static str) {
     if is_ru {
@@ -152,97 +138,15 @@ pub(crate) fn fire_ptt_ask(
         lang: SharedString::from(""),
         marked: false,
     }])));
-    let weak_close = tile.as_weak();
-    let vec_for_close = tiles.clone();
-    let weak_overlay_close = weak_overlay.clone();
-    let bridge_for_close = bridge.clone();
-    tile.on_close_clicked(move || {
-        if let Some(t) = weak_close.upgrade() {
-            bridge_for_close.cancel_tile_request(&t);
-            // Closing the tile that's being read aloud must silence it.
-            super::stop_if_speaking(t.get_convo_id());
-            // FIX #8 — prune this tile's conversation (no-op if none).
-            bridge_for_close.drop_conversation(t.get_convo_id());
-            let sequence = t.get_sequence();
-            let _ = t.hide();
-            slint_replay::win32::force_hide(t.window());
-            vec_for_close
-                .borrow_mut()
-                .retain(|item| item.get_sequence() != sequence);
-            refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-        }
-    });
-    let weak_pin = tile.as_weak();
-    tile.on_pin_clicked(move || {
-        if let Some(t) = weak_pin.upgrade() {
-            let new = !t.get_pinned();
-            t.set_pinned(new);
-        }
-    });
-    let weak_max = tile.as_weak();
-    tile.on_maximize_clicked(move || {
-        if let Some(t) = weak_max.upgrade() {
-            let Ok(hwnd) = grab_hwnd(t.window()) else {
-                return;
-            };
-            toggle_tile_maximize(hwnd, &t);
-        }
-    });
-    // V0.8.1 — per-tile live route (sticky-cloud after 🧠). PTT starts Text.
-    let live = live_route(AskRoute::Text);
-    // Phase E6 v45 — continue-dialog follow-ups on PTT answer tiles.
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        let live_fu = live.clone();
-        tile.on_followup_submitted(move |q| {
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                live_fu.get(),
-            );
-        });
-    }
-    // V5 — 🔄 regenerate, available on every answer tile (re-runs via the text
-    // endpoint for F9/PTT tiles, vision endpoint for F8 tiles).
-    tile.set_can_regenerate(true);
-    {
-        let weak_re = tile.as_weak();
-        let bridge_re = bridge.clone();
-        let events_re = events.clone();
-        let cfg_re = cfg.clone();
-        let slint_rt_re = slint_rt.clone();
-        let rt_handle_re = rt_handle.clone();
-        let live_re = live.clone();
-        tile.on_regenerate_clicked(move || {
-            fire_regenerate(
-                convo_id,
-                weak_re.clone(),
-                &bridge_re,
-                &events_re,
-                &cfg_re,
-                &slint_rt_re,
-                &rt_handle_re,
-                live_re.get(),
-            );
-        });
-    }
-    // V5 — 🎤 voice follow-up. Reads the live route (sticky-cloud aware).
-    wire_voice_followup(&tile, convo_id, live.clone(), cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
-    // V0.8.0 (Поток D) — 🧠 escalate to cloud; V0.8.1 — flips `live` to Cloud.
-    wire_escalate(
-        &tile, convo_id, &live, bridge, events, cfg, slint_rt, rt_handle,
+    super::wire_answer_close(&tile, bridge, tiles);
+    super::wire_answer_dialog(
+        &tile,
+        AskRoute::Text,
+        true,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
     );
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
@@ -377,6 +281,7 @@ pub(crate) fn fire_ptt_ask(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // Reflect the recognised question in the tile chrome.
         {
             let q = question.clone();
@@ -479,6 +384,7 @@ pub(crate) fn fire_ptt_ask(
                 model: model.clone(),
                 reasoning_effort,
                 is_local,
+                local_policy,
             },
             messages,
             AI_STREAM_MAX_TOKENS,

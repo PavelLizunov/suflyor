@@ -1,8 +1,9 @@
 //! Session-local detection and question storage; never sends an answer request.
 
 use super::{
-    analyze_rules, text_rules, Analysis, AnalysisInput, OpenTileSummary, Question, ReviewReason,
-    Segment, SemanticEngine, SemanticSource, SuggestedTarget, TermNormalizer, MAX_INPUT_BYTES,
+    analyze_rules, hybrid_step, Analysis, AnalysisInput, HybridStep, OpenTileSummary, Question,
+    ReviewReason, Segment, SemanticEngine, SemanticSource, SuggestedTarget, TermNormalizer,
+    MAX_INPUT_BYTES,
 };
 use crate::audio::AudioSource;
 use crate::config::Config;
@@ -16,11 +17,12 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{watch, MutexGuard, Notify};
+use tokio::sync::{mpsc, watch, MutexGuard, Notify};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 pub const INCOMPLETE_REVIEW_TIMEOUT: Duration = Duration::from_secs(6);
+const PAUSE_RECHECK: Duration = Duration::from_millis(1200);
 const BACKOFF: [Duration; 3] = [
     Duration::from_secs(15),
     Duration::from_secs(30),
@@ -125,6 +127,36 @@ pub struct LiveSnapshot {
     pub review_only_questions: Vec<QuestionPreview>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionSource {
+    RulesFast,
+    AfterPause,
+    TDecision,
+    RulesFallback,
+}
+
+impl DecisionSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::AfterPause => "rules_after_pause",
+            Self::RulesFast => "rules_fast",
+            Self::TDecision => "t_decision",
+            Self::RulesFallback => "rules_fallback",
+        }
+    }
+}
+
+/// A bounded, single-consumer stream. Unlike a watch snapshot, a decision
+/// is delivered once, even when tiles close or the queue UI refreshes.
+#[derive(Debug)]
+pub struct LiveDecision {
+    pub epoch: u64,
+    pub source: SemanticSource,
+    pub detector: DecisionSource,
+    pub text: String,
+    pub ready: Vec<String>,
+}
+
 struct Ingress {
     segment: Segment,
     speech_end_ts_ms: u64,
@@ -134,6 +166,7 @@ struct Ingress {
 }
 
 struct SharedState {
+    decisions: Option<mpsc::Sender<LiveDecision>>,
     epoch: u64,
     status: LiveStatus,
     metrics: LiveMetrics,
@@ -148,6 +181,7 @@ struct SharedState {
 impl SharedState {
     fn new(status: LiveStatus) -> Self {
         Self {
+            decisions: None,
             epoch: 0,
             status,
             metrics: LiveMetrics::default(),
@@ -157,6 +191,21 @@ impl SharedState {
             questions: VecDeque::new(),
             next_question_id: 1,
             waiting_for_continuation: false,
+        }
+    }
+
+    fn report(&mut self, input: &AnalysisInput, detector: DecisionSource, ready: Vec<String>) {
+        if let (Some(tx), Some(first)) = (&self.decisions, input.target.first()) {
+            let item = LiveDecision {
+                epoch: self.epoch,
+                source: first.source,
+                detector,
+                text: input.original(),
+                ready,
+            };
+            if tx.try_send(item).is_err() {
+                self.metrics.dropped += 1;
+            }
         }
     }
 
@@ -216,12 +265,27 @@ pub struct LiveSemanticSession {
 
 impl LiveSemanticSession {
     pub fn start(options: LiveOptions) -> Self {
+        Self::spawn(options, None)
+    }
+
+    pub fn start_observed(options: LiveOptions) -> (Self, mpsc::Receiver<LiveDecision>) {
+        let (tx, rx) = mpsc::channel(PENDING_LIMIT);
+        (Self::spawn(options, Some(tx)), rx)
+    }
+
+    pub fn is_current(&self, epoch: u64) -> bool {
+        self.state.lock().epoch == epoch
+    }
+
+    fn spawn(options: LiveOptions, decisions: Option<mpsc::Sender<LiveDecision>>) -> Self {
         let status = match options.detector {
             LiveDetectorKind::RulesOnly => LiveStatus::RulesOnly,
             LiveDetectorKind::RulesFallback => LiveStatus::Fallback,
             LiveDetectorKind::LocalModel { .. } => LiveStatus::Loading,
         };
-        let state = Arc::new(Mutex::new(SharedState::new(status)));
+        let mut shared = SharedState::new(status);
+        shared.decisions = decisions;
+        let state = Arc::new(Mutex::new(shared));
         let wake = Arc::new(Notify::new());
         let (updated, _) = watch::channel(());
         let task = tokio::spawn(run(options, state.clone(), wake.clone(), updated.clone()));
@@ -368,6 +432,7 @@ impl Drop for LiveSemanticSession {
 }
 
 struct OpenTurn {
+    recheck: Option<Analysis>,
     input: AnalysisInput,
     speech_end_ts_ms: u64,
     deadline: Instant,
@@ -450,7 +515,7 @@ impl TranscriptBuffer {
         )
     }
 
-    fn hold(&mut self, work: Work) {
+    fn hold(&mut self, work: Work, recheck: Option<Analysis>) {
         if let Some(index) = work
             .input
             .target
@@ -460,7 +525,13 @@ impl TranscriptBuffer {
             self.open[index] = Some(OpenTurn {
                 input: work.input,
                 speech_end_ts_ms: work.speech_end_ts_ms,
-                deadline: Instant::now() + INCOMPLETE_REVIEW_TIMEOUT,
+                deadline: Instant::now()
+                    + if recheck.is_some() {
+                        PAUSE_RECHECK
+                    } else {
+                        INCOMPLETE_REVIEW_TIMEOUT
+                    },
+                recheck,
             });
         }
     }
@@ -487,7 +558,7 @@ impl TranscriptBuffer {
                 turn.deadline <= now && !self.continuation_pending(state, index, turn)
             }) {
                 if let Some(turn) = self.open[index].take() {
-                    self.publish_incomplete(state, turn);
+                    self.finish_turn(state, turn);
                     expired = true;
                 }
             }
@@ -495,8 +566,17 @@ impl TranscriptBuffer {
         expired
     }
 
-    fn publish_incomplete(&mut self, state: &mut SharedState, turn: OpenTurn) {
+    fn finish_turn(&mut self, state: &mut SharedState, turn: OpenTurn) {
         let input = turn.input;
+        // A continuation would have consumed the turn in prepare(). Only
+        // now, after silence, may the alternate decision be delivered.
+        if let Some(analysis) = turn.recheck {
+            let ready = analysis.questions.iter().map(|q| q.text.clone()).collect();
+            state.report(&input, DecisionSource::AfterPause, ready);
+            state.publish(analysis);
+            self.remember(input.target);
+            return;
+        }
         let text = input.original();
         if crate::runtime::looks_like_real_speech(&text) {
             let suggested_target = SuggestedTarget::Unresolved { probability: 1.0 };
@@ -662,19 +742,28 @@ async fn run(
                 while let Some(item) = state.pending.pop_front() {
                     let (work, displaced) = buffer.prepare(item);
                     if let Some(turn) = displaced {
-                        buffer.publish_incomplete(&mut state, turn);
+                        buffer.finish_turn(&mut state, turn);
                         changed = true;
                     }
                     let Some(work) = work else { continue };
                     changed = true;
-                    if work.flush_reason == FlushReason::MaxDuration
-                        || work
-                            .input
-                            .target
-                            .last()
-                            .is_some_and(|seg| text_rules::ends_in_open_conditional(&seg.text))
-                    {
-                        buffer.hold(work);
+                    let forced = work.flush_reason == FlushReason::MaxDuration;
+                    let step = hybrid_step(&work.input, forced, &normalizer);
+                    if step == HybridStep::Hold {
+                        state.report(&work.input, DecisionSource::RulesFast, vec![]);
+                        buffer.hold(work, None);
+                    } else if step == HybridStep::Context {
+                        state.report(&work.input, DecisionSource::RulesFast, vec![]);
+                        buffer.remember(work.input.target);
+                    } else if step == HybridStep::Ready || state.status == LiveStatus::RulesOnly {
+                        publish_rules(
+                            &mut buffer,
+                            &mut state,
+                            work,
+                            &options.trigger_keywords,
+                            &normalizer,
+                            false,
+                        );
                     } else if let Some(mut model) = resident.take() {
                         let tiles = state.open_tiles
                             [..state.open_tiles.len().min(super::MAX_TILE_CANDIDATES)]
@@ -688,12 +777,13 @@ async fn run(
                         }));
                         break;
                     } else {
-                        publish_fallback(
+                        publish_rules(
                             &mut buffer,
                             &mut state,
                             work,
                             &options.trigger_keywords,
                             &normalizer,
+                            true,
                         );
                     }
                 }
@@ -742,9 +832,9 @@ async fn run(
                         Ok(analysis) => {
                             state.metrics.analyses += 1;
                             if resident.is_some() { recovery.attempts = 0; }
-                            apply_analysis(&mut buffer, &mut state, work, analysis);
+                            apply_analysis(&mut buffer, &mut state, work, analysis, DecisionSource::TDecision);
                         }
-                        Err(_) => publish_fallback(&mut buffer, &mut state, work, &options.trigger_keywords, &normalizer),
+                        Err(_) => publish_rules(&mut buffer, &mut state, work, &options.trigger_keywords, &normalizer, true),
                     }
                     state.waiting_for_continuation = buffer.open.iter().any(Option::is_some);
                 }
@@ -759,23 +849,41 @@ fn apply_analysis(
     state: &mut SharedState,
     work: Work,
     analysis: Analysis,
+    detector: DecisionSource,
 ) {
+    if detector == DecisionSource::TDecision && work.flush_reason == FlushReason::Silence {
+        if let Some(recheck) = super::after_pause(&work.input, &analysis) {
+            buffer.hold(work, Some(recheck));
+            return;
+        }
+    }
+    let ready = analysis
+        .questions
+        .iter()
+        .filter(|q| {
+            analysis.is_complete
+                && q.review_reasons.is_empty()
+                && detector != DecisionSource::RulesFallback
+        })
+        .map(|q| q.text.clone())
+        .collect();
+    state.report(&work.input, detector, ready);
     if analysis.is_complete {
         buffer.remember(work.input.target);
         state.publish(analysis);
     } else {
-        buffer.hold(work);
+        buffer.hold(work, None);
     }
 }
 
-fn publish_fallback(
+fn publish_rules(
     buffer: &mut TranscriptBuffer,
     state: &mut SharedState,
     work: Work,
     trigger_keywords: &str,
     normalizer: &TermNormalizer,
+    fallback: bool,
 ) {
-    let fallback = state.status != LiveStatus::RulesOnly;
     if fallback {
         state.metrics.fallbacks += 1;
     }
@@ -790,7 +898,17 @@ fn publish_fallback(
                 question.review_reasons.push(ReviewReason::RuleFallback);
             }
         }
-        apply_analysis(buffer, state, work, analysis);
+        apply_analysis(
+            buffer,
+            state,
+            work,
+            analysis,
+            if fallback {
+                DecisionSource::RulesFallback
+            } else {
+                DecisionSource::RulesFast
+            },
+        );
     } else {
         buffer.remember(work.input.target);
     }
@@ -840,6 +958,136 @@ mod tests {
         .unwrap()
     }
 
+    fn fragment(id: u64, text: &str) -> Ingress {
+        Ingress {
+            segment: Segment {
+                id,
+                source: SemanticSource::System,
+                timestamp_ms: id * 1000,
+                text: text.into(),
+            },
+            speech_end_ts_ms: id * 1000 + 800,
+            flush_reason: FlushReason::Silence,
+            arrived: Instant::now(),
+            detect: true,
+        }
+    }
+
+    fn hold_example(buffer: &mut TranscriptBuffer, state: &mut SharedState) {
+        let work = buffer
+            .prepare(fragment(1, "Можете привести конкретный пример"))
+            .0
+            .unwrap();
+        let initial = super::super::route(
+            super::super::RoutingMode::Hybrid,
+            &work.input,
+            &[],
+            super::super::Intent::Incomplete,
+            0.4,
+            SuggestedTarget::NewTile { probability: 1.0 },
+        );
+        apply_analysis(buffer, state, work, initial, DecisionSource::TDecision);
+    }
+
+    #[test]
+    fn quiet_recheck_fires_once_only_after_silence() {
+        let mut buffer = TranscriptBuffer::default();
+        let mut state = SharedState::new(LiveStatus::Ready);
+        let (tx, mut rx) = mpsc::channel(4);
+        state.decisions = Some(tx);
+        hold_example(&mut buffer, &mut state);
+        let deadline = buffer.deadline(&state).unwrap();
+        assert!(!buffer.expire(&mut state, deadline - Duration::from_millis(1)));
+        assert!(state.questions.is_empty() && rx.try_recv().is_err());
+        assert!(buffer.expire(&mut state, deadline));
+        let result = rx.try_recv().unwrap();
+        assert_eq!(result.detector, DecisionSource::AfterPause);
+        assert_eq!(result.ready, ["Можете привести конкретный пример"]);
+        assert!(!buffer.expire(&mut state, deadline + INCOMPLETE_REVIEW_TIMEOUT));
+        assert_eq!(state.questions.len(), 1);
+        assert_eq!(buffer.history.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn queued_continuation_cancels_recheck_even_if_processing_is_late() {
+        let mut buffer = TranscriptBuffer::default();
+        let mut state = SharedState::new(LiveStatus::Ready);
+        hold_example(&mut buffer, &mut state);
+        let deadline = buffer.deadline(&state).unwrap();
+        state
+            .pending
+            .push_back(fragment(2, "из последнего проекта?"));
+        assert!(!buffer.expire(&mut state, deadline + Duration::from_secs(2)));
+        let (joined, displaced) = buffer.prepare(state.pending.pop_front().unwrap());
+        assert!(displaced.is_none());
+        assert_eq!(joined.unwrap().input.target.len(), 2);
+        assert!(state.questions.is_empty() && buffer.history.is_empty());
+        assert!(buffer.deadline(&state).is_none());
+    }
+
+    #[tokio::test]
+    async fn observed_hybrid_only_dispatches_ready_questions_once() {
+        let (session, mut rx) =
+            LiveSemanticSession::start_observed(options(LiveDetectorKind::RulesFallback));
+        let clear = "Why are concurrent inserts slow?";
+        session.submit(event(1, clear, FlushReason::Silence), true);
+        session.submit(event(1, clear, FlushReason::Silence), true);
+        session.submit(event(2, "Угу", FlushReason::Silence), true);
+        session.submit(
+            event(3, "Можете привести конкретный пример", FlushReason::Silence),
+            true,
+        );
+        session.submit(event(4, clear, FlushReason::Silence), false);
+        let mut next = async || {
+            tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        };
+        let first = next().await;
+        assert_eq!(first.ready, [clear]);
+        assert_eq!(first.detector, DecisionSource::RulesFast);
+        let noise = next().await;
+        assert!(noise.ready.is_empty());
+        assert_eq!(noise.detector, DecisionSource::RulesFast);
+        let uncertain = next().await;
+        assert!(uncertain.ready.is_empty());
+        assert_eq!(uncertain.detector, DecisionSource::RulesFallback);
+        assert_eq!(session.snapshot().questions.len(), 1);
+        assert_eq!(session.snapshot().review_only_questions.len(), 1);
+        assert_eq!(session.snapshot().metrics.duplicates, 1);
+        session.set_open_tiles(vec![]);
+        assert!(session.is_current(first.epoch));
+        session.invalidate_pending();
+        assert!(!session.is_current(first.epoch));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn forced_cut_and_following_question_do_not_take_fast_path() {
+        let (session, mut rx) =
+            LiveSemanticSession::start_observed(options(LiveDetectorKind::RulesFallback));
+        session.submit(
+            event(1, "Как работает балансировка?", FlushReason::MaxDuration),
+            true,
+        );
+        session.submit(
+            event(2, "Как выбрать узел в Kubernetes?", FlushReason::Silence),
+            true,
+        );
+        let snapshot = until(&session, Duration::from_secs(2), |s| {
+            !s.review_only_questions.is_empty()
+        })
+        .await;
+        assert!(snapshot.questions.is_empty());
+        assert!(rx.try_recv().unwrap().ready.is_empty());
+        let joined = rx.try_recv().unwrap();
+        assert_eq!(joined.detector, DecisionSource::RulesFallback);
+        assert!(joined.ready.is_empty());
+        assert!(joined.text.contains("Kubernetes") && joined.text.contains("балансировка"));
+    }
+
     #[tokio::test]
     async fn loading_does_not_block_rules_and_can_record_question_actions() {
         let _occupied = MODEL_SLOT.lock().await;
@@ -850,7 +1098,7 @@ mod tests {
             threads: 2,
             gpu_offload: false,
         }));
-        let utterance = "Why are concurrent inserts slow?";
+        let utterance = "Why are concurrent inserts slow";
         session.submit(event(1, utterance, FlushReason::Silence), true);
         session.submit(event(1, utterance, FlushReason::Silence), true);
         let snapshot = until(&session, Duration::from_secs(1), |snapshot| {

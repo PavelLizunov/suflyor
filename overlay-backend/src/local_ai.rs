@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Deserialize;
 
+pub mod catalog;
 mod gigaam_v4;
 mod hardware_profile;
 pub mod hub;
@@ -85,10 +86,12 @@ pub(super) const MMPROJ26_SIZE: u64 = 1_193_058_784;
 pub(super) const MMPROJ26_SHA256: &str =
     "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f";
 
-// Vision projector for the 12B fallback. Uses the model's own gemma4uv
-// projector and is only attached on a compatible llama.cpp build.
+// Vision projector for the 12B fallback. Pinned to the same immutable Hugging
+// Face revision as GEMMA_URL (size + SHA-256 verified identical; no redownload).
+// Uses the model's own gemma4uv projector and is only attached on a compatible
+// llama.cpp build.
 pub(super) const MMPROJ_URL: &str =
-    "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/main/mmproj-F16.gguf";
+    "https://huggingface.co/unsloth/gemma-4-12B-it-qat-GGUF/resolve/980b060c40a8539ac159e0501a3e0f66a6365af3/mmproj-F16.gguf";
 pub(super) const MMPROJ_FILE: &str = "mmproj-12b-F16.gguf";
 pub(super) const MMPROJ_SIZE: u64 = 175_115_840;
 pub(super) const MMPROJ_SHA256: &str =
@@ -428,6 +431,8 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_local_custom_gguf.clear();
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_quality = res.ai_local_quality;
+    cfg.ai_local_recipe = None;
+    cfg.ai_local_thinking_override = None;
     // Default STT to Whisper (mixed RU+EN); the GigaAM dir is also filled so the
     // user can switch to GigaAM (best Russian) in Settings without re-installing.
     if cfg.stt_provider != "subscription" {
@@ -711,6 +716,7 @@ pub fn install(
         }
         on(Progress::Step("Starting llama-server :8080".to_string()));
         // The install makes llama.cpp the local engine; Strata would hold the GPU.
+        catalog::desktop::stop_before_launch_locked()?;
         stop_strata();
         let exe = find_exe(&llama_dir, "llama-server.exe")
             .context("llama-server.exe not found after install")?;
@@ -1024,21 +1030,6 @@ fn models_list_expected_model(http_success: bool, body: &str, expected: &str) ->
             })
 }
 
-fn completion_has_choice(http_success: bool, body: &str) -> bool {
-    http_success && llama_reply_has_text_content(body)
-}
-
-fn expected_model_is_ready(
-    models_http_success: bool,
-    models_body: &str,
-    expected: &str,
-    completion_http_success: bool,
-    completion_body: &str,
-) -> bool {
-    models_list_expected_model(models_http_success, models_body, expected)
-        && completion_has_choice(completion_http_success, completion_body)
-}
-
 fn curl_success_body(args: &[&str]) -> Option<String> {
     run_capture(curl_exe(), args).ok().and_then(|out| {
         out.status
@@ -1054,7 +1045,139 @@ fn launched_llama_alive(child: &mut Child) -> bool {
 }
 
 #[cfg(windows)]
-fn launched_llama_owns_listener(child: &mut Child) -> bool {
+fn windows_child_listeners(parent: u32, listeners: &[&str]) -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    if listeners.is_empty() {
+        return false;
+    }
+    let mut parents = HashMap::new();
+    // SAFETY: the snapshot is live throughout enumeration and closed exactly once.
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return false;
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more.is_ok() {
+            parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    parents.contains_key(&parent)
+        && listeners.iter().all(|p| {
+            let Ok(mut current) = p.parse::<u32>() else {
+                return false;
+            };
+            for _ in 0..32 {
+                if current == parent {
+                    return true;
+                }
+                let Some(&next) = parents.get(&current) else {
+                    return false;
+                };
+                current = next;
+            }
+            false
+        })
+}
+
+/// True when `pid` (or a descendant in its process group/tree) is the SOLE
+/// TCP listener on `port`. Rejects foreign listeners and unknown platforms.
+#[must_use]
+pub(crate) fn pid_solely_owns_port(pid: u32, port: u16) -> bool {
+    let port_s = port.to_string();
+    #[cfg(windows)]
+    {
+        let Ok(out) = run_capture("netstat", &["-ano", "-p", "tcp"]) else {
+            return false;
+        };
+        if !out.status.success() {
+            return false;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        let pid_s = pid.to_string();
+        let pids = listener_pids_on_port(&text, &port_s);
+        listener_pids_solely_match(&pids, &pid_s.as_str()) || windows_child_listeners(pid, &pids)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        linux_pid_or_pgroup_solely_owns_port(pid, &port_s)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_listener_pids_for_port(&port_s).is_some_and(|pids| {
+            !pids.is_empty()
+                && pids.iter().all(|p| {
+                    *p == pid || (unsafe { libc::getpgid(*p as libc::pid_t) }) == pid as libc::pid_t
+                })
+        })
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (pid, port_s);
+        false
+    }
+}
+
+/// True when any process is currently listening on loopback `port`.
+/// Fails closed if the OS listener table reports a bound socket OR a loopback
+/// TCP connect succeeds.
+#[must_use]
+pub(crate) fn port_has_any_listener(port: u16) -> bool {
+    let timeout = Duration::from_millis(200);
+    let addrs = [
+        std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
+    ];
+    if addrs
+        .iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())
+    {
+        return true;
+    }
+    let port_s = port.to_string();
+    #[cfg(target_os = "linux")]
+    {
+        !linux_listener_inodes_for_port(&port_s).is_empty()
+    }
+    #[cfg(windows)]
+    {
+        run_capture("netstat", &["-ano", "-p", "tcp"])
+            .ok()
+            .filter(|out| out.status.success())
+            .is_some_and(|out| {
+                let text = String::from_utf8_lossy(&out.stdout);
+                !listener_pids_on_port(&text, &port_s).is_empty()
+            })
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_listener_pids_for_port(&port_s).is_none_or(|pids| !pids.is_empty())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = port_s;
+        false
+    }
+}
+
+#[cfg(any(test, windows, target_os = "macos"))]
+fn listener_pids_solely_match<T: PartialEq>(pids: &[T], expected: &T) -> bool {
+    pids.len() == 1 && &pids[0] == expected
+}
+
+#[cfg(windows)]
+fn launched_llama_owns_listener(child: &mut Child, port: &str) -> bool {
     if !launched_llama_alive(child) {
         return false;
     }
@@ -1066,21 +1189,29 @@ fn launched_llama_owns_listener(child: &mut Child) -> bool {
     }
     let text = String::from_utf8_lossy(&out.stdout);
     let child_pid = child.id().to_string();
-    listener_pids_on_port(&text, LLAMA_PORT)
-        .iter()
-        .any(|pid| *pid == child_pid)
+    let pids = listener_pids_on_port(&text, port);
+    listener_pids_solely_match(&pids, &child_pid.as_str())
 }
 
 #[cfg(target_os = "linux")]
-fn launched_llama_owns_listener(child: &mut Child) -> bool {
+fn launched_llama_owns_listener(child: &mut Child, port: &str) -> bool {
     if !launched_llama_alive(child) {
         return false;
     }
-    linux_pid_owns_listener_port(child.id(), LLAMA_PORT)
+    linux_pid_owns_listener_port(child.id(), port)
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
-fn launched_llama_owns_listener(child: &mut Child) -> bool {
+#[cfg(target_os = "macos")]
+fn launched_llama_owns_listener(child: &mut Child, port: &str) -> bool {
+    if !launched_llama_alive(child) {
+        return false;
+    }
+    macos_listener_pids_for_port(port)
+        .is_some_and(|pids| listener_pids_solely_match(&pids, &child.id()))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn launched_llama_owns_listener(child: &mut Child, _port: &str) -> bool {
     launched_llama_alive(child)
 }
 
@@ -1089,8 +1220,10 @@ fn wait_for_expected_llama(expected: &str, budget: Duration, llama: &mut Child) 
 }
 
 /// Strict readiness for a newly launched llama child at an OpenAI-compatible
-/// endpoint. Keeping the endpoint explicit makes the stale-listener regression
-/// testable without touching the real managed :8080 port.
+/// endpoint. Disables reasoning in the probe with an explicit visible-answer
+/// budget (`PROBE_INITIAL_MAX_TOKENS`), performs at most one bounded retry on
+/// reasoning-only length truncation, rejects pure `reasoning_content` / wrong
+/// models, and verifies listener ownership on the actual target port.
 fn wait_for_expected_model_at(
     base_url: &str,
     expected: &str,
@@ -1098,55 +1231,86 @@ fn wait_for_expected_model_at(
     llama: &mut Child,
 ) -> bool {
     let base_url = base_url.trim_end_matches('/');
+    let port = catalog::port_from_base_url(base_url)
+        .map(|p| p.to_string())
+        .unwrap_or_else(|| LLAMA_PORT.to_string());
     let models_url = format!("{base_url}/models");
     let completion_url = format!("{base_url}/chat/completions");
-    let completion_body = serde_json::json!({
-        "model": expected,
-        "messages": [{"role": "user", "content": "hi"}],
-        "max_tokens": 1,
-        "temperature": 1.0,
-        "top_p": 0.95,
-        "top_k": 64,
-    })
-    .to_string();
+    let initial_body =
+        catalog::build_probe_request_body(expected, catalog::PROBE_INITIAL_MAX_TOKENS).to_string();
+    let retry_body =
+        catalog::build_probe_request_body(expected, catalog::PROBE_RETRY_MAX_TOKENS).to_string();
     let started = Instant::now();
     let deadline = started + budget;
+    let mut retried_truncated_reasoning = false;
     while Instant::now() < deadline {
         if !launched_llama_alive(llama) {
             return false;
         }
         let models = curl_success_body(&["-f", "-sS", "--max-time", "3", &models_url]);
-        let completion = if models
+        let model_listed = models
             .as_deref()
-            .is_some_and(|body| models_list_expected_model(true, body, expected))
-        {
+            .is_some_and(|body| models_list_expected_model(true, body, expected));
+        let mut completion = if model_listed {
             curl_success_body(&[
                 "-f",
                 "-sS",
                 "--max-time",
-                "8",
+                "12",
                 "-X",
                 "POST",
                 &completion_url,
                 "-H",
                 "Content-Type: application/json",
                 "-d",
-                &completion_body,
+                &initial_body,
             ])
         } else {
             None
         };
-        if launched_llama_owns_listener(llama)
-            && expected_model_is_ready(
-                models.is_some(),
-                models.as_deref().unwrap_or_default(),
-                expected,
+        let mut status = catalog::classify_probe_completion(
+            completion.is_some(),
+            completion.as_deref().unwrap_or_default(),
+            Some(expected),
+        );
+        if status == catalog::ProbeCompletionStatus::TruncatedReasoningOnly
+            && !retried_truncated_reasoning
+            && Instant::now() < deadline
+        {
+            retried_truncated_reasoning = true;
+            completion = curl_success_body(&[
+                "-f",
+                "-sS",
+                "--max-time",
+                "15",
+                "-X",
+                "POST",
+                &completion_url,
+                "-H",
+                "Content-Type: application/json",
+                "-d",
+                &retry_body,
+            ]);
+            status = catalog::classify_probe_completion(
                 completion.is_some(),
                 completion.as_deref().unwrap_or_default(),
-            )
+                Some(expected),
+            );
+            if status == catalog::ProbeCompletionStatus::TruncatedReasoningOnly {
+                log::warn!(
+                    "local-ai readiness failed: model={expected} truncated in reasoning even after retry"
+                );
+                return false;
+            }
+        } else if status == catalog::ProbeCompletionStatus::TruncatedReasoningOnly {
+            return false;
+        }
+        if launched_llama_owns_listener(llama, &port)
+            && model_listed
+            && status == catalog::ProbeCompletionStatus::Ready
         {
             log::info!(
-                "local-ai ready: model={expected}, load_ms={}",
+                "local-ai ready: model={expected}, port={port}, load_ms={}",
                 started.elapsed().as_millis()
             );
             log_memory_telemetry("ready", Some(llama.id()), false);
@@ -1187,7 +1351,37 @@ where
     }
 }
 
-fn terminate_child_tree(mut child: Child) {
+pub(crate) fn pid_is_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let pid_i32 = pid as libc::pid_t;
+        if pid_i32 <= 0 {
+            return false;
+        }
+        // Check zombie state on Linux so an unwaited exited child isn't misread as alive.
+        #[cfg(target_os = "linux")]
+        if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
+            if parse_proc_status_is_zombie(&status) {
+                return false;
+            }
+        }
+        let rc = unsafe { libc::kill(pid_i32, 0) };
+        rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+    #[cfg(windows)]
+    {
+        exe_path_for_pid(&pid.to_string()).is_some()
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        true
+    }
+}
+
+pub(crate) fn terminate_child_tree(mut child: Child) {
     let pid = child.id();
     #[cfg(windows)]
     {
@@ -1195,7 +1389,46 @@ fn terminate_child_tree(mut child: Child) {
             let _ = child.kill();
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    {
+        let pid_i32 = pid as libc::pid_t;
+        if pid_i32 > 0 {
+            let pgid = unsafe { libc::getpgid(pid_i32) };
+            if pgid == pid_i32 {
+                // Child leads its own process group (set in `spawn_owned`):
+                // stop the WHOLE process tree gracefully first, and do not stop
+                // early when only the parent exits while descendants remain alive.
+                unsafe {
+                    libc::kill(-pid_i32, libc::SIGTERM);
+                }
+                let deadline = Instant::now() + Duration::from_millis(1500);
+                let mut child_reaped = false;
+                while Instant::now() < deadline {
+                    if !child_reaped && matches!(child.try_wait(), Ok(Some(_))) {
+                        child_reaped = true;
+                    }
+                    // Process group is completely gone once kill(-pgid, 0) fails with ESRCH.
+                    let group_alive = unsafe { libc::kill(-pid_i32, 0) == 0 };
+                    if child_reaped && !group_alive {
+                        log_memory_telemetry("stopped", Some(pid), true);
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                unsafe {
+                    libc::kill(-pid_i32, libc::SIGKILL);
+                }
+                if !child_reaped {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                log_memory_telemetry("stopped", Some(pid), true);
+                return;
+            }
+        }
+        let _ = child.kill();
+    }
+    #[cfg(not(any(windows, unix)))]
     {
         let _ = child.kill();
     }
@@ -1375,9 +1608,162 @@ fn stop_listener_on_port(port: &str, root: &Path) -> bool {
     linux_stop_listener_on_port(port, root)
 }
 
-#[cfg(all(not(windows), not(target_os = "linux")))]
-fn stop_listener_on_port(_port: &str, _root: &Path) -> bool {
-    true
+#[cfg(any(test, target_os = "macos"))]
+fn parse_lsof_pids(stdout: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Ok(pid) = trimmed.parse::<u32>() {
+            if pid != 0 && !pids.contains(&pid) {
+                pids.push(pid);
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(any(test, target_os = "macos", not(any(windows, target_os = "linux"))))]
+fn tcp_port_is_listening(port: &str) -> bool {
+    let Ok(port_num) = port.parse::<u16>() else {
+        // Fail closed on malformed port strings rather than claiming the port is free.
+        return true;
+    };
+    let timeout = Duration::from_millis(200);
+    let addrs = [
+        std::net::SocketAddr::from(([127, 0, 0, 1], port_num)),
+        std::net::SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port_num)),
+    ];
+    addrs
+        .iter()
+        .any(|addr| std::net::TcpStream::connect_timeout(addr, timeout).is_ok())
+}
+
+#[cfg(target_os = "macos")]
+fn macos_listener_pids_for_port(port: &str) -> Option<Vec<u32>> {
+    let filter = format!("-iTCP:{port}");
+    let out = run_capture("/usr/sbin/lsof", &["-nP", &filter, "-sTCP:LISTEN", "-t"]).ok()?;
+    if out.status.success() {
+        return Some(parse_lsof_pids(&String::from_utf8_lossy(&out.stdout)));
+    }
+    // `lsof` exits 1 when no socket matches; confirm the port is actually closed
+    // before treating that as an empty listener list.
+    if out.stdout.is_empty() && !tcp_port_is_listening(port) {
+        Some(Vec::new())
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_exe_path_for_pid(pid: u32) -> Option<PathBuf> {
+    let pid_s = pid.to_string();
+    let out = run_capture("/bin/ps", &["-ww", "-p", &pid_s, "-o", "comm="]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn parse_ps_stat_is_dead_or_zombie(stdout: &str) -> bool {
+    let state = stdout.trim();
+    state.is_empty() || state.starts_with('Z') || state.starts_with('X')
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pid_is_dead_or_zombie(pid: u32) -> bool {
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    let pid_s = pid.to_string();
+    match run_capture("/bin/ps", &["-p", &pid_s, "-o", "stat="]) {
+        Ok(out) if out.status.success() => {
+            parse_ps_stat_is_dead_or_zombie(&String::from_utf8_lossy(&out.stdout))
+        }
+        Ok(out) if out.stdout.is_empty() => {
+            let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+            rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+        }
+        _ => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stop_listener_on_port(port: &str, root: &Path) -> bool {
+    let Some(listener_pids) = macos_listener_pids_for_port(port) else {
+        log::warn!("port {port}: lsof could not inspect listener on macOS — leaving port alone");
+        return false;
+    };
+    if listener_pids.is_empty() {
+        return !tcp_port_is_listening(port);
+    }
+
+    let my_pid = std::process::id();
+    let root_canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    let mut pids_to_kill = Vec::new();
+    for pid in listener_pids {
+        if pid == my_pid {
+            log::warn!("port {port}: listener PID {pid} is this process — cannot reclaim");
+            return false;
+        }
+        let Some(exe_path) = macos_exe_path_for_pid(pid) else {
+            log::warn!("port {port}: PID {pid} exe cannot be read on macOS — leaving it alive");
+            return false;
+        };
+        let exe_canonical = std::fs::canonicalize(&exe_path).unwrap_or_else(|_| exe_path.clone());
+        if exe_canonical.starts_with(&root_canonical) {
+            pids_to_kill.push(pid);
+        } else {
+            log::warn!(
+                "port {port}: PID {pid} (exe {}) is not under our install dir — leaving it alive",
+                exe_canonical.display()
+            );
+            return false;
+        }
+    }
+
+    for pid in pids_to_kill {
+        let pid_i32 = pid as libc::pid_t;
+        log_memory_telemetry("before-stop", Some(pid), false);
+        unsafe {
+            libc::kill(pid_i32, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if macos_pid_is_dead_or_zombie(pid) {
+                exited = true;
+                break;
+            }
+            if Instant::now() > deadline - Duration::from_millis(3500) {
+                unsafe {
+                    libc::kill(pid_i32, libc::SIGKILL);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        log_memory_telemetry("stopped", Some(pid), exited);
+        if !exited {
+            log::warn!("port {port}: managed listener PID {pid} did not exit");
+            return false;
+        }
+    }
+
+    !tcp_port_is_listening(port)
+        && macos_listener_pids_for_port(port).is_some_and(|pids| pids.is_empty())
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn stop_listener_on_port(port: &str, _root: &Path) -> bool {
+    // Fail closed if anything is bound on this port on unsupported platforms.
+    !tcp_port_is_listening(port)
 }
 
 #[cfg(target_os = "linux")]
@@ -1412,6 +1798,71 @@ fn linux_listener_inodes_for_port(port: &str) -> std::collections::HashSet<Strin
     inodes
 }
 
+#[cfg(any(test, target_os = "linux"))]
+fn parse_proc_status_is_zombie(status: &str) -> bool {
+    status.lines().any(|line| {
+        line.strip_prefix("State:")
+            .map(str::trim_start)
+            .is_some_and(|rest| rest.starts_with('Z') || rest.starts_with('X'))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pid_is_dead_or_zombie(pid: u32) -> bool {
+    let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if rc != 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        return true;
+    }
+    match std::fs::read_to_string(format!("/proc/{pid}/status")) {
+        Ok(status) => parse_proc_status_is_zombie(&status),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn linux_pid_or_pgroup_solely_owns_port(pid: u32, port: &str) -> bool {
+    let inodes = linux_listener_inodes_for_port(port);
+    if inodes.is_empty() {
+        return false;
+    }
+    let target_pgid = unsafe { libc::getpgid(pid as libc::pid_t) };
+    let mut owned_inodes = std::collections::HashSet::new();
+    let Ok(proc_entries) = std::fs::read_dir("/proc") else {
+        return linux_pid_owns_listener_port(pid, port);
+    };
+    for entry in proc_entries.flatten() {
+        let Ok(candidate_pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let same_tree = candidate_pid == pid
+            || (target_pgid == pid as libc::pid_t
+                && unsafe { libc::getpgid(candidate_pid as libc::pid_t) } == target_pgid);
+        let fd_dir = format!("/proc/{candidate_pid}/fd");
+        let Ok(fd_entries) = std::fs::read_dir(&fd_dir) else {
+            continue;
+        };
+        for fd in fd_entries.flatten() {
+            let Ok(link) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let link_s = link.to_string_lossy();
+            if let Some(inode) = link_s
+                .strip_prefix("socket:[")
+                .and_then(|rest| rest.strip_suffix(']'))
+            {
+                if inodes.contains(inode) {
+                    if !same_tree {
+                        return false;
+                    }
+                    owned_inodes.insert(inode.to_string());
+                }
+            }
+        }
+    }
+    owned_inodes.len() == inodes.len()
+}
+
 #[cfg(target_os = "linux")]
 fn linux_pid_owns_listener_port(pid: u32, port: &str) -> bool {
     let inodes = linux_listener_inodes_for_port(port);
@@ -1422,19 +1873,20 @@ fn linux_pid_owns_listener_port(pid: u32, port: &str) -> bool {
     let Ok(entries) = std::fs::read_dir(&fd_dir) else {
         return false;
     };
+    let mut matched = std::collections::HashSet::new();
     for entry in entries.flatten() {
         if let Ok(target) = std::fs::read_link(entry.path()) {
             let target_str = target.to_string_lossy();
             if let Some(rest) = target_str.strip_prefix("socket:[") {
                 if let Some(inode) = rest.strip_suffix(']') {
                     if inodes.contains(inode) {
-                        return true;
+                        matched.insert(inode.to_string());
                     }
                 }
             }
         }
     }
-    false
+    matched.len() == inodes.len()
 }
 
 #[cfg(target_os = "linux")]
@@ -1524,8 +1976,7 @@ fn linux_stop_listener_on_port(port: &str, root: &Path) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut exited = false;
         while Instant::now() < deadline {
-            let alive = unsafe { libc::kill(pid_i32, 0) == 0 };
-            if !alive {
+            if linux_pid_is_dead_or_zombie(pid) {
                 exited = true;
                 break;
             }
@@ -1543,7 +1994,11 @@ fn linux_stop_listener_on_port(port: &str, root: &Path) -> bool {
         }
     }
 
-    true
+    let drain_deadline = Instant::now() + Duration::from_millis(500);
+    while !linux_listener_inodes_for_port(port).is_empty() && Instant::now() < drain_deadline {
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    linux_listener_inodes_for_port(port).is_empty()
 }
 
 /// Free the llama port (:8080) owner-aware so a model switch can relaunch the
@@ -1729,7 +2184,7 @@ pub fn restart_llama_server_for_route(
     restart_llama_server_for_route_inner(root, choice, prep, false)
 }
 
-fn restart_llama_server_for_route_inner(
+pub(crate) fn restart_llama_server_for_route_inner(
     root: &Path,
     choice: ManagedLlamaChoice,
     prep: bool,
@@ -1889,8 +2344,11 @@ pub fn gguf_engine_download_bytes(root: &Path) -> Result<u64> {
         return Ok(0);
     }
     let gpu = detect_gpu();
-    let release = github_llama_release(gpu)?;
-    let pick = pick_llama(&release.assets, gpu)?;
+    let max_cuda = (gpu == GpuKind::Nvidia)
+        .then(catalog::detect_nvidia_driver_cuda_max)
+        .flatten();
+    let release = github_llama_release_for_cuda(gpu, max_cuda)?;
+    let pick = pick_llama_with_cuda(&release.assets, gpu, max_cuda)?;
     Ok(pick.build_size.saturating_add(pick.cudart_size))
 }
 
@@ -1911,11 +2369,14 @@ fn ensure_llama_engine(
         return Ok(None);
     }
     std::fs::create_dir_all(root)?;
-    let release = github_llama_release(gpu)?;
-    let result = install_engine_build(root, &dir, gpu, &release, cancel, on);
+    let max_cuda = (gpu == GpuKind::Nvidia)
+        .then(catalog::detect_nvidia_driver_cuda_max)
+        .flatten();
+    let release = github_llama_release_for_cuda(gpu, max_cuda)?;
+    let result = install_engine_build(root, &dir, gpu, max_cuda, &release, cancel, on);
     if result.is_err() && gpu != GpuKind::None && !cancel.load(Ordering::Acquire) {
         on(Progress::Step("Trying the CPU engine".into()));
-        return install_engine_build(root, &dir, GpuKind::None, &release, cancel, on);
+        return install_engine_build(root, &dir, GpuKind::None, None, &release, cancel, on);
     }
     result
 }
@@ -1924,11 +2385,12 @@ fn install_engine_build(
     root: &Path,
     dir: &Path,
     gpu: GpuKind,
+    max_cuda: Option<(u16, u16)>,
     release: &GhRelease,
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
 ) -> Result<Option<String>> {
-    let pick = pick_llama(&release.assets, gpu)?;
+    let pick = pick_llama_with_cuda(&release.assets, gpu, max_cuda)?;
     ensure_disk_space(
         root,
         (pick.build_size + pick.cudart_size).saturating_mul(3),
@@ -1976,51 +2438,132 @@ fn install_engine_build(
     Ok(pick.version)
 }
 
-/// Update the installed llama.cpp engine to the latest ggml-org release **if
-/// newer**, verifying the new binaries actually run on THIS machine BEFORE
-/// swapping the live ones — a regressed build can never brick local AI.
-///
-/// Sequence: compare installed `.llama-build` vs the latest release tag → if not
-/// newer, [`EngineUpdate::UpToDate`]. Otherwise download the GPU/CPU-matched
-/// build (+cudart) into a staging dir, smoke-launch it on a scratch port with the
-/// smallest installed model and wait for `/v1/models` (proves the exe + DLLs +
-/// CUDA init + a model load all work). Only on success: stop the live server,
-/// back up the binaries we overwrite, copy the new ones in (models untouched),
-/// stamp the build. On ANY failure the live engine is left UNCHANGED.
-///
-/// The caller MUST serialize this against the watchdog / install / switch (hold
-/// `local_ai_lock`) and (re)start the server afterwards on `Updated`.
+/// True when the existing llama.cpp install directory holds CUDA runtime
+/// libraries (indicating a working CUDA installation that must not be blindly
+/// overwritten when the NVIDIA driver's CUDA ceiling cannot be read).
+fn has_installed_cuda_runtime(llama_dir: &Path) -> bool {
+    let mut stack = vec![llama_dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                let lower = name.to_ascii_lowercase();
+                if lower.contains("cudart") || lower.contains("ggml-cuda") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Pure guard: do not blindly replace or downgrade a working CUDA installation
+/// when NVIDIA detection fails (`gpu != Nvidia`) or the driver's CUDA ceiling
+/// is unknown (`max_cuda.is_none()`).
+#[must_use]
+fn should_skip_blind_cuda_update(
+    gpu: GpuKind,
+    has_cuda_runtime: bool,
+    max_cuda: Option<(u16, u16)>,
+) -> bool {
+    has_cuda_runtime && (gpu != GpuKind::Nvidia || max_cuda.is_none())
+}
+
+/// True when `pick` is a real paired CUDA build (never CPU or Vulkan fallback).
+#[must_use]
+fn pick_is_compatible_cuda(pick: &LlamaPick) -> bool {
+    pick.cudart_url.is_some()
+        && pick
+            .version
+            .as_deref()
+            .is_some_and(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+}
+
+/// Backwards-compatible wrapper using the 12B fallback choice. Production
+/// callers pass the user's actual [`ManagedLlamaChoice`] through
+/// [`update_llama_engine_with_choice`].
 pub fn update_llama_engine(
     root: &Path,
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
 ) -> Result<EngineUpdate> {
+    let choice = ManagedLlamaChoice::for_model(ManagedModel::Fallback12B, LocalContextPreset::Auto);
+    let (outcome, _children) = update_llama_engine_with_choice(root, choice, cancel, on)?;
+    Ok(outcome)
+}
+
+/// Update the installed llama.cpp engine to the latest compatible ggml-org
+/// release **if newer**, verifying the candidate with the user's actual
+/// [`ManagedLlamaChoice`] (same GGUF, alias, context, `--jinja`, and
+/// candidate-build `--mmproj`) AFTER stopping the live server so VRAM never
+/// double-allocates. On ANY failure or post-stop cancellation, the previous
+/// engine binaries, `.llama-build` stamp, and live server are restored; any
+/// rollback or live-restore failure is returned as `Err` with the backup kept.
+///
+/// Returns `(outcome, live_children)` so callers own any live/restored server
+/// handles without a redundant restart.
+pub fn update_llama_engine_with_choice(
+    root: &Path,
+    choice: ManagedLlamaChoice,
+    cancel: &AtomicBool,
+    on: &dyn Fn(Progress),
+) -> Result<(EngineUpdate, Vec<Child>)> {
     if crate::deep_lock::deep_lock_active() {
         bail!(crate::deep_lock::BLOCKED_ERROR);
     }
     let llama_dir = root.join("llama.cpp");
     if find_exe(&llama_dir, "llama-server.exe").is_none() {
-        return Ok(EngineUpdate::Skipped {
-            reason: "no engine installed".into(),
-        });
+        return Ok((
+            EngineUpdate::Skipped {
+                reason: "no engine installed".into(),
+            },
+            Vec::new(),
+        ));
     }
     let installed = installed_llama_build(&llama_dir);
+    let installed_stamp_raw = std::fs::read_to_string(llama_dir.join(".llama-build")).ok();
+    let existing_cuda = has_installed_cuda_runtime(&llama_dir);
 
     on(Progress::Step("Checking for a newer llama.cpp".into()));
     let gpu = detect_gpu();
-    let rel = github_llama_release(gpu)?;
+    let max_cuda = (gpu == GpuKind::Nvidia)
+        .then(catalog::detect_nvidia_driver_cuda_max)
+        .flatten();
+    if should_skip_blind_cuda_update(gpu, existing_cuda, max_cuda) {
+        return Ok((
+            EngineUpdate::Skipped {
+                reason: "NVIDIA GPU or driver CUDA version unknown — kept the current CUDA engine"
+                    .into(),
+            },
+            Vec::new(),
+        ));
+    }
+    let rel = github_llama_release_for_cuda(gpu, max_cuda)?;
     let latest =
         parse_build_tag(&rel.tag_name).context("latest llama.cpp release has no build tag")?;
     if installed.is_some_and(|cur| cur >= latest) {
-        return Ok(EngineUpdate::UpToDate { build: latest });
+        return Ok((EngineUpdate::UpToDate { build: latest }, Vec::new()));
     }
     bail_if_cancelled(cancel)?;
 
-    // Download the matching build into a CLEAN staging dir (never touch the live
-    // binaries until the new ones are proven good). The staging dir is a SIBLING
-    // of `llama.cpp` (NOT inside it) so `find_exe(&llama_dir, …)` — which recurses
-    // — can never pick up the half-downloaded staged binary and launch it on :8080.
-    let pick = pick_llama(&rel.assets, gpu)?;
+    // Download and unpack into a clean sibling staging dir BEFORE stopping the
+    // running server so network/digest failures never interrupt the user.
+    let pick = pick_llama_with_cuda(&rel.assets, gpu, max_cuda)?;
+    if existing_cuda && !pick_is_compatible_cuda(&pick) {
+        return Ok((
+            EngineUpdate::Skipped {
+                reason:
+                    "no compatible CUDA build pair in latest release — kept the current CUDA engine"
+                        .into(),
+            },
+            Vec::new(),
+        ));
+    }
     let staging = root.join(".llama-staging-update");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).context("create engine staging dir")?;
@@ -2038,87 +2581,541 @@ pub fn update_llama_engine(
     }
     bail_if_cancelled(cancel)?;
 
-    // Verify-before-swap: prove the staged engine runs on THIS box.
-    on(Progress::Step("Verifying the new engine".into()));
-    let staged_exe = match find_exe(&staging, "llama-server.exe") {
+    // Normalize staged binaries into a clean candidate directory before
+    // stopping the live server, rejecting missing server images or duplicates.
+    let candidate_dir = staging.join(".candidate-ready");
+    std::fs::create_dir_all(&candidate_dir).context("create candidate engine dir")?;
+    if let Err(err) = copy_engine_files_only(&staging, &candidate_dir) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Ok((
+            EngineUpdate::Skipped {
+                reason: format!("staged build invalid ({err:#}) — kept the current engine"),
+            },
+            Vec::new(),
+        ));
+    }
+    let staged_exe = match find_exe(&candidate_dir, "llama-server.exe") {
         Some(e) => e,
         None => {
             let _ = std::fs::remove_dir_all(&staging);
-            return Ok(EngineUpdate::Skipped {
-                reason: "staged build missing llama-server.exe".into(),
-            });
+            return Ok((
+                EngineUpdate::Skipped {
+                    reason: "staged build missing llama-server.exe".into(),
+                },
+                Vec::new(),
+            ));
         }
     };
-    if !verify_engine_runs(&staged_exe, &llama_dir, gpu != GpuKind::None, cancel) {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Ok(EngineUpdate::Skipped {
-            reason: "new build failed to launch — kept the current engine".into(),
-        });
-    }
 
-    // Swap. Free the live :8080 first so its binaries aren't file-locked.
-    on(Progress::Step("Installing the new engine".into()));
-    let _ = stop_listener_on_port(LLAMA_PORT, root);
-    let backup_dir = root.join(
-        installed
-            .map(|b| format!("llama.cpp.backup-b{b}"))
-            .unwrap_or_else(|| "llama.cpp.backup-prev".into()),
-    );
-    // Windows frees a just-killed process's file handles ASYNCHRONOUSLY, so
-    // llama-server.exe can stay locked (os error 32 — sharing violation) for a
-    // beat after the stop. swap_engine_binaries copies the .exe FIRST and bails
-    // before touching any DLL when it's locked, so a failed attempt leaves the
-    // live engine intact and is safe to retry. A fixed 500 ms was too short on
-    // some machines → the swap failed on the FIRST "Update engine" click and
-    // worked only on the 2nd (by then the server was already down). Retry with
-    // backoff until the handle frees.
+    // Remember the exact active choice and live binary dir BEFORE stopping.
+    // Deliberately keep the caller's exact `choice` (do NOT pre-downgrade via
+    // `effective_llama_choice`), so `restart_llama_server` still reports
+    // `ModelSwitch::FallbackStarted` instead of `ModelSwitch::Switched` if a
+    // fallback model starts during live confirmation or rollback restore.
     let live_bin_dir = find_exe(&llama_dir, "llama-server.exe")
         .and_then(|path| path.parent().map(Path::to_owned))
         .unwrap_or_else(|| llama_dir.clone());
-    let mut result = swap_engine_binaries(&staging, &live_bin_dir, &backup_dir);
-    for attempt in 1..=7u32 {
-        if result.is_ok() {
-            break;
-        }
-        bail_if_cancelled(cancel)?;
-        on(Progress::Step(format!(
-            "Waiting for the old engine to close… ({attempt}/7)"
-        )));
-        std::thread::sleep(Duration::from_millis(750));
-        result = swap_engine_binaries(&staging, &live_bin_dir, &backup_dir);
-    }
-    result.context("swap engine binaries (engine still locked after retries)")?;
-    // P1-2: post-swap sanity — the live engine MUST now exist before we stamp the
-    // build as updated. swap_engine_binaries already bails when the staged build
-    // has no llama-server.exe; this guards any residual "swap returned Ok but the
-    // live exe isn't there" path so the UI never reports a phantom update.
-    if find_exe(&llama_dir, "llama-server.exe").is_none() {
+    let had_live_llama = llama_reachable();
+    let used_vram = had_live_llama
+        .then(detect_nvidia_memory_mib)
+        .flatten()
+        .map(|(used, _)| used);
+    if !free_llama_port(root) {
         let _ = std::fs::remove_dir_all(&staging);
-        return Ok(EngineUpdate::Skipped {
-            reason: "engine install produced no llama-server.exe — kept the current engine".into(),
-        });
+        return Ok((
+            EngineUpdate::Skipped {
+                reason: "port 8080 is owned by another process — kept the current engine".into(),
+            },
+            Vec::new(),
+        ));
     }
-    let _ = std::fs::remove_dir_all(&staging);
-    write_build_stamp(&llama_dir, &rel.tag_name);
-    // fs-audit #1 — verify-before-swap means only the immediately-previous
-    // engine is ever a rollback candidate, so keep just the newest backup; the
-    // rest accumulated unbounded (~150-300 MB each) before this.
-    let _ = prune_engine_backups(root, 1);
 
-    Ok(EngineUpdate::Updated {
-        from: installed,
-        to: latest,
+    let restore_previous_live =
+        |root: &Path, had_live: bool, prev_choice: &ManagedLlamaChoice| -> Result<Vec<Child>> {
+            if !had_live {
+                return Ok(Vec::new());
+            }
+            let (outcome, children) = restart_llama_server(root, prev_choice.clone());
+            if restore_outcome_is_exact(outcome) {
+                Ok(children)
+            } else {
+                terminate_servers(children);
+                let _ = free_llama_port(root);
+                bail!("previous local AI model failed to restore ({outcome:?})");
+            }
+        };
+
+    // If VRAM did not release after stopping :8080, do NOT launch a candidate
+    // into crowded VRAM — restore the previous server cleanly instead.
+    if had_live_llama && !wait_for_nvidia_vram_release(used_vram, Duration::from_secs(10)) {
+        let _ = std::fs::remove_dir_all(&staging);
+        let restored = restore_previous_live(root, had_live_llama, &choice)?;
+        return Ok((
+            EngineUpdate::Skipped {
+                reason: "VRAM did not release in time — kept the current engine".into(),
+            },
+            restored,
+        ));
+    }
+
+    let backup_slot: std::cell::RefCell<Option<EngineBackupSnapshot>> =
+        std::cell::RefCell::new(None);
+
+    let (tx_outcome, live_children) = execute_post_stop_engine_update(
+        cancel,
+        had_live_llama,
+        || {
+            on(Progress::Step("Verifying the new engine".into()));
+            verify_engine_runs_for_choice(
+                &staged_exe,
+                &llama_dir,
+                &choice,
+                latest,
+                gpu != GpuKind::None,
+                cancel,
+            )
+        },
+        || {
+            on(Progress::Step("Installing the new engine".into()));
+            // Create ONE complete unique snapshot BEFORE the first write so
+            // retries never clobber the original files with newly written ones.
+            let snapshot = create_unique_engine_backup(root, &live_bin_dir, installed)?;
+            *backup_slot.borrow_mut() = Some(snapshot);
+
+            let mut swap_res = copy_engine_files_only(&candidate_dir, &live_bin_dir);
+            for attempt in 1..=7u32 {
+                if swap_res.is_ok() {
+                    break;
+                }
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(anyhow!("{CANCEL_SENTINEL}"));
+                }
+                on(Progress::Step(format!(
+                    "Waiting for the old engine to close… ({attempt}/7)"
+                )));
+                std::thread::sleep(Duration::from_millis(750));
+                swap_res = copy_engine_files_only(&candidate_dir, &live_bin_dir);
+            }
+            swap_res?;
+            if find_exe(&llama_dir, "llama-server.exe").is_none() {
+                bail!("engine install produced no llama-server.exe");
+            }
+            write_build_stamp_checked(&llama_dir, &rel.tag_name)?;
+            Ok(())
+        },
+        || {
+            on(Progress::Step(
+                "Confirming updated engine on live port".into(),
+            ));
+            let (outcome, started) = restart_llama_server(root, choice.clone());
+            if outcome == ModelSwitch::Switched {
+                Some(started)
+            } else {
+                terminate_servers(started);
+                let _ = free_llama_port(root);
+                None
+            }
+        },
+        |confirmed_children| {
+            terminate_servers(confirmed_children);
+            let _ = free_llama_port(root);
+        },
+        || {
+            let guard = backup_slot.borrow();
+            let Some(snapshot) = guard.as_ref() else {
+                return Ok(());
+            };
+            restore_engine_backup(
+                snapshot,
+                &live_bin_dir,
+                &llama_dir,
+                installed_stamp_raw.as_deref(),
+            )
+        },
+        || restore_previous_live(root, had_live_llama, &choice),
+    )?;
+
+    let _ = std::fs::remove_dir_all(&staging);
+    match tx_outcome {
+        PostStopUpdateResult::Updated => {
+            let _ = prune_engine_backups(root, 1);
+            Ok((
+                EngineUpdate::Updated {
+                    from: installed,
+                    to: latest,
+                },
+                live_children,
+            ))
+        }
+        PostStopUpdateResult::Skipped(reason) => {
+            Ok((EngineUpdate::Skipped { reason }, live_children))
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PostStopUpdateResult {
+    Updated,
+    Skipped(String),
+}
+
+/// Transactional state machine executed after stopping the live server for an
+/// engine update. Guarantees:
+/// - post-stop cancel at ANY stage (before/after verify, after swap, or during
+///   live confirmation) rolls back binaries if touched and restores the previous server
+/// - failed verification never touches live binaries and restores the previous server
+/// - failed swap or failed live confirmation (`!= ModelSwitch::Switched`) rolls
+///   back binaries/stamp AND restores the previous server
+/// - any rollback or live-restore error is propagated as `Err` (never masked as success)
+#[allow(clippy::too_many_arguments)]
+fn execute_post_stop_engine_update<T>(
+    cancel: &AtomicBool,
+    had_live: bool,
+    verify: impl FnOnce() -> bool,
+    swap_and_stamp: impl FnOnce() -> Result<()>,
+    confirm_live: impl FnOnce() -> Option<Vec<T>>,
+    stop_confirmed: impl FnOnce(Vec<T>),
+    rollback_binaries: impl FnOnce() -> Result<()>,
+    restore_live: impl FnOnce() -> Result<Vec<T>>,
+) -> Result<(PostStopUpdateResult, Vec<T>)> {
+    if cancel.load(Ordering::Relaxed) {
+        let restored = if had_live {
+            restore_live().context("restore previous server after cancellation")?
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            PostStopUpdateResult::Skipped("update cancelled — restored previous engine".into()),
+            restored,
+        ));
+    }
+    let verified = verify();
+    if cancel.load(Ordering::Relaxed) {
+        let restored = if had_live {
+            restore_live().context("restore previous server after verify cancellation")?
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            PostStopUpdateResult::Skipped(
+                "update cancelled during verify — restored previous engine".into(),
+            ),
+            restored,
+        ));
+    }
+    if !verified {
+        let restored = if had_live {
+            restore_live().context("restore previous server after failed verification")?
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            PostStopUpdateResult::Skipped(
+                "new build failed verification — kept the current engine".into(),
+            ),
+            restored,
+        ));
+    }
+    if let Err(err) = swap_and_stamp() {
+        rollback_binaries().context("rollback engine binaries after swap failure")?;
+        let restored = if had_live {
+            restore_live().context("restore previous server after swap rollback")?
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            PostStopUpdateResult::Skipped(format!(
+                "swap failed ({err:#}) — restored previous engine"
+            )),
+            restored,
+        ));
+    }
+    if cancel.load(Ordering::Relaxed) {
+        rollback_binaries().context("rollback engine binaries after post-swap cancellation")?;
+        let restored = if had_live {
+            restore_live().context("restore previous server after post-swap cancellation")?
+        } else {
+            Vec::new()
+        };
+        return Ok((
+            PostStopUpdateResult::Skipped(
+                "update cancelled after install — rolled back to previous engine".into(),
+            ),
+            restored,
+        ));
+    }
+    if had_live {
+        if let Some(children) = confirm_live() {
+            if cancel.load(Ordering::Relaxed) {
+                stop_confirmed(children);
+                rollback_binaries()
+                    .context("rollback engine binaries after confirmation cancellation")?;
+                let restored = restore_live()
+                    .context("restore previous server after confirmation cancellation")?;
+                return Ok((
+                    PostStopUpdateResult::Skipped(
+                        "update cancelled during confirmation — rolled back to previous engine"
+                            .into(),
+                    ),
+                    restored,
+                ));
+            }
+            return Ok((PostStopUpdateResult::Updated, children));
+        }
+        rollback_binaries().context("rollback engine binaries after failed live confirmation")?;
+        let restored =
+            restore_live().context("restore previous server after live confirmation rollback")?;
+        return Ok((
+            PostStopUpdateResult::Skipped(
+                "updated engine failed live confirmation — rolled back to previous engine".into(),
+            ),
+            restored,
+        ));
+    }
+    Ok((PostStopUpdateResult::Updated, Vec::new()))
+}
+
+#[derive(Debug, Clone)]
+struct EngineBackupSnapshot {
+    backup_dir: PathBuf,
+    original_files: std::collections::BTreeSet<std::ffi::OsString>,
+}
+
+/// Only an exact `ModelSwitch::Switched` confirms the user's previous model is
+/// running again; `FallbackStarted` means a different fallback model started
+/// and must never be reported as restoring the previous model.
+fn restore_outcome_is_exact(outcome: ModelSwitch) -> bool {
+    outcome == ModelSwitch::Switched
+}
+
+fn is_engine_binary_file(p: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| is_known_executable_basename(name) || is_so_library(name))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| is_known_executable_basename(name) || name.ends_with(".dylib"))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
+    }
+}
+
+/// Snapshot ALL existing engine files in `live_bin_dir` into a brand-new unique
+/// backup directory BEFORE any replacement write occurs.
+fn create_unique_engine_backup(
+    root: &Path,
+    live_bin_dir: &Path,
+    installed: Option<u32>,
+) -> Result<EngineBackupSnapshot> {
+    let base = installed
+        .map(|b| format!("llama.cpp.backup-b{b}"))
+        .unwrap_or_else(|| "llama.cpp.backup-prev".into());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let mut backup_dir = root.join(format!("{base}-{stamp}"));
+    let mut seq = 0u32;
+    while backup_dir.exists() {
+        seq = seq.saturating_add(1);
+        backup_dir = root.join(format!("{base}-{stamp}-{seq}"));
+    }
+    std::fs::create_dir_all(&backup_dir).context("create unique engine backup dir")?;
+
+    let mut original_files = std::collections::BTreeSet::new();
+    let entries = std::fs::read_dir(live_bin_dir).with_context(|| {
+        format!(
+            "read live engine dir {} before backup",
+            live_bin_dir.display()
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.with_context(|| {
+            format!(
+                "read entry in live engine dir {} before backup",
+                live_bin_dir.display()
+            )
+        })?;
+        let p = entry.path();
+        if p.is_file() && is_engine_binary_file(&p) {
+            if let Some(name) = p.file_name().map(|n| n.to_os_string()) {
+                std::fs::copy(&p, backup_dir.join(&name)).with_context(|| {
+                    format!("snapshot existing engine file {}", name.to_string_lossy())
+                })?;
+                original_files.insert(name);
+            }
+        }
+    }
+    let has_server = original_files.iter().any(|n| {
+        n.to_str().is_some_and(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower == "llama-server.exe" || lower == "llama-server"
+        })
+    });
+    if !has_server {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        bail!(
+            "live engine dir {} has no llama-server binary to back up",
+            live_bin_dir.display()
+        );
+    }
+    Ok(EngineBackupSnapshot {
+        backup_dir,
+        original_files,
     })
 }
 
-/// Launch a staged engine on a scratch port with the installed fallback model
-/// and wait for `/v1/models`. Proves binary + DLL + CUDA + model-load all work
-/// (the regression class that would brick local AI). A legacy 4B-only install
-/// must exercise that model too; fall back to a `--version` integrity check only
-/// when neither supported fallback is complete. Always reaps the test server.
-fn verify_engine_runs(
+/// Restore backed-up engine binaries, delete any newly introduced engine files
+/// not present in the original snapshot, and restore `.llama-build`.
+fn restore_engine_backup(
+    snapshot: &EngineBackupSnapshot,
+    live: &Path,
+    llama_dir: &Path,
+    previous_stamp: Option<&str>,
+) -> Result<()> {
+    if !snapshot.backup_dir.is_dir() || snapshot.original_files.is_empty() {
+        bail!(
+            "refusing rollback from incomplete engine backup {}",
+            snapshot.backup_dir.display()
+        );
+    }
+    let has_server = snapshot.original_files.iter().any(|n| {
+        n.to_str().is_some_and(|s| {
+            let lower = s.to_ascii_lowercase();
+            lower == "llama-server.exe" || lower == "llama-server"
+        })
+    });
+    if !has_server {
+        bail!(
+            "refusing rollback: backup {} snapshot has no llama-server entry",
+            snapshot.backup_dir.display()
+        );
+    }
+    for name in &snapshot.original_files {
+        let backed_up = snapshot.backup_dir.join(name);
+        if !backed_up.is_file() {
+            bail!(
+                "refusing rollback: backup {} is missing original engine file {}",
+                snapshot.backup_dir.display(),
+                name.to_string_lossy()
+            );
+        }
+    }
+    copy_engine_files_only(&snapshot.backup_dir, live)?;
+    // Remove newly added engine files that were NOT part of the original install.
+    let entries = std::fs::read_dir(live)
+        .with_context(|| format!("read live engine dir {} during rollback", live.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| {
+            format!(
+                "read entry in live engine dir {} during rollback",
+                live.display()
+            )
+        })?;
+        let p = entry.path();
+        if p.is_file() && is_engine_binary_file(&p) {
+            if let Some(name) = p.file_name() {
+                if !snapshot.original_files.contains(name) {
+                    std::fs::remove_file(&p).with_context(|| {
+                        format!(
+                            "remove newly added engine file {} during rollback",
+                            name.to_string_lossy()
+                        )
+                    })?;
+                }
+            }
+        }
+    }
+    let stamp_path = llama_dir.join(".llama-build");
+    match previous_stamp {
+        Some(tag) if !tag.trim().is_empty() => write_build_stamp_checked(llama_dir, tag)?,
+        _ if stamp_path.exists() => {
+            std::fs::remove_file(&stamp_path)
+                .context("remove .llama-build stamp during rollback")?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Build the exact launch arguments for verifying a staged candidate engine on
+/// `ENGINE_VERIFY_PORT`, using the candidate build number to decide `--mmproj`.
+#[allow(clippy::too_many_arguments)]
+fn candidate_verify_launch_args(
+    llama_dir: &Path,
+    choice: &ManagedLlamaChoice,
+    candidate_build: u32,
+    use_gpu: bool,
+    detected_profile: HardwareModelProfile,
+) -> Option<(String, Vec<String>)> {
+    let custom_gguf = valid_custom_choice_path(choice);
+    let gguf = match custom_gguf.clone() {
+        Some(path) => path,
+        None => {
+            let selected = selected_llama_gguf(llama_dir, choice.model);
+            if selected.is_file() {
+                selected
+            } else {
+                complete_fallback_llama_gguf(llama_dir)?
+            }
+        }
+    };
+    if !gguf.is_file() {
+        return None;
+    }
+    let mmproj_s = if custom_gguf.is_some() {
+        None
+    } else {
+        mmproj_for_model_with_build(llama_dir, &gguf, Some(candidate_build))
+            .map(|p| p.to_string_lossy().into_owned())
+    };
+    let gguf_s = gguf.to_string_lossy().into_owned();
+    let alias = gguf
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let profile = if custom_gguf.is_some() {
+        HardwareModelProfile::Unknown
+    } else {
+        profile_for_model(detected_profile, choice.model.is_quality())
+    };
+    let args = llama_server_args_for_port(
+        &gguf_s,
+        &alias,
+        mmproj_s.as_deref(),
+        !use_gpu,
+        profile,
+        choice.context,
+        false,
+        ENGINE_VERIFY_PORT,
+    );
+    Some((alias, args))
+}
+
+/// Launch a staged candidate engine on `ENGINE_VERIFY_PORT` using the exact
+/// live launch arguments (chosen GGUF, alias, context, `--jinja`, and
+/// candidate-build `--mmproj`) and require a real completion readiness answer.
+/// Falls back to `--version` only when no model weights exist on disk yet.
+fn verify_engine_runs_for_choice(
     staged_exe: &Path,
     llama_dir: &Path,
+    choice: &ManagedLlamaChoice,
+    candidate_build: u32,
     use_gpu: bool,
     cancel: &AtomicBool,
 ) -> bool {
@@ -2126,94 +3123,59 @@ fn verify_engine_runs(
         return false;
     }
     let root = llama_dir.parent().unwrap_or(llama_dir);
-    // Skip the projector: we're verifying the BINARY, not vision, and a
-    // text-only load is lighter on VRAM/time. Prefer the current 12B fallback,
-    // but retain the legacy 4B load check for an in-place upgrade where 12B has
-    // not been installed yet.
-    let model = complete_fallback_llama_gguf(llama_dir);
-    let Some(model) = model else {
-        // No weights yet — at least prove the image + its DLLs load.
+    let detected = detected_hardware_model_profile(!use_gpu);
+    let Some((expected_alias, args)) =
+        candidate_verify_launch_args(llama_dir, choice, candidate_build, use_gpu, detected)
+    else {
         return run_capture(&staged_exe.to_string_lossy(), &["--version"])
             .map(|o| o.status.success())
             .unwrap_or(false);
     };
-    let _ = stop_listener_on_port(ENGINE_VERIFY_PORT, root);
-    let model_s = model.to_string_lossy().into_owned();
-    let mut args = vec![
-        "-m".to_string(),
-        model_s,
-        "--host".to_string(),
-        "127.0.0.1".to_string(),
-        "--port".to_string(),
-        ENGINE_VERIFY_PORT.to_string(),
-        "-c".to_string(),
-        "2048".to_string(),
-    ];
-    if !use_gpu {
-        args.push("-ngl".to_string());
-        args.push("0".to_string());
+    if !stop_listener_on_port(ENGINE_VERIFY_PORT, root) {
+        log::warn!(
+            "local AI: verification port {ENGINE_VERIFY_PORT} could not be freed — aborting candidate verification"
+        );
+        return false;
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let child = match launch_hidden(staged_exe, &arg_refs) {
+    let mut child = match launch_hidden(staged_exe, &arg_refs) {
         Ok(c) => c,
         Err(_) => return false,
     };
-    let ok = wait_ready(
-        &format!("http://127.0.0.1:{ENGINE_VERIFY_PORT}/v1/models"),
-        90,
-    )
-    .is_ok();
+    let verify_base = format!("http://127.0.0.1:{ENGINE_VERIFY_PORT}/v1");
+    let ok = !cancel.load(Ordering::Relaxed)
+        && wait_for_expected_model_at(
+            &verify_base,
+            &expected_alias,
+            STRICT_LLAMA_READY_BUDGET,
+            &mut child,
+        );
     terminate_child_tree(child);
-    let _ = stop_listener_on_port(ENGINE_VERIFY_PORT, root);
+    if !stop_listener_on_port(ENGINE_VERIFY_PORT, root) {
+        log::warn!(
+            "local AI: verification port {ENGINE_VERIFY_PORT} remained occupied after candidate shutdown — rejecting verification"
+        );
+        return false;
+    }
     ok
 }
 
-/// Copy the staged engine files over the live install dir, backing up each live
-/// file we overwrite. The `.gguf` models stay put (they're not in `staging`).
-///
-/// The `.exe` files are copied FIRST: on Windows you cannot overwrite a running
-/// image, so if `llama-server.exe` is still locked the copy fails and we bail
-/// having touched no DLL — never a half-swapped (new-DLL/old-exe) engine.
-fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()> {
-    std::fs::create_dir_all(backup).context("create engine backup dir")?;
-    // Only the engine binaries — copying a stray non-binary (e.g. a license txt)
-    // over the live dir is pointless and risks shadowing a model/stamp. The
-    // llama.cpp + cudart zips ship exactly these.
-    #[cfg(windows)]
-    let is_engine_file = |p: &Path| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
-    };
-    #[cfg(target_os = "linux")]
-    let is_engine_file = |p: &Path| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|name| is_known_executable_basename(name) || is_so_library(name))
-    };
-    #[cfg(all(not(windows), not(target_os = "linux")))]
-    let is_engine_file = |p: &Path| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case("exe") || e.eq_ignore_ascii_case("dll"))
-    };
-    // RECURSIVELY collect engine files. The llama.cpp / cudart zips sometimes nest
-    // the binaries in a subfolder (or the two zips extract into different subdirs);
-    // a direct-children-only read then copies ZERO files while verify-before-swap
-    // (which finds llama-server.exe recursively) still passes — stamping a phantom
-    // "updated" with the live engine unchanged (P1-2). Reject a duplicate engine
-    // filename across locations rather than guess which copy to install.
+/// Collect engine files recursively from `staging`, verify there are no
+/// duplicate basenames and that `llama-server` is present, and copy them into
+/// `live` (executables first) WITHOUT touching any backup directory.
+fn copy_engine_files_only(staging: &Path, live: &Path) -> Result<()> {
     let mut by_name: std::collections::BTreeMap<std::ffi::OsString, PathBuf> = Default::default();
     let mut stack = vec![staging.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else {
-            continue;
-        };
-        for e in rd.flatten() {
+        let rd = std::fs::read_dir(&d)
+            .with_context(|| format!("read staged engine dir {}", d.display()))?;
+        for e in rd {
+            let e =
+                e.with_context(|| format!("read entry in staged engine dir {}", d.display()))?;
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if is_engine_file(&p) {
+            } else if is_engine_binary_file(&p) {
                 if let Some(name) = p.file_name().map(|n| n.to_os_string()) {
                     if by_name.insert(name.clone(), p).is_some() {
                         bail!(
@@ -2225,8 +3187,6 @@ fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()
             }
         }
     }
-    // Must install at least the server binary — otherwise this is not a real engine
-    // and we must NOT report success / write the build stamp (P1-2).
     let has_server = by_name.keys().any(|n| {
         n.to_str().is_some_and(|s| {
             let lower = s.to_ascii_lowercase();
@@ -2238,9 +3198,7 @@ fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()
     }
     let mut files: Vec<PathBuf> = by_name.into_values().collect();
     files.sort_by_key(|p| {
-        // exes (false → sorts first) before DLLs/so, so the locked-live-exe copy is
-        // attempted first and a sharing violation bails before any DLL/so is touched
-        // (keeps the live engine intact + the attempt safely retryable).
+        // Executables sort first so a locked live exe on Windows bails early.
         let is_exec = p
             .file_name()
             .and_then(|n| n.to_str())
@@ -2252,9 +3210,6 @@ fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()
             continue;
         };
         let dst = live.join(name);
-        if dst.exists() {
-            let _ = std::fs::copy(&dst, backup.join(name));
-        }
         #[cfg(target_os = "linux")]
         {
             let next = dst.with_file_name(format!(".{}.next", name.to_string_lossy()));
@@ -2280,6 +3235,31 @@ fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()
         }
     }
     Ok(())
+}
+
+/// Copy the staged engine files over the live install dir, backing up each live
+/// file we overwrite into `backup` BEFORE writing any replacement.
+fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()> {
+    std::fs::create_dir_all(backup).context("create engine backup dir")?;
+    let entries = std::fs::read_dir(live)
+        .with_context(|| format!("read live engine dir {} before swap", live.display()))?;
+    for entry in entries {
+        let entry = entry.with_context(|| {
+            format!(
+                "read entry in live engine dir {} before swap",
+                live.display()
+            )
+        })?;
+        let p = entry.path();
+        if p.is_file() && is_engine_binary_file(&p) {
+            if let Some(name) = p.file_name() {
+                std::fs::copy(&p, backup.join(name)).with_context(|| {
+                    format!("backup existing engine file {}", name.to_string_lossy())
+                })?;
+            }
+        }
+    }
+    copy_engine_files_only(staging, live)
 }
 
 fn is_known_executable_basename(name: &str) -> bool {
@@ -2350,14 +3330,21 @@ fn prune_engine_backups(root: &Path, keep: usize) -> usize {
                 return None;
             }
             let name = p.file_name()?.to_str()?;
-            // Match ONLY the updater's own scheme: `llama.cpp.backup-b<digits>`
-            // (the previous build number) or exactly `llama.cpp.backup-prev`. The
-            // digit check (not a bare `starts_with("…-b")`) means a hand-made
-            // `llama.cpp.backup-baseline` / `-may` snapshot is never pruned.
+            // Match ONLY the updater's own scheme: `llama.cpp.backup-b<digits>(-<digits>)*`
+            // or `llama.cpp.backup-prev(-<digits>)*`. Hand-made snapshots (e.g.
+            // `llama.cpp.backup-baseline` / `-may`) are deliberately left alone.
+            let is_numeric_segments = |s: &str| {
+                !s.is_empty()
+                    && s.split('-')
+                        .all(|seg| !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_digit()))
+            };
             let ours = name == "llama.cpp.backup-prev"
-                || name.strip_prefix("llama.cpp.backup-b").is_some_and(|rest| {
-                    !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit())
-                });
+                || name
+                    .strip_prefix("llama.cpp.backup-prev-")
+                    .is_some_and(is_numeric_segments)
+                || name
+                    .strip_prefix("llama.cpp.backup-b")
+                    .is_some_and(is_numeric_segments);
             if !ours {
                 return None;
             }
@@ -2433,9 +3420,6 @@ fn ensure_servers_for_route(
             crate::deep_lock::deep_lock_active(),
             allow_deep_locked_launch,
         );
-    // Any GPU (NVIDIA CUDA or AMD/Intel Vulkan build) → let current llama.cpp
-    // auto-fit layers; CPU-only explicitly disables offload.
-    let use_gpu = detect_gpu() != GpuKind::None;
     // NOTE: deliberately launch-only — do NOT kill+relaunch a server that is
     // already answering. Live smoke showed that relaunching the (warm) server on
     // startup defeats the model warm-up (the warm-up then hits a cold-loading
@@ -2444,7 +3428,6 @@ fn ensure_servers_for_route(
     // orphan (old install force-killed) is accepted; install()'s owner-aware
     // stop_listener_on_port still frees :8080 for a fresh install.
     if want_llama && !is_reachable(&format!("{LLAMA_BASE_URL}/models")) {
-        warn_if_nvidia_vram_busy(None);
         let llama_dir = root.join("llama.cpp");
         let custom_gguf = valid_custom_choice_path(&choice);
         let gguf = custom_gguf
@@ -2460,7 +3443,11 @@ fn ensure_servers_for_route(
             mmproj_for_model(&llama_dir, &gguf).map(|p| p.to_string_lossy().into_owned())
         };
         if let Some(exe) = find_exe(&llama_dir, "llama-server.exe") {
-            if gguf.exists() {
+            // Leave the previous engine alone when the installation is incomplete.
+            // A busy engine must not block an independent Whisper launch below.
+            if gguf.is_file() && catalog::desktop::stop_before_launch_locked().is_ok() {
+                warn_if_nvidia_vram_busy(None);
+                let use_gpu = detect_gpu() != GpuKind::None;
                 let gguf_s = gguf.to_string_lossy().into_owned();
                 let alias = gguf
                     .file_name()
@@ -2516,9 +3503,8 @@ fn ensure_servers_for_route(
     started
 }
 
-/// Native launcher arguments shared by install, boot, watchdog and switching.
-/// Confirmed NVIDIA profiles use the exact handoff matrix; unknown hardware
-/// retains llama.cpp auto-fit and CPU recovery still forces `-ngl 0`.
+/// Native launcher arguments shared by install, boot, watchdog, switching, and
+/// staged candidate verification.
 fn llama_server_args(
     model: &str,
     alias: &str,
@@ -2528,6 +3514,22 @@ fn llama_server_args(
     context: LocalContextPreset,
     prep: bool,
 ) -> Vec<String> {
+    llama_server_args_for_port(
+        model, alias, mmproj, force_cpu, profile, context, prep, LLAMA_PORT,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn llama_server_args_for_port(
+    model: &str,
+    alias: &str,
+    mmproj: Option<&str>,
+    force_cpu: bool,
+    profile: HardwareModelProfile,
+    context: LocalContextPreset,
+    prep: bool,
+    port: &str,
+) -> Vec<String> {
     let mut args = vec![
         "-m".to_string(),
         model.to_string(),
@@ -2536,7 +3538,7 @@ fn llama_server_args(
         "--host".to_string(),
         "127.0.0.1".to_string(),
         "--port".to_string(),
-        LLAMA_PORT.to_string(),
+        port.to_string(),
         "-c".to_string(),
         context.context_tokens(profile, prep).to_string(),
         "--jinja".to_string(),
@@ -2642,24 +3644,33 @@ fn github_build_release(repo: &str, usable: impl Fn(&[GhAsset]) -> bool) -> Resu
         .ok_or_else(|| anyhow!("no {repo} release with a build for this PC"))
 }
 
-fn github_llama_release(gpu: GpuKind) -> Result<GhRelease> {
-    newest_llama_release(github_releases(LLAMA_REPO)?, gpu)
+fn github_llama_release_for_cuda(gpu: GpuKind, max_cuda: Option<(u16, u16)>) -> Result<GhRelease> {
+    newest_llama_release_for_cuda(github_releases(LLAMA_REPO)?, gpu, max_cuda)
         .ok_or_else(|| anyhow!("no llama.cpp release with a build for this PC"))
 }
 
 /// Prefer a complete GPU release over a newer CPU-first partial upload. Keep
 /// CPU fallback only when none of the recent releases has a matching GPU build.
-fn newest_llama_release(mut releases: Vec<GhRelease>, gpu: GpuKind) -> Option<GhRelease> {
+#[allow(dead_code)]
+fn newest_llama_release(releases: Vec<GhRelease>, gpu: GpuKind) -> Option<GhRelease> {
+    newest_llama_release_for_cuda(releases, gpu, None)
+}
+
+fn newest_llama_release_for_cuda(
+    mut releases: Vec<GhRelease>,
+    gpu: GpuKind,
+    max_cuda: Option<(u16, u16)>,
+) -> Option<GhRelease> {
     let index = releases
         .iter()
         .position(|r| {
-            pick_llama(&r.assets, gpu)
+            pick_llama_with_cuda(&r.assets, gpu, max_cuda)
                 .is_ok_and(|pick| gpu == GpuKind::None || pick.version.is_some())
         })
         .or_else(|| {
             releases
                 .iter()
-                .position(|r| pick_llama(&r.assets, gpu).is_ok())
+                .position(|r| pick_llama_with_cuda(&r.assets, gpu, max_cuda).is_ok())
         })?;
     Some(releases.swap_remove(index))
 }
@@ -2693,22 +3704,6 @@ fn newest_with_assets(
     releases.into_iter().find(|r| usable(&r.assets))
 }
 
-/// The downloadable assets of the newest release with builds (whisper path +
-/// tests don't need the tag). The llama path uses [`github_build_release`]
-/// directly to also stamp the build tag.
-#[cfg(test)]
-fn github_assets(repo: &str) -> Result<Vec<GhAsset>> {
-    let prefix = if repo == WHISPER_REPO {
-        "whisper-"
-    } else {
-        "llama-"
-    };
-    Ok(github_build_release(repo, |assets| {
-        assets.iter().any(|a| a.name.starts_with(prefix))
-    })?
-    .assets)
-}
-
 /// Parse the CUDA version out of a llama.cpp build asset name, e.g.
 /// `llama-b9410-bin-win-cuda-13.3-x64.zip` -> (13, 3).
 #[allow(dead_code)]
@@ -2721,22 +3716,36 @@ fn cuda_version_of(name: &str) -> Option<(u32, u32)> {
     Some((maj, min))
 }
 
-/// Pick the llama.cpp build for the detected GPU.
-fn pick_llama(assets: &[GhAsset], _gpu: GpuKind) -> Result<LlamaPick> {
+/// Pick the llama.cpp build for the detected GPU (unbounded CUDA ceiling).
+#[allow(dead_code)]
+fn pick_llama(assets: &[GhAsset], gpu: GpuKind) -> Result<LlamaPick> {
+    pick_llama_with_cuda(assets, gpu, None)
+}
+
+/// Pick the llama.cpp build for the detected GPU, respecting `max_cuda`
+/// (maximum CUDA version supported by the installed NVIDIA driver) and always
+/// filtering to complete `(build, cudart)` pairs before choosing the highest
+/// compatible version.
+fn pick_llama_with_cuda(
+    assets: &[GhAsset],
+    gpu: GpuKind,
+    max_cuda: Option<(u16, u16)>,
+) -> Result<LlamaPick> {
     #[cfg(target_os = "linux")]
     {
         let arch = linux_arch()?;
-        pick_llama_linux(assets, _gpu, arch)
+        pick_llama_linux_with_cuda(assets, gpu, arch, max_cuda)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        let _ = assets;
+        let _ = (assets, gpu, max_cuda);
         Err(anyhow!(
             "managed llama.cpp installation is unsupported on this platform"
         ))
     }
     #[cfg(target_os = "macos")]
     {
+        let _ = (gpu, max_cuda);
         let mac_asset = assets
             .iter()
             .find(|a| {
@@ -2758,57 +3767,78 @@ fn pick_llama(assets: &[GhAsset], _gpu: GpuKind) -> Result<LlamaPick> {
             version: Some("Metal".to_string()),
         })
     }
-
     #[cfg(windows)]
     {
-        if _gpu == GpuKind::Nvidia {
-            let best = assets
-                .iter()
-                .filter(|a| a.name.starts_with("llama-"))
-                .filter_map(|a| cuda_version_of(&a.name).map(|v| (v, a)))
-                .max_by_key(|(v, _)| *v);
-            if let Some(((maj, min), build)) = best {
-                let needle = format!("-cuda-{maj}.{min}-x64.zip");
-                let cudart = assets
-                    .iter()
-                    .find(|a| a.name.starts_with("cudart-") && a.name.ends_with(&needle))
-                    .ok_or_else(|| anyhow!("no cudart asset for CUDA {maj}.{min}"))?;
-                return Ok(LlamaPick {
-                    build_url: build.browser_download_url.clone(),
-                    build_size: build.size,
-                    cudart_url: Some(cudart.browser_download_url.clone()),
-                    cudart_size: cudart.size,
-                    version: Some(format!("{maj}.{min}")),
-                });
-            }
-            // No CUDA asset in this release → fall through to the CPU build.
-        }
-        if _gpu == GpuKind::Other {
-            if let Some(vk) = assets.iter().find(|a| {
-                a.name.starts_with("llama-") && a.name.ends_with("-bin-win-vulkan-x64.zip")
-            }) {
-                return Ok(LlamaPick {
-                    build_url: vk.browser_download_url.clone(),
-                    build_size: vk.size,
-                    cudart_url: None,
-                    cudart_size: 0,
-                    version: Some("Vulkan".to_string()),
-                });
-            }
-            // No Vulkan asset in this release → fall through to the CPU build.
-        }
-        let cpu = assets
-            .iter()
-            .find(|a| a.name.starts_with("llama-") && a.name.ends_with("-bin-win-cpu-x64.zip"))
-            .ok_or_else(|| anyhow!("no llama CPU build asset"))?;
-        Ok(LlamaPick {
-            build_url: cpu.browser_download_url.clone(),
-            build_size: cpu.size,
-            cudart_url: None,
-            cudart_size: 0,
-            version: None,
-        })
+        pick_llama_windows_with_cuda(assets, gpu, max_cuda)
     }
+}
+
+#[cfg(any(windows, test))]
+fn pick_llama_windows_with_cuda(
+    assets: &[GhAsset],
+    gpu: GpuKind,
+    max_cuda: Option<(u16, u16)>,
+) -> Result<LlamaPick> {
+    if gpu == GpuKind::Nvidia {
+        let mut cuda_picks: Vec<((u32, u32), &GhAsset, &GhAsset)> = Vec::new();
+        for build in assets {
+            if !build.name.starts_with("llama-") {
+                continue;
+            }
+            let Some((maj, min)) = cuda_version_of(&build.name) else {
+                continue;
+            };
+            if let Some((max_maj, max_min)) = max_cuda {
+                if (maj, min) > (u32::from(max_maj), u32::from(max_min)) {
+                    continue;
+                }
+            }
+            let needle = format!("-cuda-{maj}.{min}-x64.zip");
+            if let Some(cudart) = assets
+                .iter()
+                .find(|a| a.name.starts_with("cudart-") && a.name.ends_with(&needle))
+            {
+                cuda_picks.push(((maj, min), build, cudart));
+            }
+        }
+        if let Some(((maj, min), build, cudart)) = cuda_picks.into_iter().max_by_key(|(v, _, _)| *v)
+        {
+            return Ok(LlamaPick {
+                build_url: build.browser_download_url.clone(),
+                build_size: build.size,
+                cudart_url: Some(cudart.browser_download_url.clone()),
+                cudart_size: cudart.size,
+                version: Some(format!("{maj}.{min}")),
+            });
+        }
+        // No compatible CUDA pair in this release → fall through to CPU build.
+    }
+    if gpu == GpuKind::Other {
+        if let Some(vk) = assets
+            .iter()
+            .find(|a| a.name.starts_with("llama-") && a.name.ends_with("-bin-win-vulkan-x64.zip"))
+        {
+            return Ok(LlamaPick {
+                build_url: vk.browser_download_url.clone(),
+                build_size: vk.size,
+                cudart_url: None,
+                cudart_size: 0,
+                version: Some("Vulkan".to_string()),
+            });
+        }
+        // No Vulkan asset in this release → fall through to the CPU build.
+    }
+    let cpu = assets
+        .iter()
+        .find(|a| a.name.starts_with("llama-") && a.name.ends_with("-bin-win-cpu-x64.zip"))
+        .ok_or_else(|| anyhow!("no llama CPU build asset"))?;
+    Ok(LlamaPick {
+        build_url: cpu.browser_download_url.clone(),
+        build_size: cpu.size,
+        cudart_url: None,
+        cudart_size: 0,
+        version: None,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -2838,7 +3868,18 @@ fn parse_linux_cuda_version(name: &str, arch: &str) -> Option<(u32, u32)> {
 }
 
 #[cfg(any(target_os = "linux", test))]
+#[allow(dead_code)]
 fn pick_llama_linux(assets: &[GhAsset], gpu: GpuKind, arch: &str) -> Result<LlamaPick> {
+    pick_llama_linux_with_cuda(assets, gpu, arch, None)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn pick_llama_linux_with_cuda(
+    assets: &[GhAsset],
+    gpu: GpuKind,
+    arch: &str,
+    max_cuda: Option<(u16, u16)>,
+) -> Result<LlamaPick> {
     if gpu == GpuKind::Nvidia {
         let mut cuda_picks: Vec<((u32, u32), &GhAsset, &GhAsset)> = Vec::new();
         for build in assets {
@@ -2846,6 +3887,11 @@ fn pick_llama_linux(assets: &[GhAsset], gpu: GpuKind, arch: &str) -> Result<Llam
                 continue;
             }
             if let Some((maj, min)) = parse_linux_cuda_version(&build.name, arch) {
+                if let Some((max_maj, max_min)) = max_cuda {
+                    if (maj, min) > (u32::from(max_maj), u32::from(max_min)) {
+                        continue;
+                    }
+                }
                 let needle = format!("-cuda-{maj}.{min}-{arch}.tar.gz");
                 let cudart_name = format!("cudart-{}", build.name);
                 if let Some(cudart) = assets.iter().find(|a| {
@@ -3525,26 +4571,6 @@ fn wait_ready(url: &str, max_secs: u64) -> Result<()> {
     bail!("server at {url} did not become ready within {max_secs}s")
 }
 
-/// The local model is ready only once its first chat choice contains actual
-/// assistant text. A syntactically valid response with an empty, non-textual,
-/// or missing content field is still a failed generation.
-fn llama_reply_has_text_content(body: &str) -> bool {
-    let Ok(reply) = serde_json::from_str::<serde_json::Value>(body) else {
-        return false;
-    };
-    let Some(content) = reply
-        .get("choices")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|choices| choices.first())
-        .and_then(|choice| choice.get("message"))
-        .and_then(|message| message.get("content"))
-        .and_then(serde_json::Value::as_str)
-    else {
-        return false;
-    };
-    !content.trim().is_empty()
-}
-
 // ---- process + fs helpers --------------------------------------------------
 
 fn preflight() -> Result<()> {
@@ -3589,6 +4615,7 @@ struct FileStamp {
 #[derive(Debug, Clone)]
 struct PinnedFileVerification {
     stamp: FileStamp,
+    digest: String,
     matches: bool,
 }
 
@@ -3624,7 +4651,7 @@ pub(super) fn cached_pinned_file_matches(
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(result) = cached.get(path) {
-            if result.stamp == stamp {
+            if result.stamp == stamp && result.digest.eq_ignore_ascii_case(expected_sha256) {
                 return result.matches;
             }
         }
@@ -3639,7 +4666,11 @@ pub(super) fn cached_pinned_file_matches(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     cached.insert(
         path.to_path_buf(),
-        PinnedFileVerification { stamp, matches },
+        PinnedFileVerification {
+            stamp,
+            matches,
+            digest: expected_sha256.to_owned(),
+        },
     );
     matches
 }
@@ -3647,6 +4678,9 @@ pub(super) fn cached_pinned_file_matches(
 /// Record a completed download/install SHA check for later worker-side launch
 /// selection. This is never consulted by the UI presence query.
 fn cache_quality_model_verification(path: &Path, matches: bool) {
+    cache_pinned_verification(path, GEMMA26_SHA256, matches)
+}
+fn cache_pinned_verification(path: &Path, digest: &str, matches: bool) {
     let Some(stamp) = file_stamp(path) else {
         return;
     };
@@ -3656,7 +4690,11 @@ fn cache_quality_model_verification(path: &Path, matches: bool) {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .insert(
             path.to_path_buf(),
-            PinnedFileVerification { stamp, matches },
+            PinnedFileVerification {
+                stamp,
+                matches,
+                digest: digest.to_owned(),
+            },
         );
 }
 
@@ -3789,7 +4827,7 @@ fn sha256_hex_with_progress(
 /// CANDIDATE before adopting it, so a wrong candidate is never linked in here —
 /// together they guarantee a re-run either re-downloads or fails cleanly, and
 /// never silently accepts bad bytes.
-fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
+pub(crate) fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
     let got = sha256_hex_of(path).with_context(|| format!("open {} to verify", path.display()))?;
     if !got.eq_ignore_ascii_case(expected_hex) {
         let _ = std::fs::remove_file(path);
@@ -3827,7 +4865,7 @@ pub fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
             .parse::<u64>()
             .ok()
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         use std::ffi::CString;
         use std::os::unix::ffi::OsStrExt;
@@ -3851,7 +4889,7 @@ pub fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
             }
         }
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         None
     }
@@ -3948,10 +4986,16 @@ fn spawn_hidden(exe: &str, args: &[&str]) -> Result<Child> {
 }
 
 /// Spawn a prepared command without a console window and tie it to the app's
-/// lifetime job. Child modules (Strata) build their own command lines, but
-/// spawning stays here.
+/// lifetime job (Windows: confirmed Job Object; Unix: dedicated process group
+/// and Linux `PR_SET_PDEATHSIG`). Child modules build their own command lines,
+/// while spawning and ownership confirmation stay centralized here.
 pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
     crate::download::no_window(cmd);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
@@ -3975,53 +5019,28 @@ pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
             });
         }
     }
+    // `no_window` was applied at the top of `spawn_owned`; placeholder Command is never spawned.
     #[cfg(target_os = "linux")]
     let child = spawn_linux_owned(std::mem::replace(cmd, Command::new("true")))?;
     #[cfg(not(target_os = "linux"))]
     let child = cmd.spawn().context("spawn a local AI process")?;
     #[cfg(windows)]
-    assign_to_lifetime_job(&child);
+    if let Err(err) = assign_to_lifetime_job_checked(&child) {
+        terminate_child_tree(child);
+        return Err(err);
+    }
     Ok(child)
 }
 
-/// Launch a hidden server process (kept alive; returned to the caller).
+/// Launch a hidden server process (kept alive; returned to the caller) with
+/// confirmed Windows Job Object ownership and Unix process-group isolation.
 fn launch_hidden(exe: &Path, args: &[&str]) -> Result<Child> {
     let exe_s = exe.to_string_lossy().to_string();
-    #[cfg(target_os = "linux")]
-    {
-        use std::os::unix::process::CommandExt;
-        let mut cmd = hidden_command(&exe_s, args);
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let parent_pid = std::process::id() as libc::pid_t;
-        unsafe {
-            cmd.pre_exec(move || {
-                if libc::prctl(
-                    libc::PR_SET_PDEATHSIG,
-                    libc::SIGTERM as libc::c_ulong,
-                    0,
-                    0,
-                    0,
-                ) != 0
-                {
-                    libc::_exit(1);
-                }
-                if libc::getppid() != parent_pid {
-                    libc::_exit(1);
-                }
-                Ok(())
-            });
-        }
-        spawn_linux_owned(cmd)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let child = spawn_hidden(&exe_s, args)?;
-        #[cfg(windows)]
-        assign_to_lifetime_job(&child);
-        Ok(child)
-    }
+    let mut cmd = hidden_command(&exe_s, args);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    spawn_owned(&mut cmd)
 }
 
 #[cfg(target_os = "linux")]
@@ -4063,7 +5082,7 @@ fn spawn_linux_owned(command: Command) -> Result<Child> {
 /// Settings → "Install local AI" (the only path that force-frees the port).
 /// Best-effort: any Win32 failure is logged and the child behaves as before.
 #[cfg(windows)]
-pub(crate) fn assign_to_lifetime_job(child: &Child) {
+pub(crate) fn assign_to_lifetime_job_checked(child: &Child) -> Result<()> {
     use std::os::windows::io::AsRawHandle;
     use std::sync::OnceLock;
     use windows::Win32::Foundation::HANDLE;
@@ -4096,14 +5115,21 @@ pub(crate) fn assign_to_lifetime_job(child: &Child) {
         handle.0 as usize
     });
     if raw == 0 {
-        return;
+        bail!("Windows lifetime Job Object is unavailable");
     }
     let job = HANDLE(raw as *mut std::ffi::c_void);
     let proc = HANDLE(child.as_raw_handle());
     unsafe {
-        if let Err(e) = AssignProcessToJobObject(job, proc) {
-            log::warn!("AssignProcessToJobObject failed: {e}");
-        }
+        AssignProcessToJobObject(job, proc)
+            .map_err(|e| anyhow!("AssignProcessToJobObject failed: {e}"))?;
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn assign_to_lifetime_job(child: &Child) {
+    if let Err(err) = assign_to_lifetime_job_checked(child) {
+        log::warn!("{err:#}");
     }
 }
 
@@ -4121,6 +5147,54 @@ pub(super) fn run_capture(exe: &str, args: &[&str]) -> Result<std::process::Outp
         .stdin(Stdio::null())
         .output()
         .with_context(|| format!("run {exe}"))
+}
+
+#[cfg(test)]
+fn completion_has_choice(http_success: bool, body: &str) -> bool {
+    http_success && llama_reply_has_text_content(body)
+}
+
+#[cfg(test)]
+fn expected_model_is_ready(
+    models_http_success: bool,
+    models_body: &str,
+    expected: &str,
+    completion_http_success: bool,
+    completion_body: &str,
+) -> bool {
+    models_list_expected_model(models_http_success, models_body, expected)
+        && completion_has_choice(completion_http_success, completion_body)
+}
+
+#[cfg(test)]
+fn llama_reply_has_text_content(body: &str) -> bool {
+    let Ok(reply) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(content) = reply
+        .get("choices")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(serde_json::Value::as_str)
+    else {
+        return false;
+    };
+    !content.trim().is_empty()
+}
+
+#[cfg(test)]
+fn github_assets(repo: &str) -> Result<Vec<GhAsset>> {
+    let prefix = if repo == WHISPER_REPO {
+        "whisper-"
+    } else {
+        "llama-"
+    };
+    Ok(github_build_release(repo, |assets| {
+        assets.iter().any(|a| a.name.starts_with(prefix))
+    })?
+    .assets)
 }
 
 #[cfg(test)]

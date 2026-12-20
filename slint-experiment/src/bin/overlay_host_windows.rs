@@ -138,7 +138,7 @@ mod capture_watchdog;
 // (`AskRoute`/`LiveRoute`/`live_route`), the per-tile wiring + placement helpers
 // (`wire_copy`/`wire_voice_followup`/`wire_escalate`/`wire_tile_drag`/
 // `present_tile_window`/`apply_tile_hwnd_with_monitor`/`toggle_tile_maximize`/
-// `ptt_tile_error`/`spawn_ptt_watchdog`), and the 📋-copy/conversation-format
+// `ptt_tile_error`), and the 📋-copy/conversation-format
 // helpers (+ their unit tests) live in their own file alongside the binary.
 // `use tile_controller::*;` re-exports them so `main`'s hotkey DISPATCH +
 // bar-chip wiring + the spawn-tile / voice-follow-up drain timers resolve
@@ -168,8 +168,8 @@ use tile_copy::*;
 // side — the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
 // entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 // `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-// `fire_regenerate`/`wire_escalate`/`wire_voice_followup` + its `VFU_TX` drain),
-// the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and the cost/
+// `fire_regenerate`/`wire_escalate`/`wire_voice_followup`),
+// the PTT helpers (`ptt_tile_error`), and the cost/
 // transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 // `select_recent_labeled`). `main`'s hotkey DISPATCH + bar-chip wiring resolve
 // these via `use tile_ask::*;`. The STREAM-WRITE side (`OverlayBarBridge` +
@@ -208,9 +208,12 @@ use mlx_lifecycle::*;
 mod tile_ptt;
 use tile_ptt::*;
 
+#[path = "overlay_host/voice_input.rs"]
+mod voice_input;
+
 // `tile_followup.rs` — the tile continuation surfaces (follow-up reframe + the
 // `6ffbc40` fix, `fire_followup_ask` / `fire_regenerate`, `wire_escalate` /
-// `wire_voice_followup` + `VFU_TX`) split out of `tile_ask.rs` (P1 split). `use
+// `wire_voice_followup`) split out of `tile_ask.rs` (P1 split). `use
 // tile_followup::*;` re-exports them so the F9 / PTT tiles + `main`'s drains
 // reach them through the crate root.
 #[path = "overlay_host/tile_followup.rs"]
@@ -468,11 +471,13 @@ const HOTKEY_POLL_MS: u64 = 50;
 /// the native window lazily; calling earlier returns NotSupported. Used as the
 /// conservative FALLBACK delay (the fast attempt below covers the common case)
 /// and by the F8 capture-overlay pre-create.
+#[cfg(not(target_os = "linux"))]
 pub(crate) const HWND_GRAB_DELAY_MS: u64 = 200;
 /// V0.8.4 — fast first reveal attempt (~2 frames). winit usually realizes the
 /// HWND within 1-2 frames, so grabbing at ~33ms lets on-demand windows pop
 /// nearly instantly instead of waiting the full 200ms; if the HWND isn't ready
 /// yet, present_window_stealth_aware falls back to HWND_GRAB_DELAY_MS.
+#[cfg(not(target_os = "linux"))]
 const HWND_REVEAL_FAST_MS: u64 = 33;
 /// SLINT_OVERLAY_AUTO_TILE auto-spawn delay (smoke-test convenience).
 const AUTO_TILE_DELAY_MS: u64 = 500;
@@ -1104,6 +1109,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         .extend(started);
                 }
             }
+            if !deep_locked_at_boot
+                && overlay_backend::local_ai::catalog::desktop::selected(&cfg_w.read())
+            {
+                let _ = overlay_backend::local_ai::catalog::desktop::resume(&cfg_w, false);
+            }
             // Best-effort llama launch on the current engine. The watchdog loop
             // below also (re)starts it, but doing it here means local AI is up
             // BEFORE the engine-update block claims the lifecycle lock for a
@@ -1115,9 +1125,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // server stays unloaded until the user clicks the chip.
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_llama_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_llama_config(&c)
                 };
                 if want_llama {
                     let choice = {
@@ -1247,7 +1255,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let c = cfg_w.read();
                 c.ai_provider == "local"
                     && !c.deep_lock
-                    && overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+                    && overlay_backend::local_ai::is_managed_llama_config(&c)
             };
             if update_active_engine && overlay_backend::local_ai::should_check_engine_update(&root)
             {
@@ -1260,20 +1268,46 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 else {
                     return;
                 };
+                let update_choice = {
+                    let c = cfg_w.read();
+                    overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                        &c.ai_local_model,
+                        c.ai_local_quality,
+                        &c.ai_local_custom_gguf,
+                        overlay_backend::local_ai::LocalContextPreset::from_config(
+                            &c.ai_local_context,
+                        ),
+                    )
+                };
                 let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                match overlay_backend::local_ai::update_llama_engine(&root, &no_cancel, &|p| {
-                    if let overlay_backend::local_ai::Progress::Step(s) = p {
-                        diag!("engine auto-update: {s}");
-                    }
-                }) {
-                    Ok(overlay_backend::local_ai::EngineUpdate::Updated { from, to }) => {
-                        diag!("llama.cpp auto-updated {from:?} -> b{to}");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::UpToDate { build }) => {
-                        diag!("llama.cpp already current (b{build})");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::Skipped { reason }) => {
-                        diag!("llama.cpp engine update skipped: {reason}");
+                match overlay_backend::local_ai::update_llama_engine_with_choice(
+                    &root,
+                    update_choice,
+                    &no_cancel,
+                    &|p| {
+                        if let overlay_backend::local_ai::Progress::Step(s) = p {
+                            diag!("engine auto-update: {s}");
+                        }
+                    },
+                ) {
+                    Ok((outcome, started)) => {
+                        if !started.is_empty() {
+                            let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
+                            s.local_ai_servers
+                                .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                            s.local_ai_servers.extend(started);
+                        }
+                        match outcome {
+                            overlay_backend::local_ai::EngineUpdate::Updated { from, to } => {
+                                diag!("llama.cpp auto-updated {from:?} -> b{to}");
+                            }
+                            overlay_backend::local_ai::EngineUpdate::UpToDate { build } => {
+                                diag!("llama.cpp already current (b{build})");
+                            }
+                            overlay_backend::local_ai::EngineUpdate::Skipped { reason } => {
+                                diag!("llama.cpp engine update skipped: {reason}");
+                            }
+                        }
                     }
                     Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                 }
@@ -1290,9 +1324,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // watchdog must not resurrect the server behind them.
                         c.ai_provider == "local"
                             && !c.deep_lock
-                            && overlay_backend::local_ai::is_managed_llama_endpoint(
-                                &c.ai_local_base_url,
-                            ),
+                            && overlay_backend::local_ai::is_managed_llama_config(&c),
                         overlay_backend::local_ai::ManagedLlamaChoice::from_config(
                             &c.ai_local_model,
                             c.ai_local_quality,
@@ -1335,9 +1367,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     let c = cfg_w.read();
                                     c.ai_provider == "local"
                                         && !c.deep_lock
-                                        && overlay_backend::local_ai::is_managed_llama_endpoint(
-                                            &c.ai_local_base_url,
-                                        )
+                                        && overlay_backend::local_ai::is_managed_llama_config(&c)
                                 };
                                 if still_wanted && !overlay_backend::local_ai::llama_reachable() {
                                     diag!(
@@ -1743,7 +1773,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let paused = {
                 let mut rt = slint_replay::runtime_state::lock(&slint_rt_pause);
                 rt.paused = !rt.paused;
-                if let Some(semantic) = &rt.semantic_session {
+                if let Some(semantic) = rt.active_semantic() {
                     semantic.invalidate_pending();
                 }
                 rt.paused
@@ -2161,14 +2191,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     continue;
                 };
                 if req.action == SpawnAction::Drop {
-                    bridge_for_poll.cancel_tile_request(&tile);
-                    let sequence = tile.get_sequence();
-                    let _ = tile.hide();
-                    slint_replay::win32::force_hide(tile.window());
-                    tiles_for_poll
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
+                    tile.invoke_close_clicked();
                     continue;
                 }
                 Some(tile)
@@ -2271,60 +2294,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // Phase E6 v20 — apply saved tile opacity from config so
             // new auto-tiles inherit the user's last slider setting.
             tile.set_body_opacity(cfg_for_poll.read().tile_body_opacity);
-            let weak_tile = tile.as_weak();
-            // Phase E6 v17 — capture the vec so close-handler can
-            // REMOVE the tile (not just hide). Previous version
-            // only called tile.hide() — TileWindow Strong stayed
-            // in the Vec → Slint kept dispatching to dead windows
-            // → UI thread saturated after 30+ tiles. User: "у
-            // меня зависла основная панель".
-            let vec_for_close = tiles_for_poll.clone();
-            let weak_overlay_close = weak_overlay_poll.clone();
-            let bridge_for_close = bridge_for_poll.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) close_clicked fired");
-                if let Some(t) = weak_tile.upgrade() {
-                    bridge_for_close.cancel_tile_request(&t);
-                    // FIX #8 — prune this tile's conversation (no-op if none).
-                    bridge_for_close.drop_conversation(t.get_convo_id());
-                    let sequence = t.get_sequence();
-                    let _ = t.hide();
-                    slint_replay::win32::force_hide(t.window());
-                    let before = vec_for_close.borrow().len();
-                    vec_for_close
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    let after = vec_for_close.borrow().len();
-                    eprintln!("[overlay-host]   dropped from vec: before={before} after={after}");
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            // Phase E6 v17 — pin toggles visual state. Pinned tiles
-            // stay around even when session stops (auto-hide skips
-            // them). User: "кнопка pin не работает".
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) pin_clicked fired");
-                if let Some(t) = weak_pin.upgrade() {
-                    let new = !t.get_pinned();
-                    t.set_pinned(new);
-                    eprintln!("[overlay-host]   pinned -> {new}");
-                }
-            });
-            // Phase E6 v17 — maximize toggles tile size. User: "нет
-            // функционала развернуть, нужно отдельной кнопкой или
-            // даб-кликом". Win32 SetWindowPos honours new size; we
-            // store the previous rect in app_state for restore.
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) maximize_clicked fired");
-                if let Some(t) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(t.window()) else {
-                        return;
-                    };
-                    toggle_tile_maximize(hwnd, &t);
-                }
-            });
+            wire_answer_close(&tile, &bridge_for_poll, &tiles_for_poll);
             // V5 — auto-tiles (auto-detector / F3 reask / F6 manual) carry a
             // COMPLETE answer, not a stream, so seed the conversation manually
             // so follow-up + 🔄 + 🎤 work exactly like F9. Only AI-answer kinds
@@ -2481,7 +2451,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // Seed + un-busy ONLY if that exact tile still exists — a tile
                             // closed mid-build must not get a late, orphaned conversation.
                             // FIX #8 — bounded insert (caps + half-evicts the map).
-                            if let Some(t) = weak_seed.upgrade() {
+                            if let Some(t) = weak_seed.upgrade().filter(|t| {
+                                t.get_convo_id() == convo_id && tile_request_open(t.get_tile_id())
+                            }) {
                                 bridge_seed.store_conversation(
                                     convo_id,
                                     ConvoState::new(messages, rendered),
@@ -2491,78 +2463,19 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         });
                     });
                 }
-                // V0.8.1 — per-tile live route (sticky-cloud after 🧠).
-                let live = live_route(AskRoute::Text);
-                {
-                    let weak_fu = tile.as_weak();
-                    let bridge_fu = bridge_for_poll.clone();
-                    let events_fu = events_for_poll.clone();
-                    let cfg_fu = cfg_for_poll.clone();
-                    let slint_rt_fu = slint_rt_for_poll.clone();
-                    let rt_handle_fu = rt_handle_for_poll.clone();
-                    let live_fu = live.clone();
-                    tile.on_followup_submitted(move |q| {
-                        fire_followup_ask(
-                            (convo_id, q.to_string()),
-                            weak_fu.clone(),
-                            &bridge_fu,
-                            &events_fu,
-                            &cfg_fu,
-                            &slint_rt_fu,
-                            &rt_handle_fu,
-                            live_fu.get(),
-                        );
-                    });
-                }
-                // v0.12.2 — Summary now seeds a REAL [summary-prompt, transcript]
-                // dialog (above), so its 🔄/🧠 rebuild the summary correctly — they
-                // get re-enabled. Debrief stays gated: its mic-only snapshot is not
-                // retained after the coaching call, so there's nothing to rebuild
-                // from, and a bare-title re-ask would still fail. (For Summary the
-                // bar button rebuilds over the LIVE transcript; the tile 🔄 rebuilds
-                // over the transcript frozen into this tile's dialog — distinct.)
-                // `summary_seed_has_transcript` is always true off the Summary path;
-                // it only suppresses reask for a Summary tile whose seed came back
-                // empty (rare session-restart race — review v0.12.2 minor).
+                // A debrief has no replayable mic snapshot. A summary requires
+                // its original transcript before it can be regenerated.
                 let allow_reask =
                     !matches!(req.kind, TileKind::Debrief) && summary_seed_has_transcript;
-                if allow_reask {
-                    tile.set_can_regenerate(true);
-                    let weak_re = tile.as_weak();
-                    let bridge_re = bridge_for_poll.clone();
-                    let events_re = events_for_poll.clone();
-                    let cfg_re = cfg_for_poll.clone();
-                    let slint_rt_re = slint_rt_for_poll.clone();
-                    let rt_handle_re = rt_handle_for_poll.clone();
-                    let live_re = live.clone();
-                    tile.on_regenerate_clicked(move || {
-                        fire_regenerate(
-                            convo_id,
-                            weak_re.clone(),
-                            &bridge_re,
-                            &events_re,
-                            &cfg_re,
-                            &slint_rt_re,
-                            &rt_handle_re,
-                            live_re.get(),
-                        );
-                    });
-                }
-                wire_voice_followup(&tile, convo_id, live.clone(), &cfg_for_poll);
-                wire_copy(&tile, convo_id, &bridge_for_poll);
-                wire_speak(&tile, convo_id, &bridge_for_poll);
-                if allow_reask {
-                    wire_escalate(
-                        &tile,
-                        convo_id,
-                        &live,
-                        &bridge_for_poll,
-                        &events_for_poll,
-                        &cfg_for_poll,
-                        &slint_rt_for_poll,
-                        &rt_handle_for_poll,
-                    );
-                }
+                wire_answer_dialog(
+                    &tile,
+                    AskRoute::Text,
+                    allow_reask,
+                    &bridge_for_poll,
+                    &events_for_poll,
+                    &slint_rt_for_poll,
+                    &rt_handle_for_poll,
+                );
             }
             // v0.18.6 — a summary Error tile that carries a session id gets a
             // working «Повторить» button. It resumes from the PERSISTED conspect
@@ -2575,7 +2488,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if let Some(session_id) = req.spec.summary_session.clone() {
                     tile.set_can_retry(true);
                     let weak_retry = tile.as_weak();
-                    let vec_for_retry = tiles_for_poll.clone();
                     let weak_overlay_retry = weak_overlay_poll.clone();
                     let events_retry = events_for_poll.clone();
                     let cfg_retry = cfg_for_poll.clone();
@@ -2592,17 +2504,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             }
                             o.set_summary_busy(true);
                         }
-                        // Dismiss the error tile (drop it from the live Vec like
-                        // the close handler) — the resume spawns a fresh tile.
                         if let Some(t) = weak_retry.upgrade() {
-                            abort_tile_stream(t.get_tile_id());
-                            let sequence = t.get_sequence();
-                            let _ = t.hide();
-                            slint_replay::win32::force_hide(t.window());
-                            vec_for_retry
-                                .borrow_mut()
-                                .retain(|item| item.get_sequence() != sequence);
-                            refresh_open_tiles(&weak_overlay_retry, &vec_for_retry);
+                            t.invoke_close_clicked();
                         }
                         let events_c = events_retry.clone();
                         let cfg_c = cfg_retry.clone();
@@ -2782,7 +2685,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             eprintln!("[overlay-host] capture pre-stealth: grab_hwnd FAILED: {e}")
                         }
                     }
-                    let _ = w.hide();
+                    // F8 may already have reused this window during startup.
+                    if !w.get_shown() {
+                        let _ = w.hide();
+                    }
                 } else {
                     eprintln!("[overlay-host] capture pre-stealth: weak upgrade failed");
                 }
@@ -3166,12 +3072,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
     // ===== Phase E6 v42 — push-to-record (hold mic/sys → STT → AI tile) =====
     //
-    // Hold a record button → a std::thread runs audio::record_source_until_
-    // stop with a shared stop flag (one PTT at a time). Release flips the
-    // flag; the thread finishes and ships the PCM through ptt_pcm_tx. A
-    // UI-thread Timer drains it (TileWindow isn't Send — same constraint as
-    // the spawn channel) and calls fire_ptt_ask, which transcribes via Groq
-    // then streams the AI answer into a tile (same path as F9).
+    // Hold one source at a time. Each completed recording wakes the UI
+    // once, and the stop flag also identifies its original press.
     struct PttRec {
         is_mic: bool,
         stop: Arc<AtomicBool>,
@@ -3182,17 +3084,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         Arc<AtomicBool>,
         anyhow::Result<Vec<i16>>,
     )>();
-    // V5 — voice follow-up channel: a tile 🎤 ships (convo_id, route, text)
-    // here once recorded + transcribed; the drain below routes it to the tile.
-    let (vfu_tx, mut vfu_rx) = tokio_mpsc::unbounded_channel::<VoiceFollowupResult>();
-    let _ = VFU_TX.set(vfu_tx);
-
     {
         let ptt_state = ptt_state.clone();
         let weak = overlay.as_weak();
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let state_busy = state.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_mic_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return; // one PTT at a time
@@ -3235,15 +3133,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             let tx = tx.clone();
             let id = stop.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let pcm = audio::record_source_until_stop(
-                    audio::AudioSource::Mic,
-                    mic_dev,
-                    sys_dev,
-                    stop,
-                );
-                drop(mic_guard); // M2 — free the mic before transcription (RAII: also released on a record-thread panic)
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _mic = mic_guard;
+                    audio::record_source_until_stop(
+                        audio::AudioSource::Mic,
+                        mic_dev,
+                        sys_dev,
+                        signal,
+                    )
+                })
+                .await;
                 let _ = tx.send((audio::AudioSource::Mic, id, pcm));
             });
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
@@ -3272,6 +3172,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let slint_rt_p = slint_rt.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_sys_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return;
@@ -3306,28 +3207,28 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let tx = tx.clone();
             let id = stop.clone();
             let slint_rt_for_record = slint_rt_p.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let _aux_guard = aux_guard;
-                let pcm = if use_session_stream {
-                    while !stop.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(20));
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _aux_guard = aux_guard;
+                    if use_session_stream {
+                        while !signal.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Ok(
+                            slint_session::finish_system_audio_collector(&slint_rt_for_record)
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        audio::record_source_until_stop(
+                            audio::AudioSource::System,
+                            mic_dev,
+                            sys_dev,
+                            signal,
+                        )
                     }
-                    slint_session::finish_system_audio_collector(&slint_rt_for_record)
-                        .unwrap_or_default()
-                } else {
-                    audio::record_source_until_stop(
-                        audio::AudioSource::System,
-                        mic_dev,
-                        sys_dev,
-                        stop,
-                    )
-                    .unwrap_or_else(|e| {
-                        eprintln!("[overlay-host] PTT sys record failed: {e:#}");
-                        Vec::new()
-                    })
-                };
-                let _ = tx.send((audio::AudioSource::System, id, Ok(pcm)));
+                })
+                .await;
+                let _ = tx.send((audio::AudioSource::System, id, pcm));
             });
             eprintln!(
                 "[overlay-host] PTT sys — recording (hold, session_stream={use_session_stream})…"
@@ -3352,7 +3253,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
     // UI-thread drain: transcribe + ask for each finished recording.
-    let ptt_timer = Timer::default();
     {
         let bridge_p = bridge.clone();
         let events_p = events.clone();
@@ -3363,8 +3263,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let ptt_state_t = ptt_state.clone();
         let state_p = state.clone();
         let weak = overlay.as_weak();
-        ptt_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((source, rec_id, recording)) = ptt_pcm_rx.try_recv() {
+        slint::spawn_local(async move {
+            while let Some((source, rec_id, recording)) = ptt_pcm_rx.recv().await {
                 // Self-heal: if this finished recording is still the active
                 // slot (e.g. a pointer-up was lost mid-hold and the 30 s
                 // watchdog stopped it), clear the guard so PTT isn't
@@ -3386,12 +3286,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let pcm = match recording {
                     Ok(pcm) => pcm,
                     Err(error) => {
-                        eprintln!("[overlay-host] PTT mic record failed: {error:#}");
                         if !newer_recording {
-                            let ru = cfg_p.read().ui_is_ru();
-                            if let (Some(o), Some(message)) =
-                                (weak.upgrade(), diagnostics::mic_record_error(&error, ru))
-                            {
+                            let message =
+                                voice_input::recording_error(&error, cfg_p.read().ui_is_ru());
+                            if let Some(o) = weak.upgrade() {
                                 o.set_status_text(SharedString::from(message));
                                 o.set_status_tone(crate::ui::StatusTone::Warning);
                                 let weak_revert = weak.clone();
@@ -3429,66 +3327,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     &weak,
                 );
             }
-        });
-    }
-
-    // V5 — voice follow-up drain (sibling to the PTT drain): a tile's 🎤
-    // recorded + transcribed a question off-thread; route it into THAT tile's
-    // conversation by convo_id (text endpoint for F9/PTT tiles, vision for F8).
-    let vfu_timer = Timer::default();
-    {
-        let bridge_v = bridge.clone();
-        let events_v = events.clone();
-        let cfg_v = cfg.clone();
-        let rt_v = slint_rt.clone();
-        let rth_v = rt_handle.clone();
-        let tiles_v = tiles.clone();
-        vfu_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((convo_id, route, stop, result)) = vfu_rx.try_recv() {
-                stop.store(true, Ordering::Release);
-                let weak = tiles_v
-                    .borrow()
-                    .iter()
-                    .find(|t| t.get_convo_id() == convo_id)
-                    .map(|t| t.as_weak());
-                let Some(weak) = weak else {
-                    continue; // tile already closed — drop the result
-                };
-                let text = match result {
-                    Ok(text) => text,
-                    Err(message) => {
-                        if let Some(t) = weak.upgrade() {
-                            t.set_voice_recording(false);
-                            t.set_followup_busy(false);
-                            t.set_source_label(SharedString::from(message));
-                        }
-                        continue;
-                    }
-                };
-                if text.trim().is_empty() {
-                    if let Some(t) = weak.upgrade() {
-                        t.set_voice_recording(false);
-                        t.set_followup_busy(false);
-                        t.set_source_label(SharedString::from("STT · ничего не распознано"));
-                    }
-                    continue;
-                }
-                if let Some(t) = weak.upgrade() {
-                    t.set_voice_recording(false);
-                    t.set_followup_busy(false);
-                }
-                fire_followup_ask(
-                    (convo_id, text),
-                    weak,
-                    &bridge_v,
-                    &events_v,
-                    &cfg_v,
-                    &rt_v,
-                    &rth_v,
-                    route,
-                );
-            }
-        });
+        })
+        .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     }
 
     // ===== Stealth toggle on overlay bar =====
@@ -3600,6 +3440,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         overlay.on_restore_tile_clicked(move || {
             let restored = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().take());
             if let Some(tile) = restored {
+                // Keep the window and conversation, but reject queued callbacks
+                // from the request that was cancelled when the window closed.
+                tile.set_tile_id(next_tile_id());
                 open_tile_request(tile.get_tile_id());
                 present_tile_window(&tile);
                 apply_tile_hwnd_with_monitor(&tile);
@@ -3763,39 +3606,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }];
             tile.set_blocks(ModelRc::new(VecModel::from(placeholder)));
 
-            let weak_tile = tile.as_weak();
-            let vec_for_close = t.clone();
-            let weak_overlay_close = weak.clone();
-            let bridge_for_close = bridge_c.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (spawn-poll) close_clicked fired");
-                if let Some(tw) = weak_tile.upgrade() {
-                    let sequence = tw.get_sequence();
-                    let _ = tw.hide();
-                    slint_replay::win32::force_hide(tw.window());
-                    // Request ownership is independent of native surface lifetime.
-                    abort_tile_stream(tile_id);
-                    bridge_for_close.drop_conversation(tw.get_convo_id());
-                    vec_for_close.borrow_mut().retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                if let Some(tw) = weak_pin.upgrade() {
-                    let new = !tw.get_pinned();
-                    tw.set_pinned(new);
-                    eprintln!("[overlay-host] tile (spawn-poll) pin -> {new}");
-                }
-            });
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                if let Some(tw) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(tw.window()) else { return };
-                    toggle_tile_maximize(hwnd, &tw);
-                }
-            });
-
+            wire_answer_close(&tile, &bridge_c, &t);
             present_tile_window(&tile);
             apply_tile_hwnd_with_monitor(&tile);
 
@@ -3852,30 +3663,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            if let Some(tile) = weak_for_ai.upgrade() {
-                let weak_followup = weak_for_ai.clone();
-                let bridge_followup = bridge_c.clone();
-                let events_followup = events_c.clone();
-                let cfg_followup = cfg_ref.clone();
-                let runtime_followup = slint_rt_c.clone();
-                let handle_followup = rt.clone();
-                tile.on_followup_submitted(move |question| {
-                    if let Some(tile) = weak_followup.upgrade() {
-                        fire_followup_ask(
-                            (tile.get_convo_id(), question.to_string()),
-                            weak_followup.clone(),
-                            &bridge_followup,
-                            &events_followup,
-                            &cfg_followup,
-                            &runtime_followup,
-                            &handle_followup,
-                            AskRoute::Text,
-                        );
-                    }
-                });
-            }
             let bridge_for_answer = bridge_c.clone();
-            let cfg_for_voice = cfg_ref.clone();
+            let events_for_answer = events_c.clone();
+            let handle_for_answer = rt.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
             #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
@@ -3922,13 +3712,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     convo_id,
                                     ConvoState::new(messages, md.clone()),
                                 );
-                                wire_voice_followup(
-                                    &tile,
-                                    convo_id,
-                                    live_route(AskRoute::Text),
-                                    &cfg_for_voice,
-                                );
                                 tile.set_convo_id(convo_id);
+                                wire_answer_dialog(
+                                    &tile,
+                                    AskRoute::Text,
+                                    false,
+                                    &bridge_for_answer,
+                                    &events_for_answer,
+                                    &slint_rt_cost,
+                                    &handle_for_answer,
+                                );
                                 sync_live_tile_registry(&slint_rt_cost, &bridge_for_answer);
                             }
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
@@ -4155,6 +3948,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // Phase 1 (§5.1) — the Settings-tab stealth toggle + scheme switch (and
         // its nested "Run setup wizard") reach every open window via this registry.
         let registry_settings = registry.clone();
+        let settings_rt = rt_handle.clone();
         overlay.on_open_settings_clicked(move || {
             open_settings(
                 &s,
@@ -4163,6 +3957,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 &cfg_for_settings,
                 &overlay_weak,
                 &registry_settings,
+                &settings_rt,
             );
         });
     }
@@ -4842,6 +4637,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // stays (the request guard blocks our traffic to it).
                             overlay_backend::local_ai::abort_strata_start();
                             overlay_backend::local_ai::stop_strata();
+                            overlay_backend::local_ai::catalog::desktop::stop_locked();
                         }
                         // Reap exited server handles so kill-on-quit tracking
                         // stays honest.
@@ -4990,7 +4786,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             let s = state_unlock.lock().unwrap_or_else(|p| p.into_inner());
                             s.local_ai_lock.clone()
                         };
-                        let (outcome, started) = match
+                        let catalog_engine=overlay_backend::local_ai::catalog::desktop::selected(&cfg_unlock.read());
+                        let (outcome, started) = if catalog_engine{
+                            let ok=overlay_backend::local_ai::catalog::desktop::resume(&cfg_unlock,true);
+                            (if ok {overlay_backend::local_ai::ModelSwitch::Switched}else{overlay_backend::local_ai::ModelSwitch::FailedToStart}, Vec::new())
+                        }else{match
                             overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
                         {
                             // The engine in use comes back: Strata (or a Strata
@@ -5030,7 +4830,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 overlay_backend::local_ai::ModelSwitch::FailedToStart,
                                 Vec::new(),
                             ),
-                        };
+                        }};
                         let success =
                             overlay_backend::local_ai::switch_has_ready_server(outcome);
                         // ONLY a confirmed-ready server releases deep lock +
@@ -5070,6 +4870,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
                             s.local_ai_servers.extend(started);
                         } else {
+                            if catalog_engine {overlay_backend::local_ai::catalog::desktop::stop_locked();}
                             overlay_backend::local_ai::terminate_servers(started);
                         }
                         busy_unlock.store(false, std::sync::atomic::Ordering::Release);
@@ -5639,6 +5440,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     stop_mlx_model();
     // E10.4 — kill any local-AI servers the in-app installer launched so they
     // do not outlive the app (best-effort; clean-exit path only).
+    overlay_backend::local_ai::catalog::desktop::stop_locked();
     let local_ai_servers = {
         let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
         std::mem::take(&mut s.local_ai_servers)

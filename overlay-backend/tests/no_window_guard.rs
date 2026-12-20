@@ -13,12 +13,33 @@ use std::path::Path;
 const SPAWN_FILES: &[&str] = &[
     "src/download.rs",
     "src/local_ai.rs",
+    "src/local_ai/catalog/engines/basalt.rs",
+    "src/local_ai/catalog/runtime.rs",
     "src/tts.rs",
     "src/ocr.rs",
     "src/diarize.rs",
     "src/update.rs",
     "src/codex_subscription.rs",
 ];
+
+fn collect_rs_files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_rs_files_under(&path, out);
+        } else if path.extension().and_then(|s| s.to_str()) == Some("rs")
+            && !path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|name| name == "tests.rs" || name.starts_with("tests_"))
+        {
+            out.push(path);
+        }
+    }
+}
 
 /// Substrings that mark a `Command::new` site as intentionally windowless.
 const HIDDEN_MARKERS: &[&str] = &["no_window", "hidden_command", "creation_flags"];
@@ -30,11 +51,19 @@ const GUI_ALLOWLIST: &[&str] = &["explorer", "run_installer"];
 #[test]
 fn every_command_spawn_hides_its_console() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths: Vec<std::path::PathBuf> = SPAWN_FILES.iter().map(|f| root.join(f)).collect();
+    collect_rs_files_under(&root.join("src/local_ai/catalog"), &mut paths);
+    paths.sort();
+    paths.dedup();
     let mut failures = Vec::new();
 
-    for file in SPAWN_FILES {
-        let path = root.join(file);
-        let src = fs::read_to_string(&path).unwrap_or_else(|e| {
+    for path in &paths {
+        let file = path
+            .strip_prefix(root)
+            .unwrap_or(path)
+            .display()
+            .to_string();
+        let src = fs::read_to_string(path).unwrap_or_else(|e| {
             panic!("read {file}: {e}");
         });
         // Only scan production code — stop at the first #[cfg(test)] module.

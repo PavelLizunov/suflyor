@@ -20,6 +20,7 @@
 //! `overlay_backend` config + ai helpers). That is intentional for the move;
 //! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
+use slint::Model;
 
 /// The direct API profile that "Same as the answer model" stands for when the
 /// answers go through OpenAI or Anthropic. The Vision entries for those APIs
@@ -50,6 +51,7 @@ pub(crate) fn vision_provider_index_from_id(provider: &str) -> i32 {
         "anthropic" => 5,
         "codex" if !cfg!(target_os = "macos") => 6,
         "codex" => -1,
+        "p100" if !cfg!(target_os = "macos") => 7,
         "mlx" if cfg!(target_os = "macos") => 6,
         _ => 0,
     }
@@ -74,6 +76,9 @@ pub(crate) fn wire_vision_settings(
             if cfg!(target_os = "macos") && idx == 6 {
                 return;
             }
+            if let Some(w) = weak.upgrade() {
+                w.set_vision_test_result("".into());
+            }
             if idx == 1 {
                 let Some(window) = weak.upgrade() else {
                     return;
@@ -95,6 +100,7 @@ pub(crate) fn wire_vision_settings(
                 4 => "openai",
                 5 => "anthropic",
                 6 => "codex",
+                7 if !cfg!(target_os = "macos") => "p100",
                 _ => "off",
             });
             let (leaving_mlx, text_uses_mlx) = {
@@ -110,28 +116,93 @@ pub(crate) fn wire_vision_settings(
                 }
                 return;
             }
-            let saved_provider = {
+            let (saved_provider, snap) = {
                 let mut c = cfg_c.write();
-                c.vision_provider = provider.to_string();
+                if provider == "p100" && c.p100_vision_endpoint().is_none() {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_vision_provider_index(vision_provider_index_from_id(
+                            &c.vision_provider,
+                        ));
+                        w.set_vision_test_result(
+                            if c.ui_is_ru() {
+                                "Сначала подключите P100 для ответов."
+                            } else {
+                                "Connect P100 for answers first."
+                            }
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                let mut next = c.clone();
+                next.vision_provider = provider.to_string();
                 if provider == "same" && c.ai_provider == "codex" {
-                    c.codex_vision_model = c.codex_model.clone();
+                    next.codex_vision_model = c.codex_model.clone();
                 }
                 // Re-apply the selected model's projector invariant so choosing
                 // "same" cannot route F8 to a managed text-only server.
                 overlay_backend::local_ai::repair_managed_model_state(
-                    &mut c,
+                    &mut next,
                     &overlay_backend::local_ai::default_root(),
                 );
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] vision_provider save failed: {e:#}");
+                if overlay_backend::config::save(&next).is_err() {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_vision_provider_index(vision_provider_index_from_id(
+                            &c.vision_provider,
+                        ));
+                        w.set_vision_test_result(
+                            if c.ui_is_ru() {
+                                "Не удалось сохранить выбор модели."
+                            } else {
+                                "Could not save the model selection."
+                            }
+                            .into(),
+                        );
+                    }
                     return;
                 }
-                c.vision_provider.clone()
+                *c = next;
+                (c.vision_provider.clone(), c.clone())
             };
-            if saved_provider != provider || direct_same.is_some() {
-                if let Some(w) = weak.upgrade() {
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+                if saved_provider != provider || direct_same.is_some() {
                     w.set_vision_provider_index(vision_provider_index_from_id(&saved_provider));
                 }
+                if !w.get_openai_draft_dirty() {
+                    w.set_openai_use_for_vision(
+                        snap.vision_provider == "openai" || snap.vision_is_unconfigured_factory(),
+                    );
+                }
+                if !w.get_anthropic_draft_dirty() {
+                    w.set_anthropic_use_for_vision(
+                        snap.vision_provider == "anthropic"
+                            || snap.vision_is_unconfigured_factory(),
+                    );
+                }
+                if !w.get_codex_draft_dirty() {
+                    let verified = w.get_codex_catalog_verified();
+                    let accepts = w.get_codex_model_accepts_images();
+                    let selected_model = if w.get_codex_model_index() >= 0 {
+                        w.get_codex_model_ids()
+                            .row_data(w.get_codex_model_index() as usize)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| snap.codex_model.clone())
+                    } else {
+                        snap.codex_model.clone()
+                    };
+                    w.set_codex_use_for_vision(super::settings_ai::codex_suggested_vision_for_ui(
+                        &snap,
+                        &selected_model,
+                        verified,
+                        accepts,
+                    ));
+                }
+                w.set_server_vision(
+                    snap.vision_provider == "same"
+                        && ((w.get_model_source_page() == 2 && snap.ai_cloud_vision)
+                            || (w.get_model_source_page() != 2 && snap.ai_local_vision)),
+                );
             }
             if saved_provider == "codex" {
                 super::settings_ai::refresh_codex_account_status(weak.clone(), cfg_c.clone());
@@ -166,61 +237,91 @@ pub(crate) fn wire_vision_settings(
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_base_url_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_base_url = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_base_url save failed: {e:#}");
             }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_bearer_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_bearer = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_bearer save failed: {e:#}");
             }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_model_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_model = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_model save failed: {e:#}");
             }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_local_base_url_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_local_base_url = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_local_base_url save failed: {e:#}");
             }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_local_bearer_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_local_bearer = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_local_bearer save failed: {e:#}");
             }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_local_model_save(move |v| {
             let mut c = cfg_c.write();
             c.vision_local_model = v.trim().to_string();
             if let Err(e) = overlay_backend::config::save(&c) {
                 eprintln!("[overlay-host] vision_local_model save failed: {e:#}");
+            }
+            drop(c);
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
             }
         });
     }

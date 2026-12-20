@@ -6,15 +6,13 @@ use std::sync::Arc;
 use crate::ui::{OverlayBarWindow, TileWindow};
 use overlay_backend::ai;
 use overlay_backend::events::RuntimeEvents;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use slint::{ModelRc, SharedString, Timer, VecModel};
 use slint_replay::runtime_state::SharedSlintRuntime;
-use slint_replay::win32::grab_hwnd;
 
 use super::{
-    apply_tile_hwnd_with_monitor, fire_followup_ask, live_route, present_tile_window,
-    refresh_open_tiles, speak_explicit, stop_if_speaking, to_md_blocks, toggle_tile_maximize,
-    user_turn_markdown, wire_copy, wire_speak, wire_tile_drag, wire_voice_followup, AskRoute,
-    ConvoState, OverlayBarBridge, TileWindows, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    apply_tile_hwnd_with_monitor, present_tile_window, refresh_open_tiles, speak_explicit,
+    to_md_blocks, user_turn_markdown, wire_tile_drag, AskRoute, ConvoState, OverlayBarBridge,
+    TileWindows, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
 
 thread_local! {
@@ -24,6 +22,7 @@ thread_local! {
     pub(super) static LAST_CLOSED_READ_TILE: RefCell<Option<TileWindow>> = const { RefCell::new(None) };
 }
 
+#[cfg(not(target_os = "linux"))]
 pub(super) fn restore_text_clipboard(saved: &Option<String>) {
     // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
     // and format if non-text clipboard parity becomes a product requirement.
@@ -89,79 +88,45 @@ pub(super) fn spawn_text_tile(
         ),
     );
 
-    {
-        let weak_close = tile.as_weak();
-        let vec_for_close = tiles.clone();
-        let weak_overlay_close = weak_overlay.clone();
-        let bridge_for_close = bridge.clone();
-        tile.on_close_clicked(move || {
-            if let Some(t) = weak_close.upgrade() {
-                bridge_for_close.cancel_tile_request(&t);
-                t.set_followup_busy(false);
-                stop_if_speaking(t.get_convo_id());
-                let sequence = t.get_sequence();
-                let _ = t.hide();
-                slint_replay::win32::force_hide(t.window());
-                vec_for_close
-                    .borrow_mut()
-                    .retain(|item| item.get_sequence() != sequence);
-                refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                let replaced = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().replace(t));
-                if let Some(old) = replaced {
-                    bridge_for_close.drop_conversation(old.get_convo_id());
-                }
-                if let Some(o) = weak_overlay_close.upgrade() {
-                    o.set_can_restore_tile(true);
-                }
+    let owner = bridge.clone();
+    super::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
+        owner.cancel_tile_request(&tile);
+        if tile.get_followup_busy() {
+            // The stream temporarily renders a draft with an ellipsis. Only
+            // completed answers are part of the conversation that Undo restores.
+            let previous = owner
+                .conversations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tile.get_convo_id())
+                .map(|state| state.rendered.clone());
+            if let Some(text) = previous {
+                tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(&text))));
             }
-        });
-    }
-    {
-        let weak_pin = tile.as_weak();
-        tile.on_pin_clicked(move || {
-            if let Some(t) = weak_pin.upgrade() {
-                let new = !t.get_pinned();
-                t.set_pinned(new);
-            }
-        });
-    }
-    {
-        let weak_max = tile.as_weak();
-        tile.on_maximize_clicked(move || {
-            if let Some(t) = weak_max.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(t.window()) {
-                    toggle_tile_maximize(hwnd, &t);
-                }
-            }
-        });
-    }
-    // A selected-text tile is a real Text conversation: the selected passage
-    // becomes reference context and the next typed/voice turn asks about it.
-    let live = live_route(AskRoute::Text);
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        let live_fu = live.clone();
-        tile.on_followup_submitted(move |q| {
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                live_fu.get(),
-            );
-        });
-    }
-    wire_voice_followup(&tile, convo_id, live, cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
+            tile.set_followup_busy(false);
+            tile.set_source_label(SharedString::from(if owner.cfg.read().ui_is_ru() {
+                "озвучка"
+            } else {
+                "read-aloud"
+            }));
+        }
+        let replaced = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().replace(tile));
+        if let Some(old) = replaced {
+            owner.drop_conversation(old.get_convo_id());
+        }
+        if let Some(bar) = owner.overlay_weak.upgrade() {
+            bar.set_can_restore_tile(true);
+        }
+    });
+    super::wire_answer_dialog(
+        &tile,
+        AskRoute::Text,
+        false,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
+    );
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
     tiles.borrow_mut().push(tile);

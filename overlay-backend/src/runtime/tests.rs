@@ -1073,6 +1073,7 @@ async fn ask_stream_loop_p100_remote_journals_zero_cost() {
         model: "qwen-p100".into(),
         reasoning_effort: None,
         is_local: false,
+        local_policy: None,
     };
     assert!(endpoint.is_unmetered_remote());
     assert!(!endpoint.is_local);
@@ -1517,4 +1518,56 @@ fn a_definition_prompt_names_the_term_its_path_and_the_question() {
         new_terms(vec!["statefulset".into(), "PersistentVolume".into()], &path),
         ["PersistentVolume"]
     );
+}
+
+#[tokio::test]
+async fn summary_complete_disables_thinking_on_local_custom_and_strata_endpoints() {
+    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", server.server_addr());
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let handle = std::thread::spawn(move || {
+        while let Ok(Some(mut req)) = server.recv_timeout(std::time::Duration::from_secs(30)) {
+            if *req.method() == tiny_http::Method::Post {
+                let mut body = String::new();
+                std::io::Read::read_to_string(req.as_reader(), &mut body).unwrap();
+                let _ = tx.send(body);
+                let _ = req.respond(tiny_http::Response::from_string(
+                    r#"{"choices":[{"message":{"content":"summary ok"}}]}"#,
+                ));
+                break;
+            }
+            let _ = req.respond(tiny_http::Response::from_string("").with_status_code(404));
+        }
+    });
+
+    let cfg = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: url,
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_thinking: true,
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::On),
+        ..crate::config::Config::default()
+    };
+    let endpoint = cfg.ai_endpoint(true);
+    let reply = summary_complete(
+        &endpoint,
+        vec![ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text("summarize".into()),
+        }],
+        128,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(reply, "summary ok");
+    let _ = handle.join();
+    let sent: serde_json::Value = serde_json::from_str(&rx.recv().unwrap()).unwrap();
+    assert_eq!(
+        sent["chat_template_kwargs"]["enable_thinking"],
+        serde_json::json!(false),
+        "non-exclusive local summary must preserve is_local and force thinking off"
+    );
+    assert_eq!(sent["reasoning_effort"], serde_json::json!("none"));
 }

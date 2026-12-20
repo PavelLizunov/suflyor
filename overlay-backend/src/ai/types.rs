@@ -52,6 +52,9 @@ pub struct AiEndpoint {
     /// protocols ignore it.
     pub reasoning_effort: Option<String>,
     pub is_local: bool,
+    /// Snapshot of local catalog reasoning policy. Always `None` for cloud,
+    /// P100, and non-local routes so local recipe settings never bleed over.
+    pub local_policy: Option<crate::local_ai::catalog::LocalRequestPolicy>,
 }
 
 impl AiEndpoint {

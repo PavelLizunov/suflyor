@@ -21,6 +21,40 @@ pub(crate) fn http_client() -> reqwest::Client {
         .clone()
 }
 
+/// Shared HTTP client with redirects disabled (`Policy::none()`) for loopback /
+/// local AI endpoints so a local or externally attached server can never redirect
+/// requests or bearer tokens off-loopback.
+pub(crate) fn local_no_redirect_http_client() -> reqwest::Client {
+    static LOCAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    LOCAL_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
+pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client {
+    if endpoint.is_local
+        || endpoint.local_policy.is_some()
+        || crate::local_ai::catalog::validate_loopback_base_url(&endpoint.base_url).is_ok()
+    {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
+pub(crate) fn http_client_for_url(url: &str) -> reqwest::Client {
+    if crate::local_ai::catalog::validate_loopback_base_url(url).is_ok() {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
 pub(crate) fn transport_failure_kind(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
@@ -131,6 +165,30 @@ pub(crate) fn apply_local_no_think(body: &mut Value, force: bool) {
             json!({ "enable_thinking": false }),
         );
     }
+}
+
+/// Apply the endpoint's local reasoning policy for `mode`.
+///
+/// Cloud, P100, and non-OpenAI-compatible routes are untouched. When an
+/// explicit `endpoint.local_policy` snapshot is attached, it is authoritative
+/// and global `LOCAL_NO_THINK` is never consulted (so a Swift recipe with
+/// `ThinkingOverride::Auto` keeps short reasoning even if the legacy toggle is
+/// off). Unattached local endpoints fall back to legacy `LOCAL_NO_THINK`.
+pub(crate) fn apply_local_policy(
+    body: &mut Value,
+    endpoint: &AiEndpoint,
+    mode: crate::local_ai::catalog::RequestMode,
+) {
+    if !endpoint.is_local || endpoint.protocol != AiProtocol::OpenAiCompatible {
+        return;
+    }
+    if let Some(policy) = endpoint.local_policy.as_ref() {
+        crate::local_ai::catalog::apply_local_thinking_policy(body, policy, mode);
+        return;
+    }
+    let legacy_thinking = !LOCAL_NO_THINK.load(Ordering::Relaxed);
+    let fallback = crate::local_ai::catalog::LocalRequestPolicy::legacy(legacy_thinking);
+    crate::local_ai::catalog::apply_local_thinking_policy(body, &fallback, mode);
 }
 
 pub(crate) fn apply_managed_gemma_sampler(body: &mut Value, base_url: &str, model: &str) {

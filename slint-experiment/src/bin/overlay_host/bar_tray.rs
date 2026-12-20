@@ -1,12 +1,11 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
 use crate::ui::{OverlayBarWindow, TrayMenuWindow};
 #[cfg(windows)]
 use overlay_backend::config;
-use slint::{ComponentHandle, SharedString, Timer};
+use slint::{ComponentHandle, SharedString};
 
 #[allow(unused_imports)]
 use slint_replay::win32::{
@@ -201,7 +200,7 @@ fn resize_wayland_bar(
 /// logical points on macOS), then center by the ACTUAL width.
 #[cfg(not(target_os = "linux"))]
 fn recenter_when_sized(weak: slint::Weak<OverlayBarWindow>, target_w_logical: f32, attempt: u32) {
-    Timer::single_shot(Duration::from_millis(50), move || {
+    slint::Timer::single_shot(std::time::Duration::from_millis(50), move || {
         let Some(o) = weak.upgrade() else { return };
         let Ok(hwnd) = grab_hwnd(o.window()) else {
             if attempt < 12 {

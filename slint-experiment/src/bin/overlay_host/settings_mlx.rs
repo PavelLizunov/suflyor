@@ -174,6 +174,8 @@ fn enable(
                     match role {
                         Role::Text(_) => {
                             window.set_ai_provider_index(4);
+                            window.set_openai_provider_active(false);
+                            window.set_anthropic_provider_active(false);
                             if role.model() == overlay_backend::mlx_install::GEMMA4_MODEL {
                                 window.set_vision_same_available(true);
                                 window.set_vision_provider_index(1);

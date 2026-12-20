@@ -13,6 +13,7 @@
 
 use crate::audio::AudioSource;
 use crate::recorder::TtsMaskSpan;
+use crate::recording_storage::plain_metadata;
 use anyhow::{bail, Result};
 use std::path::Path;
 
@@ -57,20 +58,26 @@ fn playback_gain(pcm: &[i16], sample_rate: u32) -> f64 {
 
 /// Balance the saved channels only in the playback buffer, then leave peak
 /// headroom for overlapping voices. Neither WAV nor the STT/diarization input changes.
-fn mix_playback_pcm(mic: &[i16], sys: &[i16], sample_rate: u32) -> Vec<i16> {
-    let mic_gain = playback_gain(mic, sample_rate);
-    let sys_gain = playback_gain(sys, sample_rate);
-    let sample = |i: usize| {
-        f64::from(mic.get(i).copied().unwrap_or(0)) * mic_gain
-            + f64::from(sys.get(i).copied().unwrap_or(0)) * sys_gain
+fn mix_playback_pcm(mut longer: Vec<i16>, mut shorter: Vec<i16>, sample_rate: u32) -> Vec<i16> {
+    // Reuse the longer channel. A separate hour-long 16 kHz mix costs 115 MB.
+    if longer.len() < shorter.len() {
+        std::mem::swap(&mut longer, &mut shorter);
+    }
+    let gain = playback_gain(&longer, sample_rate);
+    let other_gain = playback_gain(&shorter, sample_rate);
+    let mix = |i: usize, value: i16| {
+        f64::from(value) * gain + f64::from(shorter.get(i).copied().unwrap_or(0)) * other_gain
     };
-    let length = mic.len().max(sys.len());
-    let peak = (0..length).map(|i| sample(i).abs()).fold(0.0_f64, f64::max);
+    let peak = longer
+        .iter()
+        .enumerate()
+        .map(|(i, &s)| mix(i, s).abs())
+        .fold(0.0_f64, f64::max);
     let headroom = (30_000.0 / peak.max(1.0)).min(1.0);
-    log::info!("archive playback balance: mic_gain={mic_gain:.2}, system_gain={sys_gain:.2}, headroom={headroom:.2}");
-    (0..length)
-        .map(|i| (sample(i) * headroom).round() as i16)
-        .collect()
+    for (i, sample) in longer.iter_mut().enumerate() {
+        *sample = (mix(i, *sample) * headroom).round() as i16;
+    }
+    longer
 }
 
 /// Silence the union of one source's app-TTS intervals overlapping this PCM
@@ -88,10 +95,12 @@ pub fn silence_tts_spans(
         .filter_map(|span| {
             let start = span.start_sample.max(window_start);
             let end = span.end_sample.min(window_end);
-            (start < end).then_some((
-                (start - window_start) as usize,
-                (end - window_start) as usize,
-            ))
+            (start < end).then(|| {
+                (
+                    (start - window_start) as usize,
+                    (end - window_start) as usize,
+                )
+            })
         })
         .collect();
     ranges.sort_unstable();
@@ -110,14 +119,14 @@ pub fn silence_tts_spans(
 }
 
 /// Read one 16-bit WAV into PCM + its sample rate; `None` if absent/unreadable.
-/// Lenient on a torn trailing sample (playback can tolerate one dropped frame).
+/// Lenient on a torn trailing sample (playback can tolerate one dropped frame),
+/// but stops at the first decode error so a corrupt header cannot spin through
+/// billions of missing samples.
 fn read_wav_i16(path: &Path) -> Option<(Vec<i16>, u32)> {
+    plain_metadata(path, false).ok()?;
     let reader = hound::WavReader::open(path).ok()?;
     let sr = reader.spec().sample_rate;
-    let samples: Vec<i16> = reader
-        .into_samples::<i16>()
-        .filter_map(Result::ok)
-        .collect();
+    let samples = reader.into_samples::<i16>().map_while(Result::ok).collect();
     Some((samples, sr))
 }
 
@@ -127,12 +136,18 @@ fn read_wav_i16(path: &Path) -> Option<(Vec<i16>, u32)> {
 /// [`load_mixed_session_audio`].
 ///
 /// # Errors
-/// When neither channel WAV is present/readable.
+/// When both channels are unreadable or the sample rates differ.
 pub fn load_mixed_from_dir(session_dir: &Path) -> Result<(Vec<i16>, u32)> {
+    plain_metadata(session_dir, true)?;
     let mic = read_wav_i16(&session_dir.join("mic.wav"));
     let sys = read_wav_i16(&session_dir.join("system.wav"));
+    if let (Some((_, mic_rate)), Some((_, sys_rate))) = (&mic, &sys) {
+        if mic_rate != sys_rate {
+            bail!("recording sample rates differ: {mic_rate} Hz vs {sys_rate} Hz");
+        }
+    }
     let Some(sample_rate) = mic.as_ref().or(sys.as_ref()).map(|(_, r)| *r) else {
-        bail!("no recordings to play in {}", session_dir.display());
+        bail!("no recordings to play");
     };
     let mut mic_pcm = mic.map(|(s, _)| s).unwrap_or_default();
     let mut sys_pcm = sys.map(|(s, _)| s).unwrap_or_default();
@@ -149,25 +164,33 @@ pub fn load_mixed_from_dir(session_dir: &Path) -> Result<(Vec<i16>, u32)> {
             log::warn!("session audio: ignored malformed TTS mask: {error:#}");
         }
     }
-    Ok((
-        mix_playback_pcm(&mic_pcm, &sys_pcm, sample_rate),
-        sample_rate,
-    ))
+    Ok((mix_playback_pcm(mic_pcm, sys_pcm, sample_rate), sample_rate))
+}
+
+fn session_dir_in(root: &Path, session_id: &str) -> Option<std::path::PathBuf> {
+    if !crate::session_admin::is_safe_id(session_id) {
+        return None;
+    }
+    plain_metadata(root, true).ok()?;
+    let dir = root.join(session_id);
+    plain_metadata(&dir, true).ok()?;
+    Some(dir)
 }
 
 /// True if the session has at least one saved recording channel — a CHEAP fs
-/// check (two `exists()` stats, no audio load), used to show/hide the player UI
-/// vs. the "Аудио не сохранено" note (ТЗ2b). Empty id → false.
+/// metadata check without loading audio, used to show/hide the player UI
+/// vs. the "Аудио не сохранено" note (ТЗ2b). Empty/unsafe id → false.
 #[must_use]
 pub fn session_has_recordings(session_id: &str) -> bool {
-    if session_id.is_empty() {
-        return false;
-    }
-    let Ok(dir) = crate::recorder::recordings_dir() else {
+    let Ok(root) = crate::recorder::recordings_dir() else {
         return false;
     };
-    let d = dir.join(session_id);
-    d.join("mic.wav").exists() || d.join("system.wav").exists()
+    let Some(d) = session_dir_in(&root, session_id) else {
+        return false;
+    };
+    ["mic.wav", "system.wav"]
+        .iter()
+        .any(|name| plain_metadata(&d.join(name), false).is_ok())
 }
 
 /// Mixed playback PCM for an archived session by id (its `recordings/<id>/`).
@@ -175,7 +198,10 @@ pub fn session_has_recordings(session_id: &str) -> bool {
 /// # Errors
 /// When the recordings dir can't be resolved or neither channel exists.
 pub fn load_mixed_session_audio(session_id: &str) -> Result<(Vec<i16>, u32)> {
-    let dir = crate::recorder::recordings_dir()?.join(session_id);
+    let root = crate::recorder::recordings_dir()?;
+    let Some(dir) = session_dir_in(&root, session_id) else {
+        bail!("invalid recording session id");
+    };
     load_mixed_from_dir(&dir)
 }
 
@@ -187,7 +213,10 @@ pub fn load_mixed_session_audio(session_id: &str) -> Result<(Vec<i16>, u32)> {
 /// [`system_recording_ms`].
 #[must_use]
 pub fn system_recording_ms_in_dir(session_dir: &Path) -> Option<i64> {
-    let reader = hound::WavReader::open(session_dir.join("system.wav")).ok()?;
+    let wav = session_dir.join("system.wav");
+    plain_metadata(session_dir, true).ok()?;
+    plain_metadata(&wav, false).ok()?;
+    let reader = hound::WavReader::open(wav).ok()?;
     let sr = reader.spec().sample_rate;
     Some(ms_for_sample(reader.duration() as usize, sr))
 }
@@ -195,7 +224,8 @@ pub fn system_recording_ms_in_dir(session_dir: &Path) -> Option<i64> {
 /// [`system_recording_ms_in_dir`] for an archived session by id.
 #[must_use]
 pub fn system_recording_ms(session_id: &str) -> Option<i64> {
-    let dir = crate::recorder::recordings_dir().ok()?.join(session_id);
+    let root = crate::recorder::recordings_dir().ok()?;
+    let dir = session_dir_in(&root, session_id)?;
     system_recording_ms_in_dir(&dir)
 }
 
@@ -319,10 +349,10 @@ mod tests {
         assert_eq!(mix_pcm(&[], &[]), Vec::<i16>::new());
     }
 
-    fn write_wav(path: &Path, samples: &[i16]) {
+    fn write_wav_at(path: &Path, samples: &[i16], sample_rate: u32) {
         let spec = hound::WavSpec {
             channels: 1,
-            sample_rate: 16_000,
+            sample_rate,
             bits_per_sample: 16,
             sample_format: hound::SampleFormat::Int,
         };
@@ -331,6 +361,10 @@ mod tests {
             w.write_sample(s).unwrap();
         }
         w.finalize().unwrap();
+    }
+
+    fn write_wav(path: &Path, samples: &[i16]) {
+        write_wav_at(path, samples, 16_000);
     }
 
     #[test]
@@ -387,6 +421,10 @@ mod tests {
         assert_eq!(mic, vec![1, 1, 0, 0, 0, 0, 0, 0, 1, 1]);
 
         let mut window = vec![1; 10];
+        assert_eq!(
+            silence_tts_spans(&mut window, &spans, AudioSource::Mic, 100),
+            0
+        );
         let cross_window = [TtsMaskSpan {
             source: AudioSource::System,
             start_sample: 95,
@@ -397,6 +435,79 @@ mod tests {
             5
         );
         assert_eq!(window, vec![0, 0, 0, 0, 0, 1, 1, 1, 1, 1]);
+    }
+
+    #[test]
+    fn playback_reuses_the_larger_channel_in_either_order() {
+        for system_longer in [true, false] {
+            let longer = vec![20_000, -10_000, 20_000];
+            let original = longer.as_ptr();
+            let shorter = vec![20_000, 10_000];
+            let (mic, sys) = if system_longer {
+                (shorter, longer)
+            } else {
+                (longer, shorter)
+            };
+            let mixed = mix_playback_pcm(mic, sys, 16_000);
+            assert_eq!(mixed, [30_000, 0, 15_000]);
+            assert_eq!(mixed.as_ptr(), original);
+        }
+    }
+
+    #[test]
+    fn mismatched_channel_rates_are_rejected_without_touching_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mic = dir.join("mic.wav");
+        let sys = dir.join("system.wav");
+        write_wav_at(&mic, &[100, 200, 300], 16_000);
+        write_wav_at(&sys, &[1, 2, 3], 8_000);
+        let mic_before = std::fs::read(&mic).unwrap();
+        let sys_before = std::fs::read(&sys).unwrap();
+        assert!(load_mixed_from_dir(dir).is_err());
+        assert_eq!(std::fs::read(&mic).unwrap(), mic_before);
+        assert_eq!(std::fs::read(&sys).unwrap(), sys_before);
+        std::fs::remove_file(&sys).unwrap();
+        assert_eq!(load_mixed_from_dir(dir).unwrap().0, vec![100, 200, 300]);
+    }
+
+    #[test]
+    fn truncated_header_stops_at_first_missing_sample() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_wav(&dir.join("mic.wav"), &[10, 20, 30, 40]);
+        let mut bytes = std::fs::read(dir.join("mic.wav")).unwrap();
+        let bogus = u32::MAX - 1;
+        bytes[40..44].copy_from_slice(&bogus.to_le_bytes());
+        std::fs::write(dir.join("mic.wav"), bytes).unwrap();
+        let (pcm, rate) = load_mixed_from_dir(dir).unwrap();
+        assert_eq!(rate, 16_000);
+        assert_eq!(pcm, vec![10, 20, 30, 40]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn session_id_cannot_escape_recordings_root() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("recordings");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        write_wav(&outside.join("mic.wav"), &[1, 2, 3]);
+        for bad in ["", ".", "..", "../outside", "a/b", "alias"] {
+            if bad == "alias" {
+                symlink(&outside, root.join("alias")).unwrap();
+            }
+            assert!(session_dir_in(&root, bad).is_none(), "reject {bad}");
+        }
+        let valid = root.join("valid");
+        std::fs::create_dir_all(&valid).unwrap();
+        assert_eq!(session_dir_in(&root, "valid").as_ref(), Some(&valid));
+        symlink(outside.join("mic.wav"), valid.join("system.wav")).unwrap();
+        assert!(load_mixed_from_dir(&valid).is_err());
+        assert!(system_recording_ms_in_dir(&valid).is_none());
     }
 
     #[test]

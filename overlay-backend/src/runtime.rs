@@ -258,6 +258,7 @@ pub async fn run_meeting_summary(
         bearer,
         model,
         is_local,
+        local_recipe,
         prefer_quality,
         local_context,
     ) = {
@@ -274,6 +275,7 @@ pub async fn run_meeting_summary(
             ep.bearer,
             ep.model,
             ep.is_local,
+            c.ai_local_recipe.clone(),
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
@@ -332,8 +334,13 @@ pub async fn run_meeting_summary(
     };
     // Build a fresh conspect. The part SOURCES are recorded up front and
     // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
-    let context_tokens =
-        managed_summary_context(is_local, &base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &base_url,
+        local_recipe.as_deref(),
+        prefer_quality,
+        &local_context,
+    );
     let direct_memory_ref = crate::memory::summary_reference_for_transcript(&formatted);
     let direct_messages = build_summary_seed_from_formatted(
         &formatted,
@@ -454,7 +461,7 @@ impl ManagedPrepSession {
             let c = cfg.read();
             let ep = c.ai_endpoint(true);
             (
-                ep.is_local && crate::local_ai::is_managed_llama_endpoint(&ep.base_url),
+                ep.is_local && crate::local_ai::is_managed_llama_config(&c),
                 crate::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality),
                 crate::local_ai::LocalContextPreset::from_config(&c.ai_local_context),
             )
@@ -581,26 +588,22 @@ impl Drop for ManagedPrepSession {
 }
 
 async fn summary_complete(
-    protocol: ai::AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     messages: Vec<ai::ChatMessage>,
     max_tokens: u32,
     exclusive: bool,
 ) -> anyhow::Result<String> {
     if exclusive {
-        ai::complete_exclusive(base_url, bearer, model, messages, max_tokens).await
+        ai::complete_exclusive(
+            &endpoint.base_url,
+            &endpoint.bearer,
+            &endpoint.model,
+            messages,
+            max_tokens,
+        )
+        .await
     } else {
-        let endpoint = ai::AiEndpoint {
-            protocol,
-            base_url: base_url.to_string(),
-            bearer: bearer.to_string(),
-            model: model.to_string(),
-            reasoning_effort: None,
-            is_local: false,
-        };
-        let request = ai::complete_endpoint(&endpoint, messages, max_tokens);
+        let request = ai::complete_endpoint(endpoint, messages, max_tokens);
         ai::with_priority(ai::AiPriority::Background, request).await
     }
 }
@@ -740,15 +743,15 @@ async fn pack_reduce_batches(
 async fn reduce_summary_full(
     mut partials: Vec<String>,
     is_ru: bool,
-    is_local: bool,
     memory_ref: Option<&str>,
-    protocol: ai::AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
     exclusive: bool,
 ) -> anyhow::Result<String> {
+    let is_local = endpoint.is_local;
+    let base_url = &endpoint.base_url;
+    let bearer = &endpoint.bearer;
+    let model = &endpoint.model;
     loop {
         let final_messages = build_summary_reduce_seed(&partials, is_ru, is_local, memory_ref);
         if summary_request_fits(
@@ -761,16 +764,7 @@ async fn reduce_summary_full(
         )
         .await
         {
-            return summary_complete(
-                protocol,
-                base_url,
-                bearer,
-                model,
-                final_messages,
-                SUMMARY_MAX_TOKENS,
-                exclusive,
-            )
-            .await;
+            return summary_complete(endpoint, final_messages, SUMMARY_MAX_TOKENS, exclusive).await;
         }
         if partials.len() < 2 {
             anyhow::bail!("summary reduce cannot fit the active context");
@@ -792,16 +786,7 @@ async fn reduce_summary_full(
         for batch in batches {
             let messages = build_summary_reduce_seed(&batch, is_ru, is_local, None);
             next.push(
-                summary_complete(
-                    protocol,
-                    base_url,
-                    bearer,
-                    model,
-                    messages,
-                    SUMMARY_PARTIAL_MAX_TOKENS,
-                    exclusive,
-                )
-                .await?,
+                summary_complete(endpoint, messages, SUMMARY_PARTIAL_MAX_TOKENS, exclusive).await?,
             );
         }
         let next_chars: usize = next.iter().map(String::len).sum();
@@ -869,28 +854,38 @@ async fn finish_summary_from_conspect_inner(
     ui_is_ru: bool,
     exclusive: bool,
 ) {
-    let (protocol, base_url, bearer, model, is_local, prefer_quality, local_context) = {
+    let (endpoint, local_recipe, prefer_quality, local_context) = {
         let c = cfg.read();
-        let ep = c.ai_endpoint(true);
         (
-            ep.protocol,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.is_local,
+            c.ai_endpoint(true),
+            c.ai_local_recipe.clone(),
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
     };
+    let is_local = endpoint.is_local;
     let is_ru = cs.is_ru;
-    let context_tokens =
-        managed_summary_context(is_local, &base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &endpoint.base_url,
+        local_recipe.as_deref(),
+        prefer_quality,
+        &local_context,
+    );
 
     // MAP — fill every part still missing its conspectus (no-op for a single
     // pass or an already-mapped conspect). Never reduce an incomplete map:
     // completed parts stay persisted and Retry resumes from the first gap.
     if !cs.single_pass {
-        if !ensure_map_parts_fit(&mut cs, &base_url, &bearer, &model, context_tokens).await {
+        if !ensure_map_parts_fit(
+            &mut cs,
+            &endpoint.base_url,
+            &endpoint.bearer,
+            &endpoint.model,
+            context_tokens,
+        )
+        .await
+        {
             log::warn!("meeting summary: a map part cannot fit the active context");
             spawn_summary_error_tile(
                 events,
@@ -923,17 +918,7 @@ async fn finish_summary_from_conspect_inner(
                     content: ai::MessageContent::Text(source),
                 },
             ];
-            match summary_complete(
-                protocol,
-                &base_url,
-                &bearer,
-                &model,
-                msgs,
-                SUMMARY_PARTIAL_MAX_TOKENS,
-                exclusive,
-            )
-            .await
-            {
+            match summary_complete(&endpoint, msgs, SUMMARY_PARTIAL_MAX_TOKENS, exclusive).await {
                 Ok(t) => {
                     log::info!("meeting summary: part {n}/{total} done ({} chars)", t.len());
                     cs.parts[idx].summary = Some(t);
@@ -975,9 +960,9 @@ async fn finish_summary_from_conspect_inner(
         let messages =
             build_summary_seed_from_formatted(&joined, is_ru, is_local, memory_ref.as_deref());
         if !summary_request_fits(
-            &base_url,
-            &bearer,
-            &model,
+            &endpoint.base_url,
+            &endpoint.bearer,
+            &endpoint.model,
             &messages,
             SUMMARY_MAX_TOKENS,
             context_tokens,
@@ -988,16 +973,7 @@ async fn finish_summary_from_conspect_inner(
                 "single-pass summary no longer fits the active context"
             ))
         } else {
-            summary_complete(
-                protocol,
-                &base_url,
-                &bearer,
-                &model,
-                messages,
-                SUMMARY_MAX_TOKENS,
-                exclusive,
-            )
-            .await
+            summary_complete(&endpoint, messages, SUMMARY_MAX_TOKENS, exclusive).await
         }
     } else {
         let summaries = cs.usable_summaries();
@@ -1018,12 +994,8 @@ async fn finish_summary_from_conspect_inner(
         reduce_summary_full(
             summaries,
             is_ru,
-            is_local,
             memory_ref.as_deref(),
-            protocol,
-            &base_url,
-            &bearer,
-            &model,
+            &endpoint,
             context_tokens,
             exclusive,
         )
@@ -1247,6 +1219,7 @@ pub async fn reask_last(
         model,
         reasoning_effort,
         is_local,
+        local_policy,
         response_language,
         ui_is_ru,
         meeting_context,
@@ -1262,6 +1235,7 @@ pub async fn reask_last(
             ep.model,
             ep.reasoning_effort,
             ep.is_local,
+            ep.local_policy,
             c.response_language.clone(),
             c.ui_is_ru(),
             c.meeting_context.clone(),
@@ -1334,6 +1308,7 @@ pub async fn reask_last(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let (answer, usage) = match ai::complete_with_usage_endpoint(&endpoint, messages, 512).await {
         Ok(t) => {
@@ -1519,6 +1494,7 @@ pub async fn manual_spawn_tile(
         model,
         reasoning_effort,
         is_local,
+        local_policy,
         response_language,
         ui_is_ru,
         deep_locked,
@@ -1535,6 +1511,7 @@ pub async fn manual_spawn_tile(
             ep.model,
             ep.reasoning_effort,
             ep.is_local,
+            ep.local_policy,
             c.response_language.clone(),
             c.ui_is_ru(),
             c.deep_lock && crate::deep_lock::cfg_is_managed_local(&c),
@@ -1658,6 +1635,7 @@ pub async fn manual_spawn_tile(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let (answer, usage) = match ai::complete_with_usage_endpoint(&endpoint, messages, 512).await {
         Ok(t) => {

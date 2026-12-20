@@ -27,15 +27,18 @@ Ui.BarWidget {
   function p(name, fallback) { return root.barWin ? root.barWin.prop(name, fallback) : fallback }
   function tr(msgid, args) { return root.effectiveService ? root.effectiveService.tr(msgid, args) : msgid }
 
-  readonly property bool stealthRequested: !effectiveService || !effectiveService.running || effectiveService.stealthRequested
+  readonly property bool running: !!effectiveService && effectiveService.running && !!barWin
+  readonly property bool stopped: !!effectiveService && !!effectiveService.userStopped && !running
+  readonly property bool stealthRequested: !effectiveService ? true
+    : stopped ? false
+    : (!effectiveService.running || effectiveService.stealthRequested)
   readonly property var hostWindow: root.QsWindow.window
   readonly property point markPosition: {
-    markWatcher.transform
+    const transform = markWatcher.transform // Invalidate when the bar moves.
     return root.hostWindow ? root.mapToItem(root.hostWindow.contentItem, 0, 0) : Qt.point(0, 0)
   }
   TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }
 
-  readonly property bool running: !!effectiveService && effectiveService.running && !!barWin
   readonly property bool sessionActive: running && p("timer-active", false)
   readonly property bool recording: running && (p("mic-recording", false) || p("sys-recording", false))
   readonly property string tone: running ? p("status-tone", "neutral") : "neutral"
@@ -45,36 +48,15 @@ Ui.BarWidget {
     : sessionActive || recording ? Commons.Color.accent
     : Commons.Color.bar.text
 
-  function localizedStatus(status) {
-    // Source toggles can refresh the host status while no session is running.
-    if (!root.recording && (status === "recording" || status === "mic only")) {
-      if (!root.sessionActive) status = "idle"
-      else if (root.p("session-paused", false)) status = "paused"
-    }
-    switch (status) {
-    case "idle": return tr("idle")
-    case "recording": return tr("recording")
-    case "mic only": return tr("mic only")
-    case "mic muted": return tr("mic muted")
-    case "paused": return tr("paused")
-    case "wrapping up": return tr("wrapping up")
-    case "start failed": return tr("start failed")
-    case "sys ok": return tr("sys ok")
-    case "sys quiet": return tr("sys quiet")
-    case "sys silent": return tr("sys silent")
-    case "sys test failed": return tr("sys test failed")
-    case "AI unavailable": return tr("AI unavailable")
-    default: return status
-    }
-  }
-
   readonly property string tooltip: {
     if (!effectiveService) return "Suflyor"
+    if (stopped) return root.tr("Suflyor is stopped") + "\n" + root.tr("Click to start")
+    if (effectiveService.userStopped) return root.tr("Suflyor is stopping…")
     if (effectiveService.daemonFailed) return root.tr("Suflyor could not start. Reinstall the plugin, then restart the shell.")
     if (!running) return root.tr("Suflyor is starting…")
     var lines = [sessionActive && p("session-name", "") ? p("session-name", "") : "Suflyor"]
     if (sessionActive) lines.push(root.tr("Stop session") + " · " + p("timer-label", ""))
-    var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : localizedStatus(p("status-text", ""))
+    var status = p("stealth-fault", false) ? root.tr("[!] stealth unavailable") : root.tr(root.barWin.barStatus(""))
     if (status) lines.push(status)
     return lines.join("\n")
   }
@@ -156,7 +138,7 @@ Ui.BarWidget {
       else root.toggle()
     }
 
-    Mark { id: inlineMark; anchors.centerIn: parent; opacity: root.stealthRequested ? 0 : 1 }
+    Mark { id: inlineMark; anchors.centerIn: parent; opacity: root.stealthRequested ? 0 : (root.stopped ? 0.55 : 1) }
   }
 
   // Only the Suflyor pixels leave the shared omarchy-bar surface. Input stays
