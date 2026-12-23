@@ -1,0 +1,42 @@
+name: Build offline nini-work runtime
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/nini-work-local]
+    paths:
+      - '.github/workflows/nini-voice.yml'
+      - 'scripts/zonos/**'
+permissions:
+  contents: read
+jobs:
+  runtime:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            file: zonos3-linux-x86_64
+          - os: windows-latest
+            file: zonos3-windows-x86_64.exe
+          - os: macos-15
+            file: zonos3-macos-arm64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: Zyphra/ZONOS3-Mini
+          ref: 77a3bafdeb2eb2b99d1c15d2bf3339b6062bfc74
+          path: upstream
+          persist-credentials: false
+      - name: Build pinned ZONOS3 CLI with stdin and stdout support
+        shell: bash
+        run: bash scripts/zonos/build.sh upstream ${{ matrix.file }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.file }}
+          path: ${{ matrix.file }}
+          if-no-files-found: error

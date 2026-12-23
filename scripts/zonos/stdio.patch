@@ -1,0 +1,63 @@
+--- a/servers/ggml/src/main.cpp
++++ b/servers/ggml/src/main.cpp
+@@ -39,4 +39,32 @@
+ #include <string>
+ #include <vector>
++
++// Suflyor pipes UTF-8 input and a single WAV. Keep text out of argv and logs.
++#ifdef _WIN32
++#include <io.h>
++#include <fcntl.h>
++#else
++#include <unistd.h>
++#endif
++
++static FILE * speech_output = nullptr;
++
++static bool read_speech(std::string & text) {
++#ifdef _WIN32
++    _setmode(_fileno(stdin), _O_BINARY);
++    _setmode(_fileno(stdout), _O_BINARY);
++    speech_output = _fdopen(_dup(_fileno(stdout)), "wb");
++    if (!speech_output || _dup2(_fileno(stderr), _fileno(stdout)) < 0) return false;
++#else
++    speech_output = fdopen(dup(fileno(stdout)), "wb");
++    if (!speech_output || dup2(fileno(stderr), fileno(stdout)) < 0) return false;
++#endif
++    text.clear();
++    for (int c; (c = std::getchar()) != EOF;) {
++        if (c == 0 || text.size() >= 4096) return false;
++        text.push_back(static_cast<char>(c));
++    }
++    return !text.empty() && !ferror(stdin);
++}
+-
++
+ static void usage(const char * a0) {
+@@ -137,5 +165,12 @@
+             zonos3_soft_limit(audio.data(), audio.size());
+         }
+-        const bool written = decoded && wav_pcm16_write(wav.c_str(), audio, dm.sample_rate);
++        bool written = false;
++        if (decoded && speech_output) {
++            const auto bytes = wav_pcm16_bytes(audio, dm.sample_rate);
++            written = fwrite(bytes.data(), 1, bytes.size(), speech_output) == bytes.size()
++                && fflush(speech_output) == 0;
++        } else if (decoded) {
++            written = wav_pcm16_write(wav.c_str(), audio, dm.sample_rate);
++        }
+         zac_free(dm);
+         if (!written) return false;
+@@ -700,4 +735,5 @@
+             text = argv[++i];
+             out_codes = argv[++i];
++            if (text == "-" && out_codes == "-.wav" && !read_speech(text)) return 1;
+         } else if (!strcmp(argv[i], "--build-prompt") && i + 2 < argc) {
+             do_build_prompt = true;
+@@ -1298,5 +1334,5 @@
+         const int ncb = (int) model.hp.n_codebooks;
+         printf("tts: \"%s\" -> prompt [%d, %d] (speaker_rows=%d, silence_prefill=%d), max=%d, %s, %s, cfg=%g\n",
+-               text.c_str(), n0, ncb + 1, prompt.speaker_rows, prompt.prefill_frames, max_frames,
++               speech_output ? "[local]" : text.c_str(), n0, ncb + 1, prompt.speaker_rows, prompt.prefill_frames, max_frames,
+                sp.greedy ? "greedy" : "sampling", use_kv ? "kv-cache" : "recompute", (double) cfg_scale);
+         std::vector<int32_t> codes, full_ids;
