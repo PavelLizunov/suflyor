@@ -1,11 +1,12 @@
-//! Lossless cold storage, separate from the rolling WAV retention directory.
+//! Lossless cold storage, separate from the rolling recording directory.
 //! Canonical 16-bit PCM WAV recordings compress to standard FLAC (`*.flac`);
 //! non-canonical files fall back to gzip (`*.wav.gz`), and legacy `.wav.gz`
-//! archives remain fully readable, restorable, and removable.
+//! archives remain fully readable, restorable, and removable. Opus recordings
+//! are archived as verified byte-for-byte copies (`*.opus`) without transcoding.
 //! Stage all channels and the playback mask before publishing any of them.
 //! Keep every source until the entire destination is verified and durable.
 //! A retry after interrupted publication compares existing copies byte for byte.
-use crate::recorder::{MIC_WAV, SYSTEM_WAV};
+use crate::recorder::{MIC_OPUS, MIC_WAV, SYSTEM_OPUS, SYSTEM_WAV};
 use anyhow::{ensure, Context, Result};
 use flac_codec::{
     byteorder::LittleEndian,
@@ -20,7 +21,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const CHANNELS: [(&str, &str); 2] = [(MIC_WAV, "mic.flac"), (SYSTEM_WAV, "system.flac")];
+const CHANNELS: [(&str, &str, &str); 2] = [
+    (MIC_WAV, "mic.flac", MIC_OPUS),
+    (SYSTEM_WAV, "system.flac", SYSTEM_OPUS),
+];
 const SIDECAR_FILES: [&str; 1] = [crate::recorder::TTS_MASK_FILE];
 const CANONICAL_WAV_HEADER_LEN: u64 = 44;
 
@@ -120,11 +124,12 @@ fn write_canonical_wav_header(out: &mut impl Write, spec: PcmWavSpec) -> Result<
 }
 
 fn dir_has_archived_audio(dir: &Path) -> bool {
-    CHANNELS.iter().any(|(wav_name, flac_name)| {
+    CHANNELS.iter().any(|(wav_name, flac_name, opus_name)| {
         // Missing files are absent; unreadable or unexpected paths (including
         // dangling links) stay archived so journal/live audio is kept.
         normal(&dir.join(flac_name), false).unwrap_or(true)
             || normal(&dir.join(format!("{wav_name}.gz")), false).unwrap_or(true)
+            || normal(&dir.join(opus_name), false).unwrap_or(true)
     })
 }
 
@@ -244,18 +249,21 @@ fn dirs(root: &Path, id: &str) -> Result<[PathBuf; 2]> {
 fn sizes(root: &Path, id: &str) -> Result<Size> {
     let [live, cold] = dirs(root, id)?;
     let mut size = Size::default();
-    for (wav_name, flac_name) in CHANNELS {
+    for (wav_name, flac_name, opus_name) in CHANNELS {
         let wav = live.join(wav_name);
+        let opus = live.join(opus_name);
         let flac = cold.join(flac_name);
         let gz = cold.join(format!("{wav_name}.gz"));
-        if normal(&wav, false)? {
-            size.raw += wav.metadata()?.len();
+        let archived_opus = cold.join(opus_name);
+        for path in [wav, opus] {
+            if normal(&path, false)? {
+                size.raw += path.metadata()?.len();
+            }
         }
-        if normal(&flac, false)? {
-            size.packed += flac.metadata()?.len();
-        }
-        if normal(&gz, false)? {
-            size.packed += gz.metadata()?.len();
+        for path in [flac, gz, archived_opus] {
+            if normal(&path, false)? {
+                size.packed += path.metadata()?.len();
+            }
         }
     }
     Ok(size)
@@ -278,15 +286,15 @@ fn verify_stream(
     }
     Ok(())
 }
-fn verify_raw(a_path: &Path, b_path: &Path) -> Result<()> {
-    verify_stream(
-        File::open(a_path)?,
-        File::open(b_path)?,
-        "sidecar length mismatch",
-        "sidecar mismatch",
-    )
+fn verify_raw(a_path: &Path, b_path: &Path, long: &str, mismatch: &str) -> Result<()> {
+    verify_stream(File::open(a_path)?, File::open(b_path)?, long, mismatch)
 }
-fn stage_sidecar(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFile>> {
+fn stage_byte_copy(
+    src: &Path,
+    dst: &Path,
+    long: &str,
+    mismatch: &str,
+) -> Result<Option<tempfile::NamedTempFile>> {
     let parent = dst.parent().context("missing recording directory")?;
     if !normal(dst, false)? {
         ensure_session_dir(parent)?;
@@ -294,11 +302,22 @@ fn stage_sidecar(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFil
         let mut input = File::open(src)?;
         io::copy(&mut input, tmp.as_file_mut())?;
         tmp.as_file().sync_all()?;
-        verify_raw(src, tmp.path())?;
+        verify_raw(src, tmp.path(), long, mismatch)?;
         return Ok(Some(tmp));
     }
-    verify_raw(src, dst)?;
+    verify_raw(src, dst, long, mismatch)?;
     Ok(None)
+}
+fn stage_sidecar(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFile>> {
+    stage_byte_copy(src, dst, "sidecar length mismatch", "sidecar mismatch")
+}
+fn stage_opus(src: &Path, dst: &Path) -> Result<Option<tempfile::NamedTempFile>> {
+    stage_byte_copy(
+        src,
+        dst,
+        "Opus archive length mismatch",
+        "Opus archive mismatch",
+    )
 }
 fn verify_gz(wav: &Path, gz: &Path) -> Result<()> {
     verify_stream(
@@ -455,48 +474,70 @@ fn apply(root: &Path, id: &str, op: Operation) -> Result<()> {
             retire.push(src.clone());
         }
     }
-    for (wav_name, flac_name) in CHANNELS {
+    for (wav_name, flac_name, opus_name) in CHANNELS {
         let wav = live.join(wav_name);
+        let opus = live.join(opus_name);
         let flac = cold.join(flac_name);
         let gz = cold.join(format!("{wav_name}.gz"));
+        let archived_opus = cold.join(opus_name);
+        let has_wav = normal(&wav, false)?;
+        let has_opus = normal(&opus, false)?;
         let has_flac = normal(&flac, false)?;
         let has_gz = normal(&gz, false)?;
+        let has_archived_opus = normal(&archived_opus, false)?;
         if op != Operation::RemoveAudio {
-            ensure!(!(has_flac && has_gz), "conflicting archives");
+            ensure!(
+                u8::from(has_flac) + u8::from(has_gz) + u8::from(has_archived_opus) <= 1,
+                "conflicting archives"
+            );
+            ensure!(!(has_wav && has_opus), "conflicting recordings");
+            ensure!(
+                !(has_wav && has_archived_opus || has_opus && (has_flac || has_gz)),
+                "conflicting recordings"
+            );
         }
         match op {
             Operation::Compress => {
-                if !normal(&wav, false)? {
-                    continue;
-                }
-                if has_flac {
-                    verify_flac(&wav, &flac)?;
-                } else if has_gz {
-                    verify_gz(&wav, &gz)?;
-                } else if let Some(spec) = canonical_pcm16_wav_spec(&wav)? {
-                    if let Some(file) = stage_flac(&wav, &flac, spec)? {
-                        staged.push((file, flac));
+                if has_opus {
+                    if let Some(file) = stage_opus(&opus, &archived_opus)? {
+                        staged.push((file, archived_opus));
                     }
-                } else if let Some(file) = stage_gz(&wav, &gz, true)? {
-                    staged.push((file, gz));
+                    retire.push(opus);
+                } else if has_wav {
+                    if has_flac {
+                        verify_flac(&wav, &flac)?;
+                    } else if has_gz {
+                        verify_gz(&wav, &gz)?;
+                    } else if let Some(spec) = canonical_pcm16_wav_spec(&wav)? {
+                        if let Some(file) = stage_flac(&wav, &flac, spec)? {
+                            staged.push((file, flac));
+                        }
+                    } else if let Some(file) = stage_gz(&wav, &gz, true)? {
+                        staged.push((file, gz));
+                    }
+                    retire.push(wav);
                 }
-                retire.push(wav);
             }
             Operation::Restore => {
-                let (archive, file) = if has_flac {
-                    (flac.clone(), stage_wav(&wav, &flac)?)
+                if has_archived_opus {
+                    if let Some(file) = stage_opus(&archived_opus, &opus)? {
+                        staged.push((file, opus));
+                    }
+                    retire.push(archived_opus);
+                } else if has_flac {
+                    if let Some(file) = stage_wav(&wav, &flac)? {
+                        staged.push((file, wav));
+                    }
+                    retire.push(flac);
                 } else if has_gz {
-                    (gz.clone(), stage_gz(&wav, &gz, false)?)
-                } else {
-                    continue;
-                };
-                if let Some(file) = file {
-                    staged.push((file, wav));
+                    if let Some(file) = stage_gz(&wav, &gz, false)? {
+                        staged.push((file, wav));
+                    }
+                    retire.push(gz);
                 }
-                retire.push(archive);
             }
             Operation::RemoveAudio => {
-                for path in [wav, flac, gz] {
+                for path in [wav, opus, flac, gz, archived_opus] {
                     if normal(&path, false)? {
                         retire.push(path);
                     }
@@ -728,6 +769,127 @@ mod tests {
         assert!(flac.exists());
         assert!(!root.join("recordings/s2/system.wav").exists());
     }
+    #[test]
+    fn mixed_wav_and_opus_archive_round_trip_with_mask() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = root.join("recordings/s-mixed");
+        let cold = root.join("archived-recordings/s-mixed");
+        fs::create_dir_all(&live).unwrap();
+        let wav = live.join("mic.wav");
+        let opus = live.join(SYSTEM_OPUS);
+        let mask = live.join(crate::recorder::TTS_MASK_FILE);
+        write_test_wav(&wav, &[12, -12, 34, -34, 0, 0, 50, -50]);
+        let wav_bytes = fs::read(&wav).unwrap();
+        let opus_bytes = b"OggS archive copy bytes \x00\x01\x02".to_vec();
+        let mask_bytes = b"{\"source\":\"system\",\"start_sample\":10,\"end_sample\":50}\n";
+        fs::write(&opus, &opus_bytes).unwrap();
+        fs::write(&mask, mask_bytes).unwrap();
+
+        apply(root, "s-mixed", Operation::Compress).unwrap();
+        assert!(!live.exists());
+        assert!(cold.join("mic.flac").is_file());
+        assert_eq!(fs::read(cold.join(SYSTEM_OPUS)).unwrap(), opus_bytes);
+        assert_eq!(
+            fs::read(cold.join(crate::recorder::TTS_MASK_FILE)).unwrap(),
+            mask_bytes
+        );
+        let size = sizes(root, "s-mixed").unwrap();
+        assert_eq!(size.raw, 0);
+        assert!(size.packed > opus_bytes.len() as u64);
+        assert!(archived_session_ids_in(root).contains("s-mixed"));
+
+        apply(root, "s-mixed", Operation::Restore).unwrap();
+        assert!(!cold.exists());
+        assert_eq!(fs::read(&wav).unwrap(), wav_bytes);
+        assert_eq!(fs::read(&opus).unwrap(), opus_bytes);
+        assert_eq!(fs::read(&mask).unwrap(), mask_bytes);
+        assert!(!archived_session_ids_in(root).contains("s-mixed"));
+    }
+
+    #[test]
+    fn opus_only_archive_is_detected_sized_and_removed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let live = root.join("recordings/s-opus");
+        let cold = root.join("archived-recordings/s-opus");
+        fs::create_dir_all(&live).unwrap();
+        let mic_bytes = vec![17u8; 4096];
+        let sys_bytes = vec![91u8; 8192];
+        fs::write(live.join(MIC_OPUS), &mic_bytes).unwrap();
+        fs::write(live.join(SYSTEM_OPUS), &sys_bytes).unwrap();
+
+        let before = sizes(root, "s-opus").unwrap();
+        assert_eq!(before.raw, (mic_bytes.len() + sys_bytes.len()) as u64);
+        assert_eq!(before.packed, 0);
+        apply(root, "s-opus", Operation::Compress).unwrap();
+        assert!(!live.exists());
+        assert_eq!(fs::read(cold.join(MIC_OPUS)).unwrap(), mic_bytes);
+        assert_eq!(fs::read(cold.join(SYSTEM_OPUS)).unwrap(), sys_bytes);
+        let after = sizes(root, "s-opus").unwrap();
+        assert_eq!(after.raw, 0);
+        assert_eq!(after.packed, before.raw);
+        assert!(has_archive(root, std::ffi::OsStr::new("s-opus")));
+        assert!(archived_session_ids_in(root).contains("s-opus"));
+
+        apply(root, "s-opus", Operation::Restore).unwrap();
+        assert!(!cold.exists());
+        assert_eq!(fs::read(live.join(MIC_OPUS)).unwrap(), mic_bytes);
+        assert_eq!(fs::read(live.join(SYSTEM_OPUS)).unwrap(), sys_bytes);
+        apply(root, "s-opus", Operation::RemoveAudio).unwrap();
+        assert!(!live.exists());
+    }
+
+    #[test]
+    fn opus_and_format_conflicts_leave_all_copies_untouched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+
+        // A different live copy must not be overwritten by Restore.
+        let live = root.join("recordings/s-restore");
+        let cold = root.join("archived-recordings/s-restore");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&cold).unwrap();
+        fs::write(live.join(MIC_OPUS), b"live").unwrap();
+        fs::write(cold.join(MIC_OPUS), b"archived").unwrap();
+        assert!(apply(root, "s-restore", Operation::Restore).is_err());
+        assert_eq!(fs::read(live.join(MIC_OPUS)).unwrap(), b"live");
+        assert_eq!(fs::read(cold.join(MIC_OPUS)).unwrap(), b"archived");
+
+        // A live Opus plus a legacy WAV archive is ambiguous, not a deletion.
+        let live = root.join("recordings/s-cross");
+        let cold = root.join("archived-recordings/s-cross");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&cold).unwrap();
+        fs::write(live.join(MIC_OPUS), b"opus").unwrap();
+        fs::write(cold.join("mic.flac"), b"flac").unwrap();
+        assert!(apply(root, "s-cross", Operation::Compress).is_err());
+        assert_eq!(fs::read(live.join(MIC_OPUS)).unwrap(), b"opus");
+        assert_eq!(fs::read(cold.join("mic.flac")).unwrap(), b"flac");
+        assert!(!cold.join(MIC_OPUS).exists());
+
+        // Two live formats or two archived formats for one channel also abort.
+        let live = root.join("recordings/s-live");
+        let cold = root.join("archived-recordings/s-live");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join(MIC_OPUS), b"opus").unwrap();
+        fs::write(live.join("mic.wav"), b"wav").unwrap();
+        assert!(apply(root, "s-live", Operation::Compress).is_err());
+        assert_eq!(fs::read(live.join(MIC_OPUS)).unwrap(), b"opus");
+        assert_eq!(fs::read(live.join("mic.wav")).unwrap(), b"wav");
+        assert!(!cold.exists());
+
+        let live = root.join("recordings/s-cold-conflict");
+        let cold = root.join("archived-recordings/s-cold-conflict");
+        fs::create_dir_all(&live).unwrap();
+        fs::create_dir_all(&cold).unwrap();
+        fs::write(cold.join(MIC_OPUS), b"a").unwrap();
+        fs::write(cold.join("mic.flac"), b"b").unwrap();
+        assert!(apply(root, "s-cold-conflict", Operation::Compress).is_err());
+        assert_eq!(fs::read(cold.join(MIC_OPUS)).unwrap(), b"a");
+        assert_eq!(fs::read(cold.join("mic.flac")).unwrap(), b"b");
+    }
+
     #[test]
     fn tts_mask_sidecar_moves_with_channels_and_cleans_dirs() {
         let tmp = tempfile::tempdir().unwrap();

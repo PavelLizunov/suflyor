@@ -149,7 +149,7 @@ Column {
       }
     }
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Saved locally as separate mic + system WAVs per session — nothing is uploaded. ~230 MB/hour. Used when you click 'Generate' or the regenerate icon in the session archive.", []) : ""
+      text: root.service ? root.service.tr("Mic and system audio are saved locally as separate Opus files. The archive uses them to generate a new summary.", []) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsRow {

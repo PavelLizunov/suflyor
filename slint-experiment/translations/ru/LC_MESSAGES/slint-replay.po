@@ -480,8 +480,8 @@ msgstr "Устройства системного звука не найдены
 msgid "Test microphone (3s record)"
 msgstr "Проверить микрофон (запись 3 сек)"
 
-msgid "Saved locally as separate mic + system WAVs per session — nothing is uploaded. ~230 MB/hour. Used when you click 'Generate' or the regenerate icon in the session archive."
-msgstr "Сохраняется локально — отдельные WAV для микрофона и системы по каждой сессии, никуда не отправляется. ~230 МБ/час. Используется при нажатии «Сформировать» или значка пересоздания в архиве сессий."
+msgid "Mic and system audio are saved locally as separate Opus files. The archive uses them to generate a new summary."
+msgstr "Звук микрофона и компьютера сохраняется на этом устройстве в двух файлах Opus. По ним можно заново составить сводку в архиве."
 
 msgid "Open recordings folder"
 msgstr "Открыть папку записей"

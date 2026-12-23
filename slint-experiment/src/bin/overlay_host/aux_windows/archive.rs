@@ -1092,10 +1092,7 @@ fn recording_ids_snapshot_in(root: &std::path::Path) -> std::collections::HashSe
         .ok()
         .map(|rd| {
             rd.flatten()
-                .filter(|e| {
-                    let p = e.path();
-                    p.is_dir() && (p.join("mic.wav").is_file() || p.join("system.wav").is_file())
-                })
+                .filter(|e| overlay_backend::session_audio::has_tracks_in(&e.path()))
                 .map(|e| e.file_name().to_string_lossy().into_owned())
                 .collect()
         })
@@ -1703,7 +1700,10 @@ mod tests {
         std::fs::create_dir_all(root.join("with-wav")).unwrap();
         std::fs::write(root.join("with-wav").join("mic.wav"), b"RIFF").unwrap();
 
+        std::fs::create_dir_all(root.join("with-opus")).unwrap();
+        std::fs::write(root.join("with-opus").join("system.opus"), b"OggS").unwrap();
         let ids = recording_ids_snapshot_in(root);
+        assert!(ids.contains("with-opus"));
         assert!(!ids.contains("mask-only"));
         assert!(!ids.contains("empty"));
         assert!(ids.contains("with-wav"));
