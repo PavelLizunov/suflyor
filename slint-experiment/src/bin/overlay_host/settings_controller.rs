@@ -1192,6 +1192,7 @@ pub(crate) fn open_settings(
         super::diagnostics::cancel_mac_system_cue();
         super::settings_voice::subscription::reset();
         super::settings_voice::byo::reset();
+        super::settings_voice::zonos::on_close();
         if let Some(w) = weak_close.upgrade() {
             // The microphone must not keep listening behind a hidden window.
             // Stop only capture. Keep the transcript in the same unsaved draft.
@@ -1214,7 +1215,7 @@ pub(crate) fn open_settings(
                 &cfg_for_close.read(),
             )));
         }
-        #[cfg(all(windows, not(feature = "remote-ui")))]
+        #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
         super::wizard::return_from_setup_settings();
     });
 
@@ -1711,64 +1712,75 @@ pub(crate) fn populate_tile_monitors(win: &SettingsWindow, c: &overlay_backend::
 pub(crate) fn populate_tts_voices(win: &SettingsWindow, c: &overlay_backend::config::Config) {
     let ru = c.ui_is_ru();
     super::settings_voice::byo::reset();
+    win.set_zonos_engine_active(false);
     win.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
     let subscription = super::settings_voice::subscription::populate_engines(win, c);
     super::settings_voice::byo::append_choice(win, ru);
+    if super::settings_voice::zonos::is_draft() {
+        super::settings_voice::zonos::populate(win, c);
+        return;
+    }
     if super::settings_voice::byo::populate_selected(win, c) || subscription {
         return;
     }
-    let engine = overlay_backend::tts::parse_engine(&c.tts_engine);
-    win.set_tts_engine_index(match engine {
-        overlay_backend::tts::EngineKind::Piper => 0,
-        overlay_backend::tts::EngineKind::Tera => 1,
-    });
-    match engine {
-        overlay_backend::tts::EngineKind::Piper => {
-            let voices = overlay_backend::tts::voices(ru);
-            let names: Vec<SharedString> = voices
-                .iter()
-                .map(|v| SharedString::from(v.name.as_str()))
-                .collect();
-            // Show the voice the ENGINE actually resolves to, not blindly
-            // voices[0]: for an empty/uninstalled `tts_voice`, `pick_voice_id`
-            // mirrors the sidecar's preference (Irina → any Piper → any RU →
-            // first), so the dropdown label matches the voice that Test /
-            // read-aloud will play.
-            let vref = overlay_backend::tts::parse_voice_ref(&c.tts_voice);
-            let configured = if vref.engine == overlay_backend::tts::EngineKind::Piper {
-                vref.id.as_str()
-            } else {
-                ""
-            };
-            let vidx = overlay_backend::tts::pick_voice_id(&voices, configured)
-                .and_then(|id| voices.iter().position(|v| v.id == id))
-                .unwrap_or(0) as i32;
-            win.set_tts_available(!voices.is_empty());
-            win.set_tts_voice_names(ModelRc::new(VecModel::from(names)));
-            win.set_tts_voice_index(vidx);
-        }
-        overlay_backend::tts::EngineKind::Tera => {
-            let ids = overlay_backend::tts::tera_voice_ids();
-            let names: Vec<SharedString> = ids
-                .iter()
-                .map(|id| SharedString::from(super::settings_voice::tera_voice_label(id)))
-                .collect();
-            let vref = overlay_backend::tts::parse_voice_ref(&c.tts_voice);
-            let vidx = if vref.engine == overlay_backend::tts::EngineKind::Tera {
-                ids.iter().position(|id| *id == vref.id).unwrap_or(0)
-            } else {
-                0
-            } as i32;
-            let installed = overlay_backend::teratts_install::installed_state()
-                == overlay_backend::teratts_install::TeraInstalled::Ready;
-            win.set_tts_available(installed && !ids.is_empty());
-            win.set_tts_voice_names(ModelRc::new(VecModel::from(names)));
-            win.set_tts_voice_index(vidx);
-            win.set_tera_model_status(SharedString::from(super::settings_voice::tera_status_line(
-                overlay_backend::teratts_install::installed_state(),
-                ru,
-            )));
-        }
+    if c.tts_engine == overlay_backend::zonos::ENGINE {
+        super::settings_voice::zonos::populate(win, c);
+        return;
+    }
+    let tera = c.tts_engine.trim().eq_ignore_ascii_case("tera");
+    let slot = if tera {
+        super::settings_voice::engine_index_by_name(
+            win,
+            super::settings_voice::tera_engine_label(ru),
+        )
+    } else {
+        super::settings_voice::engine_index_by_name(win, "Piper")
+    };
+    win.set_tts_engine_index(slot.unwrap_or(if tera { 1 } else { 0 }));
+    if tera {
+        let ids = overlay_backend::tts::tera_voice_ids();
+        let names: Vec<SharedString> = ids
+            .iter()
+            .map(|id| SharedString::from(super::settings_voice::tera_voice_label(id)))
+            .collect();
+        let vref = overlay_backend::tts::parse_voice_ref(&c.tts_voice);
+        let vidx = if vref.engine == overlay_backend::tts::EngineKind::Tera {
+            ids.iter().position(|id| *id == vref.id).unwrap_or(0)
+        } else {
+            0
+        } as i32;
+        let installed = overlay_backend::teratts_install::installed_state()
+            == overlay_backend::teratts_install::TeraInstalled::Ready;
+        win.set_tts_available(installed && !ids.is_empty());
+        win.set_tts_voice_names(ModelRc::new(VecModel::from(names)));
+        win.set_tts_voice_index(vidx);
+        win.set_tera_model_status(SharedString::from(super::settings_voice::tera_status_line(
+            overlay_backend::teratts_install::installed_state(),
+            ru,
+        )));
+    } else {
+        let voices = overlay_backend::tts::voices(ru);
+        let names: Vec<SharedString> = voices
+            .iter()
+            .map(|v| SharedString::from(v.name.as_str()))
+            .collect();
+        // Show the voice the ENGINE actually resolves to, not blindly
+        // voices[0]: for an empty/uninstalled `tts_voice`, `pick_voice_id`
+        // mirrors the sidecar's preference (Irina → any Piper → any RU →
+        // first), so the dropdown label matches the voice that Test /
+        // read-aloud will play.
+        let vref = overlay_backend::tts::parse_voice_ref(&c.tts_voice);
+        let configured = if vref.engine == overlay_backend::tts::EngineKind::Piper {
+            vref.id.as_str()
+        } else {
+            ""
+        };
+        let vidx = overlay_backend::tts::pick_voice_id(&voices, configured)
+            .and_then(|id| voices.iter().position(|v| v.id == id))
+            .unwrap_or(0) as i32;
+        win.set_tts_available(!voices.is_empty());
+        win.set_tts_voice_names(ModelRc::new(VecModel::from(names)));
+        win.set_tts_voice_index(vidx);
     }
 }
 
@@ -2214,6 +2226,13 @@ pub(crate) fn populate_token_status(
     // shows a "no voices" hint and disables the Test button). RC17: the Tera
     // status is blanked first (reused window), then re-seeded per engine.
     win.set_tera_model_status(blank());
+    win.set_zonos_model_status(blank());
+    super::settings_voice::zonos::prepare_for_open();
+    if !win.get_zonos_installing() {
+        win.set_zonos_installing(false);
+        win.set_zonos_install_phase(0);
+        win.set_zonos_install_label(SharedString::from(""));
+    }
     populate_tts_voices(win, &c);
     {
         // Reset the transient install state on (re)open — the Settings window is

@@ -51,6 +51,10 @@ use window_lifecycle::*;
 #[path = "overlay_host/questions_queue.rs"]
 mod questions_queue;
 
+#[cfg(all(windows, not(feature = "remote-ui")))]
+#[path = "overlay_host/installer_voice.rs"]
+mod installer_voice;
+
 #[path = "overlay_host/app_bootstrap.rs"]
 mod app_bootstrap;
 
@@ -5159,6 +5163,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let registry_w = registry.clone();
         Timer::single_shot(Duration::from_millis(2200), move || {
             open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            {
+                let wizard = wz.borrow().as_ref().map(ComponentHandle::clone_strong);
+                if let Some(window) = wizard {
+                    installer_voice::apply(&window, &st, &cfg_w);
+                }
+            }
         });
     }
 

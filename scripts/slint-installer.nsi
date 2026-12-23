@@ -1,4 +1,4 @@
-; NSIS installer for the suflyor overlay-host binary (Slint UI).
+﻿; NSIS installer for the suflyor overlay-host binary (Slint UI).
 ;
 ; Installs into %LOCALAPPDATA%\suflyor-slint\ (per-user, no admin).
 ; Creates a Start menu shortcut + Add/Remove Programs entry.
@@ -31,10 +31,77 @@ InstallDir "${PRODUCT_INSTALL_DIR}"
 ShowInstDetails show
 ShowUnInstDetails show
 
+!include "nsDialogs.nsh"
+!include "LogicLib.nsh"
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\English.nlf"
+LoadLanguageFile "${NSISDIR}\Contrib\Language files\Russian.nlf"
+LangString VoiceTitle ${LANG_ENGLISH} "Local read-aloud voice"
+LangString VoiceTitle ${LANG_RUSSIAN} "Локальная озвучка"
+LangString VoiceInfo ${LANG_ENGLISH} "Choose a voice to download on first launch. Text stays on your computer. You can change the voice in Settings > TTS."
+LangString VoiceInfo ${LANG_RUSSIAN} "Выберите голос для загрузки при первом запуске. Текст останется на компьютере. Позже голос можно сменить в настройках TTS."
+LangString ChooseLater ${LANG_ENGLISH} "Choose later"
+LangString ChooseLater ${LANG_RUSSIAN} "Выбрать позже"
+LangString PiperVoice ${LANG_ENGLISH} "Piper — Irina and Ruslan (about 130 MB)"
+LangString PiperVoice ${LANG_RUSSIAN} "Piper — Ирина и Руслан (около 130 МБ)"
+LangString TeraVoice ${LANG_ENGLISH} "TeraTTS — Russian and English (about 370 MB)"
+LangString TeraVoice ${LANG_RUSSIAN} "TeraTTS — русский и английский (около 370 МБ)"
+LangString ZonosVoice ${LANG_ENGLISH} "ZONOS3-Mini — nini-work, Russian (about 1.15 GB)"
+LangString ZonosVoice ${LANG_RUSSIAN} "ZONOS3-Mini — nini-work, русский (около 1,15 ГБ)"
+Var VoiceChoice
+Var VoicePiper
+Var VoiceTera
+Var VoiceZonos
+
 Page directory
+Page custom ChooseVoice SaveVoice
 Page instfiles
 UninstPage uninstConfirm
 UninstPage instfiles
+
+Function ChooseVoice
+  ; An upgrade must never replace a user's saved voice.
+  ${If} ${FileExists} "$INSTDIR\${PRODUCT_EXE}"
+  ${OrIf} ${FileExists} "$APPDATA\suflyor\config.json"
+  ${OrIf} ${FileExists} "$APPDATA\suflyor\setup-wizard.complete"
+    StrCpy $VoiceChoice ""
+    Abort
+  ${EndIf}
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateLabel} 0 0 100% 12u "$(VoiceTitle)"
+  Pop $0
+  ${NSD_CreateLabel} 0 18u 100% 30u "$(VoiceInfo)"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 50u 100% 15u "$(ChooseLater)"
+  Pop $0
+  ${NSD_CreateRadioButton} 0 71u 100% 15u "$(PiperVoice)"
+  Pop $VoicePiper
+  ${NSD_CreateRadioButton} 0 92u 100% 15u "$(TeraVoice)"
+  Pop $VoiceTera
+  ${NSD_CreateRadioButton} 0 113u 100% 15u "$(ZonosVoice)"
+  Pop $VoiceZonos
+  ${NSD_Check} $0
+  nsDialogs::Show
+FunctionEnd
+
+Function SaveVoice
+  StrCpy $VoiceChoice ""
+  ${NSD_GetState} $VoicePiper $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $VoiceChoice "piper"
+  ${EndIf}
+  ${NSD_GetState} $VoiceTera $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $VoiceChoice "tera"
+  ${EndIf}
+  ${NSD_GetState} $VoiceZonos $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $VoiceChoice "zonos"
+  ${EndIf}
+FunctionEnd
 
 Section "Main" SEC_MAIN
   ; Upgrades may race the Tera sidecar draining its last utterance after the
@@ -97,6 +164,21 @@ Section "Main" SEC_MAIN
   ; Desktop shortcut
   CreateShortcut "$DESKTOP\suflyor (Slint).lnk" "$INSTDIR\${PRODUCT_EXE}" "" "$INSTDIR\icon.ico" 0
 
+  ; Store only the requested engine. The app uses its normal verified downloader.
+  Delete "$INSTDIR\setup-voice.txt"
+  ${If} $VoiceChoice != ""
+    ClearErrors
+    FileOpen $0 "$INSTDIR\setup-voice.txt" w
+    IfErrors voice_error
+    FileWrite $0 "$VoiceChoice"
+    FileClose $0
+    IfErrors voice_error
+    Goto voice_done
+    voice_error:
+      Abort "$(VoiceTitle)"
+    voice_done:
+  ${EndIf}
+
   ; Uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
@@ -112,6 +194,7 @@ Section "Main" SEC_MAIN
 SectionEnd
 
 Section "Uninstall"
+  Delete "$INSTDIR\setup-voice.txt"
   Delete "$INSTDIR\${PRODUCT_EXE}"
   Delete "$INSTDIR\suflyor-tts.exe"
   Delete "$INSTDIR\suflyor-teratts.exe"

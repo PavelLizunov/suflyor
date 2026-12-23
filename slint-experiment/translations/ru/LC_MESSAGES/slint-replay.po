@@ -3042,3 +3042,24 @@ msgstr "Подтвердить удаление"
 
 msgid "Permanently delete rejected Basalt downloads? Installed models will stay."
 msgstr "Удалить отклонённые загрузки Basalt навсегда? Установленные модели останутся."
+
+msgid "Local neural voice ZONOS3-Mini (nini-work, Russian). Text stays on this computer. Downloads about 1.15 GB on demand."
+msgstr "Локальный нейроголос ZONOS3-Mini (nini-work, русский). Текст не покидает компьютер. Загружается по запросу, около 1,15 ГБ."
+
+msgid "Install voice"
+msgstr "Установить голос"
+
+msgid "Verify and select"
+msgstr "Проверить и выбрать"
+
+msgid "Verify and repair"
+msgstr "Проверить и восстановить"
+
+msgid "Checking local synthesis…"
+msgstr "Проверка локального синтеза…"
+
+msgid "Voice installed and selected"
+msgstr "Голос установлен и выбран"
+
+msgid "Couldn't install the voice — check the connection and free space, then retry."
+msgstr "Не удалось установить голос — проверьте соединение и свободное место и повторите."
