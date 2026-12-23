@@ -47,6 +47,8 @@ LangString TeraVoice ${LANG_ENGLISH} "TeraTTS — Russian and English (about 370
 LangString TeraVoice ${LANG_RUSSIAN} "TeraTTS — русский и английский (около 370 МБ)"
 LangString ZonosVoice ${LANG_ENGLISH} "ZONOS3-Mini — nini-work, Russian (about 1.15 GB)"
 LangString ZonosVoice ${LANG_RUSSIAN} "ZONOS3-Mini — nini-work, русский (около 1,15 ГБ)"
+LangString VoiceError ${LANG_ENGLISH} "Setup could not save the selected voice. Choose it in Settings > TTS on first launch."
+LangString VoiceError ${LANG_RUSSIAN} "Не удалось сохранить выбор голоса. При первом запуске выберите его в настройках TTS."
 Var VoiceChoice
 Var VoicePiper
 Var VoiceTera
@@ -175,7 +177,8 @@ Section "Main" SEC_MAIN
     IfErrors voice_error
     Goto voice_done
     voice_error:
-      Abort "$(VoiceTitle)"
+      Delete "$INSTDIR\setup-voice.txt"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(VoiceError)"
     voice_done:
   ${EndIf}
 

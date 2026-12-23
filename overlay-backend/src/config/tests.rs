@@ -996,22 +996,18 @@ fn zonos_selection_survives_round_trip_and_local_voice_restore() {
     assert!(!migrate_legacy_tts_default(&mut exported));
     assert_eq!(exported.tts_engine, crate::zonos::ENGINE);
 
+    cfg.tts_previous_local_voice = "piper:local-test".into();
     cfg.remember_local_voice();
     cfg.tts_engine = SUBSCRIPTION_TTS_ENGINE.into();
     cfg.tts_voice = "voice/sample".into();
     cfg.remember_local_voice();
-    assert_eq!(cfg.tts_previous_local_voice, crate::zonos::VOICE);
-
+    assert_eq!(cfg.tts_previous_local_voice, "piper:local-test");
     cfg.restore_local_voice("piper");
-    assert!(cfg.tts_voice.is_empty());
+    assert_eq!(cfg.tts_voice, "piper:local-test");
     cfg.restore_local_voice("tera");
     assert!(cfg.tts_voice.is_empty());
     cfg.restore_local_voice(crate::zonos::ENGINE);
     assert_eq!(cfg.tts_voice, crate::zonos::VOICE);
-
-    cfg.tts_previous_local_voice = "piper:local-test".into();
-    cfg.restore_local_voice(crate::zonos::ENGINE);
-    assert!(cfg.tts_voice.is_empty());
 }
 
 #[test]

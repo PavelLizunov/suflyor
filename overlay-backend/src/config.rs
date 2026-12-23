@@ -669,25 +669,23 @@ fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
 
 impl Config {
     pub fn remember_local_voice(&mut self) {
-        let local = matches!(self.tts_engine.as_str(), "piper" | "tera")
-            || self.tts_engine == crate::zonos::ENGINE;
-        if local && !self.tts_voice.is_empty() {
+        // ZONOS has one fixed voice. Preserve the last configurable voice
+        // across a switch from ZONOS to an online provider and back.
+        if matches!(self.tts_engine.as_str(), "piper" | "tera") && !self.tts_voice.is_empty() {
             self.tts_previous_local_voice.clone_from(&self.tts_voice);
         }
     }
 
     pub fn restore_local_voice(&mut self, engine: &str) {
-        let requested_zonos = engine.trim().eq_ignore_ascii_case(crate::zonos::ENGINE);
-        let previous_zonos = self.tts_previous_local_voice.starts_with("zonos:");
-        let matches = if previous_zonos {
-            requested_zonos
-        } else if requested_zonos {
-            false
-        } else {
-            let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
-            !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine)
-        };
-        if matches {
+        if engine.trim().eq_ignore_ascii_case(crate::zonos::ENGINE) {
+            self.tts_voice = crate::zonos::VOICE.into();
+            return;
+        }
+        let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
+        if !self.tts_previous_local_voice.starts_with("zonos:")
+            && !previous.id.is_empty()
+            && previous.engine == crate::tts::parse_engine(engine)
+        {
             self.tts_voice.clone_from(&self.tts_previous_local_voice);
         } else {
             self.tts_voice.clear();

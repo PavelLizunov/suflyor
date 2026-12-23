@@ -390,6 +390,7 @@ fn publish_directory(
     staging_path: &Path,
     final_dir: &Path,
     tts_root: &Path,
+    assets: &[AssetPin],
     rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<()> {
     let mut displaced: Option<(tempfile::TempDir, PathBuf)> = None;
@@ -424,8 +425,29 @@ fn publish_directory(
     }
 
     if let Some((container, old)) = displaced {
-        let _ = container.keep();
-        log::warn!("zonos: previous directory preserved at {}", old.display());
+        // Only remove byte-identical copies of published assets. A different
+        // file with a familiar name may belong to the user. Never recursively
+        // delete the displaced directory, even when cleanup fails.
+        let parent = container.keep();
+        for pin in assets {
+            let path = old.join(pin.name);
+            if verify_asset(&path, pin, None, None).is_ok() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+        let marker = old.join(MARKER);
+        if marker
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == MARKER_CONTENT.len() as u64)
+            && std::fs::read_to_string(&marker).is_ok_and(|s| s == MARKER_CONTENT)
+        {
+            let _ = std::fs::remove_file(marker);
+        }
+        if std::fs::remove_dir(&old).is_ok() {
+            let _ = std::fs::remove_dir(parent);
+        } else {
+            log::warn!("zonos: preserved unrecognized files from previous install");
+        }
     }
     Ok(())
 }
@@ -540,7 +562,7 @@ fn install_in(
     }
     std::fs::write(staging_path.join(MARKER), MARKER_CONTENT)
         .context("write zonos publish marker")?;
-    publish_directory(&staging_path, &final_dir, tts_root, &|from, to| {
+    publish_directory(&staging_path, &final_dir, tts_root, assets, &|from, to| {
         std::fs::rename(from, to)
     })?;
     let _ = staging.keep();
@@ -1172,6 +1194,7 @@ mod tests {
         let old = displaced[0].join("old");
         assert_eq!(std::fs::read(old.join("notes.txt")).unwrap(), b"personal");
         assert_eq!(std::fs::read(old.join("model.bin")).unwrap(), b"abd");
+        assert!(!old.join("fake-exe").exists());
         assert!(!old.join(MARKER).exists());
     }
 
@@ -1191,7 +1214,7 @@ mod tests {
             }
             std::fs::rename(from, to)
         };
-        assert!(publish_directory(&staging, &final_dir, root.path(), &rename).is_err());
+        assert!(publish_directory(&staging, &final_dir, root.path(), &[], &rename).is_err());
         assert_eq!(
             std::fs::read(final_dir.join("keep.txt")).unwrap(),
             b"personal"
@@ -1211,7 +1234,7 @@ mod tests {
         std::fs::create_dir(&staging).unwrap();
         let final_dir = root.path().join(DIR_NAME);
         std::os::unix::fs::symlink(&personal, &final_dir).unwrap();
-        let result = publish_directory(&staging, &final_dir, root.path(), &|from, to| {
+        let result = publish_directory(&staging, &final_dir, root.path(), &[], &|from, to| {
             std::fs::rename(from, to)
         });
         assert!(result.is_err());
