@@ -1459,14 +1459,17 @@ static GLOBAL: std::sync::OnceLock<std::sync::Mutex<Tts>> = std::sync::OnceLock:
 /// sharing the host's `ort`/GigaAM binary.
 pub fn init(engine: Option<String>, voice_id: Option<String>, rate: i32, lang: &str) {
     let engine = engine.unwrap_or_default();
-    let subscription = engine == crate::config::SUBSCRIPTION_TTS_ENGINE;
+    let host_playback = matches!(
+        engine.as_str(),
+        crate::config::SUBSCRIPTION_TTS_ENGINE | crate::zonos::ENGINE
+    );
     let tts = Tts::spawn(
         parse_engine(&engine),
-        if subscription { None } else { voice_id },
+        if host_playback { None } else { voice_id },
         rate,
         lang,
     );
-    if !subscription {
+    if !host_playback {
         tts.warm();
     }
     let _ = GLOBAL.set(std::sync::Mutex::new(tts));

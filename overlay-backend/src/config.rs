@@ -669,14 +669,25 @@ fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
 
 impl Config {
     pub fn remember_local_voice(&mut self) {
-        if matches!(self.tts_engine.as_str(), "piper" | "tera") && !self.tts_voice.is_empty() {
+        let local = matches!(self.tts_engine.as_str(), "piper" | "tera")
+            || self.tts_engine == crate::zonos::ENGINE;
+        if local && !self.tts_voice.is_empty() {
             self.tts_previous_local_voice.clone_from(&self.tts_voice);
         }
     }
 
     pub fn restore_local_voice(&mut self, engine: &str) {
-        let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
-        if !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine) {
+        let requested_zonos = engine.trim().eq_ignore_ascii_case(crate::zonos::ENGINE);
+        let previous_zonos = self.tts_previous_local_voice.starts_with("zonos:");
+        let matches = if previous_zonos {
+            requested_zonos
+        } else if requested_zonos {
+            false
+        } else {
+            let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
+            !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine)
+        };
+        if matches {
             self.tts_voice.clone_from(&self.tts_previous_local_voice);
         } else {
             self.tts_voice.clear();
@@ -686,6 +697,11 @@ impl Config {
     #[must_use]
     pub fn uses_subscription_tts(&self) -> bool {
         self.tts_engine == SUBSCRIPTION_TTS_ENGINE
+    }
+
+    #[must_use]
+    pub fn uses_zonos_tts(&self) -> bool {
+        self.tts_engine == crate::zonos::ENGINE
     }
 
     /// Whether deterministic application chrome and notices should use Russian.

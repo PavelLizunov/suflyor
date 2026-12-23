@@ -4899,7 +4899,7 @@ pub fn free_bytes_on_volume(_path: &Path) -> Option<u64> {
 /// headroom for extraction temp + slack). Reports the expected vs available
 /// figures via `on`. A failed free-space query is non-fatal (the per-download
 /// completion check still guards a truly full disk).
-fn ensure_disk_space(root: &Path, need: u64, on: &dyn Fn(Progress)) -> Result<()> {
+pub(crate) fn ensure_disk_space(root: &Path, need: u64, on: &dyn Fn(Progress)) -> Result<()> {
     if need == 0 {
         return Ok(());
     }
