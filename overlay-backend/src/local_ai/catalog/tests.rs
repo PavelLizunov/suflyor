@@ -1015,14 +1015,17 @@ fn probe_stops_after_second_reasoning_truncation() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+    let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
     let port = server.server_addr().to_ip().unwrap().port();
     let url = format!("http://127.0.0.1:{port}/v1");
     let post_count = Arc::new(AtomicUsize::new(0));
     let post_count_srv = Arc::clone(&post_count);
 
+    // A cold curl process on a busy runner may need more than 800 ms.
+    // Keep serving until the probe itself returns, including both attempts.
+    let listener = Arc::clone(&server);
     let handle = std::thread::spawn(move || {
-        while let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_millis(800)) {
+        while let Ok(req) = listener.recv() {
             if *req.method() == tiny_http::Method::Post {
                 post_count_srv.fetch_add(1, Ordering::SeqCst);
                 let _ = req.respond(tiny_http::Response::from_string(
@@ -1060,7 +1063,8 @@ fn probe_stops_after_second_reasoning_truncation() {
 
     let _ = child.kill();
     let _ = child.wait();
-    let _ = handle.join();
+    server.unblock();
+    handle.join().unwrap();
 
     assert!(!ready);
     assert_eq!(
