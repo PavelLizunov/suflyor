@@ -233,7 +233,7 @@ pub fn active_catalog() -> Option<EngineCatalog> {
 
 /// Swap the active process-wide catalog in memory. Restricted to verified
 /// refresh paths inside `local_ai::catalog`.
-pub(self) fn set_active_catalog(catalog: EngineCatalog) {
+fn set_active_catalog(catalog: EngineCatalog) {
     *active_catalog_slot().write() = Some(catalog);
 }
 

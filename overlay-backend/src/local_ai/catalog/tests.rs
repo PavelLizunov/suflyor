@@ -560,6 +560,7 @@ fn probe_checks_actual_scratch_port_owner() {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let port = server.server_addr().to_ip().unwrap().port();
     assert_ne!(port, 8080);
+    #[cfg(any(windows, target_os = "linux"))]
     let url = format!("http://127.0.0.1:{port}/v1");
     let handle = std::thread::spawn(move || {
         for _ in 0..4 {

@@ -310,15 +310,13 @@ fn detect_nvidia_gpus() -> Vec<GpuDevice> {
 fn detect_gpus(os: Os, ram_total: Option<u64>, ram_available: Option<u64>) -> Vec<GpuDevice> {
     match os {
         Os::Windows | Os::Linux => {
-            let mut gpus = detect_nvidia_gpus();
+            let gpus = detect_nvidia_gpus();
+            #[cfg(any(windows, target_os = "linux"))]
+            let mut gpus = gpus;
             #[cfg(target_os = "linux")]
-            {
-                gpus.extend(detect_linux_sysfs_gpus());
-            }
+            gpus.extend(detect_linux_sysfs_gpus());
             #[cfg(windows)]
-            {
-                gpus.extend(detect_windows_non_nvidia_gpus());
-            }
+            gpus.extend(detect_windows_non_nvidia_gpus());
             gpus
         }
         Os::MacOs => {
