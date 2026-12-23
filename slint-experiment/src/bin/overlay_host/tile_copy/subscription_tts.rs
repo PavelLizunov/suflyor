@@ -262,6 +262,7 @@ struct SpeechChunks {
 }
 
 impl SpeechChunks {
+    #[cfg(test)]
     fn new(text: String) -> Option<Self> {
         Self::with_limits(text, (CHUNK_CHARS, CHUNK_WORDS), (CHUNK_CHARS, CHUNK_WORDS))
     }
@@ -544,9 +545,7 @@ pub(super) fn start(
 
 fn chunk_ready(request: u64, pcm: Option<(Vec<i16>, u32)>) {
     let failed = PLAYBACK.with_borrow_mut(|slot| {
-        let Some(reading) = slot.as_mut() else {
-            return None;
-        };
+        let reading = slot.as_mut()?;
         let current_loading = matches!(
             &reading.phase,
             Phase::Loading { request: current, .. } if *current == request
@@ -636,9 +635,7 @@ pub(super) fn advance() {
                 reading.start_prefetch();
                 None
             }
-            Some(ChunkLoad::Ready(None)) => {
-                return slot.take().map(|reading| (reading, false));
-            }
+            Some(ChunkLoad::Ready(None)) => slot.take().map(|reading| (reading, false)),
             Some(ChunkLoad::Loading { request, abort }) => {
                 reading.phase = Phase::Loading { request, abort };
                 None

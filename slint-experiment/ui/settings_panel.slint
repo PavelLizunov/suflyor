@@ -1669,7 +1669,7 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        Text {
+                        if !root.zonos-installing : Text {
                             text: root.zonos-model-status;
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;

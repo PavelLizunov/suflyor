@@ -250,7 +250,6 @@ pub(crate) fn wire_voice_settings(
                 diag!("tts_engine preview -> {engine_raw}");
                 return;
             }
-            zonos::clear_draft();
             let restored_local;
             {
                 let mut current = cfg_c.write();
@@ -624,7 +623,7 @@ pub(crate) fn wire_voice_settings(
         });
     }
     {
-        win.on_zonos_install_cancel_clicked(|| zonos::request_cancel());
+        win.on_zonos_install_cancel_clicked(zonos::request_cancel);
     }
 }
 

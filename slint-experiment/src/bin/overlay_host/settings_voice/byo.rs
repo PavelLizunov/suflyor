@@ -152,6 +152,7 @@ fn unavailable(ru: bool) -> SharedString {
 }
 
 fn render(win: &SettingsWindow, ru: bool) {
+    win.set_zonos_engine_active(false);
     let available = byo::is_available();
     let voice = message(
         ru,

@@ -157,6 +157,7 @@ Column {
         font.pixelSize: Style.font.body
       }
       C.StatusLine {
+        visible: !root.zonosInstalling
         text: root.zonosStatus
         font.pixelSize: Style.font.body
       }

@@ -96,12 +96,8 @@ pub(super) fn status_line(installed: bool, ru: bool) -> String {
     match (installed, ru) {
         (true, true) => "Голос ZONOS3-Mini · nini-work установлен".into(),
         (true, false) => "ZONOS3-Mini · nini-work voice installed".into(),
-        (false, true) => {
-            "Голос не установлен или повреждён — нажмите «Установить голос» (~1,15 ГБ).".into()
-        }
-        (false, false) => {
-            "Voice is not installed or damaged — click Install voice (~1.15 GB).".into()
-        }
+        (false, true) => "Голос пока не установлен.".into(),
+        (false, false) => "Voice is not installed yet.".into(),
     }
 }
 
@@ -140,7 +136,7 @@ pub(crate) fn populate(win: &SettingsWindow, c: &Config) {
         win.set_tts_engine_index(index);
     }
     let installed = overlay_backend::zonos::installed();
-    let selected = c.tts_engine == overlay_backend::zonos::ENGINE;
+    let selected = c.uses_zonos_tts() && c.tts_voice == overlay_backend::zonos::VOICE;
     win.set_zonos_installed(installed);
     win.set_tts_available(selected && installed);
     win.set_tts_voice_names(ModelRc::new(VecModel::from(vec![SharedString::from(
@@ -236,11 +232,8 @@ fn start_install(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
             });
         };
         let result = overlay_backend::zonos::install(cancel.as_ref(), &on_progress);
-        let cancelled = cancel.load(Ordering::Acquire);
-        if let Err(error) = &result {
-            diag!("[overlay-host] zonos voice install failed: {error:#}");
-        }
         let _ = slint::invoke_from_event_loop(move || {
+            let cancelled = cancel.load(Ordering::Acquire);
             {
                 let mut state = install_lock();
                 if state.generation != generation {
@@ -255,6 +248,9 @@ fn start_install(win: &SettingsWindow, cfg: &SharedConfig) -> bool {
                 return;
             };
             w.set_zonos_installing(false);
+            if cancelled || result.is_err() {
+                populate(&w, &cfg_worker.read());
+            }
             if cancelled {
                 w.set_zonos_install_phase(8);
                 w.set_zonos_install_label(SharedString::default());
