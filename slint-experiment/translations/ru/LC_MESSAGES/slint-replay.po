@@ -3063,3 +3063,6 @@ msgstr "Голос установлен и выбран"
 
 msgid "Couldn't install the voice — check the connection and free space, then retry."
 msgstr "Не удалось установить голос. Проверьте подключение к интернету и место на диске, затем повторите попытку."
+
+msgid "Piper, TeraTTS, nini-work"
+msgstr "Piper, TeraTTS, nini-work"

@@ -301,7 +301,7 @@ export component WizardWindow inherits Window {
                         clicked => { root.open-setup-settings(5); }
                     }
                     Text {
-                        text: "Piper, TeraTTS, nini-work";
+                        text: @tr("Piper, TeraTTS, nini-work");
                         color: Theme.text-secondary;
                         font-size: Metrics.font-caption;
                         horizontal-alignment: center;
@@ -363,7 +363,7 @@ export component WizardWindow inherits Window {
                                     spacing: Metrics.space-sm;
                                     Button { text: @tr("Model for call answers"); clicked => { root.open-setup-settings(11); } }
                                     Button { text: @tr("Speech recognition (STT)"); clicked => { root.open-setup-settings(12); } }
-                                    Button { text: @tr("Voice for reading aloud") + " · Piper, TeraTTS, nini-work"; clicked => { root.open-setup-settings(5); } }
+                                    Button { text: @tr("Voice for reading aloud"); clicked => { root.open-setup-settings(5); } }
                                     Button { text: @tr("Open diagnostics"); clicked => { root.open-setup-settings(13); } }
                                     Button { text: @tr("Finish setup for now"); clicked => { root.finished(); } }
                                     Button { text: root.advanced-local ? @tr("Back to basic settings") : @tr("Advanced local model setup"); clicked => { root.advanced-local = !root.advanced-local; } }

@@ -136,7 +136,7 @@ Item {
           }
           Tile.Label {
             Layout.fillWidth: true
-            text: "Piper, TeraTTS, nini-work"
+            text: root.tr("Piper, TeraTTS, nini-work")
             font.pixelSize: Commons.Style.font.caption
             wrapMode: Text.WordWrap
           }
