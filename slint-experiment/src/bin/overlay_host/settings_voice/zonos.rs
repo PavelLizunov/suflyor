@@ -133,7 +133,7 @@ pub(super) fn preview(win: &SettingsWindow, c: &Config) {
     win.set_tts_test_status(SharedString::default());
 }
 
-pub(super) fn populate(win: &SettingsWindow, c: &Config) {
+pub(crate) fn populate(win: &SettingsWindow, c: &Config) {
     let ru = c.ui_is_ru();
     win.set_zonos_engine_active(true);
     if let Some(index) = super::engine_index_by_name(win, super::zonos_engine_label()) {
