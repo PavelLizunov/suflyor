@@ -8,11 +8,7 @@ use std::time::Duration;
 
 const LINK: &str = "https://ninitux.com/api/v1/sub/synthetic_subscription_token";
 
-fn serve(
-    status: u16,
-    body: Value,
-    retry_after: Option<&'static str>,
-) -> (String, JoinHandle<()>) {
+fn serve(status: u16, body: Value, retry_after: Option<&'static str>) -> (String, JoinHandle<()>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", server.server_addr());
     let worker = thread::spawn(move || {
