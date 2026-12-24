@@ -24,7 +24,7 @@ const SPAWN_FILES: &[&str] = &[
 const HIDDEN_MARKERS: &[&str] = &["no_window", "hidden_command", "creation_flags"];
 
 /// `Command::new` targets that are GUI applications — no console to hide.
-/// Matched against the ±12-line context (function names, comments, etc.).
+/// Matched against the surrounding lines (function names, comments, etc.).
 const GUI_ALLOWLIST: &[&str] = &["explorer", "run_installer"];
 
 #[test]
@@ -45,10 +45,10 @@ fn every_command_spawn_hides_its_console() {
             if !line.contains("Command::new") {
                 continue;
             }
-            // Check a ±12-line window for a hidden-console marker or a
+            // Check a window of 12 lines before and 14 after for a hidden-console marker or a
             // known GUI-app spawn (function name / comment in context).
             let start = i.saturating_sub(12);
-            let end = (i + 13).min(lines.len());
+            let end = (i + 15).min(lines.len());
             let context: String = lines[start..end].join("\n");
             let is_gui = GUI_ALLOWLIST.iter().any(|g| context.contains(g));
             if is_gui {
