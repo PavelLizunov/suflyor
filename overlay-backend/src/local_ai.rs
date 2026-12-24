@@ -1361,12 +1361,16 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
         if pid_i32 <= 0 {
             return false;
         }
-        // Check zombie state on Linux so an unwaited exited child isn't misread as alive.
+        // Check zombie state on Linux/macOS so an unwaited exited child isn't misread as alive.
         #[cfg(target_os = "linux")]
         if let Ok(status) = std::fs::read_to_string(format!("/proc/{pid}/status")) {
             if parse_proc_status_is_zombie(&status) {
                 return false;
             }
+        }
+        #[cfg(target_os = "macos")]
+        if macos_pid_is_dead_or_zombie(pid) {
+            return false;
         }
         let rc = unsafe { libc::kill(pid_i32, 0) };
         rc == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -1383,6 +1387,8 @@ pub(crate) fn pid_is_alive(pid: u32) -> bool {
 
 pub(crate) fn terminate_child_tree(mut child: Child) {
     let pid = child.id();
+    #[cfg(target_os = "macos")]
+    cancel_macos_parent_watcher(pid);
     #[cfg(windows)]
     {
         if !kill_pid_tree(&pid.to_string()) {
@@ -5029,7 +5035,153 @@ pub(crate) fn spawn_owned(cmd: &mut Command) -> Result<Child> {
         terminate_child_tree(child);
         return Err(err);
     }
+    #[cfg(target_os = "macos")]
+    if let Err(err) = attach_macos_parent_watcher(&child) {
+        terminate_child_tree(child);
+        return Err(err);
+    }
     Ok(child)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_lstart_for_pid(pid: u32) -> Option<String> {
+    let pid_s = pid.to_string();
+    let out = run_capture("/bin/ps", &["-p", &pid_s, "-o", "lstart="]).ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let normalized = String::from_utf8_lossy(&out.stdout)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+#[cfg(target_os = "macos")]
+struct MacosParentWatcher {
+    stdin: std::process::ChildStdin,
+    child: Child,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_watchers() -> &'static parking_lot::Mutex<std::collections::HashMap<u32, MacosParentWatcher>>
+{
+    static WATCHERS: OnceLock<
+        parking_lot::Mutex<std::collections::HashMap<u32, MacosParentWatcher>>,
+    > = OnceLock::new();
+    WATCHERS.get_or_init(|| parking_lot::Mutex::new(std::collections::HashMap::new()))
+}
+
+#[cfg(target_os = "macos")]
+fn reap_macos_watcher(mut watcher: MacosParentWatcher, cancel: bool) {
+    use std::io::Write;
+    if cancel {
+        let _ = watcher.stdin.write_all(b"C\n");
+        let _ = watcher.stdin.flush();
+    }
+    drop(watcher.stdin);
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while Instant::now() < deadline {
+        if matches!(watcher.child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let _ = watcher.child.kill();
+    let _ = watcher.child.wait();
+}
+
+#[cfg(target_os = "macos")]
+fn cancel_macos_parent_watcher(pid: u32) {
+    let watcher = macos_watchers().lock().remove(&pid);
+    if let Some(watcher) = watcher {
+        reap_macos_watcher(watcher, true);
+    }
+}
+
+/// Spawn a lightweight macOS parent-death supervisor tied to `child` via a
+/// per-child stdin pipe. When this process exits — including a hard `SIGKILL` —
+/// the kernel closes the pipe write end, waking `zselect` immediately on EOF.
+/// The watcher verifies both `lstart` and `pgid == pid` (preventing PID-reuse
+/// kills) before sending `SIGTERM` then `SIGKILL` to the child's process group.
+/// Normal shutdown via `terminate_child_tree` writes `"C\n"` so the watcher
+/// exits cleanly without touching any process.
+#[cfg(target_os = "macos")]
+fn attach_macos_parent_watcher(child: &Child) -> Result<()> {
+    use std::os::unix::process::CommandExt;
+    let pid = child.id();
+    let Some(lstart) = macos_lstart_for_pid(pid) else {
+        // Child exited immediately before we could snapshot its start time.
+        return Ok(());
+    };
+    let pid_s = pid.to_string();
+    const SCRIPT: &str = r#"
+zmodload zsh/zselect || exit 0
+pid="$1"
+want_start="$2"
+while true; do
+  if zselect -t 200 -r 0; then
+    if IFS= read -r _; then
+      exit 0
+    fi
+    break
+  fi
+  cur_start=$(/bin/ps -p "$pid" -o lstart= 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//;s/ *$//')
+  if [ -z "$cur_start" ] || [ "$cur_start" != "$want_start" ]; then
+    exit 0
+  fi
+done
+cur_start=$(/bin/ps -p "$pid" -o lstart= 2>/dev/null | /usr/bin/tr -s ' ' | /usr/bin/sed 's/^ *//;s/ *$//')
+cur_pgid=$(/bin/ps -p "$pid" -o pgid= 2>/dev/null | /usr/bin/tr -d ' ')
+if [ "$cur_start" = "$want_start" ] && [ "$cur_pgid" = "$pid" ]; then
+  /bin/kill -TERM -- "-$pid" 2>/dev/null || /bin/kill -TERM "$pid" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 15 ]; do
+    if ! /bin/kill -0 -- "-$pid" 2>/dev/null; then
+      exit 0
+    fi
+    /bin/sleep 0.1
+    i=$((i + 1))
+  done
+  /bin/kill -KILL -- "-$pid" 2>/dev/null || /bin/kill -KILL "$pid" 2>/dev/null || true
+fi
+"#;
+    let mut cmd = hidden_command("/bin/zsh", &["-c", SCRIPT, "_", &pid_s, &lstart]);
+    cmd.process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut watcher = cmd
+        .spawn()
+        .context("spawn macOS parent-death supervisor")?;
+    let Some(stdin) = watcher.stdin.take() else {
+        let _ = watcher.kill();
+        let _ = watcher.wait();
+        bail!("macOS parent-death supervisor stdin unavailable");
+    };
+    let mut stale = Vec::new();
+    {
+        let mut map = macos_watchers().lock();
+        let dead_pids: Vec<u32> = map
+            .iter_mut()
+            .filter_map(|(&old_pid, entry)| {
+                let exited = matches!(entry.child.try_wait(), Ok(Some(_)));
+                (exited || !pid_is_alive(old_pid)).then_some(old_pid)
+            })
+            .collect();
+        for old_pid in dead_pids {
+            if let Some(entry) = map.remove(&old_pid) {
+                stale.push(entry);
+            }
+        }
+        if let Some(prev) = map.insert(pid, MacosParentWatcher { stdin, child: watcher }) {
+            stale.push(prev);
+        }
+    }
+    for entry in stale {
+        reap_macos_watcher(entry, true);
+    }
+    Ok(())
 }
 
 /// Launch a hidden server process (kept alive; returned to the caller) with
@@ -5376,5 +5528,68 @@ lrwxrwxrwx 0/0     0 2024-01-01 00:00 libllama.so -> ../../etc/shadow
 lrwxrwxrwx 0/0     0 2024-01-01 00:00 mysterious-link-entry
 ";
         assert!(validate_tar_links(unparseable_link).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_parent_watcher_terminates_process_group_on_pipe_eof() {
+        let mut cmd = hidden_command(
+            "/bin/sh",
+            &["-c", "/bin/sleep 60 & /bin/sleep 60"],
+        );
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = spawn_owned(&mut cmd).unwrap();
+        let pid = child.id();
+        assert!(pid_is_alive(pid));
+
+        // Simulate kernel closing the parent's pipe write-end on SIGKILL
+        // without sending the normal shutdown cancel token.
+        let watcher = macos_watchers().lock().remove(&pid).unwrap();
+        drop(watcher.stdin);
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut child_exited = false;
+        while Instant::now() < deadline {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                child_exited = true;
+            }
+            let pgid_alive = unsafe { libc::kill(-(pid as libc::pid_t), 0) == 0 };
+            if child_exited && !pgid_alive {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut watcher_child = watcher.child;
+        let _ = watcher_child.wait();
+        if !child_exited {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        assert!(
+            child_exited,
+            "child must exit promptly when parent watcher pipe hits EOF"
+        );
+        assert_ne!(
+            unsafe { libc::kill(-(pid as libc::pid_t), 0) },
+            0,
+            "entire child process group must be terminated on parent death"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_parent_watcher_exits_cleanly_on_normal_terminate() {
+        let mut cmd = hidden_command("/bin/sleep", &["60"]);
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let child = spawn_owned(&mut cmd).unwrap();
+        let pid = child.id();
+        assert!(macos_watchers().lock().contains_key(&pid));
+        terminate_child_tree(child);
+        assert!(!macos_watchers().lock().contains_key(&pid));
+        assert!(!pid_is_alive(pid));
     }
 }

@@ -10,7 +10,7 @@ use slint::{ModelRc, SharedString, Timer, VecModel};
 use slint_replay::runtime_state::SharedSlintRuntime;
 
 use super::{
-    apply_tile_hwnd_with_monitor, present_tile_window, refresh_open_tiles, speak_explicit,
+    apply_tile_hwnd_with_monitor, present_tile_window, push_live_tile, speak_explicit,
     to_md_blocks, user_turn_markdown, wire_tile_drag, AskRoute, ConvoState, OverlayBarBridge,
     TileWindows, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
@@ -129,8 +129,7 @@ pub(super) fn spawn_text_tile(
     );
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 
     // Auto-start the read (mirror wire_speak's click handler). Mark the tile as
     // speaking ONLY when playback is accepted — a missing sidecar/voice must not

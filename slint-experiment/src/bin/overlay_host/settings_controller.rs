@@ -632,20 +632,27 @@ pub(crate) fn open_settings(
     #[cfg(any(windows, target_os = "linux"))]
     wire_strata(&win, cfg, state, overlay_weak);
 
-    // Phase E6 v20 — tile opacity slider. Persists to config AND
-    // applies to all currently-visible tiles via tiles_ref.
+    // Phase E6 v20 — tile opacity slider. Save a cloned config first so a disk
+    // failure never leaves in-memory config and UI slider out of sync with tiles.
     {
         let cfg_c = cfg.clone();
         let tiles_c = tiles_ref.clone();
+        let weak_opacity = win.as_weak();
         win.on_tile_body_opacity_changed(move |new_value| {
             let clamped = new_value.clamp(0.5, 1.0);
             {
                 let mut c = cfg_c.write();
-                c.tile_body_opacity = clamped;
-                if let Err(e) = overlay_backend::config::save(&c) {
+                let prev = c.tile_body_opacity;
+                let mut next = c.clone();
+                next.tile_body_opacity = clamped;
+                if let Err(e) = overlay_backend::config::save(&next) {
                     eprintln!("[overlay-host] tile_body_opacity save failed: {e:#}");
+                    if let Some(w) = weak_opacity.upgrade() {
+                        w.set_tile_body_opacity(prev);
+                    }
                     return;
                 }
+                c.tile_body_opacity = clamped;
             }
             // Phase E6 v36 — update the process-global so EVERY future
             // tile (F9 / F3 / KB-palette / auto-spawn) spawns at this
@@ -1891,6 +1898,10 @@ pub(crate) fn populate_token_status(
     win.set_basalt_quarantine_pending(false);
     win.set_call_draft_status("".into());
     win.set_profile_trash_confirm(0);
+    {
+        let c = cfg.read();
+        settings_mlx::sync_model_indices(win, &c);
+    }
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);

@@ -898,12 +898,10 @@ impl Sidecar {
         if alive {
             return;
         }
-        if self.proc.is_some() {
-            self.crashes += 1;
-            log::warn!("tts: {:?} sidecar died (crash {})", self.kind, self.crashes);
+        self.record_dead_child(false, "died");
+        if self.kind == EngineKind::Tera && self.crashed_out() {
+            return;
         }
-        self.proc = None;
-        self.stdin = None;
         if !self.exe.is_file() {
             log::warn!(
                 "tts: {:?} sidecar exe not found at {:?}",
@@ -946,18 +944,42 @@ impl Sidecar {
                 self.proc = Some(child);
                 if self.kind == EngineKind::Tera && !self.lang.is_empty() {
                     let lang = self.lang.clone();
-                    self.write_raw(&format!("LANG {lang}"));
+                    if !self.write_raw(&format!("LANG {lang}")) {
+                        return;
+                    }
                 }
                 if !self.voice.is_empty() {
                     let v = self.voice.clone();
-                    self.write_raw(&format!("VOICE {v}"));
+                    if !self.write_raw(&format!("VOICE {v}")) {
+                        return;
+                    }
                 }
                 let r = self.rate;
-                self.write_raw(&format!("RATE {r}"));
+                if !self.write_raw(&format!("RATE {r}")) {
+                    return;
+                }
                 let speed = self.playback_speed_percent;
                 self.write_raw(&format!("SPEED {speed}"));
             }
             Err(e) => log::warn!("tts: failed to spawn {:?} sidecar: {e}", self.kind),
+        }
+    }
+
+    /// Reap a dead or broken-pipe child and count the crash once so repeated
+    /// broken pipes still trip [`TERA_CRASH_LIMIT`] and fall back to Piper.
+    fn record_dead_child(&mut self, kill_if_running: bool, reason: &str) {
+        self.stdin = None;
+        if let Some(mut proc) = self.proc.take() {
+            if kill_if_running && matches!(proc.try_wait(), Ok(None)) {
+                let _ = proc.kill();
+            }
+            let _ = proc.wait();
+            self.crashes = self.crashes.saturating_add(1);
+            log::warn!(
+                "tts: {:?} sidecar {reason} (crash {})",
+                self.kind,
+                self.crashes
+            );
         }
     }
 
@@ -968,16 +990,15 @@ impl Sidecar {
 
     /// Write a line without (re)spawning — used internally right after spawn.
     /// Reports whether the line actually reached the child's stdin: a broken
-    /// pipe (dead/crashed sidecar) drops the handles and reports false so the
-    /// caller can fall back instead of believing playback started.
+    /// pipe (dead/crashed sidecar) reaps the child, counts the crash, and
+    /// reports false so the caller can fall back instead of believing playback started.
     fn write_raw(&mut self, line: &str) -> bool {
         if let Some(si) = self.stdin.as_mut() {
             if writeln!(si, "{line}").and_then(|_| si.flush()).is_ok() {
                 return true;
             }
         }
-        self.stdin = None;
-        self.proc = None;
+        self.record_dead_child(true, "broken pipe");
         false
     }
 
@@ -2289,5 +2310,74 @@ mod tests {
         assert!(!sidecar.crashed_out());
         sidecar.crashes = TERA_CRASH_LIMIT;
         assert!(sidecar.crashed_out());
+    }
+
+    #[test]
+    fn broken_pipe_writes_increment_crashes_and_trip_fallback_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let fake_exe = {
+            use std::os::unix::fs::PermissionsExt;
+            let script = dir.path().join("fake-teratts.sh");
+            std::fs::write(&script, "#!/bin/sh\nexec 0<&-\nexit 1\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script
+        };
+        #[cfg(windows)]
+        let fake_exe = {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+            PathBuf::from(sys_root).join(r"System32\hostname.exe")
+        };
+
+        let mut sidecar = Sidecar {
+            kind: EngineKind::Tera,
+            exe: fake_exe,
+            voice: String::new(),
+            rate: 0,
+            playback_speed_percent: 100,
+            lang: String::new(),
+            proc: None,
+            stdin: None,
+            crashes: 0,
+            ready: Arc::new(Mutex::new(None)),
+            playback: Arc::new(Mutex::new(PlaybackTracker::default())),
+        };
+
+        for attempt in 1..=TERA_CRASH_LIMIT {
+            sidecar.ensure();
+            // If initial RATE/SPEED landed in the kernel pipe buffer before the
+            // fake process closed stdin, wait for it to exit and write SPEAK so
+            // we deterministically exercise `write_raw`'s broken-pipe path.
+            if sidecar.proc.is_some() {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while std::time::Instant::now() < deadline {
+                    if let Some(p) = sidecar.proc.as_mut() {
+                        if matches!(p.try_wait(), Ok(Some(_))) {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                assert!(
+                    !sidecar.write_raw("SPEAK dGVzdA=="),
+                    "write to exited sidecar must report broken pipe"
+                );
+            }
+            assert!(sidecar.proc.is_none(), "broken sidecar must be reaped");
+            assert!(sidecar.stdin.is_none());
+            assert_eq!(
+                sidecar.crashes, attempt,
+                "broken pipe attempt {attempt} must increment crash counter"
+            );
+        }
+
+        assert!(
+            sidecar.crashed_out(),
+            "reaching TERA_CRASH_LIMIT via broken pipe must disable Tera for fallback"
+        );
+        // Once crashed out, ensure() must not spawn another Tera process.
+        sidecar.ensure();
+        assert!(sidecar.proc.is_none());
+        assert!(!sidecar.send_tera_speak("SPEAK dGVzdA==", 4));
     }
 }

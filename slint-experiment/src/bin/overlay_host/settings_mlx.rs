@@ -2,11 +2,14 @@
 
 use super::{ComponentHandle, SettingsWindow, SharedString};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+static TEXT_SLOT_GEN: AtomicU64 = AtomicU64::new(1);
+static VISION_SLOT_GEN: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Role {
     Text(i32),
     Vision(i32),
@@ -29,6 +32,75 @@ impl Role {
             Self::Vision(0) => 1_749_079_691,
             Self::Vision(_) => 10_177_611_148,
         }
+    }
+
+    fn slot_gen(self) -> &'static AtomicU64 {
+        match self {
+            Self::Text(_) => &TEXT_SLOT_GEN,
+            Self::Vision(_) => &VISION_SLOT_GEN,
+        }
+    }
+
+    fn bump_gen(self) -> u64 {
+        self.slot_gen().fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn current_gen(self) -> u64 {
+        self.slot_gen().load(Ordering::Acquire)
+    }
+}
+
+fn model_index_for_id(model: &str) -> i32 {
+    if model == overlay_backend::mlx_install::GEMMA4_MODEL {
+        1
+    } else {
+        0
+    }
+}
+
+fn selected_role(window: &SettingsWindow, role: Role) -> Role {
+    match role {
+        Role::Text(_) => Role::Text(window.get_mlx_text_model_index()),
+        Role::Vision(_) => Role::Vision(window.get_mlx_vision_model_index()),
+    }
+}
+
+fn is_current_selection(window: &SettingsWindow, role: Role, generation: u64) -> bool {
+    role.current_gen() == generation && selected_role(window, role) == role
+}
+
+/// Apply the selected MLX model to `config` without clobbering the user's
+/// independent Vision provider choice (D-052). Enabling Gemma for text makes
+/// "Same as the answer model" available without forcing Vision onto `"same"`.
+/// Enabling text-only LFM only disables `"same"` when Vision was already set
+/// to `"same"`, because LFM cannot accept images.
+fn apply_mlx_enable_config(config: &mut overlay_backend::config::Config, role: Role) {
+    match role {
+        Role::Text(_) => {
+            config.ai_mlx_model = role.model().into();
+            config.ai_provider = "mlx".into();
+            if role.model() != overlay_backend::mlx_install::GEMMA4_MODEL
+                && config.vision_provider == "same"
+            {
+                config.vision_provider = "off".into();
+            }
+        }
+        Role::Vision(_) => {
+            config.vision_mlx_model = role.model().into();
+            config.vision_provider = "mlx".into();
+        }
+    }
+}
+
+pub(super) fn sync_model_indices(win: &SettingsWindow, cfg: &overlay_backend::config::Config) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    if !win.get_mlx_text_busy() {
+        win.set_mlx_text_model_index(model_index_for_id(&cfg.ai_mlx_model));
+    }
+    if !win.get_mlx_vision_busy() {
+        win.set_mlx_vision_model_index(model_index_for_id(&cfg.vision_mlx_model));
     }
 }
 
@@ -86,6 +158,7 @@ fn set_progress(window: &SettingsWindow, role: Role, done: u64, total: u64) {
 
 fn install(role: Role, weak: slint::Weak<SettingsWindow>, cancel: Arc<AtomicBool>) {
     cancel.store(false, Ordering::Release);
+    let generation = role.bump_gen();
     if let Some(window) = weak.upgrade() {
         match role {
             Role::Text(_) => window.set_mlx_text_checking(false),
@@ -101,7 +174,9 @@ fn install(role: Role, weak: slint::Weak<SettingsWindow>, cancel: Arc<AtomicBool
                 let weak = weak_progress.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(window) = weak.upgrade() {
-                        set_progress(&window, role, done, total);
+                        if is_current_selection(&window, role, generation) {
+                            set_progress(&window, role, done, total);
+                        }
                     }
                 });
             });
@@ -109,10 +184,19 @@ fn install(role: Role, weak: slint::Weak<SettingsWindow>, cancel: Arc<AtomicBool
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = weak.upgrade() {
                 set_busy(&window, role, false);
-                update_state(&window, role, result.is_ok(), result.is_err() && !cancelled);
-                match role {
-                    Role::Text(_) => window.set_mlx_text_cancelled(cancelled),
-                    Role::Vision(_) => window.set_mlx_vision_cancelled(cancelled),
+                if is_current_selection(&window, role, generation) {
+                    update_state(&window, role, result.is_ok(), result.is_err() && !cancelled);
+                    match role {
+                        Role::Text(_) => window.set_mlx_text_cancelled(cancelled),
+                        Role::Vision(_) => window.set_mlx_vision_cancelled(cancelled),
+                    }
+                } else {
+                    let current = selected_role(&window, role);
+                    match current {
+                        Role::Text(_) => window.set_mlx_text_checking(true),
+                        Role::Vision(_) => window.set_mlx_vision_checking(true),
+                    }
+                    refresh(current, weak.clone());
                 }
             }
         });
@@ -124,6 +208,7 @@ fn enable(
     weak: slint::Weak<SettingsWindow>,
     cfg: overlay_backend::config::SharedConfig,
 ) {
+    let generation = role.bump_gen();
     if let Some(window) = weak.upgrade() {
         set_busy(&window, role, true);
         update_state(&window, role, true, false);
@@ -139,21 +224,7 @@ fn enable(
                     config.vision_provider.clone(),
                     config.vision_mlx_model.clone(),
                 );
-                match role {
-                    Role::Text(_) => {
-                        config.ai_mlx_model = role.model().into();
-                        config.ai_provider = "mlx".into();
-                        if role.model() == overlay_backend::mlx_install::GEMMA4_MODEL {
-                            config.vision_provider = "same".into();
-                        } else if config.vision_provider == "same" {
-                            config.vision_provider = "off".into();
-                        }
-                    }
-                    Role::Vision(_) => {
-                        config.vision_mlx_model = role.model().into();
-                        config.vision_provider = "mlx".into();
-                    }
-                }
+                apply_mlx_enable_config(&mut config, role);
                 if let Err(error) = overlay_backend::config::save(&config) {
                     config.ai_provider = previous.0;
                     config.ai_mlx_model = previous.1;
@@ -163,23 +234,35 @@ fn enable(
                     let _ = overlay_backend::mlx_runtime::stop_if_idle();
                     return Err(error);
                 }
-                Ok(())
+                let same_available =
+                    super::super::settings_vision::same_choice_available(&config);
+                let vision_idx = super::super::settings_vision::vision_provider_index_from_id(
+                    &config.vision_provider,
+                );
+                Ok((same_available, vision_idx))
             });
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = weak.upgrade() {
                 set_busy(&window, role, false);
-                update_state(&window, role, true, result.is_err());
+                if is_current_selection(&window, role, generation) {
+                    update_state(&window, role, true, result.is_err());
+                } else {
+                    let current = selected_role(&window, role);
+                    match current {
+                        Role::Text(_) => window.set_mlx_text_checking(true),
+                        Role::Vision(_) => window.set_mlx_vision_checking(true),
+                    }
+                    refresh(current, weak.clone());
+                }
                 update_active_state(&window);
-                if result.is_ok() {
+                if let Ok((same_available, vision_idx)) = result {
                     match role {
                         Role::Text(_) => {
                             window.set_ai_provider_index(4);
                             window.set_openai_provider_active(false);
                             window.set_anthropic_provider_active(false);
-                            if role.model() == overlay_backend::mlx_install::GEMMA4_MODEL {
-                                window.set_vision_same_available(true);
-                                window.set_vision_provider_index(1);
-                            }
+                            window.set_vision_same_available(same_available);
+                            window.set_vision_provider_index(vision_idx);
                         }
                         Role::Vision(_) => window.set_vision_provider_index(6),
                     }
@@ -190,10 +273,14 @@ fn enable(
 }
 
 fn refresh(role: Role, weak: slint::Weak<SettingsWindow>) {
+    let generation = role.bump_gen();
     std::thread::spawn(move || {
         let installed = overlay_backend::mlx_install::installed_snapshot(role.model()).is_some();
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = weak.upgrade() {
+                if !is_current_selection(&window, role, generation) {
+                    return;
+                }
                 match role {
                     Role::Text(_) => window.set_mlx_text_checking(false),
                     Role::Vision(_) => window.set_mlx_vision_checking(false),
@@ -208,14 +295,7 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     if !cfg!(target_os = "macos") {
         return;
     }
-    let (text_model, vision_model) = {
-        let c = cfg.read();
-        (c.ai_mlx_model.clone(), c.vision_mlx_model.clone())
-    };
-    let text_idx = if text_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
-    let vision_idx = if vision_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
-    win.set_mlx_text_model_index(text_idx);
-    win.set_mlx_vision_model_index(vision_idx);
+    sync_model_indices(win, &cfg.read());
 
     let text_cancel = Arc::new(AtomicBool::new(false));
     let vision_cancel = Arc::new(AtomicBool::new(false));
@@ -290,12 +370,7 @@ pub(super) fn populate(win: &SettingsWindow) {
         win.set_mlx_text_cancelled(false);
         win.set_mlx_text_progress(0.0);
         win.set_mlx_text_done(SharedString::from("0"));
-        let total = if text_role.total_size() == 4_851_993_338 {
-            4_851_993_338
-        } else {
-            10_177_611_148
-        };
-        win.set_mlx_text_total(SharedString::from(format_mebibytes(total)));
+        win.set_mlx_text_total(SharedString::from(format_mebibytes(text_role.total_size())));
     }
     if !win.get_mlx_vision_busy() {
         win.set_mlx_vision_installed(false);
@@ -304,12 +379,9 @@ pub(super) fn populate(win: &SettingsWindow) {
         win.set_mlx_vision_cancelled(false);
         win.set_mlx_vision_progress(0.0);
         win.set_mlx_vision_done(SharedString::from("0"));
-        let total = if vision_role.total_size() == 1_749_079_691 {
-            1_749_079_691
-        } else {
-            10_177_611_148
-        };
-        win.set_mlx_vision_total(SharedString::from(format_mebibytes(total)));
+        win.set_mlx_vision_total(SharedString::from(format_mebibytes(
+            vision_role.total_size(),
+        )));
     }
     if cfg!(target_os = "macos") && !win.get_mlx_text_busy() {
         win.set_mlx_text_checking(true);
@@ -325,12 +397,84 @@ pub(super) fn populate(win: &SettingsWindow) {
 mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
-    use super::format_mebibytes;
+    use super::{apply_mlx_enable_config, format_mebibytes, model_index_for_id, Role};
 
     #[test]
     fn progress_bytes_match_the_windows_megabyte_display() {
         assert_eq!(format_mebibytes(0), "0");
         assert_eq!(format_mebibytes(4_851_993_338), "4627");
         assert_eq!(format_mebibytes(1_749_079_691), "1668");
+    }
+
+    #[test]
+    fn model_index_maps_saved_gemma_and_default_models() {
+        assert_eq!(
+            model_index_for_id(overlay_backend::mlx_install::GEMMA4_MODEL),
+            1
+        );
+        assert_eq!(
+            model_index_for_id(overlay_backend::mlx_install::DEFAULT_TEXT_MODEL),
+            0
+        );
+        assert_eq!(
+            model_index_for_id(overlay_backend::mlx_install::DEFAULT_VISION_MODEL),
+            0
+        );
+        assert_eq!(model_index_for_id(""), 0);
+    }
+
+    #[test]
+    fn enabling_gemma_for_text_preserves_independent_vision_provider() {
+        for initial_vision in ["off", "cloud", "openai", "anthropic", "mlx", "local", "same"] {
+            let mut cfg = overlay_backend::config::Config::default();
+            cfg.vision_provider = initial_vision.into();
+            apply_mlx_enable_config(&mut cfg, Role::Text(1));
+            assert_eq!(cfg.ai_provider, "mlx");
+            assert_eq!(cfg.ai_mlx_model, overlay_backend::mlx_install::GEMMA4_MODEL);
+            assert_eq!(
+                cfg.vision_provider, initial_vision,
+                "enabling Gemma for text must not overwrite vision_provider={initial_vision}"
+            );
+            assert!(
+                super::super::super::settings_vision::same_choice_available(&cfg),
+                "Gemma text model still makes 'Same as answer model' available as an opt-in"
+            );
+        }
+    }
+
+    #[test]
+    fn enabling_lfm_for_text_only_resets_incompatible_same_vision() {
+        let mut same_cfg = overlay_backend::config::Config::default();
+        same_cfg.vision_provider = "same".into();
+        apply_mlx_enable_config(&mut same_cfg, Role::Text(0));
+        assert_eq!(same_cfg.ai_provider, "mlx");
+        assert_eq!(
+            same_cfg.ai_mlx_model,
+            overlay_backend::mlx_install::DEFAULT_TEXT_MODEL
+        );
+        assert_eq!(same_cfg.vision_provider, "off");
+        assert!(!super::super::super::settings_vision::same_choice_available(&same_cfg));
+
+        for independent in ["off", "cloud", "openai", "anthropic", "mlx"] {
+            let mut cfg = overlay_backend::config::Config::default();
+            cfg.vision_provider = independent.into();
+            apply_mlx_enable_config(&mut cfg, Role::Text(0));
+            assert_eq!(cfg.vision_provider, independent);
+        }
+    }
+
+    #[test]
+    fn role_generation_rejects_stale_async_updates() {
+        let gen1 = Role::Text(0).bump_gen();
+        let gen2 = Role::Text(1).bump_gen();
+        assert_ne!(gen1, gen2);
+        assert_eq!(Role::Text(0).current_gen(), gen2);
+        let vgen1 = Role::Vision(0).bump_gen();
+        assert_eq!(Role::Vision(0).current_gen(), vgen1);
+        assert_eq!(
+            Role::Text(0).current_gen(),
+            gen2,
+            "vision generation must not affect text generation"
+        );
     }
 }

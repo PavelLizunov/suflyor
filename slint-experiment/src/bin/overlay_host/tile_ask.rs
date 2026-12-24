@@ -41,7 +41,7 @@
 //! glob).
 use super::{
     ai, apply_tile_hwnd_with_monitor, cost_cap_reason, gated_events, install_streaming_tile,
-    journal, present_tile_window, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx,
+    journal, present_tile_window, push_live_tile, resolve_route_endpoint, route_needs_mlx,
     select_recent_labeled, semantic_answer_callback, semantic_transcript_context,
     show_mlx_runtime_error, spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks,
     user_turn_markdown, wire_tile_drag, Arc, AskRoute, ComponentHandle, ModelRc, MonitorHint,
@@ -562,8 +562,7 @@ fn fire_f9_ask_inner(
     let tile_id = tile.get_tile_id();
     let weak_for_stream = tile.as_weak();
     let weak_for_mlx_error = weak_for_stream.clone();
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
     sync_live_tile_registry(slint_rt, bridge);
 
     // ===== 2. Register the tile in the bridge's streaming slot =====

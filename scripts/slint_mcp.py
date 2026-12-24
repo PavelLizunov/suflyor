@@ -134,8 +134,9 @@ def window_props(window):
 
 
 def windows():
-    """Every window as a dict: handle, x, y, width, height, scale, visible."""
+    """Every unique window as a dict: handle, x, y, width, height, scale, visible."""
     out = []
+    seen_roots = {}
     for h in call_json("list_windows").get("windowHandles", []):
         w = (h["index"], h["generation"])
         try:
@@ -145,13 +146,24 @@ def windows():
         pos, size = p.get("position", {}), p.get("size", {})
         x, y = pos.get("x", 0), pos.get("y", 0)
         width, height = size.get("width", 0), size.get("height", 0)
-        out.append({
+        root = p.get("rootElementHandle")
+        entry = {
             "handle": w, "x": x, "y": y, "width": width, "height": height,
             "scale": p.get("scaleFactor", 1) or 1,
             # The host parks hidden windows at -32000 and keeps a 1x1 anchor window.
             "visible": width > 1 and height > 1 and x > -30000 and y > -30000,
-            "root": p.get("rootElementHandle"),
-        })
+            "root": root,
+        }
+        # i-slint-backend-testing appends a duplicate adapter entry each time a
+        # reused window (such as the F8 capture overlay) is shown again. Keep
+        # the newest entry per rootElementHandle so counts reflect unique windows.
+        root_key = (root.get("index"), root.get("generation")) if isinstance(root, dict) else None
+        if root_key is not None and root_key in seen_roots:
+            out[seen_roots[root_key]] = entry
+        else:
+            if root_key is not None:
+                seen_roots[root_key] = len(out)
+            out.append(entry)
     return out
 
 

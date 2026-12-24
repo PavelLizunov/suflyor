@@ -90,7 +90,7 @@ All scripts in `scripts/` are classified below by domain, inspection/execution m
   - **Exact-SHA Remote Worker & Ancestry Verification:**
     - Uses `Git-IsAncestor` (`merge-base --is-ancestor <SHA> origin/master`) before considering a commit or branch merged.
     - Closes redundant PRs only when exact head SHA is in `master`.
-    - Merges green PRs only with `--match-head-commit` matching exact SHA.
+    - Never auto-merges open PRs (unrelated green PRs remain open until explicitly reviewed and merged).
     - Deletes remote/local branches only when exact SHA ancestry is proven in `master` or recorded on a merged PR (`$mergedExact`).
     - Removes worktrees only when clean (`git status --porcelain` is empty) AND head SHA is an ancestor of `master`.
     - Aborts local cleanup if `cargo` or `rustc` processes are running.
