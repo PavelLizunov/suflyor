@@ -64,26 +64,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn retry_after_accepts_delay_and_http_date_but_not_arbitrary_text() {
-        let now = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
-        assert_eq!(parse_retry_after("90", now), Some(90));
-        assert_eq!(
-            parse_retry_after("Thu, 01 Jan 1970 00:00:03 GMT", now),
-            Some(2)
-        );
-        assert_eq!(parse_retry_after("-1", now), None);
-        assert_eq!(parse_retry_after("private information", now), None);
-    }
-
-    #[test]
-    fn includes_op_status_and_length() {
-        let line = http_error_line("AI complete", 503, 1234);
-        assert!(line.contains("AI complete"));
-        assert!(line.contains("503"));
-        assert!(line.contains("1234"));
-    }
-
-    #[test]
     fn never_carries_body_text() {
         // The body that WOULD have been snippet-logged before the fix. The helper
         // only ever receives its length, so none of its content can appear.

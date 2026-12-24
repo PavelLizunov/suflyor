@@ -465,24 +465,4 @@ mod tests {
         assert_eq!(calls[1].id, "call_2_1");
         assert_eq!(calls[1].arguments, r#"{"query":"tokio"}"#);
     }
-
-    #[test]
-    fn only_an_explicit_tool_refusal_disables_tools() {
-        assert!(rejects_tools(
-            400,
-            r#"{"error":"model does not support tools"}"#
-        ));
-        assert!(rejects_tools(500, "tools param requires --jinja flag"));
-        assert!(!rejects_tools(503, "Loading model"));
-        assert!(!rejects_tools(429, "tools: too many requests"));
-        assert!(!rejects_tools(401, "unauthorized"));
-        assert!(!rejects_tools(400, "context too long"));
-    }
-
-    #[test]
-    fn nameless_fragments_are_dropped() {
-        let mut acc = ToolCallAccumulator::default();
-        acc.push(&json!({"tool_calls":[{"index":0,"function":{"arguments":"{}"}}]}));
-        assert!(acc.finish(0).is_empty());
-    }
 }

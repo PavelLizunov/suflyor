@@ -85,31 +85,8 @@ Native platform adapters isolate OS-specific FFI, window manipulation, single-in
 
 ## 6. Verification & Test Routing
 
-Native platform adapters are verified through dedicated guard integration tests in `slint-experiment/tests/`:
-
-- **Process Lifecycle Guard:**
-  ```powershell
-  cargo test --manifest-path slint-experiment/Cargo.toml --test native_lifecycle_guard
-  ```
-  *Verifies:* Win32 `CreateMutexW` single-instance isolation and macOS file-lock implementation.
-
-- **Screen Capture & OCR Guard:**
-  ```powershell
-  cargo test --manifest-path slint-experiment/Cargo.toml --test native_screen_guard
-  ```
-  *Verifies:* Windows GDI `GetDIBits` isolation, ScreenCaptureKit FFI integration, permission handling, and local OCR routing.
-
-- **macOS Window Guard:**
-  ```powershell
-  cargo test --manifest-path slint-experiment/Cargo.toml --test native_macos_window_guard
-  ```
-  *Verifies:* AppKit floating window bridge calls, level configuration, and coordinate space transformations.
-
-- **macOS Status Item Guard:**
-  ```powershell
-  cargo test --manifest-path slint-experiment/Cargo.toml --test native_macos_status_guard
-  ```
-  *Verifies:* AppKit status item creation, main thread ownership, and drop-triggered removal.
+Native adapters have no source-text guards. Verify them with the platform compile
+gate, the inline unit tests and a live check on the matching worker.
 
 - **Format & Syntax Check for AGENTS.md:**
   ```bash

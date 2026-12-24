@@ -30,7 +30,7 @@ This guide extends the repository root `AGENTS.md`; do not duplicate root workfl
 - `audio_macos.rs`, `audio_unavailable.rs`: Platform seams for macOS mic capture and unsupported non-Windows OS targets.
 
 ### Tests & Verification Guards
-- Embedded unit tests: `src/tests.rs`, `src/config/tests.rs`, `src/local_ai/tests.rs`, `src/runtime/tests.rs`, and inline `#[cfg(test)]` modules.
+- Embedded unit tests: `src/config/tests.rs`, `src/local_ai/tests.rs`, `src/runtime/tests.rs`, and inline `#[cfg(test)]` modules.
 - Integration test guards: `tests/no_window_guard.rs` (enforces `CREATE_NO_WINDOW` on external commands), `tests/archive_cycle.rs`, `tests/ai_eval.rs`, `tests/hermes_plugin_smoke.rs`.
 
 ## Invariants

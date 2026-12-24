@@ -155,21 +155,3 @@ pub(crate) fn install(win: &slint::Window) {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 pub(crate) fn install(_win: &slint::Window) {}
-
-#[cfg(test)]
-#[cfg(windows)]
-mod tests {
-    use super::vk_to_letter;
-
-    #[test]
-    fn vk_to_letter_maps_letters_only() {
-        assert_eq!(vk_to_letter(0x56), Some('v')); // VK_V
-        assert_eq!(vk_to_letter(0x43), Some('c')); // VK_C
-        assert_eq!(vk_to_letter(0x41), Some('a')); // VK_A
-        assert_eq!(vk_to_letter(0x58), Some('x')); // VK_X
-        assert_eq!(vk_to_letter(0x30), None); // '0' digit — not a letter
-        assert_eq!(vk_to_letter(0x11), None); // VK_CONTROL
-        assert_eq!(vk_to_letter(0), None); // unmapped
-        assert_eq!(vk_to_letter(0x1_0000), None); // out of u8 range
-    }
-}

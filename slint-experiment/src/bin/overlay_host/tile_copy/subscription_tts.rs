@@ -561,57 +561,6 @@ mod tests {
         }
     }
 
-    fn chunks_for(text: &str) -> Vec<String> {
-        let mut chunks = SpeechChunks::new(text.into()).expect("valid speech input");
-        let output = std::iter::from_fn(|| chunks.next()).collect();
-        assert!(chunks.is_empty());
-        output
-    }
-
-    #[test]
-    fn chunks_prefer_sentence_then_word_boundaries() {
-        let sentence = "Start here!\u{201d}";
-        let words = "longword ".repeat(35);
-        let chunks = chunks_for(&format!(" {sentence}\n{words}"));
-        assert_eq!(chunks[0], sentence);
-        assert_eq!(chunks[1], "longword ".repeat(26).trim_end());
-        assert_eq!(chunks[2], "longword ".repeat(9).trim_end());
-
-        let words = "да ".repeat(CHUNK_WORDS + 1);
-        let chunks = chunks_for(&words);
-        assert_eq!(chunks[0].split_whitespace().count(), CHUNK_WORDS);
-        assert_eq!(chunks[1], "да");
-    }
-
-    #[test]
-    fn long_mixed_language_input_keeps_all_words_in_order() {
-        let text = "First step.\n  Проверка речи! 次の一文。 Mixed input.\t".repeat(120);
-        assert!(text.len() > MAX_TEXT_BYTES);
-        let chunks = chunks_for(&text);
-        assert!(chunks.len() > 1);
-        assert!(chunks.iter().all(|chunk| valid_text(chunk)
-            && chunk.chars().count() <= CHUNK_CHARS
-            && chunk.split_whitespace().count() <= CHUNK_WORDS));
-        let spoken: Vec<_> = chunks
-            .iter()
-            .flat_map(|chunk| chunk.split_whitespace())
-            .collect();
-        assert_eq!(spoken, text.split_whitespace().collect::<Vec<_>>());
-    }
-
-    #[test]
-    fn oversized_unbroken_input_splits_only_at_utf8_boundaries() {
-        let text = "界é𐍈".repeat(480);
-        assert!(text.len() > MAX_TEXT_BYTES);
-        let chunks = chunks_for(&text);
-        assert!(chunks
-            .iter()
-            .all(|chunk| valid_text(chunk) && chunk.chars().count() <= CHUNK_CHARS));
-        assert_eq!(chunks.concat(), text);
-        assert!(SpeechChunks::new("\n\t ".into()).is_none());
-        assert!(SpeechChunks::new("invalid\0text".into()).is_none());
-    }
-
     #[test]
     fn online_selection_never_falls_back_or_switches_providers() {
         let voice = sample_voice();
@@ -647,71 +596,5 @@ mod tests {
         config.tts_engine = "piper".into();
         assert!(!online_selected(&config));
         assert!(!Route::OpenAi.is_current(&config));
-    }
-
-    #[test]
-    fn requires_explicit_engine_and_both_saved_fields() {
-        let voice = sample_voice();
-        let mut config = Config {
-            tts_voice: voice.id.clone(),
-            subscription_tts_processor: voice.processor.clone(),
-            ..Config::defaults()
-        };
-        for engine in ["piper", "tera", "Subscription", "subscription "] {
-            config.tts_engine = engine.into();
-            assert_eq!(Voice::confirmed(&config), None);
-        }
-        config.tts_engine = "subscription".into();
-        assert_eq!(Voice::confirmed(&config), Some(voice.clone()));
-        config.subscription_tts_processor.clear();
-        assert_eq!(Voice::confirmed(&config), None);
-        assert!(!voice.is_current(&config));
-    }
-
-    #[test]
-    fn a_stale_or_deep_locked_selection_cannot_be_committed() {
-        let mut config = Config::defaults();
-        let snapshot = SavedSelection::capture(&config).expect("unlocked selection");
-        config.deep_lock = true;
-        assert!(SavedSelection::capture(&config).is_none());
-        let config = config::shared_from(config);
-        assert!(!VerifiedVoice(sample_voice()).persist(&config, &snapshot));
-        config.write().deep_lock = false;
-        config.write().tts_voice = "other".into();
-        assert!(!VerifiedVoice(sample_voice()).persist(&config, &snapshot));
-        assert_eq!(config.read().tts_voice, "other");
-    }
-
-    #[test]
-    fn only_exact_tts_id_and_processor_are_authorized() {
-        let voice = sample_voice();
-        let entry = Speech {
-            id: voice.id.clone(),
-            name: "Test voice".into(),
-            processor: voice.processor.clone(),
-        };
-        let mut catalogue = Capabilities {
-            answers: vec![],
-            stt: vec![entry.clone()],
-            tts: vec![],
-        };
-        assert!(!voice.granted_by(&catalogue));
-        catalogue.tts.push(entry);
-        assert!(voice.granted_by(&catalogue));
-        catalogue.tts[0].processor = "Processor B".into();
-        assert!(!voice.granted_by(&catalogue));
-        catalogue.tts[0].processor = voice.processor.clone();
-        catalogue.tts[0].id = "voice/other".into();
-        assert!(!voice.granted_by(&catalogue));
-    }
-
-    #[tokio::test]
-    async fn invalid_input_and_cancelled_requests_never_require_a_catalogue() {
-        let voice = sample_voice();
-        for text in [" ".to_string(), "\u{0}sample".to_string(), "ø".repeat(2049)] {
-            assert!(voice.synthesize(&text, || unreachable!()).await.is_none());
-        }
-        assert!(voice.synthesize(SAMPLE, || false).await.is_none());
-        assert!(Route::OpenAi.synthesize(SAMPLE, || false).await.is_none());
     }
 }

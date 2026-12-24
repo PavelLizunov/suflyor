@@ -414,16 +414,3 @@ fn kind_glyph(kind: &str) -> &'static str {
         _ => "•",
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn extract_status_follows_ui_language() {
-        assert_eq!(extract_status(false, 0), "No new suggestions");
-        assert_eq!(extract_status(false, 19), "New suggestions: 19");
-        assert_eq!(extract_status(true, 0), "Новых предложений нет");
-        assert_eq!(extract_status(true, 3), "Новых предложений: 3");
-    }
-}

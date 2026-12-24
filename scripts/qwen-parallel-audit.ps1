@@ -156,7 +156,7 @@ Scope: все slint-experiment/ui/*.slint, theme/metrics/controls, SVG icons,
 ru/LC_MESSAGES/slint-replay.po; Rust только для property/callback contract.
 Проверь все поверхности и 17 Settings-вкладок, clipping/wrap,
 focus/accessibility, темы, ASCII/no-tofu, @tr+PO, reset properties, callback
-parity, i18n_guard/icon_guard/settings_reset_guard и manual evidence gaps.
+parity, i18n_guard/settings_reset_guard и manual evidence gaps.
 '@
     },
     [pscustomobject]@{

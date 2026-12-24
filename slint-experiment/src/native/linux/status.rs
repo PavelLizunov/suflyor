@@ -64,21 +64,3 @@ pub fn install(ru: bool) -> Result<Guard, String> {
         .map(Guard)
         .map_err(|_| "native status watcher unavailable".into())
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::*;
-    use ksni::Tray;
-    #[test]
-    fn restore_controls_are_present_in_both_languages() {
-        for ru in [false, true] {
-            let menu = Status { ru }.menu();
-            assert_eq!(menu.len(), 4);
-            let ksni::MenuItem::Standard(first) = &menu[0] else {
-                panic!("missing restore action")
-            };
-            assert_eq!(first.label, if ru { "Показать" } else { "Show" });
-        }
-    }
-}

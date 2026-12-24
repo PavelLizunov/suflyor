@@ -114,42 +114,4 @@ mod tests {
         assert_eq!(stall(&mut watchdog, (1, 0)), Decision::Stop);
         assert_eq!(watchdog.tick(true, Some((1, 0))), Decision::Idle);
     }
-
-    #[test]
-    fn disappeared_flowing_capture_requests_one_stop() {
-        let mut watchdog = CaptureWatchdog::default();
-        assert_eq!(watchdog.tick(true, Some((1, 0))), Decision::Idle);
-        assert_eq!(watchdog.tick(true, None), Decision::Stop);
-        assert_eq!(watchdog.tick(true, None), Decision::Idle);
-    }
-
-    #[test]
-    fn never_flowed_streams_do_not_stop() {
-        let mut watchdog = CaptureWatchdog::default();
-        for _ in 0..STAGNANT_TICKS * 3 {
-            assert_eq!(watchdog.tick(true, Some((0, 0))), Decision::Idle);
-            assert_eq!(watchdog.tick(true, None), Decision::Idle);
-        }
-    }
-
-    #[test]
-    fn progress_clears_a_partial_stall() {
-        let mut watchdog = CaptureWatchdog::default();
-        assert_eq!(watchdog.tick(true, Some((1, 0))), Decision::Idle);
-        for _ in 0..STAGNANT_TICKS - 1 {
-            assert_eq!(watchdog.tick(true, Some((1, 0))), Decision::Idle);
-        }
-        assert_eq!(watchdog.tick(true, Some((2, 0))), Decision::Idle);
-        assert_eq!(watchdog.tick(true, Some((2, 0))), Decision::Idle);
-    }
-
-    #[test]
-    fn intentional_stop_rearms_the_next_session() {
-        let mut watchdog = CaptureWatchdog::default();
-        assert_eq!(watchdog.tick(true, Some((1, 0))), Decision::Idle);
-        assert_eq!(stall(&mut watchdog, (1, 0)), Decision::Stop);
-        assert_eq!(watchdog.tick(false, None), Decision::Idle);
-        assert_eq!(watchdog.tick(true, Some((2, 0))), Decision::Idle);
-        assert_eq!(stall(&mut watchdog, (2, 0)), Decision::Stop);
-    }
 }

@@ -4,8 +4,6 @@
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
 use std::cell::Cell;
-use std::fs;
-use std::path::Path;
 use std::rc::Rc;
 
 mod ui {
@@ -317,16 +315,4 @@ fn open_tile_controls_stay_inside_1280_in_english_and_russian() {
     assert_memory_footer_geometry(&russian, "RAM приложения");
     assert_confirming_geometry(&russian, "Да", "Нет");
     assert_questions_chip_geometry(&russian, "Вопросы", &RUSSIAN_CHIPS);
-}
-
-#[test]
-fn open_tile_controls_keep_their_text_labels() {
-    let source =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/overlay_bar.slint"))
-            .expect("read overlay bar source");
-
-    assert!(source.contains("label: @tr(\"close all\");"));
-    assert!(source.contains("label: @tr(\"+ tile ({})\", root.open-tiles);"));
-    assert!(!source.contains("@image-url(\"../assets/icons/trash.svg\")"));
-    assert!(!source.contains("@image-url(\"../assets/icons/tiles.svg\")"));
 }

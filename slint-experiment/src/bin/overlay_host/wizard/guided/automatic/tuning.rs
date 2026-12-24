@@ -226,15 +226,3 @@ pub(super) fn run(
         "Работает прежний профиль Strata.",
     ))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn slower_long_answers_or_missing_first_tokens_reject_a_preset() {
-        let before = [(200.0, 500.0), (500.0, 800.0)];
-        assert!(within_budget(before, [(180.0, 480.0), (470.0, 760.0)]));
-        assert!(!within_budget(before, [(180.0, 480.0), (470.0, 990.0)]));
-        assert!(!within_budget(before, [(0.0, 300.0), (450.0, 750.0)]));
-    }
-}

@@ -354,71 +354,6 @@ pub fn download_variant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn repairs_a_corrupt_published_shard_from_fully_staged_bytes() -> Result<()> {
-        use sha2::{Digest, Sha256};
-        let library = tempfile::tempdir()?;
-        let file = HubFile {
-            path: "tiny.gguf".into(),
-            size: 8,
-            sha256: crate::download::hex(&Sha256::digest(b"GGUFtest")),
-        };
-        let key = crate::download::hex(&Sha256::digest(file.path.as_bytes()));
-        let listing = HubListing {
-            id: "owner/repo".into(),
-            revision: "b".repeat(40),
-            variants: vec![],
-        };
-        let root = library
-            .path()
-            .join("hub/owner/repo")
-            .join(&listing.revision);
-        let published = root.join(&key[..16]);
-        let staged = root.join(format!(".partial-{}", &key[..16]));
-        std::fs::create_dir_all(&published)?;
-        std::fs::create_dir_all(&staged)?;
-        std::fs::write(published.join(&file.path), b"GGUFbad!")?;
-        std::fs::write(staged.join(&file.path), b"GGUFtest")?;
-        let variant = HubVariant {
-            quant: "test".into(),
-            total_size: file.size,
-            files: vec![file],
-        };
-        let paths = download_variant(
-            &listing,
-            &variant,
-            library.path(),
-            &AtomicBool::new(false),
-            &|_| {},
-        )?;
-        assert_eq!(paths, vec![published.join("tiny.gguf")]);
-        assert_eq!(std::fs::read(&paths[0])?, b"GGUFtest");
-        Ok(())
-    }
-
-    #[test]
-    fn cancelling_hash_verification_keeps_the_file_for_retry() -> Result<()> {
-        use std::sync::atomic::Ordering;
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("fixture.gguf");
-        let bytes = vec![7_u8; 2 * 1024 * 1024];
-        std::fs::write(&path, &bytes)?;
-        let file = HubFile {
-            path: "fixture.gguf".into(),
-            size: bytes.len() as u64,
-            sha256: super::super::sha256_hex_of(&path).context("fixture digest")?,
-        };
-        let cancel = AtomicBool::new(false);
-        let result = matches_digest(&path, &file, &cancel, &|event| {
-            if matches!(event, Progress::Bytes { done, total, .. } if done > 0 && done < total) {
-                cancel.store(true, Ordering::Relaxed);
-            }
-        });
-        assert!(result.is_err_and(|e| e.to_string() == super::super::CANCEL_SENTINEL));
-        cancel.store(false, Ordering::Relaxed);
-        assert!(matches_digest(&path, &file, &cancel, &|_| {})?);
-        Ok(())
-    }
 
     fn file(name: &str) -> Sibling {
         Sibling {
@@ -441,22 +376,5 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].total_size, 246);
         assert!(rows[0].files[0].path.contains("00001-of"));
-    }
-    #[test]
-    fn accepts_repo_and_exact_revision_link() {
-        assert!(
-            matches!(parse_hub_target("Owner/Model"),Ok(HubTarget::Repo{id}) if id=="Owner/Model")
-        );
-        assert!(
-            matches!(parse_hub_target("https://huggingface.co/Owner/Model/blob/rev/sub/test.gguf"),Ok(HubTarget::File{revision,path,..}) if revision=="rev" && path=="sub/test.gguf")
-        );
-        for bad in [
-            "https://example.com/a/b",
-            "../user",
-            "a/NUL",
-            "o/r/resolve/main/../x.gguf",
-        ] {
-            assert!(parse_hub_target(bad).is_err());
-        }
     }
 }

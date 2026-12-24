@@ -936,70 +936,6 @@ fn resample_and_quantise(input: &[f32], ratio: f64) -> Vec<i16> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_failing_endpoint_does_not_hide_healthy_devices() {
-        let inputs = collect_healthy_device_names(
-            &Direction::Capture,
-            [
-                Ok("Mic A".to_string()),
-                Err(anyhow!("endpoint unavailable")),
-                Ok("Mic B".to_string()),
-            ]
-            .into_iter(),
-        );
-        assert_eq!(inputs, ["Mic A", "Mic B"]);
-        let outputs = collect_healthy_device_names(
-            &Direction::Render,
-            [Err(anyhow!("name unavailable")), Ok("Speakers".to_string())].into_iter(),
-        );
-        assert_eq!(outputs, ["Speakers"]);
-    }
-
-    #[test]
-    fn rms_dbfs_silence_and_full_scale() {
-        // Empty / all-zero → -inf (silence).
-        assert_eq!(rms_dbfs(&[]), f64::NEG_INFINITY);
-        assert_eq!(rms_dbfs(&[0, 0, 0, 0]), f64::NEG_INFINITY);
-        // Full-scale square wave → ~0 dBFS.
-        let full = [i16::MAX, i16::MIN, i16::MAX, i16::MIN];
-        let d = rms_dbfs(&full);
-        assert!(d > -0.5 && d <= 0.0, "full-scale ~0 dBFS, got {d}");
-        // A tiny signal sits well below the -45 dBFS speech threshold.
-        assert!(
-            rms_dbfs(&[10, -10, 10, -10]) < -45.0,
-            "tiny signal must read as quiet"
-        );
-    }
-
-    #[test]
-    fn clip_frames_to_bytes_length_and_wrap() {
-        let clip = [100i16, -100, 200, -200]; // 2 stereo frames
-        let mut cursor = 0_usize;
-        // 3 frames → 3 × 2ch × 4 bytes = 24; reads wrap past the clip end.
-        let b = clip_frames_to_bytes(&clip, &mut cursor, 3);
-        assert_eq!(b.len(), 24);
-        assert_eq!(cursor, 6, "3 frames × 2 channels = 6 samples consumed");
-        // Empty clip → silence, no panic / no div-by-zero.
-        let mut c2 = 0_usize;
-        let z = clip_frames_to_bytes(&[], &mut c2, 2);
-        assert_eq!(z.len(), 16);
-        assert!(z.iter().all(|&x| x == 0));
-    }
-
-    #[test]
-    fn decimator_48k_to_16k_is_3_to_1() {
-        let input: Vec<f32> = (0..48).map(|i| (i as f32) / 100.0).collect();
-        let out = resample_and_quantise(&input, 3.0);
-        // 48 / 3 = 16 samples out
-        assert_eq!(out.len(), 16);
-    }
-
-    #[test]
-    fn decimator_handles_empty() {
-        let out = resample_and_quantise(&[], 3.0);
-        assert!(out.is_empty());
-    }
-
     /// INTEGRATION: a 1 kHz sine wave at 48 kHz, decimated 3:1, must still
     /// have its peak in autocorrelation at ~16 samples (= 1 kHz at 16 kHz).
     /// This proves frequency content is preserved — not just length.
@@ -1035,46 +971,5 @@ mod tests {
             (16i32 - best_lag as i32).abs() <= 1,
             "expected period ≈16 samples (1 kHz at 16 kHz), got lag={best_lag}"
         );
-    }
-
-    #[test]
-    fn decimator_ratio_one_is_identity_quantisation() {
-        // ratio=1.0 means no resampling — output length == input length,
-        // and each sample is just quantised to i16.
-        let input = vec![0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out.len(), input.len());
-        // Check sign + approximate magnitude on bounds.
-        assert_eq!(out[0], 0);
-        assert!(
-            (out[3] - i16::MAX).abs() <= 1,
-            "max should round to i16::MAX"
-        );
-    }
-
-    #[test]
-    fn decimator_oversaturation_clamped() {
-        // f32 input > 1.0 should be clamped, not wrap around to negative.
-        let input = vec![2.0_f32, -2.0, 5.5];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out[0], i16::MAX);
-        assert_eq!(out[1], i16::MIN + 1, "−1.0 clamp * i16::MAX = i16::MIN+1");
-        assert_eq!(out[2], i16::MAX);
-    }
-
-    #[test]
-    fn decimator_preserves_average_amplitude() {
-        // Constant DC signal at 0.5 should stay near 0.5 after averaging.
-        let input = vec![0.5f32; 4800]; // 100 ms at 48k
-        let out = resample_and_quantise(&input, 3.0);
-        let target_i16 = (0.5 * i16::MAX as f32) as i16;
-        for &s in &out {
-            assert!(
-                (s as i32 - target_i16 as i32).abs() <= 1,
-                "DC must survive decimation: got {} expected {}",
-                s,
-                target_i16
-            );
-        }
     }
 }

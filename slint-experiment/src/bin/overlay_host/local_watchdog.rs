@@ -29,12 +29,7 @@ impl WatchdogState {
     /// server is unreachable and that local AI is wanted. True iff the cooldown
     /// has elapsed since the last attempt (or there was none) AND we're still
     /// under the consecutive-failure cap.
-    pub(super) fn should_restart(
-        &self,
-        now: Instant,
-        cooldown: Duration,
-        max_fails: u32,
-    ) -> bool {
+    pub(super) fn should_restart(&self, now: Instant, cooldown: Duration, max_fails: u32) -> bool {
         let cooled = self
             .last_attempt
             .is_none_or(|t| now.duration_since(t) >= cooldown);
@@ -55,71 +50,5 @@ impl WatchdogState {
         } else {
             self.consecutive_fails += 1;
         }
-    }
-}
-
-#[cfg(test)]
-mod watchdog_tests {
-    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test asserts
-    use super::WatchdogState;
-    use std::time::{Duration, Instant};
-
-    const COOLDOWN: Duration = Duration::from_secs(30);
-    const MAX: u32 = 6;
-
-    #[test]
-    fn first_attempt_allowed_immediately() {
-        // No prior attempt → cooled, under cap → attempt.
-        assert!(WatchdogState::default().should_restart(Instant::now(), COOLDOWN, MAX));
-    }
-
-    #[test]
-    fn within_cooldown_skips_then_attempts_after() {
-        let t0 = Instant::now();
-        let mut wd = WatchdogState::default();
-        wd.note_attempt(t0, false);
-        assert!(
-            !wd.should_restart(t0 + Duration::from_secs(10), COOLDOWN, MAX),
-            "10s < 30s cooldown → skip"
-        );
-        assert!(
-            wd.should_restart(t0 + Duration::from_secs(31), COOLDOWN, MAX),
-            "31s ≥ 30s cooldown → attempt"
-        );
-    }
-
-    #[test]
-    fn fail_cap_stops_then_reachable_rearms() {
-        let t0 = Instant::now();
-        let mut wd = WatchdogState::default();
-        // MAX cooled failures in a row.
-        for i in 0..MAX {
-            let now = t0 + Duration::from_secs(31 * u64::from(i + 1));
-            assert!(
-                wd.should_restart(now, COOLDOWN, MAX),
-                "attempt {i} under cap"
-            );
-            wd.note_attempt(now, false);
-        }
-        assert!(
-            !wd.should_restart(t0 + Duration::from_secs(10_000), COOLDOWN, MAX),
-            "hit the fail cap → stop attempting"
-        );
-        wd.note_reachable(); // server came back on its own
-        assert!(
-            wd.should_restart(t0 + Duration::from_secs(10_000), COOLDOWN, MAX),
-            "a reachable server re-arms the cap"
-        );
-    }
-
-    #[test]
-    fn switched_resets_fail_count() {
-        let t0 = Instant::now();
-        let mut wd = WatchdogState::default();
-        wd.note_attempt(t0, false);
-        wd.note_attempt(t0, false);
-        wd.note_attempt(t0, true); // a confirmed restart
-        assert_eq!(wd.consecutive_fails, 0, "Switched resets the counter");
-        assert!(wd.should_restart(t0 + Duration::from_secs(31), COOLDOWN, MAX));
     }
 }

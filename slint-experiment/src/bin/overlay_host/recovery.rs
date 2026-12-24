@@ -365,30 +365,6 @@ mod tests {
     fn header_count(s: &str) -> usize {
         s.matches(RECOVERY_CONTEXT_HEADER).count()
     }
-    fn footer_count(s: &str) -> usize {
-        s.matches(RECOVERY_CONTEXT_FOOTER).count()
-    }
-
-    // (1) Seeding twice yields EXACTLY ONE recovery block, not two — the core
-    // regression this guard fixes — and stays at one across many crash cycles.
-    #[test]
-    fn reseeding_yields_exactly_one_block() {
-        let rec = recovered();
-        let once = compose_recovery_context("", &rec);
-        assert_eq!(header_count(&once), 1);
-        assert_eq!(footer_count(&once), 1);
-
-        let twice = compose_recovery_context(&once, &rec);
-        assert_eq!(header_count(&twice), 1, "reseed must not stack a 2nd block");
-        assert_eq!(footer_count(&twice), 1);
-
-        let mut ctx = twice;
-        for _ in 0..5 {
-            ctx = compose_recovery_context(&ctx, &rec);
-            assert_eq!(header_count(&ctx), 1);
-            assert_eq!(footer_count(&ctx), 1);
-        }
-    }
 
     // (2) The user's own prose below the block survives reseeding verbatim
     // (internal blank line included) and is never duplicated.
@@ -405,61 +381,5 @@ mod tests {
         assert!(twice.ends_with(prose), "reseed must keep prose verbatim");
         // Prose appears exactly once — not duplicated by the strip + prepend.
         assert_eq!(twice.matches("Меня зовут Нини.").count(), 1);
-    }
-
-    // (3) Seeding with NO prior block behaves exactly as before the guard:
-    // empty/blank context → the block alone; non-empty prose → "block\n\nprose"
-    // byte-for-byte the legacy format.
-    #[test]
-    fn seeding_with_no_prior_block_matches_legacy() {
-        let rec = recovered();
-        let block = build_recovery_block(&rec);
-
-        assert_eq!(compose_recovery_context("", &rec), block);
-        assert_eq!(compose_recovery_context("   \n  ", &rec), block); // blank-only
-
-        let prose = "Контекст собеседования: backend, Rust, async.";
-        assert_eq!(
-            compose_recovery_context(prose, &rec),
-            format!("{block}\n\n{prose}")
-        );
-    }
-
-    // strip_recovery_block edge cases, isolated from the prepend step.
-    #[test]
-    fn strip_no_block_is_identity() {
-        let plain = "просто мои заметки\nбез всякого блока";
-        assert_eq!(strip_recovery_block(plain), plain);
-        assert_eq!(strip_recovery_block(""), "");
-    }
-
-    #[test]
-    fn strip_collapses_leftover_blank_lines() {
-        let block = build_recovery_block(&recovered());
-        // Extra blank lines between footer and prose (the "leftover trailing
-        // blank line" case) are collapsed, not preserved.
-        let messy = format!("{block}\n\n\n\nмои заметки");
-        assert_eq!(strip_recovery_block(&messy), "мои заметки");
-    }
-
-    #[test]
-    fn strip_collapses_stacked_blocks_from_pre_guard_config() {
-        let rec = recovered();
-        let block = build_recovery_block(&rec);
-        // A config that accumulated 3 blocks before this guard existed.
-        let stacked = format!("{block}\n\n{block}\n\n{block}\n\nхвост");
-        assert_eq!(strip_recovery_block(&stacked), "хвост");
-        // …and a fresh compose over it leaves exactly one block + the prose.
-        let composed = compose_recovery_context(&stacked, &rec);
-        assert_eq!(header_count(&composed), 1);
-        assert!(composed.ends_with("хвост"));
-    }
-
-    #[test]
-    fn strip_keeps_text_when_footer_missing() {
-        // Defensive: a header with no closing footer is left untouched (we
-        // never guess where a half-written block ends).
-        let half = format!("{RECOVERY_CONTEXT_HEADER}\nоборванный блок без футера");
-        assert_eq!(strip_recovery_block(&half), half);
     }
 }

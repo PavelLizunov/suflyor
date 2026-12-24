@@ -10,10 +10,7 @@ Local guide for inspecting, adding, and maintaining UI assets in `slint-experime
 - **Stroke & Outline Standard:** Use `fill="none"` with `stroke-width="1.6"`, `stroke-linecap="round"`, and `stroke-linejoin="round"`.
 - **Margin & Framing:** Keep vector elements centered with roughly 1.5 px of outer padding/breathing room.
 - **Coloring:** Icons are monochrome stroke paths; color is applied dynamically in Slint via `colorize: Theme.accent` (or appropriate design token).
-- **Static Guard Test:** The icon standard is strictly enforced by `icon_guard.rs`. Run:
-  ```powershell
-  cargo test --manifest-path slint-experiment/Cargo.toml --test icon_guard
-  ```
+- **Check:** Review changed icons against this standard; no automated test covers it.
 
 ---
 

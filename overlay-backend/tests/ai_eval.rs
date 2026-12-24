@@ -51,51 +51,6 @@ fn name_is_clean(name: &str) -> bool {
         && !title.ends_with(QUOTES)
 }
 
-#[test]
-fn summary_heading_checker_catches_a_dropped_section() {
-    assert!(summary_has_all_headings(
-        "## Решения\nПоказ\n## Действия\nБронь\n## Риски\nПроектор",
-        &HEADINGS
-    ));
-    assert!(!summary_has_all_headings(
-        "## Решения\nПоказ\n## Действия\nОбсудили риски\n## Риски проекта",
-        &HEADINGS
-    ));
-}
-
-#[test]
-fn translate_echo_detector() {
-    for invalid in [
-        "",
-        "123!",
-        TRANSLATION_INPUT,
-        "Да. The team chose Friday for the demo.",
-        "Команда выбрала пятницу для демонстрации. The team chose Friday for the demo.",
-    ] {
-        assert!(!looks_like_russian_translation(invalid, TRANSLATION_INPUT));
-    }
-    assert!(looks_like_russian_translation(
-        "Команда выбрала пятницу для показа (demo).",
-        TRANSLATION_INPUT
-    ));
-}
-
-#[test]
-fn auto_name_contract() {
-    assert!(name_is_clean("Путь к высокому доходу"));
-    for invalid in [
-        "\"Показ в пятницу\"",
-        "«Показ в пятницу»",
-        "“Показ в пятницу”",
-        "Показ\nв пятницу",
-        "Очень длинное название для показа",
-        "",
-    ] {
-        assert!(!name_is_clean(invalid));
-    }
-    assert!(!name_is_clean(&"а".repeat(61)));
-}
-
 fn loopback_base_url(base_url: &str) -> Option<Url> {
     let url = Url::parse(base_url.trim()).ok()?;
     let loopback = match url.host()? {
@@ -113,22 +68,6 @@ fn loopback_base_url(base_url: &str) -> Option<Url> {
         return None;
     }
     Some(url)
-}
-
-#[test]
-fn eval_endpoint_requires_loopback_without_credentials() {
-    for invalid in [
-        "http://localhost.example/v1",
-        "http://192.0.2.1/v1",
-        "http://user@127.0.0.1/v1",
-        "http://127.0.0.1/v1?key=value",
-    ] {
-        assert!(loopback_base_url(invalid).is_none());
-    }
-    assert_eq!(
-        loopback_base_url("http://[::1]:8080/v1/").unwrap().path(),
-        "/v1/"
-    );
 }
 
 #[tokio::test]

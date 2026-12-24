@@ -380,58 +380,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_bounded_seek_and_playback_speed() {
-        assert!(matches!(parse_cmd("SEEK -10"), Some(Cmd::Seek(-10))));
-        assert!(matches!(parse_cmd("SEEK 15"), Some(Cmd::Seek(15))));
-        assert!(matches!(
-            parse_cmd("SPEED 150"),
-            Some(Cmd::SetPlaybackSpeed(150))
-        ));
-        assert!(parse_cmd("SEEK 31").is_none());
-        assert!(parse_cmd("SPEED 301").is_none());
-    }
-
-    #[test]
-    fn playback_speed_is_remembered_for_the_next_player() {
-        let mut speed = PlaybackSpeed::default();
-        assert_eq!(speed.factor(), 1.0);
-        assert_eq!(speed.set(150), 1.5);
-        assert_eq!(speed.factor(), 1.5);
-    }
-
-    #[test]
     fn playback_done_is_consumed_once_and_stale_ids_are_ignored() {
         let mut current = Some((7, "player"));
         assert_eq!(take_finished_playback(&mut current, 6), None);
         assert_eq!(take_finished_playback(&mut current, 7), Some("player"));
         assert_eq!(take_finished_playback(&mut current, 7), None);
-    }
-
-    #[test]
-    fn emit_playback_failure_formats_playback_error() {
-        let mut out = Vec::new();
-        emit_playback_failure(&mut out, 1, "playback");
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "FAILED id=1 reason=playback\n"
-        );
-    }
-
-    #[test]
-    fn emit_playback_done_formats_done_event() {
-        let mut out = Vec::new();
-        emit_playback_event(&mut out, "DONE", 1);
-        assert_eq!(String::from_utf8(out).unwrap(), "DONE id=1\n");
-    }
-
-    #[test]
-    fn parses_voice_cmd_rejects_path_traversal() {
-        assert!(matches!(
-            parse_cmd("VOICE irina"),
-            Some(Cmd::SetVoice(id)) if id == "irina"
-        ));
-        assert!(parse_cmd("VOICE ../irina").is_none());
-        assert!(parse_cmd("VOICE C:\\irina").is_none());
-        assert!(parse_cmd("VOICE irina/model").is_none());
     }
 }

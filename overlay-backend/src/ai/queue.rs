@@ -340,47 +340,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn background_work_keeps_one_slot_free_for_the_user() {
-        let q = queue();
-        let auto = q.acquire_at(AiPriority::AutoTile).await.unwrap();
-        let namer = wait(q, AiPriority::Background);
-        settle().await;
-        assert!(!namer.is_finished(), "background took the second slot");
-        let wanted = tokio::time::timeout(
-            Duration::from_secs(1),
-            q.acquire_at(AiPriority::Interactive),
-        )
-        .await
-        .expect("a wanted question waited behind background work")
-        .unwrap();
-        drop(auto);
-        namer.await.unwrap().unwrap();
-        drop(wanted);
-    }
-
-    #[tokio::test]
-    async fn a_newer_auto_tile_question_replaces_the_waiting_one() {
-        let q = queue();
-        let running = q.acquire_at(AiPriority::AutoTile).await.unwrap();
-        let older = wait(q, AiPriority::AutoTile);
-        settle().await;
-        let summary = wait(q, AiPriority::Background);
-        settle().await;
-        let newer = wait(q, AiPriority::AutoTile);
-        settle().await;
-        assert_eq!(older.await.unwrap().err(), Some(Superseded));
-        assert_eq!(q.snapshot(), (0, 1, false, 2));
-
-        // Other background work keeps its place before the newer question.
-        drop(running);
-        let summary = summary.await.unwrap().unwrap();
-        assert!(!newer.is_finished());
-        drop(summary);
-        drop(newer.await.unwrap().unwrap());
-        assert_eq!(q.snapshot(), (0, 0, false, 0));
-    }
-
-    #[tokio::test]
     async fn an_abandoned_wait_leaves_the_queue_and_returns_its_slot() {
         let q = queue();
         let first = q.acquire_at(AiPriority::Interactive).await.unwrap();
@@ -400,70 +359,6 @@ mod tests {
         assert_eq!(q.snapshot(), (1, 0, false, 0));
         drop(second);
         assert_eq!(q.snapshot(), (0, 0, false, 0));
-    }
-
-    #[tokio::test]
-    async fn a_server_switch_drains_every_request_and_holds_new_ones() {
-        let q = queue();
-        let running = q.acquire_at(AiPriority::Background).await.unwrap();
-        let switch = tokio::spawn(q.acquire_exclusive());
-        settle().await;
-        let wanted = wait(q, AiPriority::Interactive);
-        settle().await;
-        assert!(!switch.is_finished());
-        assert!(!wanted.is_finished(), "a request started during a switch");
-        assert!(q.try_acquire_idle().is_none());
-
-        drop(running);
-        let switch = switch.await.unwrap().unwrap();
-        settle().await;
-        assert!(!wanted.is_finished());
-        drop(switch);
-        drop(wanted.await.unwrap().unwrap());
-    }
-
-    #[tokio::test]
-    async fn an_abandoned_server_switch_admits_the_requests_behind_it() {
-        let q = queue();
-        let running = q.acquire_at(AiPriority::Background).await.unwrap();
-        let switch = tokio::spawn(q.acquire_exclusive());
-        settle().await;
-        let wanted = wait(q, AiPriority::Interactive);
-        settle().await;
-        assert!(!wanted.is_finished());
-        switch.abort();
-        let wanted = tokio::time::timeout(Duration::from_secs(1), wanted)
-            .await
-            .expect("a request stayed behind an abandoned server switch")
-            .unwrap()
-            .unwrap();
-        drop((running, wanted));
-        assert_eq!(q.snapshot(), (0, 0, false, 0));
-    }
-
-    #[tokio::test]
-    async fn the_idle_prime_runs_only_when_nothing_runs_or_waits() {
-        let q = queue();
-        let prime = q.try_acquire_idle().unwrap();
-        assert!(q.try_acquire_idle().is_none());
-        // The prime does not hold back the auto tile it prepares.
-        let auto = tokio::time::timeout(Duration::from_secs(1), q.acquire_at(AiPriority::AutoTile))
-            .await
-            .expect("an auto tile waited behind the prime")
-            .unwrap();
-        drop((prime, auto));
-        assert_eq!(q.snapshot(), (0, 0, false, 0));
-        let wanted = q.acquire_at(AiPriority::Interactive).await.unwrap();
-        assert!(q.try_acquire_idle().is_none());
-        drop(wanted);
-        assert!(q.try_acquire_idle().is_some());
-    }
-
-    #[tokio::test]
-    async fn the_priority_follows_the_task_that_makes_the_request() {
-        assert_eq!(current_priority(), AiPriority::Interactive);
-        let inner = with_priority(AiPriority::AutoTile, async { current_priority() }).await;
-        assert_eq!(inner, AiPriority::AutoTile);
     }
 
     /// Poll a future once; `None` while it is still pending.

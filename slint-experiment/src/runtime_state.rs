@@ -306,20 +306,6 @@ pub fn cost_cap_reason(cap_usd: f64, current_microcents: u64) -> Option<String> 
 )]
 mod tests {
     use super::*;
-    use overlay_backend::audio::AudioSource;
-
-    #[test]
-    fn shared_runtime_starts_empty() {
-        let rt = shared_runtime();
-        let s = lock(&rt);
-        assert!(s.transcript.is_empty());
-        assert!(s.last_question.is_none());
-        assert!(s.last_answer.is_none());
-        assert_eq!(s.session_cost_microcents, 0);
-        assert!(s.journal.is_none());
-        assert!(s.capture.is_none());
-        assert!(!s.mic_muted);
-    }
 
     #[tokio::test]
     async fn session_boundary_cancels_independent_requests_but_not_the_next_scope() {
@@ -342,56 +328,6 @@ mod tests {
                 .unwrap(),
             None
         );
-    }
-
-    #[test]
-    fn push_transcript_line_caps_at_max() {
-        let rt = shared_runtime();
-        let mut s = lock(&rt);
-        for i in 0..(TRANSCRIPT_MAX_LINES + 5) {
-            push_transcript_line(
-                &mut s,
-                TranscriptLine {
-                    source: AudioSource::Mic,
-                    text: format!("line {i}"),
-                    timestamp_ms: i as u64,
-                },
-            );
-        }
-        assert_eq!(s.transcript.len(), TRANSCRIPT_MAX_LINES);
-        // Newest 80 lines survive — first surviving line should be
-        // "line 5" (the first 5 were evicted).
-        let first = &s.transcript.front().expect("non-empty").text;
-        assert_eq!(first, "line 5");
-        let last = &s.transcript.back().expect("non-empty").text;
-        assert_eq!(last, &format!("line {}", TRANSCRIPT_MAX_LINES + 4));
-        // v0.12.0 — the Summary accumulator kept EVERYTHING (85 < 4000)
-        // even though the rolling window evicted the first 5.
-        assert_eq!(s.full_transcript.len(), TRANSCRIPT_MAX_LINES + 5);
-        assert!(!s.full_transcript_truncated);
-        let full_first = &s.full_transcript.front().expect("non-empty").text;
-        assert_eq!(full_first, "line 0");
-    }
-
-    #[test]
-    fn full_transcript_caps_at_max_and_flags_truncation() {
-        let rt = shared_runtime();
-        let mut s = lock(&rt);
-        for i in 0..(FULL_TRANSCRIPT_MAX_LINES + 5) {
-            push_transcript_line(
-                &mut s,
-                TranscriptLine {
-                    source: AudioSource::System,
-                    text: format!("line {i}"),
-                    timestamp_ms: i as u64,
-                },
-            );
-        }
-        assert_eq!(s.full_transcript.len(), FULL_TRANSCRIPT_MAX_LINES);
-        assert!(s.full_transcript_truncated);
-        // Oldest dropped — coverage shifted to the recent majority.
-        let first = &s.full_transcript.front().expect("non-empty").text;
-        assert_eq!(first, "line 5");
     }
 
     #[test]

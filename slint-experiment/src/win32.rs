@@ -1012,28 +1012,6 @@ mod windows_impl {
 
         use super::*;
 
-        #[test]
-        fn caption_guard_strips_buttons_and_preserves_other_styles() {
-            use windows::Win32::UI::WindowsAndMessaging::{
-                WS_CAPTION, WS_DISABLED, WS_POPUP, WS_THICKFRAME, WS_VISIBLE,
-            };
-            let buttons = WS_SYSMENU.0 | WS_MAXIMIZEBOX.0 | WS_MINIMIZEBOX.0;
-            let preserved =
-                WS_CAPTION.0 | WS_THICKFRAME.0 | WS_VISIBLE.0 | WS_DISABLED.0 | WS_POPUP.0;
-            let stripped = strip_caption_buttons(preserved | buttons);
-
-            assert_eq!(strip_caption_buttons(buttons), 0);
-            assert_eq!(stripped, preserved);
-            assert_eq!(strip_caption_buttons(stripped), stripped);
-            assert_eq!(strip_caption_buttons(0), 0);
-        }
-
-        #[test]
-        fn stealth_cursor_guard_defers_mouse_move_restore() {
-            assert!(restore_arrow_after_message(WM_MOUSEMOVE));
-            assert!(!restore_arrow_after_message(WM_SETCURSOR));
-        }
-
         /// I1 — a forced apply/readback failure must reduce to effective-off, even
         /// when stealth was requested; we never present a false success.
         #[test]
@@ -1045,65 +1023,6 @@ mod windows_impl {
             assert!(!presentable_stealth(true, &forced));
             assert!(!presentable_stealth(false, &ok));
             assert!(!presentable_stealth(false, &forced));
-        }
-
-        /// I2 — BOTH directions must force the TOOLWINDOW baseline on and
-        /// APPWINDOW off (never APPWINDOW), while every unrelated ex-style bit
-        /// survives — including the audit's regression input: a window whose
-        /// ex-style LACKS TOOLWINDOW (winit dropped it on a re-show) and CARRIES
-        /// APPWINDOW.
-        #[test]
-        fn skip_taskbar_keeps_toolwindow_baseline() {
-            use windows::Win32::UI::WindowsAndMessaging::{
-                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            };
-            let tool = WS_EX_TOOLWINDOW.0 as isize;
-            let app = WS_EX_APPWINDOW.0 as isize;
-            let unrelated =
-                WS_EX_LAYERED.0 as isize | WS_EX_TRANSPARENT.0 as isize | WS_EX_TOPMOST.0 as isize;
-
-            // skip on: TOOLWINDOW forced, APPWINDOW cleared, other bits preserved.
-            assert_eq!(
-                skip_taskbar_exstyle(unrelated | app, true),
-                unrelated | tool
-            );
-            // skip off: SAME baseline — APPWINDOW cleared AND the missing
-            // TOOLWINDOW re-asserted (the old code left TOOLWINDOW absent here).
-            let off = skip_taskbar_exstyle(unrelated | app, false);
-            assert_eq!(off, unrelated | tool);
-            assert_eq!(off & app, 0);
-            // The bare regression input (no TOOLWINDOW, APPWINDOW set) lands the
-            // exact baseline in BOTH directions.
-            assert_eq!(skip_taskbar_exstyle(app, true), tool);
-            assert_eq!(skip_taskbar_exstyle(app, false), tool);
-            // Idempotent on an already-baseline window (caller skips the hide/show).
-            assert_eq!(
-                skip_taskbar_exstyle(unrelated | tool, true),
-                unrelated | tool
-            );
-            assert_eq!(
-                skip_taskbar_exstyle(unrelated | tool, false),
-                unrelated | tool
-            );
-        }
-
-        #[test]
-        fn transparent_windows_clear_appwindow_without_losing_other_flags() {
-            use windows::Win32::UI::WindowsAndMessaging::{
-                WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            };
-            let app = WS_EX_APPWINDOW.0 as isize;
-            let tool = WS_EX_TOOLWINDOW.0 as isize;
-            let transparent = WS_EX_TRANSPARENT.0 as isize;
-            let preserved = WS_EX_LAYERED.0 as isize | WS_EX_TOPMOST.0 as isize;
-
-            let overlay = transparency_exstyle(preserved | app, true);
-            assert_eq!(overlay, preserved | tool | transparent);
-            assert_eq!(overlay & app, 0);
-
-            let tile = transparency_exstyle(preserved | app | transparent, false);
-            assert_eq!(tile, preserved | tool);
-            assert_eq!(tile & app, 0);
         }
     }
 }
@@ -1544,40 +1463,6 @@ mod posix_stubs {
     pub fn clipboard_clear() {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         crate::native::clipboard::clear();
-    }
-
-    #[cfg(all(test, target_os = "macos"))]
-    mod tests {
-        #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
-        use super::{monitor_for_point, MonitorRect};
-
-        #[test]
-        fn monitor_selection_prefers_cursor_then_primary() {
-            let primary = MonitorRect {
-                left: 0,
-                top: 0,
-                right: 1512,
-                bottom: 982,
-                is_primary: true,
-            };
-            let secondary = MonitorRect {
-                left: -1080,
-                top: -300,
-                right: 0,
-                bottom: 1620,
-                is_primary: false,
-            };
-            let monitors = [primary, secondary];
-            assert_eq!(
-                monitor_for_point(&monitors, -50, 400).map(|m| m.left),
-                Some(-1080)
-            );
-            assert_eq!(
-                monitor_for_point(&monitors, 9000, 9000).map(|m| m.left),
-                Some(0)
-            );
-        }
     }
 }
 

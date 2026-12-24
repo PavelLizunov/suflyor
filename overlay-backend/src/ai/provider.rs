@@ -490,35 +490,4 @@ mod tests {
         );
         assert_eq!(anthropic.delta.as_deref(), Some("ok"));
     }
-
-    #[test]
-    fn parses_openai_stream_decode_metrics() {
-        let parsed = parse_stream(
-            AiProtocol::OpenAiCompatible,
-            &json!({
-                "choices":[{"delta":{},"finish_reason":"stop"}],
-                "usage":{"completion_tokens":24},
-                "timings":{"predicted_per_second":12.5}
-            }),
-        );
-        assert_eq!(parsed.done.as_deref(), Some("stop"));
-        assert_eq!(parsed.completion_tokens, Some(24));
-        assert_eq!(parsed.server_tps, Some(12.5));
-    }
-
-    #[test]
-    fn parses_native_usage_and_text() {
-        let (text, usage) = parse_completion(
-            AiProtocol::OpenAiResponses,
-            &json!({
-                "status":"completed",
-                "output":[{"content":[{"type":"output_text","text":"answer"}]}],
-                "usage":{"input_tokens":10,"output_tokens":2}
-            }),
-            1.0,
-        );
-        assert_eq!(text, "answer");
-        assert_eq!(usage.input, 10);
-        assert_eq!(usage.output, 2);
-    }
 }

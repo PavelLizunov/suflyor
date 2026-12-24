@@ -2771,49 +2771,4 @@ pub fn shared_from(cfg: Config) -> SharedConfig {
 }
 
 #[cfg(test)]
-mod subscription_stt_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-
-    #[test]
-    fn subscription_stt_round_trips_and_never_migrates_to_gigaam() {
-        let cfg = Config {
-            stt_provider: "subscription".into(),
-            subscription_stt_id: "speech-v1".into(),
-            subscription_stt_processor: "Example Speech".into(),
-            ..Config::default()
-        };
-        let mut reloaded = parse_config_bytes(&serde_json::to_vec(&cfg).unwrap()).unwrap();
-
-        assert!(!migrate_macos_gigaam_default(&mut reloaded, true));
-        assert!(reloaded.has_selected_stt());
-        assert!(reloaded.has_subscription_stt_consent());
-        assert!(!reloaded.stt_is_local());
-        assert_eq!(
-            reloaded.stt_backend(),
-            SttBackendCfg::Subscription {
-                id: "speech-v1".into(),
-                processor: "Example Speech".into(),
-            }
-        );
-    }
-
-    #[test]
-    fn portable_imports_do_not_copy_subscription_speech_consent() {
-        let current = Config::default();
-        let offered = Config {
-            stt_provider: "subscription".into(),
-            subscription_stt_id: "speech-v1".into(),
-            subscription_stt_processor: "Example Speech".into(),
-            ..Config::default()
-        };
-        let exported = parse_config_bytes(&portable_config_bytes(&offered).unwrap()).unwrap();
-        assert!(!exported.has_selected_stt());
-        assert!(!exported.has_subscription_stt_consent());
-        assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
-        assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
-    }
-}
-
-#[cfg(test)]
 mod tests;

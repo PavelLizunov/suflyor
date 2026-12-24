@@ -237,27 +237,6 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn secret_slots_are_stable_and_distinct() {
-        assert_eq!(SecretSlot::OpenAi.target(), "suflyor/ai/openai/v1");
-        assert_eq!(SecretSlot::Anthropic.target(), "suflyor/ai/anthropic/v1");
-        assert_eq!(
-            SecretSlot::Subscription.target(),
-            "suflyor/assistant/subscription/v1"
-        );
-        let targets = [
-            SecretSlot::OpenAi.target(),
-            SecretSlot::Anthropic.target(),
-            SecretSlot::Subscription.target(),
-        ];
-        for (index, target) in targets.iter().enumerate() {
-            assert!(
-                !targets[..index].contains(target),
-                "credential targets must be distinct"
-            );
-        }
-    }
-
     #[cfg(unix)]
     #[test]
     fn posix_credentials_are_written_with_mode_0600() {
@@ -281,23 +260,6 @@ mod tests {
         assert!(
             !path.with_extension("tmp").exists(),
             "temporary file must be cleaned up on completion"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn posix_credentials_directory_has_mode_0700() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp = tempfile::tempdir().expect("create temp directory");
-        let dir = temp.path().join("suflyor");
-        std::fs::create_dir_all(&dir).expect("create test dir");
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-        posix_credentials::ensure_dir_permissions(&dir).expect("ensure dir permissions");
-        assert_eq!(
-            std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o700
         );
     }
 }

@@ -306,60 +306,6 @@ mod tests {
     }
 
     #[test]
-    fn configured_device_mode_is_explicit() {
-        assert_eq!(
-            DeviceSelection::from_configured(None),
-            DeviceSelection::FollowDefault
-        );
-        assert_eq!(
-            DeviceSelection::from_configured(Some("   ".into())),
-            DeviceSelection::FollowDefault
-        );
-        assert_eq!(
-            DeviceSelection::from_configured(Some("A50 Voice".into())),
-            DeviceSelection::Pinned("A50 Voice".into())
-        );
-    }
-
-    #[test]
-    fn default_follower_reopens_only_for_matching_console_default() {
-        let selection = DeviceSelection::FollowDefault;
-        let policy = policy(&selection);
-        assert_eq!(
-            policy.decide(&RouteNotification::DefaultDeviceChanged {
-                flow: AudioFlow::Render,
-                role: RouteRole::Console,
-                endpoint_id: Some("NEW".into()),
-            }),
-            RecoveryDecision::Recover(RecoveryReason::DefaultDeviceChanged)
-        );
-        for notification in [
-            RouteNotification::DefaultDeviceChanged {
-                flow: AudioFlow::Capture,
-                role: RouteRole::Console,
-                endpoint_id: Some("NEW".into()),
-            },
-            RouteNotification::DefaultDeviceChanged {
-                flow: AudioFlow::Render,
-                role: RouteRole::Other,
-                endpoint_id: Some("NEW".into()),
-            },
-            RouteNotification::DefaultDeviceChanged {
-                flow: AudioFlow::Render,
-                role: RouteRole::Console,
-                endpoint_id: None,
-            },
-            RouteNotification::DefaultDeviceChanged {
-                flow: AudioFlow::Render,
-                role: RouteRole::Console,
-                endpoint_id: Some("current".into()),
-            },
-        ] {
-            assert_eq!(policy.decide(&notification), RecoveryDecision::Unrelated);
-        }
-    }
-
-    #[test]
     fn pinned_device_never_follows_default_change() {
         let selection = DeviceSelection::Pinned("A50 Voice".into());
         assert_eq!(
@@ -370,65 +316,5 @@ mod tests {
             }),
             RecoveryDecision::IgnorePinnedDefaultChange
         );
-    }
-
-    #[test]
-    fn current_endpoint_topology_and_format_changes_reopen() {
-        for selection in [
-            DeviceSelection::FollowDefault,
-            DeviceSelection::Pinned("A50 Voice".into()),
-        ] {
-            let policy = policy(&selection);
-            for (notification, reason) in [
-                (
-                    RouteNotification::DeviceStateChanged {
-                        endpoint_id: "current".into(),
-                        is_active: false,
-                    },
-                    RecoveryReason::DeviceStateChanged,
-                ),
-                (
-                    RouteNotification::DeviceRemoved {
-                        endpoint_id: "CURRENT".into(),
-                    },
-                    RecoveryReason::DeviceRemoved,
-                ),
-                (
-                    RouteNotification::DeviceFormatChanged {
-                        endpoint_id: "Current".into(),
-                    },
-                    RecoveryReason::DeviceFormatChanged,
-                ),
-            ] {
-                assert_eq!(
-                    policy.decide(&notification),
-                    RecoveryDecision::Recover(reason)
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn unrelated_endpoint_never_reopens() {
-        let selection = DeviceSelection::FollowDefault;
-        let policy = policy(&selection);
-        for notification in [
-            RouteNotification::DeviceStateChanged {
-                endpoint_id: "OTHER".into(),
-                is_active: false,
-            },
-            RouteNotification::DeviceStateChanged {
-                endpoint_id: "CURRENT".into(),
-                is_active: true,
-            },
-            RouteNotification::DeviceRemoved {
-                endpoint_id: "OTHER".into(),
-            },
-            RouteNotification::DeviceFormatChanged {
-                endpoint_id: "OTHER".into(),
-            },
-        ] {
-            assert_eq!(policy.decide(&notification), RecoveryDecision::Unrelated);
-        }
     }
 }

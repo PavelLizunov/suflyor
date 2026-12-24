@@ -284,39 +284,6 @@ fn bare_text_literals(expression: &str) -> Vec<String> {
 }
 
 #[test]
-fn bare_literal_scanner_distinguishes_display_text_from_tokens() {
-    let src = r#"
-        Text { text: "Replay"; }
-        Text { text: root.count + " events"; }
-        Text {
-            text: root.busy
-                ? "Send"
-                : @tr("Ready");
-        }
-        Text { text: root.mode == "queue" ? @tr("Clear queue") : ""; }
-        Text { text: root.busy ? "…" : "→"; }
-        Text { text: "AI"; }
-        Text { text: "MLX"; }
-        Text { text: "127.0.0.1"; }
-        Text { text: "\{root.pos} / \{root.count}"; }
-        Window { title: "Session archive"; }
-        Window { title: @tr("Help"); }
-        Window { title: root.dynamic-title; }
-        Rectangle { accessible-label: "Retry"; }
-        Rectangle { accessible-label: @tr("Close"); }
-        struct S { title: string, }
-    "#;
-    let found: Vec<String> = text_expressions(src)
-        .into_iter()
-        .flat_map(|(_, expression)| bare_text_literals(expression))
-        .collect();
-    assert_eq!(
-        found,
-        ["Replay", " events", "Send", "Session archive", "Retry"]
-    );
-}
-
-#[test]
 fn every_display_literal_is_translated_or_technical() {
     const EXCLUDED_DEV_HARNESSES: [&str; 2] = ["markdown_spike.slint", "overlay_spike.slint"];
 

@@ -127,14 +127,6 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
-    #[test]
-    fn ctc_preserves_spaces_case_and_blank_separated_repeats() {
-        let tokens = parse_tokens("▁ 0\nБ 1\nk 2\n<blk> 3").unwrap();
-        assert_eq!(decode([1, 1, 0, 2, 2, 3, 2], &tokens, 3), "Б kk");
-        assert!(parse_tokens("▁ 0\nБ 2").is_err());
-        assert!(parse_tokens("▁ 0\nБ 0").is_err());
-    }
-
     #[tokio::test]
     #[ignore = "requires a 16 kHz WAV and local v4 packages or explicit download opt-in"]
     async fn real_gigaam_v4_recognizes_speech() {

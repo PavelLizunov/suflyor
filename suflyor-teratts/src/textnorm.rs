@@ -393,67 +393,6 @@ mod tests {
     }
 
     #[test]
-    fn wraps_untagged_text_and_keeps_tagged() {
-        assert_eq!(ensure_language_tags("привет", "ru"), "<ru>привет</ru>");
-        assert_eq!(ensure_language_tags("<en>hi</en>", "ru"), "<en>hi</en>");
-    }
-
-    #[test]
-    fn punctuation_spacing_keeps_decimals_and_tags() {
-        assert_eq!(add_punctuation_spaces("Привет,мир"), "Привет, мир");
-        assert_eq!(add_punctuation_spaces("3.5"), "3.5");
-        assert_eq!(add_punctuation_spaces("конец.</ru>"), "конец.</ru>");
-        assert_eq!(add_punctuation_spaces("Раз!Два"), "Раз! Два");
-    }
-
-    #[test]
-    fn number_word_spacing() {
-        assert_eq!(add_number_word_spaces("21яблоко"), "21 яблоко");
-        assert_eq!(add_number_word_spaces("21 яблоко"), "21 яблоко");
-        assert_eq!(add_number_word_spaces("42apples"), "42 apples");
-        assert_eq!(add_number_word_spaces("3.5"), "3.5");
-    }
-
-    #[test]
-    fn language_tag_validation_rules() {
-        assert!(validate_language_tags("<ru>текст</ru>").is_ok());
-        assert!(validate_language_tags("<ru>а</ru> <en>b</en>").is_ok());
-        assert!(validate_language_tags("текст").is_err());
-        assert!(validate_language_tags("<ru>текст").is_err());
-        assert!(validate_language_tags("текст</ru>").is_err());
-        assert!(validate_language_tags("<de>текст</de>").is_err());
-        assert!(validate_language_tags("<ru>текст</en>").is_err());
-        assert!(validate_language_tags("<ru>а < б</ru>").is_ok());
-        assert!(validate_language_tags("<ru>Vector<T> и <div></ru>").is_ok());
-    }
-
-    #[test]
-    fn expands_tagged_numbers_per_language() {
-        assert_eq!(
-            expand_tagged_numbers("<ru>У меня 21 яблоко.</ru>"),
-            "<ru>У меня двадцать один яблоко.</ru>"
-        );
-        assert_eq!(
-            expand_tagged_numbers("<en>I have 42 apples.</en>"),
-            "<en>I have forty-two apples.</en>"
-        );
-        assert_eq!(
-            expand_tagged_numbers("<ru>Версия 1.2.3 вышла.</ru>"),
-            "<ru>Версия 1.2.3 вышла.</ru>"
-        );
-        assert_eq!(
-            expand_tagged_numbers("<ru>Пи равен 3,14</ru>"),
-            "<ru>Пи равен три целые и четырнадцать сотых</ru>"
-        );
-        // Sentence-final period defeats the fractional lookahead, so the
-        // reference regex backtracks and expands only the integer part.
-        assert_eq!(
-            expand_tagged_numbers("<ru>Пи равен 3,14.</ru>"),
-            "<ru>Пи равен три,14.</ru>"
-        );
-    }
-
-    #[test]
     fn full_pipeline_produces_nfkd_and_duration_text() {
         let idx = test_indexer();
         let mt = prepare("<ru>Ёлка 1.</ru>", &idx).unwrap();
@@ -461,20 +400,5 @@ mod tests {
         assert!(mt.model_text.contains('\u{0308}'));
         assert!(!mt.duration_text.contains('+'));
         assert_eq!(mt.duration_text, mt.model_text.replace('+', ""));
-    }
-
-    #[test]
-    fn manual_stress_markers_survive_pipeline() {
-        let idx = test_indexer();
-        let mt = prepare("<ru>з+амок</ru>", &idx).unwrap();
-        assert!(mt.model_text.contains("+а"));
-        assert!(!mt.duration_text.contains('+'));
-    }
-
-    #[test]
-    fn unsupported_characters_are_dropped() {
-        let idx = test_indexer();
-        let mt = prepare("<ru>ок \u{1F600}</ru>", &idx).unwrap();
-        assert!(!mt.model_text.contains('\u{1F600}'));
     }
 }

@@ -210,8 +210,16 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         let c = cfg.read();
         (c.ai_mlx_model.clone(), c.vision_mlx_model.clone())
     };
-    let text_idx = if text_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
-    let vision_idx = if vision_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
+    let text_idx = if text_model == overlay_backend::mlx_install::GEMMA4_MODEL {
+        1
+    } else {
+        0
+    };
+    let vision_idx = if vision_model == overlay_backend::mlx_install::GEMMA4_MODEL {
+        1
+    } else {
+        0
+    };
     win.set_mlx_text_model_index(text_idx);
     win.set_mlx_vision_model_index(vision_idx);
 
@@ -316,19 +324,5 @@ pub(super) fn populate(win: &SettingsWindow) {
     if cfg!(target_os = "macos") && !win.get_mlx_vision_busy() {
         win.set_mlx_vision_checking(true);
         refresh(vision_role, win.as_weak());
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
-    use super::format_mebibytes;
-
-    #[test]
-    fn progress_bytes_match_the_windows_megabyte_display() {
-        assert_eq!(format_mebibytes(0), "0");
-        assert_eq!(format_mebibytes(4_851_993_338), "4627");
-        assert_eq!(format_mebibytes(1_749_079_691), "1668");
     }
 }

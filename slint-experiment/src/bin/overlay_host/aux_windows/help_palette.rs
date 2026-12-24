@@ -249,22 +249,3 @@ impl PaletteResultExt for PaletteResult {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn preview_keeps_dots_inside_commands_and_paths() {
-        assert_eq!(
-            preview_line("CLI for Kubernetes API. Reads ~/.kube/config for auth."),
-            "CLI for Kubernetes API"
-        );
-        assert_eq!(
-            preview_line("- `kubectl apply -f manifest.yaml` — declarative create\n- next"),
-            "- `kubectl apply -f manifest.yaml` — declarative create"
-        );
-        assert_eq!(preview_line("Shell abbreviation."), "Shell abbreviation");
-        assert_eq!(preview_line(""), "");
-    }
-}

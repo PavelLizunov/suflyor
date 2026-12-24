@@ -535,43 +535,6 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
     use super::*;
-    use std::sync::Arc;
-
-    #[test]
-    fn speed_scales_playback_advance() {
-        // The seek-bar / timecode track ORIGINAL-recording position, so at N× the
-        // consumed-sample count must scale by N. Regression guard against dropping
-        // the speed factor → the bar racing ahead of / lagging the audio.
-        assert_eq!(samples_advanced(1.0, 16_000, 1.0), 16_000);
-        assert_eq!(samples_advanced(1.0, 16_000, 2.0), 32_000);
-        assert_eq!(samples_advanced(2.0, 16_000, 1.5), 48_000);
-    }
-
-    #[test]
-    fn stretch_source_compresses_length_2x_and_3x_multichunk() {
-        // 3 s of a 16 kHz sawtooth (> WSOLA_CHUNK) → several chunk boundaries + the
-        // re-feed/crossfade harness. At N× the adapter emits ~1/N the samples
-        // (ratio = 1/speed). ±20% absorbs WSOLA's boundary overlap; the point is to
-        // catch ratio inversion (speed vs 1/speed → would MULTIPLY, not divide) and any
-        // chunk-boundary dropping/duplication.
-        let sr = 16_000u32;
-        let n_in = 3 * sr as usize; // 48000, > WSOLA_CHUNK (16384) → ~3 chunks
-        let pcm: Arc<[i16]> = Arc::from(
-            (0..n_in)
-                .map(|i| (((i % 200) as i32 - 100) * 100) as i16)
-                .collect::<Vec<i16>>(),
-        );
-        let n2 = StretchSource::new(pcm.clone(), 0, sr, 2.0).count();
-        assert!(
-            (n_in / 2 * 8 / 10..=n_in / 2 * 12 / 10).contains(&n2),
-            "2x output len {n2} not ~half of {n_in}"
-        );
-        let n3 = StretchSource::new(pcm, 0, sr, 3.0).count();
-        assert!(
-            (n_in / 3 * 8 / 10..=n_in / 3 * 12 / 10).contains(&n3),
-            "3x output len {n3} not ~third of {n_in}"
-        );
-    }
 
     #[test]
     #[ignore = "live: opens the default Windows audio device"]

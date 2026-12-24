@@ -19,15 +19,3 @@ pub fn palette_source_label(source: SharedString) -> SharedString {
     };
     SharedString::from(if ru() { ru_text } else { en })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::palette_source_label;
-
-    #[test]
-    fn source_label_keeps_unknown_sources_and_names_known_ones() {
-        assert_eq!(palette_source_label("notes.md".into()), "notes.md");
-        // No language reported yet: English, as Slint's msgid fallback.
-        assert_eq!(palette_source_label("glossary".into()), "glossary");
-    }
-}

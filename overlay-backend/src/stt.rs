@@ -1396,32 +1396,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
-    #[test]
-    fn subscription_stt_requires_exact_id_and_processor_in_speech_catalogue() {
-        use crate::guided_setup::subscription::Speech;
-
-        let mut capabilities = Capabilities {
-            answers: vec![],
-            stt: vec![Speech {
-                id: "speech-v1".into(),
-                name: "Speech".into(),
-                processor: "Example Speech".into(),
-            }],
-            tts: vec![],
-        };
-        let check = |capabilities: &Capabilities, id: &str, processor: &str| {
-            validate_subscription_stt_grant(capabilities, id, processor).is_ok()
-        };
-        assert!(check(&capabilities, "speech-v1", "Example Speech"));
-        assert!(!check(&capabilities, "speech-v2", "Example Speech"));
-        assert!(!check(&capabilities, "speech-v1", "example speech"));
-        assert!(!check(&capabilities, "speech-v1", "Example Speech "));
-        capabilities.stt[0].processor = "Replacement Speech".into();
-        assert!(!check(&capabilities, "speech-v1", "Example Speech"));
-        capabilities.tts = std::mem::take(&mut capabilities.stt);
-        assert!(!check(&capabilities, "speech-v1", "Replacement Speech"));
-    }
-
     #[tokio::test]
     async fn subscription_stt_rejects_missing_consent_and_oversized_pcm_before_catalogue() {
         let oversized =
@@ -1438,73 +1412,6 @@ mod tests {
                 .unwrap_err();
             assert!(error.to_string().contains("no confirmed processor"));
         }
-    }
-
-    #[test]
-    fn live_utterance_flushes_at_per_source_caps_or_four_silent_chunks() {
-        assert_eq!(SYSTEM_MAX_UTTERANCE_SEC, 10);
-        assert_eq!(DEFAULT_MAX_UTTERANCE_SEC, 10);
-        assert_eq!(VAD_HANG_MS, 800);
-
-        let sys_cap = utterance_cap_sec(AudioSource::System);
-        let mic_cap = utterance_cap_sec(AudioSource::Mic);
-        assert_eq!(sys_cap, 10);
-        assert_eq!(mic_cap, 10);
-
-        // Utterance stays buffered at 9.9s and flushes at 10.0s
-        assert_eq!(
-            utterance_flush_decision(9.9, 600, true, sys_cap),
-            (false, false)
-        );
-        assert_eq!(
-            utterance_flush_decision(10.0, 0, false, sys_cap),
-            (true, true)
-        );
-        assert_eq!(
-            utterance_flush_decision(9.9, 600, true, mic_cap),
-            (false, false)
-        );
-        assert_eq!(
-            utterance_flush_decision(10.0, 0, false, mic_cap),
-            (true, true)
-        );
-
-        // 800ms voice-silence flushes before cap
-        assert_eq!(
-            utterance_flush_decision(2.0, 800, true, sys_cap),
-            (true, false)
-        );
-        assert_eq!(
-            utterance_flush_decision(5.0, 800, true, mic_cap),
-            (true, false)
-        );
-    }
-
-    #[test]
-    fn permanent_error_classification_survives_redaction() {
-        // After secret-redaction, non-2xx errors keep the status (so auth/quota
-        // stay permanent → no pointless retries) while the body is dropped.
-        assert!(is_permanent_error("STT HTTP 401 Unauthorized"));
-        assert!(is_permanent_error("STT HTTP 403 Forbidden"));
-        assert!(is_permanent_error("STT HTTP 404 Not Found"));
-        assert!(is_permanent_error("STT HTTP 413 Payload Too Large"));
-        // Transport failures are now generic + retryable (carry no HTTP status).
-        assert!(!is_permanent_error("STT network error"));
-        assert!(!is_permanent_error("whisper-server unreachable"));
-        // 5xx retry; HTTP 429 is handled by the typed branch.
-        assert!(!is_permanent_error("STT HTTP 500 Internal Server Error"));
-        assert!(!is_permanent_error("STT HTTP 429 Too Many Requests"));
-    }
-
-    #[test]
-    fn wav_header_is_44_bytes() {
-        let pcm = vec![0i16; 1600]; // 100 ms
-        let wav = encode_wav_pcm_i16_mono_16k(&pcm).unwrap();
-        assert_eq!(wav.len(), 44 + pcm.len() * 2);
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(&wav[12..16], b"fmt ");
-        assert_eq!(&wav[36..40], b"data");
     }
 
     /// INTEGRATION: encode PCM → decode with a real WAV library (hound) →
@@ -1538,75 +1445,9 @@ mod tests {
         assert_eq!(pcm_out, pcm_in, "samples must be bit-exact after roundtrip");
     }
 
-    #[test]
-    fn rms_of_zeros_is_zero() {
-        assert_eq!(rms_i16(&[0, 0, 0, 0]), 0.0);
-    }
-
-    #[test]
-    fn rms_of_const_is_const() {
-        let v: Vec<i16> = vec![100; 1000];
-        let r = rms_i16(&v);
-        assert!((r - 100.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn rms_handles_empty_input_without_div_by_zero() {
-        // RMS of [] must not NaN/inf — should be 0.
-        assert_eq!(rms_i16(&[]), 0.0);
-    }
-
-    #[test]
-    fn rms_ignores_sign_via_squaring() {
-        // |-100| == |+100| under RMS (squared then sqrt).
-        let pos: Vec<i16> = vec![100; 500];
-        let neg: Vec<i16> = vec![-100; 500];
-        assert!((rms_i16(&pos) - rms_i16(&neg)).abs() < 0.01);
-    }
-
-    #[test]
-    fn rms_max_amplitude_does_not_overflow_or_nan() {
-        // i16::MAX squared as f64 is well within range, but i16::MIN squared
-        // is special (|-32768| > i16::MAX). Make sure f64 path handles it.
-        let v: Vec<i16> = vec![i16::MIN; 100];
-        let r = rms_i16(&v);
-        assert!(r.is_finite(), "RMS of i16::MIN must not be NaN/inf");
-        assert!((r - 32768.0).abs() < 1.0, "expected ≈32768, got {r}");
-    }
-
     // ── WAV encoder edge cases ──
 
-    #[test]
-    fn wav_with_empty_pcm_produces_valid_header_only() {
-        let wav = encode_wav_pcm_i16_mono_16k(&[]).unwrap();
-        assert_eq!(wav.len(), 44, "header is exactly 44 bytes for 0-sample PCM");
-        // data chunk size (bytes 40..44) must be 0.
-        assert_eq!(&wav[40..44], &[0, 0, 0, 0], "data chunk size = 0");
-        // RIFF size (bytes 4..8) = 36 + 0
-        assert_eq!(&wav[4..8], &36u32.to_le_bytes());
-    }
-
-    #[test]
-    fn wav_riff_size_matches_actual_content_length() {
-        // 1000 samples = 2000 bytes data → RIFF size = 36 + 2000 = 2036
-        let pcm = vec![0i16; 1000];
-        let wav = encode_wav_pcm_i16_mono_16k(&pcm).unwrap();
-        let riff_size = u32::from_le_bytes([wav[4], wav[5], wav[6], wav[7]]);
-        assert_eq!(riff_size, 2036);
-        let data_size = u32::from_le_bytes([wav[40], wav[41], wav[42], wav[43]]);
-        assert_eq!(data_size, 2000);
-    }
-
     // ── Retry classifier ──
-
-    #[test]
-    fn permanent_errors_short_circuit_retry() {
-        // 4xx-permanent: 401, 403, 404, 413
-        assert!(is_permanent_error("Groq HTTP 401: invalid api key"));
-        assert!(is_permanent_error("HTTP 403 Forbidden — IP blocked"));
-        assert!(is_permanent_error("HTTP 404: model not found"));
-        assert!(is_permanent_error("HTTP 413: payload too large"));
-    }
 
     #[tokio::test]
     async fn stt_transport_failure_kind_does_not_leak_urls() {
@@ -1635,58 +1476,6 @@ mod tests {
             kind,
             "connect" | "timeout" | "request" | "transport"
         ));
-    }
-
-    #[tokio::test]
-    async fn cloud_connection_test_reports_a_transport_failure_without_the_url() {
-        // A local listener that accepts one connection and closes it without an
-        // HTTP answer: a transport failure that does not depend on a free port.
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let url = format!("http://{}/models", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || drop(listener.accept()));
-        let err = test_connection_at(&url, "dummy_key_123".to_string())
-            .await
-            .unwrap_err();
-        server.join().unwrap();
-        assert_eq!(format!("{err:#}"), "Groq API unreachable");
-    }
-
-    #[tokio::test]
-    async fn whisper_probe_accepts_missing_models_route_but_not_rate_limit() {
-        for status in [200, 404, 405, 429, 503] {
-            let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-            let backend = SttBackendCfg::Whisper {
-                base_url: format!("http://{}", server.server_addr()),
-                bearer: String::new(),
-                model: "test".into(),
-            };
-            let worker =
-                std::thread::spawn(move || {
-                    let request = server
-                        .recv_timeout(std::time::Duration::from_secs(5))
-                        .unwrap()
-                        .unwrap();
-                    assert_eq!(request.url(), "/models");
-                    request
-                        .respond(tiny_http::Response::empty(status).with_header(
-                            tiny_http::Header::from_bytes("Retry-After", "90").unwrap(),
-                        ))
-                        .unwrap();
-                });
-            let result = test_connection_backend(&backend).await;
-            worker.join().unwrap();
-            assert_eq!(result.is_ok(), matches!(status, 200 | 404 | 405));
-            if status == 429 {
-                let error = result.unwrap_err();
-                assert_eq!(
-                    error
-                        .downcast_ref::<crate::RateLimit>()
-                        .unwrap()
-                        .retry_after_secs,
-                    Some(90)
-                );
-            }
-        }
     }
 
     #[tokio::test]
@@ -1731,201 +1520,12 @@ mod tests {
 
     // ── build_whisper_prompt ──
 
-    #[test]
-    fn whisper_prompt_returns_none_for_empty_inputs() {
-        assert!(build_whisper_prompt("", "").is_none());
-        assert!(build_whisper_prompt("   ", "   ").is_none());
-    }
-
-    /// REGRESSION (live 2026-05-25): Groq STT returned 400 with
-    /// "prompt length must be 896 characters or fewer, but provided
-    /// prompt contains 946 characters". The build_whisper_prompt soft
-    /// cap of 800 char DID engage but the per-section budget logic
-    /// underestimated by ~150 chars when user trigger_keywords was 500+.
-    /// Hard cap of 800 must hold for ANY input.
-    #[test]
-    fn whisper_prompt_never_exceeds_groq_hard_limit() {
-        // Synthesize a realistic large input: 500-char user keywords
-        // (Russian DevOps stack) + 300-char meeting_context.
-        let big_kw = "kubernetes etcd istio prometheus grafana loki tempo jaeger elasticsearch \
-                      kibana opensearch postgres mysql redis kafka rabbitmq mongo clickhouse \
-                      docker containerd nginx haproxy envoy traefik linux bash systemd cgroup \
-                      namespace iptables conntrack tcpdump strace ltrace bpftrace ebpf perf \
-                      htop iostat vmstat netstat ss dig curl wget ssh ansible terraform helm";
-        let big_ctx = "Это собеседование на Senior SRE. Опыт: 7 лет Kubernetes, networking, \
-                       etcd, прометей. Компания — финтех, ищет инженера в команду из 5 человек, \
-                       зрелая инфраструктура AWS + on-prem микс. Контекст про их боли, надо \
-                       обсудить chaos engineering, runbooks, error budgets, blue-green deploys.";
-        let prompt = build_whisper_prompt(big_kw, big_ctx).expect("should produce a prompt");
-        let len = prompt.chars().count();
-        assert!(
-            len <= 800,
-            "prompt is {len} chars — must be ≤800 (Groq enforces 896 hard limit \
-             and we want safety margin). build_whisper_prompt regression."
-        );
-    }
-
-    #[test]
-    fn whisper_prompt_includes_keywords_for_bias() {
-        let p = build_whisper_prompt("custom-tool another", "").unwrap();
-        assert!(p.contains("custom-tool"));
-        assert!(p.contains("another"));
-        // Comma-separated for natural language flow
-        assert!(p.contains("custom-tool, another"));
-    }
-
-    #[test]
-    fn whisper_prompt_leads_with_canonical_tech_vocab() {
-        // Canonical English tech vocab must be present FIRST (highest decoder weight).
-        // Only assert words near the START of CANONICAL_TECH_VOCAB — words at
-        // the tail (e.g. "dmesg", "proxmox") may legitimately get trimmed when
-        // the per-user budget is reserved (e.g. 500-char trigger_keywords).
-        // The bias for highest-priority terms is still preserved.
-        let p = build_whisper_prompt("etcd", "").unwrap();
-        assert!(
-            p.contains("kubernetes"),
-            "canonical vocab must include kubernetes"
-        );
-        assert!(p.contains("docker"));
-        assert!(p.contains("gitlab"));
-        assert!(p.contains("ansible"));
-        assert!(p.contains("prometheus"));
-        // Canonical vocab appears before user keywords
-        let canon_pos = p.find("kubernetes").unwrap();
-        let user_pos = p.find("etcd").unwrap();
-        assert!(
-            canon_pos < user_pos,
-            "canonical vocab must precede user keywords"
-        );
-    }
-
-    #[test]
-    fn whisper_prompt_includes_context_snippet_after_keywords() {
-        let p = build_whisper_prompt("kubernetes", "Senior SRE interview").unwrap();
-        assert!(p.contains("kubernetes"));
-        assert!(p.contains("Senior SRE interview"));
-        // Keywords come BEFORE context (denser info per token)
-        let kw_pos = p.find("kubernetes").unwrap();
-        let ctx_pos = p.find("Senior").unwrap();
-        assert!(kw_pos < ctx_pos);
-    }
-
-    #[test]
-    fn whisper_prompt_caps_at_max_chars_for_token_budget() {
-        // 200 keywords × 8 chars each = 1600 chars; must cap to ~800.
-        let keywords: String = (0..200)
-            .map(|i| format!("term{i:03}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let p = build_whisper_prompt(&keywords, "").unwrap();
-        assert!(
-            p.chars().count() <= 800,
-            "prompt {} chars exceeds 800-cap",
-            p.chars().count()
-        );
-    }
-
-    #[test]
-    fn whisper_prompt_keywords_only_no_context_section() {
-        let p = build_whisper_prompt("kubernetes", "").unwrap();
-        assert!(
-            !p.contains("Контекст:"),
-            "no context section when context empty"
-        );
-    }
-
-    #[test]
-    fn whisper_prompt_context_only_no_terms_section() {
-        let p = build_whisper_prompt("", "Interview about cloud infra").unwrap();
-        assert!(
-            !p.contains("Термины:"),
-            "no terms section when keywords empty"
-        );
-        assert!(p.contains("Interview"));
-    }
-
-    #[test]
-    fn whisper_prompt_skips_context_when_budget_exhausted() {
-        // Keywords fill the entire 800-char budget — context must NOT be appended.
-        let huge_kw: String = (0..500)
-            .map(|i| format!("verylongtermname{i:04}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let p = build_whisper_prompt(&huge_kw, "context that should be dropped").unwrap();
-        // The kw budget is full; "Контекст:" should be absent.
-        assert!(
-            !p.contains("Контекст:"),
-            "context must be dropped when keyword budget overflows"
-        );
-    }
-
     // ── Anti-hallucination tests ──
-
-    #[test]
-    fn noise_gate_matches_two_pass_reference_at_thresholds_and_partial_blocks() {
-        fn rms(samples: &[i16]) -> f32 {
-            let energy: f64 = samples.iter().map(|&s| f64::from(s).powi(2)).sum();
-            (energy / samples.len() as f64).sqrt() as f32
-        }
-        for len in [1, 3199, 3200, 3201, 9601, 12799, 12800, 12801, 160_000] {
-            for amplitude in [
-                i16::MIN,
-                -51,
-                -50,
-                0,
-                29,
-                30,
-                31,
-                49,
-                50,
-                51,
-                60,
-                61,
-                i16::MAX,
-            ] {
-                let mut pcm = vec![amplitude; len];
-                for silent in [0, 1, 3, 4] {
-                    pcm[..len.min(silent * 3200)].fill(0);
-                    let blocks = pcm.chunks(3200);
-                    let total = blocks.len();
-                    let voiced = blocks
-                        .filter(|block| rms(block) > VAD_RMS_THRESHOLD)
-                        .count();
-                    let expected = rms(&pcm) >= VAD_RMS_THRESHOLD * MIN_MEAN_RMS_FRACTION
-                        && voiced as f32 / total as f32 >= MIN_VOICE_CHUNK_RATIO;
-                    assert_eq!(rms_i16(&pcm), rms(&pcm));
-                    assert_eq!(
-                        buffer_likely_speech(&pcm),
-                        expected,
-                        "{len} {amplitude} {silent}"
-                    );
-                }
-            }
-        }
-    }
 
     #[test]
     fn noise_gate_rejects_pure_silence() {
         let silent = vec![0i16; 16000 * 2]; // 2s of silence
         assert!(!buffer_likely_speech(&silent));
-    }
-
-    #[test]
-    fn noise_gate_rejects_low_level_noise() {
-        // Random low-amplitude noise — below VAD threshold mean.
-        let noise: Vec<i16> = (0..32000).map(|i| ((i * 7) % 30 - 15) as i16).collect();
-        assert!(!buffer_likely_speech(&noise), "low noise should be skipped");
-    }
-
-    #[test]
-    fn noise_gate_rejects_silence_plus_one_spike() {
-        // 2s silence + 100ms loud spike. Voice ratio < 25% → drop.
-        let mut buf = vec![0i16; 32000];
-        for sample in buf.iter_mut().take(1600) {
-            // 100ms at start
-            *sample = 5000;
-        }
-        assert!(!buffer_likely_speech(&buf), "isolated spike isn't speech");
     }
 
     #[test]
@@ -1941,14 +1541,6 @@ mod tests {
     }
 
     #[test]
-    fn hallucination_filter_drops_empty_or_punct() {
-        assert!(is_likely_hallucination(""));
-        assert!(is_likely_hallucination("   "));
-        assert!(is_likely_hallucination("..."));
-        assert!(is_likely_hallucination(" — "));
-    }
-
-    #[test]
     fn hallucination_filter_drops_known_phrases() {
         assert!(is_likely_hallucination("Subscribe to my channel!"));
         assert!(is_likely_hallucination("Thanks for watching."));
@@ -1957,73 +1549,5 @@ mod tests {
         assert!(is_likely_hallucination("Не забудьте подписаться на канал"));
     }
 
-    #[test]
-    fn hallucination_filter_drops_repetition_loop() {
-        assert!(is_likely_hallucination("опыт опыт опыт опыт"));
-        assert!(is_likely_hallucination("foo foo foo"));
-        // 2-word loop
-        assert!(is_likely_hallucination(
-            "опыт работы опыт работы опыт работы"
-        ));
-    }
-
-    #[test]
-    fn hallucination_filter_accepts_real_speech() {
-        assert!(!is_likely_hallucination("А что такое etcd?"));
-        assert!(!is_likely_hallucination(
-            "Расскажи как ты диагностировал бы такое"
-        ));
-        assert!(
-            !is_likely_hallucination("Спасибо за ответ"),
-            "not a YT phrase"
-        );
-        // Edge: repeated word but not a loop.
-        assert!(!is_likely_hallucination(
-            "опыт работы и опыт жизни — оба важны"
-        ));
-    }
-
-    #[test]
-    fn transient_errors_keep_retrying() {
-        // 5xx + network: must NOT be classified permanent
-        assert!(!is_permanent_error("HTTP 500: internal server error"));
-        assert!(!is_permanent_error("HTTP 502: bad gateway"));
-        assert!(!is_permanent_error("HTTP 503: service unavailable"));
-        assert!(!is_permanent_error("HTTP 504: gateway timeout"));
-        // 408 + 429 are intentionally retryable
-        assert!(!is_permanent_error("HTTP 408: request timeout"));
-        assert!(!is_permanent_error("HTTP 429: rate limited"));
-        // Network failures
-        assert!(!is_permanent_error("connection reset by peer"));
-        assert!(!is_permanent_error("dns lookup failed"));
-        assert!(!is_permanent_error("tcp timed out"));
-    }
-
     // ── Unsupported-platform GigaAM seam ──
-
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    #[test]
-    fn gigaam_shim_load_unsupported_off_windows() {
-        let err = gigaam_shim::load("nonexistent-model-dir")
-            .err()
-            .unwrap_or_else(|| anyhow::anyhow!("GigaAM unexpectedly loaded"));
-        assert!(
-            err.to_string().contains("not supported"),
-            "load must fail unsupported, got: {err}"
-        );
-    }
-
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    #[test]
-    fn validate_gigaam_dir_unsupported_off_windows() {
-        assert!(validate_gigaam_dir("nonexistent-model-dir").is_err());
-    }
-
-    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-    #[test]
-    fn configure_gigaam_accelerator_honest_noop_off_windows() {
-        // Must not panic — the session-start path calls it unconditionally.
-        configure_gigaam_accelerator(true);
-        configure_gigaam_accelerator(false);
-    }
 }

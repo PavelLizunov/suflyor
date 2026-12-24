@@ -3,7 +3,7 @@
 //! `hidden_command` wrapper, or an inline `creation_flags` call) so
 //! GUI-launched workers never flash a console window on Windows.
 //!
-//! Mirrors the source-scan approach of `slint-experiment/tests/icon_guard.rs`.
+//! Mirrors the source-scan approach of `slint-experiment/tests/settings_reset_guard.rs`.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
 use std::fs;
