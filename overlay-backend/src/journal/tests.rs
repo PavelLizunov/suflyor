@@ -1086,7 +1086,8 @@ struct GatedSink {
 
 impl std::io::Write for GatedSink {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.entered.store(true, std::sync::atomic::Ordering::Release);
+        self.entered
+            .store(true, std::sync::atomic::Ordering::Release);
         let mut released = self.gate.0.lock();
         while !*released {
             self.gate.1.wait(&mut released);
@@ -1289,7 +1290,10 @@ async fn write_async_applies_backpressure_and_times_out_explicitly() {
             Duration::from_millis(30),
         )
         .await;
-    assert!(matches!(timed_out, Err(JournalWriteError::QueueFull { .. })));
+    assert!(matches!(
+        timed_out,
+        Err(JournalWriteError::QueueFull { .. })
+    ));
     assert_eq!(j.status().unsaved_events, 1);
 
     // Backpressure success once disk catches up.
@@ -1353,7 +1357,10 @@ fn recovery_streams_journals_larger_than_16_mib_both_unfinished_and_completed() 
 
     // Appending SessionStop marks the > 16 MiB journal completed → None.
     {
-        let mut f = OpenOptions::new().append(true).open(&big_unfinished).unwrap();
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&big_unfinished)
+            .unwrap();
         writeln!(f, "{}", stop_line()).unwrap();
     }
     assert!(

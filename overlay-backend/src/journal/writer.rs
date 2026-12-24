@@ -168,9 +168,7 @@ impl CounterBump {
         }
         if self.ai_response_ok {
             c.ai_responses_ok = c.ai_responses_ok.saturating_add(1);
-            c.total_cost_microcents = c
-                .total_cost_microcents
-                .saturating_add(self.cost_microcents);
+            c.total_cost_microcents = c.total_cost_microcents.saturating_add(self.cost_microcents);
         }
         if self.tile_spawn {
             c.tiles_spawned = c.tiles_spawned.saturating_add(1);
@@ -431,7 +429,10 @@ impl Journal {
 
     /// Non-blocking enqueue suitable for any thread (including UI callbacks).
     /// Rejects explicitly and records unsaved entries when the bounded queue is full.
-    pub fn try_write(&self, event: &JournalEvent<'_>) -> std::result::Result<(), JournalWriteError> {
+    pub fn try_write(
+        &self,
+        event: &JournalEvent<'_>,
+    ) -> std::result::Result<(), JournalWriteError> {
         let Some(writer) = &self.writer else {
             if let Some(c) = &self.counters {
                 bump_counters(&mut c.lock(), event);

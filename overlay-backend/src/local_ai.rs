@@ -5064,8 +5064,8 @@ struct MacosParentWatcher {
 }
 
 #[cfg(target_os = "macos")]
-fn macos_watchers() -> &'static parking_lot::Mutex<std::collections::HashMap<u32, MacosParentWatcher>>
-{
+fn macos_watchers(
+) -> &'static parking_lot::Mutex<std::collections::HashMap<u32, MacosParentWatcher>> {
     static WATCHERS: OnceLock<
         parking_lot::Mutex<std::collections::HashMap<u32, MacosParentWatcher>>,
     > = OnceLock::new();
@@ -5151,9 +5151,7 @@ fi
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    let mut watcher = cmd
-        .spawn()
-        .context("spawn macOS parent-death supervisor")?;
+    let mut watcher = cmd.spawn().context("spawn macOS parent-death supervisor")?;
     let Some(stdin) = watcher.stdin.take() else {
         let _ = watcher.kill();
         let _ = watcher.wait();
@@ -5174,7 +5172,13 @@ fi
                 stale.push(entry);
             }
         }
-        if let Some(prev) = map.insert(pid, MacosParentWatcher { stdin, child: watcher }) {
+        if let Some(prev) = map.insert(
+            pid,
+            MacosParentWatcher {
+                stdin,
+                child: watcher,
+            },
+        ) {
             stale.push(prev);
         }
     }
@@ -5533,10 +5537,7 @@ lrwxrwxrwx 0/0     0 2024-01-01 00:00 mysterious-link-entry
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_parent_watcher_terminates_process_group_on_pipe_eof() {
-        let mut cmd = hidden_command(
-            "/bin/sh",
-            &["-c", "/bin/sleep 60 & /bin/sleep 60"],
-        );
+        let mut cmd = hidden_command("/bin/sh", &["-c", "/bin/sleep 60 & /bin/sleep 60"]);
         cmd.stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
