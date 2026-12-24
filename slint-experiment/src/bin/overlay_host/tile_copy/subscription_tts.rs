@@ -15,7 +15,12 @@ use tokio::task::AbortHandle;
 use super::super::transcript_player::TranscriptPlayer;
 
 pub(super) const SAMPLE: &str = "This is a voice test.";
-pub(crate) const SUBSCRIPTION_VOICE_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+// Omarchy's guided setup offers the same catalogue and uses the host WAV player.
+pub(crate) const SUBSCRIPTION_VOICE_SUPPORTED: bool = cfg!(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "remote-ui")
+));
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const CHUNK_CHARS: usize = 240;
 const CHUNK_WORDS: usize = 30;
@@ -795,10 +800,15 @@ mod tests {
         };
         let subscription = Route::confirmed(&config).expect("confirmed subscription");
         assert!(host_selected(&config));
-        assert_eq!(
-            subscription.available(),
-            cfg!(any(windows, target_os = "macos"))
-        );
+        let supported = cfg!(any(
+            windows,
+            target_os = "macos",
+            all(target_os = "linux", feature = "remote-ui")
+        ));
+        assert_eq!(subscription.available(), supported);
+        config.deep_lock = true;
+        assert!(!subscription.is_current(&config));
+        config.deep_lock = false;
         config.subscription_tts_processor.clear();
         assert!(host_selected(&config));
         assert!(Route::confirmed(&config).is_none());
