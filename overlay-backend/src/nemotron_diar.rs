@@ -172,7 +172,7 @@ fn verify_model_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn prune_unneeded_runtime_dirs(root: &Path) {
     for rel in ["include", "lib", "share/doc"] {
         let dir = root.join(rel);

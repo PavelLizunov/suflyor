@@ -347,17 +347,6 @@ fn consider_auto_candidate(best: &mut Option<AutoCandidate>, candidate: AutoCand
     true
 }
 
-#[cfg(test)]
-fn choose_auto_candidate(candidates: Vec<AutoCandidate>) -> Option<AutoCandidate> {
-    let mut best = None;
-    for candidate in candidates {
-        if !consider_auto_candidate(&mut best, candidate) {
-            break;
-        }
-    }
-    best
-}
-
 /// Refuse a `system.wav` over [`MAX_DIAR_SECS`] (cheap header read — no decode).
 fn guard_wav_len(wav: &Path) -> Result<()> {
     let reader = hound::WavReader::open(wav).with_context(|| format!("open {}", wav.display()))?;

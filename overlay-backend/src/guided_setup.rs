@@ -1230,32 +1230,15 @@ mod tests {
         }
     }
 
-    struct Captured {
-        headers: Vec<(String, String)>,
-        body: String,
-    }
-
-    fn serve_once(
-        status: u16,
-        body: String,
-        location: Option<String>,
-    ) -> (String, Receiver<Captured>) {
+    fn serve_once(status: u16, body: String, location: Option<String>) -> (String, Receiver<()>) {
         let server = tiny_http::Server::http("127.0.0.1:0").expect("start test server");
         let endpoint = format!("http://{}", server.server_addr());
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             if let Ok(mut request) = server.recv() {
-                let headers = request
-                    .headers()
-                    .iter()
-                    .map(|header| (header.field.to_string(), header.value.as_str().to_owned()))
-                    .collect();
                 let mut request_body = String::new();
                 let _ = std::io::Read::read_to_string(request.as_reader(), &mut request_body);
-                let _ = sender.send(Captured {
-                    headers,
-                    body: request_body,
-                });
+                let _ = sender.send(());
                 let mut response = tiny_http::Response::from_string(body)
                     .with_status_code(tiny_http::StatusCode(status));
                 if let Some(location) = location {

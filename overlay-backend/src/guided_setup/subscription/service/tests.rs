@@ -17,26 +17,6 @@ fn identity() -> Identity {
     setup::parse_link(&format!("https://ninitux.com/api/v1/sub/{IDENTITY}")).unwrap()
 }
 
-fn catalogue() -> ServiceCatalogue {
-    let identity = identity();
-    let value = json!({
-        "version": 1,
-        "answers": [{"id": ANSWER_ID, "name": "Standard"}],
-        "stt": [{"id": STT_ID, "name": "Transcribe", "processor": "Hosted"}],
-        "tts": [{"id": TTS_ID, "name": "Synthesize", "processor": "Hosted"}]
-    });
-    ServiceCatalogue {
-        capabilities: super::super::parse_catalogue(
-            &serde_json::to_vec(&value).unwrap(),
-            &identity,
-        )
-        .unwrap(),
-        identity,
-        client: client(ServiceRoute::Production).unwrap(),
-        route: ServiceRoute::Production,
-    }
-}
-
 fn reply(operation: Operation, id: &str, expires_at: Duration) -> Value {
     let mut value = json!({
         "version": 1,

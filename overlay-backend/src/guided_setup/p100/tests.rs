@@ -8,27 +8,11 @@ use std::time::Duration;
 
 const LINK: &str = "https://ninitux.com/api/v1/sub/synthetic_subscription_token";
 
-struct Captured {
-    method: String,
-    path: String,
-    headers: Vec<(String, String)>,
-    body: String,
-}
-
-impl Captured {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-}
-
 fn serve(
     status: u16,
     body: Value,
     retry_after: Option<&'static str>,
-) -> (String, JoinHandle<Captured>) {
+) -> (String, JoinHandle<()>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", server.server_addr());
     let worker = thread::spawn(move || {
@@ -38,16 +22,6 @@ fn serve(
             .expect("P100 request");
         let mut request_body = String::new();
         std::io::Read::read_to_string(request.as_reader(), &mut request_body).unwrap();
-        let captured = Captured {
-            method: request.method().as_str().to_owned(),
-            path: request.url().to_owned(),
-            headers: request
-                .headers()
-                .iter()
-                .map(|header| (header.field.to_string(), header.value.as_str().to_string()))
-                .collect(),
-            body: request_body,
-        };
         let mut response = tiny_http::Response::from_string(body.to_string())
             .with_status_code(tiny_http::StatusCode(status));
         if let Some(retry_after) = retry_after {
@@ -55,7 +29,6 @@ fn serve(
                 .with_header(tiny_http::Header::from_bytes("Retry-After", retry_after).unwrap());
         }
         request.respond(response).unwrap();
-        captured
     });
     (origin, worker)
 }

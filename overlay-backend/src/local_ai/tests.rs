@@ -1,8 +1,6 @@
 //! Unit tests for `local_ai.rs`, split out to keep the module file lean.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
-#[cfg(windows)]
-use std::io::{Read, Write};
 
 fn local_result(quality: bool, vision: bool) -> LocalAiResult {
     LocalAiResult {
@@ -288,4 +286,26 @@ fn model_specs_pin_immutable_revisions_with_full_sha() {
             spec.label
         );
     }
+}
+
+#[test]
+fn test_linux_tar_verbose_listing_validation() {
+    let valid_listing = "\
+-rwxr-xr-x 0/0 12345 2024-01-01 00:00 llama-server
+-rw-r--r-- 0/0  5432 2024-01-01 00:00 libllama.so.0.0.1
+lrwxrwxrwx 0/0     0 2024-01-01 00:00 libllama.so.0 -> libllama.so.0.0.1
+lrwxrwxrwx 0/0     0 2024-01-01 00:00 libllama.so -> libllama.so.0
+";
+    assert!(validate_tar_links(valid_listing).is_ok());
+
+    let invalid_symlink_listing = "\
+-rwxr-xr-x 0/0 12345 2024-01-01 00:00 llama-server
+lrwxrwxrwx 0/0     0 2024-01-01 00:00 libllama.so -> ../../etc/shadow
+";
+    assert!(validate_tar_links(invalid_symlink_listing).is_err());
+
+    let unparseable_link = "\
+lrwxrwxrwx 0/0     0 2024-01-01 00:00 mysterious-link-entry
+";
+    assert!(validate_tar_links(unparseable_link).is_err());
 }

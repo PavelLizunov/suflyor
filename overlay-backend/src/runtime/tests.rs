@@ -2,17 +2,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
 use crate::events::Noop;
-use std::sync::Mutex;
-
-// ── Meeting-summary battery (v0.12.0 — S1) ──
-
-fn line(source: AudioSource, text: &str, ms: u64) -> TranscriptLine {
-    TranscriptLine {
-        source,
-        text: text.into(),
-        timestamp_ms: ms,
-    }
-}
 
 // ── v0.17.0 map-reduce (план B: 7-8 h workdays) ──
 

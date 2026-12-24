@@ -60,15 +60,3 @@ pub mod screen;
 #[cfg(target_os = "macos")]
 #[path = "macos/screen.rs"]
 pub mod screen;
-
-// The remote-ui build compiles only ui/remote_host.slint, so these real-window tests do not apply.
-#[cfg(all(test, not(feature = "remote-ui")))]
-mod tests {
-    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
-    use slint::ComponentHandle;
-
-    mod ui {
-        slint::include_modules!();
-    }
-}

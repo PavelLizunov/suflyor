@@ -1476,14 +1476,6 @@ fn codex_executable_candidates() -> Vec<PathBuf> {
 }
 
 #[cfg(test)]
-fn find_existing_executable<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
-    paths
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(Path::to_path_buf)
-}
-
-#[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 

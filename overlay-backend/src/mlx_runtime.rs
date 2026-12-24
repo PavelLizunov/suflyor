@@ -4,12 +4,10 @@ use anyhow::{bail, Context, Result};
 use parking_lot::Mutex;
 use std::sync::OnceLock;
 
-#[cfg(any(target_os = "macos", test))]
-use serde::Deserialize;
 #[cfg(target_os = "macos")]
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 const PROTOCOL_VERSION: u32 = 1;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -278,7 +276,7 @@ struct StartupWire<'a> {
     snapshot: &'a str,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 struct ReadyWire {
     event: String,
@@ -287,7 +285,7 @@ struct ReadyWire {
     model: String,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn parse_ready(line: &str, expected_model: &str) -> Result<u16> {
     if line.len() > 64 * 1024 {
         bail!("invalid MLX startup response");
@@ -303,7 +301,7 @@ fn parse_ready(line: &str, expected_model: &str) -> Result<u16> {
     Ok(ready.port)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn is_valid_mlx_token(token: &str) -> bool {
     !token.is_empty()
         && token.len() <= 96
@@ -312,7 +310,7 @@ fn is_valid_mlx_token(token: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'_' || b == b'-')
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn is_valid_mlx_code(code: &str) -> bool {
     !code.is_empty() && code.len() <= 96 && code.parse::<i64>().is_ok()
 }
@@ -320,7 +318,7 @@ fn is_valid_mlx_code(code: &str) -> bool {
 #[cfg(target_os = "macos")]
 const MLX_GENERIC_FAILURE: &str = "suflyor-mlx failed";
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn parse_mlx_stderr_line(line: &str) -> Option<&str> {
     let parts: Vec<&str> = line.split(' ').collect();
     if parts.len() != 8 {

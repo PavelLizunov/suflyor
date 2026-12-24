@@ -551,7 +551,7 @@ fn required_with_headroom(bytes: u64) -> Option<u64> {
     bytes.checked_add(bytes.checked_div(10)?)
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn parse_df_available(output: &str) -> Option<u64> {
     let blocks = output
         .lines()
