@@ -2314,14 +2314,14 @@ mod tests {
 
     #[test]
     fn broken_pipe_writes_increment_crashes_and_trip_fallback_limit() {
-        let dir = tempfile::tempdir().unwrap();
         #[cfg(unix)]
-        let fake_exe = {
+        let (_dir, fake_exe) = {
             use std::os::unix::fs::PermissionsExt;
+            let dir = tempfile::tempdir().unwrap();
             let script = dir.path().join("fake-teratts.sh");
             std::fs::write(&script, "#!/bin/sh\nexec 0<&-\nexit 1\n").unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            script
+            (dir, script)
         };
         #[cfg(windows)]
         let fake_exe = {
