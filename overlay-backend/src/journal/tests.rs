@@ -1361,7 +1361,7 @@ fn recovery_streams_journals_larger_than_16_mib_both_unfinished_and_completed() 
             .append(true)
             .open(&big_unfinished)
             .unwrap();
-        writeln!(f, "{}", stop_line()).unwrap();
+        writeln!(f, r#"{{"kind":"session_stop","unix_ms":1}}"#).unwrap();
     }
     assert!(
         parse_unfinished(&big_unfinished).is_none(),
