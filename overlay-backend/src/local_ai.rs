@@ -5566,8 +5566,8 @@ lrwxrwxrwx 0/0     0 2024-01-01 00:00 mysterious-link-entry
         let _ = watcher_child.wait();
         if !child_exited {
             let _ = child.kill();
-            let _ = child.wait();
         }
+        let _ = child.wait();
         assert!(
             child_exited,
             "child must exit promptly when parent watcher pipe hits EOF"

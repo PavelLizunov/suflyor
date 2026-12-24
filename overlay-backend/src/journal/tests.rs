@@ -1101,15 +1101,14 @@ impl std::io::Write for GatedSink {
     }
 }
 
-fn open_gated_journal(
-    max_events: usize,
-    max_bytes: usize,
-) -> (
-    Journal,
-    Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
-    Arc<std::sync::atomic::AtomicBool>,
-    Arc<parking_lot::Mutex<Vec<u8>>>,
-) {
+struct GatedJournalHarness {
+    journal: Journal,
+    gate: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    written: Arc<parking_lot::Mutex<Vec<u8>>>,
+}
+
+fn open_gated_journal(max_events: usize, max_bytes: usize) -> GatedJournalHarness {
     let gate = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
     let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
@@ -1121,7 +1120,7 @@ fn open_gated_journal(
     let counters = Arc::new(Mutex::new(SessionCounters::default()));
     let queue = BoundedQueue::new(max_events, max_bytes);
     let join = spawn_writer(queue.clone(), sink, counters.clone()).unwrap();
-    let j = Journal {
+    let journal = Journal {
         path: None,
         counters: Some(counters),
         writer: Some(Arc::new(Mutex::new(WriterState {
@@ -1131,12 +1130,22 @@ fn open_gated_journal(
             shutdown: None,
         }))),
     };
-    (j, gate, entered, written)
+    GatedJournalHarness {
+        journal,
+        gate,
+        entered,
+        written,
+    }
 }
 
 #[test]
 fn bounded_queue_enforces_event_limit_honest_counters_and_dedicated_shutdown() {
-    let (j, gate, entered, written) = open_gated_journal(3, 1024 * 1024);
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        written,
+    } = open_gated_journal(3, 1024 * 1024);
 
     // First write enters the blocked sink (stalling the writer thread).
     j.try_write(&JournalEvent::TranscriptLine {
@@ -1203,7 +1212,12 @@ fn bounded_queue_enforces_event_limit_honest_counters_and_dedicated_shutdown() {
 
 #[test]
 fn bounded_queue_enforces_byte_limit_and_rejects_oversized_event() {
-    let (j, gate, entered, _written) = open_gated_journal(100, 200);
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        ..
+    } = open_gated_journal(100, 200);
     j.try_write(&JournalEvent::TranscriptLine {
         unix_ms: 1,
         source: "mic",
@@ -1255,7 +1269,12 @@ fn bounded_queue_enforces_byte_limit_and_rejects_oversized_event() {
 
 #[tokio::test]
 async fn write_async_applies_backpressure_and_times_out_explicitly() {
-    let (j, gate, entered, written) = open_gated_journal(1, 1024 * 1024);
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        written,
+    } = open_gated_journal(1, 1024 * 1024);
     j.try_write(&JournalEvent::TranscriptLine {
         unix_ms: 1,
         source: "mic",
