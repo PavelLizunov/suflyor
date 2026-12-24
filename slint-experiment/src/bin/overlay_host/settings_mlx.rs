@@ -210,16 +210,8 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         let c = cfg.read();
         (c.ai_mlx_model.clone(), c.vision_mlx_model.clone())
     };
-    let text_idx = if text_model == overlay_backend::mlx_install::GEMMA4_MODEL {
-        1
-    } else {
-        0
-    };
-    let vision_idx = if vision_model == overlay_backend::mlx_install::GEMMA4_MODEL {
-        1
-    } else {
-        0
-    };
+    let text_idx = if text_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
+    let vision_idx = if vision_model == overlay_backend::mlx_install::GEMMA4_MODEL { 1 } else { 0 };
     win.set_mlx_text_model_index(text_idx);
     win.set_mlx_vision_model_index(vision_idx);
 

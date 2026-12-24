@@ -130,11 +130,7 @@ fn open_external(url: &str) {
         log::warn!("guided P100: could not open the subscription link: {error}");
     }
     #[cfg(target_os = "macos")]
-    if std::process::Command::new("/usr/bin/open")
-        .arg(url)
-        .spawn()
-        .is_err()
-    {
+    if std::process::Command::new("/usr/bin/open").arg(url).spawn().is_err() {
         log::warn!("guided P100: could not open the subscription link");
     }
 }

@@ -29,7 +29,12 @@ impl WatchdogState {
     /// server is unreachable and that local AI is wanted. True iff the cooldown
     /// has elapsed since the last attempt (or there was none) AND we're still
     /// under the consecutive-failure cap.
-    pub(super) fn should_restart(&self, now: Instant, cooldown: Duration, max_fails: u32) -> bool {
+    pub(super) fn should_restart(
+        &self,
+        now: Instant,
+        cooldown: Duration,
+        max_fails: u32,
+    ) -> bool {
         let cooled = self
             .last_attempt
             .is_none_or(|t| now.duration_since(t) >= cooldown);
