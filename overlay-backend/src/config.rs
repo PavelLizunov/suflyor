@@ -1673,7 +1673,7 @@ impl Config {
         let ai_detail = if ai_configured {
             let provider = match ep.protocol {
                 AiProtocol::OpenAiCompatible if ep.is_local => "local",
-                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux P100",
+                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux AI",
                 AiProtocol::OpenAiCompatible => "cloud",
                 AiProtocol::OpenAiResponses => "openai",
                 AiProtocol::AnthropicMessages => "anthropic",

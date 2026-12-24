@@ -1458,7 +1458,7 @@ pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
     match (provider, ru) {
         ("local", true) => "Модель на этом ПК",
         ("local", false) => "Model on this PC",
-        ("p100", _) => "Ninitux P100",
+        ("p100", _) => "Ninitux AI",
         ("subscription", true) => "По подписке Ninitux",
         ("subscription", false) => "Ninitux subscription",
         ("openai", _) => "OpenAI API",
@@ -2434,15 +2434,11 @@ mod tests {
             "scoped-p100-token",
         );
 
-        assert_eq!(super::provider_name("p100", false), "Ninitux P100");
-        assert_eq!(super::provider_name("p100", true), "Ninitux P100");
+        assert_eq!(super::provider_name("p100", false), "Ninitux AI");
+        assert_eq!(super::provider_name("p100", true), "Ninitux AI");
         let rows = active_rows(&c);
         assert!(rows[0].installed, "a verified P100 route is set up");
-        assert!(
-            rows[0].detail.contains("Ninitux P100"),
-            "{}",
-            rows[0].detail
-        );
+        assert!(rows[0].detail.contains("Ninitux AI"), "{}", rows[0].detail);
         assert!(rows[0].detail.contains("qwen-p100"), "{}", rows[0].detail);
         assert!(!rows[0].detail.contains("old-cloud-model"));
         assert!(!rows[0].detail.contains("scoped-p100-token"));

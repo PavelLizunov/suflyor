@@ -125,9 +125,9 @@ pub(crate) fn wire_vision_settings(
                         ));
                         w.set_vision_test_result(
                             if c.ui_is_ru() {
-                                "Сначала подключите P100 для ответов."
+                                "Сначала подключите Ninitux AI для ответов."
                             } else {
-                                "Connect P100 for answers first."
+                                "Connect Ninitux AI for answers first."
                             }
                             .into(),
                         );

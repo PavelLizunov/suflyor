@@ -1031,7 +1031,7 @@ fn p100_route_is_ordinary_openai_compatible_remote() {
 
     let readiness = cfg.readiness();
     assert!(readiness.ai.configured);
-    assert!(readiness.ai.detail.contains("Ninitux P100"));
+    assert!(readiness.ai.detail.contains("Ninitux AI"));
     assert!(readiness.ai.detail.contains("qwen-p100"));
     assert!(!readiness.ai.detail.contains("scoped-p100-token"));
 }

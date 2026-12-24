@@ -3092,7 +3092,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
-                                @tr("Ninitux P100"),
+                                @tr("Ninitux AI"),
                                 @tr("Ninitux subscription"),
                             ];
                             selected => {
@@ -3106,7 +3106,7 @@ export component SettingsWindow inherits Window {
                         if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4 : SettingsCard {
                             WrapBlock {
                                 Text {
-                                    text: @tr("Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link.");
+                                    text: @tr("Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link.");
                                     font-size: Metrics.font-label;
                                     color: Theme.text-secondary;
                                     wrap: word-wrap;
@@ -4188,7 +4188,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
-                                @tr("Ninitux P100"),
+                                @tr("Ninitux AI"),
                             ];
                             // Two-way: the controller may replace the choice (the
                             // direct API behind "same", a refused switch) and the
@@ -4200,7 +4200,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if !Platform.is-macos && root.vision-provider-index == 7 : Text {
-                            text: @tr("F8 sends the selected area to Ninitux P100. Text answers are configured separately.");
+                            text: @tr("F8 sends the selected area to Ninitux AI. Text answers are configured separately.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;

@@ -233,28 +233,28 @@ fn setup_error_text(error: &SetupError, ru: bool) -> String {
         | SetupError::Unavailable
         | SetupError::BadGateway => text(
             ru,
-            "The P100 gateway did not answer. The subscription was not rejected; check the internet connection and retry.",
-            "Шлюз P100 не ответил. Подписка не отклонена; проверьте интернет и повторите.",
+            "The Ninitux AI server did not answer. The subscription was not rejected; check the internet connection and retry.",
+            "Сервер Ninitux AI не ответил. Подписка не отклонена; проверьте интернет и повторите.",
         )
         .to_string(),
         SetupError::RateLimited => text(
             ru,
-            "The P100 gateway is limiting requests. Try again later.",
-            "Шлюз P100 ограничивает запросы. Повторите позже.",
+            "The Ninitux AI server is limiting requests. Try again later.",
+            "Сервер Ninitux AI ограничивает запросы. Повторите позже.",
         )
         .to_string(),
         SetupError::RetryAfter(seconds) => {
             let minutes = (*seconds).div_ceil(60);
             if ru {
-                format!("Шлюз P100 ограничивает запросы. Повторите через {minutes} мин.")
+                format!("Сервер Ninitux AI ограничивает запросы. Повторите через {minutes} мин.")
             } else {
-                format!("The P100 gateway is limiting requests. Try again in {minutes} min.")
+                format!("The Ninitux AI server is limiting requests. Try again in {minutes} min.")
             }
         }
         SetupError::Busy => text(
             ru,
-            "P100 is busy with another task.",
-            "P100 занята другой задачей.",
+            "The Ninitux AI server is busy with another task.",
+            "Сервер Ninitux AI занят другой задачей.",
         )
         .to_string(),
         SetupError::InvalidInput
@@ -262,8 +262,8 @@ fn setup_error_text(error: &SetupError, ru: bool) -> String {
         | SetupError::MalformedResponse
         | SetupError::TooLarge => text(
             ru,
-            "The P100 gateway returned an answer that could not be verified. Retry.",
-            "Шлюз P100 вернул ответ, который не удалось проверить. Повторите.",
+            "The Ninitux AI server returned an answer that could not be verified. Retry.",
+            "Сервер Ninitux AI вернул ответ, который не удалось проверить. Повторите.",
         )
         .to_string(),
     }
@@ -317,8 +317,8 @@ fn set_busy_state(w: &WizardWindow, ru: bool) {
     w.set_p100_detail(
         text(
             ru,
-            "P100 is busy with another task.",
-            "P100 занята другой задачей.",
+            "The Ninitux AI server is busy with another task.",
+            "Сервер Ninitux AI занят другой задачей.",
         )
         .into(),
     );
@@ -357,8 +357,8 @@ fn set_pending(w: &WizardWindow, rt: &Runtime, detail: &str) {
 fn approved_wait_text(ru: bool) -> &'static str {
     text(
         ru,
-        "The owner approved the request. Waiting for P100 to become free.",
-        "Владелец одобрил заявку. Ждём, пока P100 освободится.",
+        "The owner approved the request. Waiting for the Ninitux AI server to become free.",
+        "Владелец одобрил заявку. Ждём, пока сервер Ninitux AI освободится.",
     )
 }
 
@@ -767,12 +767,12 @@ fn set_model_ready(
     w.set_p100_model(model.into());
     let ready = text(
         ru,
-        "The verified P100 route is saved. Record the verification phrase.",
-        "Проверенное подключение P100 сохранено. Запишите проверочную фразу.",
+        "The verified Ninitux AI connection is saved. Record the verification phrase.",
+        "Подключение к Ninitux AI проверено и сохранено. Запишите проверочную фразу.",
     );
     w.set_p100_detail(ready.into());
     if !answer.is_empty() {
-        let label = text(ru, "P100 answered:", "P100 ответила:");
+        let label = text(ru, "Ninitux AI answered:", "Ninitux AI ответил:");
         w.set_p100_probe_answer(format!("{label} {answer}").into());
     }
     offer_speech(w, rt, cfg, ru);
@@ -940,8 +940,8 @@ fn apply_status(
                     "{}{}",
                     text(
                         ru,
-                        "P100 is free. Checking the model answer…",
-                        "P100 свободна. Проверяем ответ модели…",
+                        "The Ninitux AI server is free. Checking the model answer…",
+                        "Сервер Ninitux AI свободен. Проверяем ответ модели…",
                     ),
                     note
                 )
@@ -1012,8 +1012,8 @@ fn apply_status(
                     "{}{}",
                     text(
                         ru,
-                        "The P100 server is unavailable. The subscription is saved; check again later.",
-                        "Сервер P100 недоступен. Подписка сохранена; проверьте позже.",
+                        "The Ninitux AI answer model is unavailable. Your subscription is saved. Try again later.",
+                        "Модель Ninitux AI для ответов сейчас недоступна. Подписка сохранена. Повторите проверку позже.",
                     ),
                     note
                 ),
@@ -1026,8 +1026,8 @@ fn apply_status(
                     "{}{}",
                     text(
                         ru,
-                        "P100 status is unknown. Check again.",
-                        "Статус P100 неизвестен. Проверьте ещё раз.",
+                        "Ninitux AI status is unknown. Check again.",
+                        "Статус Ninitux AI неизвестен. Проверьте ещё раз.",
                     ),
                     note
                 ),
@@ -1081,8 +1081,8 @@ fn apply_approved_status(
                 " {}",
                 text(
                     ru,
-                    "P100 did not answer. Checking again shortly.",
-                    "P100 не ответила. Повторим проверку чуть позже.",
+                    "The Ninitux AI server did not answer. Checking again shortly.",
+                    "Сервер Ninitux AI не ответил. Повторим проверку чуть позже.",
                 )
             );
             set_approved_waiting(w, rt, ru, &suffix);
@@ -1163,8 +1163,8 @@ fn start_poll(
                                 w.set_p100_detail(
                                     text(
                                         ru,
-                                        "P100 is free. Checking the model answer…",
-                                        "P100 свободна. Проверяем ответ модели…",
+                                        "The Ninitux AI server is free. Checking the model answer…",
+                                        "Сервер Ninitux AI свободен. Проверяем ответ модели…",
                                     )
                                     .into(),
                                 );
@@ -1194,8 +1194,8 @@ fn start_poll(
                             worker_rt.approved.store(false, Ordering::Release);
                             let detail = text(
                                 ru,
-                                "P100 is still busy. The access request is waiting for the owner's decision in Telegram.",
-                                "P100 всё ещё занята. Заявка ждёт решения владельца в Telegram.",
+                                "The Ninitux AI server is still busy. The access request is waiting for the owner's decision in Telegram.",
+                                "Сервер Ninitux AI всё ещё занят. Заявка ждёт решения владельца в Telegram.",
                             )
                             .to_string();
                             let rt = worker_rt.clone();
@@ -1247,15 +1247,15 @@ fn start_poll(
                                     approved_wait_text(ru),
                                     text(
                                         ru,
-                                        "P100 did not answer. Checking again shortly.",
-                                        "P100 не ответила. Повторим проверку чуть позже.",
+                                        "The Ninitux AI server did not answer. Checking again shortly.",
+                                        "Сервер Ninitux AI не ответил. Повторим проверку чуть позже.",
                                     )
                                 )
                             } else {
                                 text(
                                     ru,
-                                    "P100 did not answer. The request stays active; checking again shortly.",
-                                    "P100 не ответила. Заявка остаётся активной; проверим ещё раз чуть позже.",
+                                    "The Ninitux AI server did not answer. The request stays active; checking again shortly.",
+                                    "Сервер Ninitux AI не ответил. Заявка остаётся активной; проверим ещё раз чуть позже.",
                                 )
                                 .to_string()
                             };
@@ -1346,9 +1346,9 @@ fn connect_now(
         w.set_p100_phase(PHASE_CONFIRM_MODEL);
         let model = before.ai_endpoint(false).model;
         w.set_p100_detail(if ru {
-            format!("Сейчас отвечает: {model}. Модель изменится только по вашему выбору и после успешной проверки P100.")
+            format!("Сейчас отвечает: {model}. Модель изменится только по вашему выбору и после успешной проверки Ninitux AI.")
         } else {
-            format!("Current answer model: {model}. The model changes only if you select P100 and it answers successfully.")
+            format!("Current answer model: {model}. The model changes only if you select Ninitux AI and it answers successfully.")
         }.into());
         *lock(&rt.route_before) = Some(before);
         return;
@@ -1438,8 +1438,8 @@ fn connect_now(
                             w,
                             text(
                                 ru,
-                                "The P100 server did not answer. The previous working setup is unchanged.",
-                                "Сервер P100 не ответил. Предыдущая рабочая настройка не изменилась.",
+                                "The Ninitux AI server did not answer. The previous working setup is unchanged.",
+                                "Сервер Ninitux AI не ответил. Предыдущая рабочая настройка не изменилась.",
                             )
                             .to_string(),
                             false);
@@ -1464,7 +1464,7 @@ fn connect_now(
             Err(ConnectFailure::KeepVision) => {
                 post(&worker_weak, move |w| {
                     if current(&worker_rt, generation, &worker_global) {
-                        set_unavailable(w, text(ru, "Choose a separate screenshot model in AI settings before switching to P100. Your settings were kept.", "Сначала выберите отдельную модель для скриншотов в настройках ИИ. Настройки не изменены.").into(), false);
+                        set_unavailable(w, text(ru, "Choose a separate screenshot model in AI settings before switching to Ninitux AI. Your settings were kept.", "Сначала выберите отдельную модель для скриншотов в настройках ИИ. Настройки не изменены.").into(), false);
                     }
                 });
             }
@@ -1521,8 +1521,8 @@ fn connect_now(
                             w,
                             text(
                                 ru,
-                                "The saved P100 route did not read back correctly. Run the P100 check again.",
-                                "Сохранённый маршрут P100 не читается обратно. Запустите проверку P100 ещё раз.",
+                                "The saved Ninitux AI connection did not read back correctly. Run the check again.",
+                                "Сохранённое подключение Ninitux AI не подтвердилось. Запустите проверку ещё раз.",
                             )
                             .to_string(),
                             false);
@@ -1961,7 +1961,7 @@ fn start_speech(
                     }
                     post(&worker_weak, move |w| {
                         if current(&worker_rt, generation, &worker_global) {
-                            set_unavailable(w, text(ru, "Speech and audio verified. The answer model was not changed. Choose a model or check P100 again.", "Распознавание и звук проверены. Модель для ответов не менялась. Выберите модель или снова проверьте P100.").into(), false);
+                            set_unavailable(w, text(ru, "Speech and audio verified. The answer model was not changed. Choose a model or check Ninitux AI again.", "Распознавание и звук проверены. Модель для ответов не менялась. Выберите модель или снова проверьте Ninitux AI.").into(), false);
                             w.set_p100_speech_detail(voice_note.trim().into());
                         }
                     });
@@ -1976,8 +1976,8 @@ fn start_speech(
                                 w,
                                 text(
                                     ru,
-                                    "The answering model changed during the check. Run the P100 check again.",
-                                    "Отвечающая модель изменилась во время проверки. Запустите проверку P100 снова.",
+                                    "The answering model changed during the check. Run the Ninitux AI check again.",
+                                    "Отвечающая модель изменилась во время проверки. Запустите проверку Ninitux AI снова.",
                                 )
                                 .to_string(),
                                 false);
@@ -2294,14 +2294,14 @@ fn start_ask(
             w.set_p100_ask_busy(false);
             match answer {
                 Some(answer) => {
-                    let label = text(ru, "P100 answer:", "Ответ P100:");
+                    let label = text(ru, "Ninitux AI answer:", "Ответ Ninitux AI:");
                     w.set_p100_answer(format!("{label} {answer}").into());
                 }
                 None => w.set_p100_answer(
                     text(
                         ru,
-                        "P100 did not answer. Try the question again.",
-                        "P100 не ответила. Повторите вопрос.",
+                        "The Ninitux AI server did not answer. Try the question again.",
+                        "Сервер Ninitux AI не ответил. Повторите вопрос.",
                     )
                     .into(),
                 ),
@@ -2951,9 +2951,9 @@ mod tests {
     #[test]
     fn approved_wait_text_is_explicit_in_both_languages() {
         assert!(approved_wait_text(true).contains("Владелец одобрил"));
-        assert!(approved_wait_text(true).contains("P100 освободится"));
+        assert!(approved_wait_text(true).contains("сервер Ninitux AI освободится"));
         assert!(approved_wait_text(false).contains("owner approved"));
-        assert!(approved_wait_text(false).contains("become free"));
+        assert!(approved_wait_text(false).contains("Ninitux AI server to become free"));
     }
 
     #[test]

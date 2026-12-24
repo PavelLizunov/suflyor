@@ -2548,11 +2548,11 @@ msgstr "Облачный сервис"
 msgid "OpenAI-compatible bridge"
 msgstr "OpenAI-совместимый сервер"
 
-msgid "Ninitux P100"
-msgstr "Ninitux P100"
+msgid "Ninitux AI"
+msgstr "Ninitux AI"
 
-msgid "Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link."
-msgstr "Ninitux P100 подключается через мастер настройки. Чтобы сменить модель или ссылку доступа, подключите её там заново."
+msgid "Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link."
+msgstr "Ninitux AI подключается через мастер настройки. Чтобы сменить модель или ссылку доступа, пройдите мастер заново."
 
 msgid "Use this service"
 msgstr "Использовать этот сервис"
@@ -2599,14 +2599,14 @@ msgstr "Записать проверочную фразу"
 msgid "Choose another model"
 msgstr "Выбрать другую модель"
 
-msgid "Connect P100"
-msgstr "Подключить P100"
+msgid "Connect Ninitux AI"
+msgstr "Подключить Ninitux AI"
 
-msgid "Answers from the Ninitux P100 server under your Boosty subscription. No key or server address is needed."
-msgstr "Ответы с сервера Ninitux P100 по подписке Boosty. Ключ и адрес сервера указывать не нужно."
+msgid "Answers from the Ninitux AI server under your Boosty subscription. No key or server address is needed."
+msgstr "Ответы с сервера Ninitux AI по подписке Boosty. Ключ и адрес сервера указывать не нужно."
 
-msgid "Answers come from the Ninitux P100 server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."
-msgstr "Ответы идут с сервера Ninitux P100. Вставьте личную ссылку подписки один раз: приложение само найдёт модель и проверит сервер. Ссылка сохраняется только после распознавания подписки."
+msgid "Answers come from the Ninitux AI server. Paste the personal subscription link once: the app finds the model and checks the server itself. The link is stored only after the subscription is recognized."
+msgstr "Ответы идут с сервера Ninitux AI. Вставьте личную ссылку подписки один раз: приложение само найдёт модель и проверит сервер. Ссылка сохраняется только после распознавания подписки."
 
 msgid "Ninitux subscription link"
 msgstr "Ссылка на подписку Ninitux"
@@ -2629,17 +2629,17 @@ msgstr "Открыть Telegram"
 msgid "Choose another setup"
 msgstr "Выбрать другую настройку"
 
-msgid "Ask P100 a question (optional)"
-msgstr "Задайте вопрос P100 (необязательно)"
+msgid "Ask Ninitux AI a question (optional)"
+msgstr "Задайте вопрос Ninitux AI (необязательно)"
 
-msgid "Ask P100"
-msgstr "Спросить P100"
+msgid "Ask Ninitux AI"
+msgstr "Спросить Ninitux AI"
 
-msgid "P100 is answering…"
-msgstr "P100 отвечает…"
+msgid "Ninitux AI is answering…"
+msgstr "Ninitux AI отвечает…"
 
-msgid "P100 model: {}"
-msgstr "Модель P100: {}"
+msgid "Ninitux AI model: {}"
+msgstr "Модель Ninitux AI: {}"
 
 msgid "Work with text only"
 msgstr "Работать только с текстом"
@@ -2692,8 +2692,8 @@ msgstr "Суфлёр сам ищет VPNRouter на этом компьютер�
 msgid "Get a subscription on Boosty"
 msgstr "Оформить на Boosty"
 
-msgid "Use P100 for answers"
-msgstr "Использовать P100 для ответов"
+msgid "Use Ninitux AI for answers"
+msgstr "Использовать Ninitux AI для ответов"
 
 msgid "Use {} for answers"
 msgstr "Использовать {} для ответов"
@@ -2965,8 +2965,8 @@ msgstr "Выбрано для ответов · добавьте API-ключ д
 msgid "Selected for answers · sign in to ChatGPT and refresh models"
 msgstr "Выбрано для ответов · войдите в ChatGPT и обновите список моделей"
 
-msgid "F8 sends the selected area to Ninitux P100. Text answers are configured separately."
-msgstr "По F8 выделенная область отправляется на Ninitux P100. Модель для текстовых ответов выбирается отдельно."
+msgid "F8 sends the selected area to Ninitux AI. Text answers are configured separately."
+msgstr "По F8 выделенная область отправляется в Ninitux AI. Модель для текстовых ответов выбирается отдельно."
 
 msgid "New profile template"
 msgstr "Шаблон нового профиля"

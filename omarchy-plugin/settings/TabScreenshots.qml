@@ -39,7 +39,7 @@ Column {
     }
     C.SettingsButton {
       visible: root.aiProvider === 5 && root.provider !== 7
-      text: root.service ? root.service.tr("Send F8 screenshots to Ninitux P100", []) : ""
+      text: root.service ? root.service.tr("Send F8 screenshots to Ninitux AI", []) : ""
       onClicked: if (root.win && root.service) {
         root.service.client.set(root.win.winId, "vision-provider-index", 7)
         root.service.client.call(root.win.winId, "vision-provider-changed", [7])
@@ -90,7 +90,7 @@ Column {
         root.service.tr(root.sameAvailable ? "Same as the answer model" : "Same as the answer model (unavailable)", []),
         root.service.tr("Your server or bridge (OpenAI-compatible)", []), root.service.tr("Model on this PC", []),
         root.service.tr("OpenAI API (Responses)", []), root.service.tr("Anthropic API (Messages)", []),
-        root.service.tr("ChatGPT via Codex (experimental)", []), root.service.tr("Ninitux P100", [])] : []
+        root.service.tr("ChatGPT via Codex (experimental)", []), root.service.tr("Ninitux AI", [])] : []
       currentIndex: root.provider
       onSelected: function(index) {
         if (!root.win || !root.service) return
@@ -100,7 +100,7 @@ Column {
     }
     C.StatusLine {
       visible: root.provider === 7
-      text: root.service ? root.service.tr("F8 sends the selected area to Ninitux P100. Text answers are configured separately.", []) : ""
+      text: root.service ? root.service.tr("F8 sends the selected area to Ninitux AI. Text answers are configured separately.", []) : ""
     }
     C.StatusLine {
       visible: !root.sameAvailable && root.provider === 1
