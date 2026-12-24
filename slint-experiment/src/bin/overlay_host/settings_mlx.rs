@@ -426,8 +426,10 @@ mod tests {
     #[test]
     fn enabling_gemma_for_text_preserves_independent_vision_provider() {
         for initial_vision in ["off", "cloud", "openai", "anthropic", "mlx", "local", "same"] {
-            let mut cfg = overlay_backend::config::Config::default();
-            cfg.vision_provider = initial_vision.into();
+            let mut cfg = overlay_backend::config::Config {
+                vision_provider: initial_vision.into(),
+                ..Default::default()
+            };
             apply_mlx_enable_config(&mut cfg, Role::Text(1));
             assert_eq!(cfg.ai_provider, "mlx");
             assert_eq!(cfg.ai_mlx_model, overlay_backend::mlx_install::GEMMA4_MODEL);
@@ -444,8 +446,10 @@ mod tests {
 
     #[test]
     fn enabling_lfm_for_text_only_resets_incompatible_same_vision() {
-        let mut same_cfg = overlay_backend::config::Config::default();
-        same_cfg.vision_provider = "same".into();
+        let mut same_cfg = overlay_backend::config::Config {
+            vision_provider: "same".into(),
+            ..Default::default()
+        };
         apply_mlx_enable_config(&mut same_cfg, Role::Text(0));
         assert_eq!(same_cfg.ai_provider, "mlx");
         assert_eq!(
@@ -456,8 +460,10 @@ mod tests {
         assert!(!super::super::super::settings_vision::same_choice_available(&same_cfg));
 
         for independent in ["off", "cloud", "openai", "anthropic", "mlx"] {
-            let mut cfg = overlay_backend::config::Config::default();
-            cfg.vision_provider = independent.into();
+            let mut cfg = overlay_backend::config::Config {
+                vision_provider: independent.into(),
+                ..Default::default()
+            };
             apply_mlx_enable_config(&mut cfg, Role::Text(0));
             assert_eq!(cfg.vision_provider, independent);
         }
