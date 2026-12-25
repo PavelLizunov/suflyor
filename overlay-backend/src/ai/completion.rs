@@ -203,7 +203,9 @@ async fn complete_with_usage_unlocked(
         check_deep_lock_endpoint(&resolved)?;
         match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
             Ok(result) => {
-                record_p100_success_if_current(p100_gen, &resolved, None);
+                if !result.0.trim().is_empty() {
+                    record_p100_success_if_current(p100_gen, &resolved, None);
+                }
                 return Ok(result);
             }
             Err(e) => {
@@ -319,9 +321,8 @@ pub(crate) async fn complete_once(
     let _done = super::local_server::request_started(base_url, &messages);
 
     log::info!(
-        "AI complete → provider (protocol={}, model={}, msgs={})",
+        "AI complete → provider (protocol={}, msgs={})",
         protocol.label(),
-        model,
         messages.len()
     );
 

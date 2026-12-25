@@ -1915,7 +1915,12 @@ pub(crate) fn wire_ai_settings(
                                             },
                                         )
                                     } else {
-                                        if !p100::record_unavailable_if_current(live_gen) {
+                                        if !p100::record_unavailable_for_route_if_current(
+                                            &cfg_worker,
+                                            live_gen,
+                                            &expected_base,
+                                            &expected_bearer,
+                                        ) {
                                             return;
                                         }
                                         (
@@ -1948,7 +1953,13 @@ pub(crate) fn wire_ai_settings(
                                     )
                                 }
                                 _ => {
-                                    let Some(synced) = p100::record_status_if_current(live_gen, &status) else {
+                                    let Some(synced) = p100::sync_config_from_status_if_current(
+                                        &cfg_worker,
+                                        live_gen,
+                                        &expected_base,
+                                        &expected_bearer,
+                                        &status,
+                                    ) else {
                                         return;
                                     };
                                     (
@@ -1963,7 +1974,12 @@ pub(crate) fn wire_ai_settings(
                             }
                         }
                         Err(_) => {
-                            if !p100::record_unavailable_if_current(live_gen) {
+                            if !p100::record_unavailable_for_route_if_current(
+                                &cfg_worker,
+                                live_gen,
+                                &expected_base,
+                                &expected_bearer,
+                            ) {
                                 return;
                             }
                             (

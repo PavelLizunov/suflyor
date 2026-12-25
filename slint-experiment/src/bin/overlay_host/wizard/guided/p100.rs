@@ -925,9 +925,8 @@ fn apply_status(
     if !current(rt, generation, global) {
         return;
     }
-    if matches!(status.state, Capacity::Offline | Capacity::Unknown) {
-        p100::record_unavailable();
-    }
+    // Never mutate global P100 LiveState while probing a candidate link in the
+    // wizard; global live state belongs exclusively to the saved route.
     if !status.model.trim().is_empty() {
         w.set_p100_model(status.model.trim().into());
     }
@@ -1561,27 +1560,16 @@ fn connect_and_verify(
     let connection = match p100::connect(link) {
         Ok(connection) => connection,
         Err(_) => {
+            // Do not mutate global P100 LiveState when probing a candidate
+            // connection in the wizard: a failed new link must not corrupt an
+            // already-active saved Ninitux AI connection.
             return match p100::status(link) {
-                Ok(status) => {
-                    if before.ai_provider == config::P100_PROVIDER
-                        && current(rt, generation, global)
-                    {
-                        let _ = p100::record_status(&status);
-                    }
-                    match status.state {
-                        Capacity::Busy => Err(ConnectFailure::Busy),
-                        Capacity::Offline => Err(ConnectFailure::Offline),
-                        _ => Err(ConnectFailure::NoAnswer),
-                    }
-                }
-                Err(_) => {
-                    if before.ai_provider == config::P100_PROVIDER
-                        && current(rt, generation, global)
-                    {
-                        p100::record_unavailable();
-                    }
-                    Err(ConnectFailure::NoAnswer)
-                }
+                Ok(status) => match status.state {
+                    Capacity::Busy => Err(ConnectFailure::Busy),
+                    Capacity::Offline => Err(ConnectFailure::Offline),
+                    _ => Err(ConnectFailure::NoAnswer),
+                },
+                Err(_) => Err(ConnectFailure::NoAnswer),
             };
         }
     };

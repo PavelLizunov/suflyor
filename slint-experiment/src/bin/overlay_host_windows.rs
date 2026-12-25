@@ -908,7 +908,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         }
                     }
                     Err(_) => {
-                        if !p100::record_unavailable_if_current(live_gen) {
+                        if !p100::record_unavailable_for_route_if_current(
+                            &cfg_p100,
+                            live_gen,
+                            &expected_base,
+                            &expected_bearer,
+                        ) {
                             return;
                         }
                     }

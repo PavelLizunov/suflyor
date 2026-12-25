@@ -237,7 +237,9 @@ pub fn live_model_or(saved: &str) -> String {
 /// Record `status` into [`LiveState`] and, if the server advertises a different
 /// live model for an active `p100` route matching `expected_base_url` /
 /// `expected_bearer`, atomically save and publish `cfg.ai_p100_model` under the
-/// config write lock. Returns `None` if `generation` is stale.
+/// config write lock. Returns `None` if `generation` is stale or the active
+/// config route no longer matches `expected_base_url` / `expected_bearer`
+/// (without mutating global [`LiveState`]).
 pub fn sync_config_from_status_if_current(
     cfg: &crate::config::SharedConfig,
     generation: u64,
@@ -245,6 +247,14 @@ pub fn sync_config_from_status_if_current(
     expected_bearer: &str,
     status: &Status,
 ) -> Option<LiveState> {
+    let mut guard = cfg.write();
+    if current_live_generation() != generation
+        || guard.ai_provider != crate::config::P100_PROVIDER
+        || guard.ai_p100_base_url.trim() != expected_base_url.trim()
+        || guard.ai_p100_bearer.trim() != expected_bearer.trim()
+    {
+        return None;
+    }
     let live = record_status_if_current(generation, status)?;
     let new_model = match &live {
         LiveState::Available { model } | LiveState::Busy { model } if !model.is_empty() => {
@@ -252,13 +262,7 @@ pub fn sync_config_from_status_if_current(
         }
         _ => return Some(live),
     };
-    let mut guard = cfg.write();
-    if current_live_generation() != generation
-        || guard.ai_provider != crate::config::P100_PROVIDER
-        || guard.ai_p100_base_url.trim() != expected_base_url.trim()
-        || guard.ai_p100_bearer.trim() != expected_bearer.trim()
-        || guard.ai_p100_model == new_model
-    {
+    if guard.ai_p100_model == new_model {
         return Some(live);
     }
     let mut next = guard.clone();
@@ -272,6 +276,25 @@ pub fn sync_config_from_status_if_current(
         }
     }
     Some(live)
+}
+
+/// Mark [`LiveState::Unavailable`] only if `generation` is still current AND
+/// the active config route still points at the same `p100` URL and bearer.
+pub fn record_unavailable_for_route_if_current(
+    cfg: &crate::config::SharedConfig,
+    generation: u64,
+    expected_base_url: &str,
+    expected_bearer: &str,
+) -> bool {
+    let guard = cfg.read();
+    if current_live_generation() != generation
+        || guard.ai_provider != crate::config::P100_PROVIDER
+        || guard.ai_p100_base_url.trim() != expected_base_url.trim()
+        || guard.ai_p100_bearer.trim() != expected_bearer.trim()
+    {
+        return false;
+    }
+    record_unavailable_if_current(generation)
 }
 
 /// Record `status` into [`LiveState`] and, if the server advertises a different

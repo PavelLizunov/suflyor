@@ -490,3 +490,55 @@ fn stale_p100_generation_cannot_overwrite_newer_live_state() {
     );
     reset_live_state();
 }
+
+#[test]
+fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() {
+    let cfg: crate::config::SharedConfig =
+        std::sync::Arc::new(parking_lot::RwLock::new(crate::config::Config {
+            ai_provider: crate::config::P100_PROVIDER.into(),
+            ai_p100_base_url: "https://p100-new.example/v1".into(),
+            ai_p100_bearer: "new-key".into(),
+            ai_p100_model: "model-new".into(),
+            ..Default::default()
+        }));
+    let g = begin_live_update();
+    let _ = record_connected_if_current(g, "model-new");
+    let stale_status = Status {
+        state: Capacity::Available,
+        model: "model-old".into(),
+        request_state: RequestState::None,
+    };
+    assert_eq!(
+        sync_config_from_status_if_current(
+            &cfg,
+            g,
+            "https://p100-old.example/v1",
+            "new-key",
+            &stale_status,
+        ),
+        None
+    );
+    assert_eq!(
+        sync_config_from_status_if_current(
+            &cfg,
+            g,
+            "https://p100-new.example/v1",
+            "old-key",
+            &stale_status,
+        ),
+        None
+    );
+    assert!(!record_unavailable_for_route_if_current(
+        &cfg,
+        g,
+        "https://p100-old.example/v1",
+        "new-key",
+    ));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-new".into()
+        }
+    );
+    reset_live_state();
+}

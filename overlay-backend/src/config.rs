@@ -2449,7 +2449,10 @@ pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
             None => log::debug!("config .bak snapshot skipped (unreadable/unparseable)"),
         }
     }
-    std::fs::rename(&tmp, path).context("replace config")?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).context("replace config");
+    }
     Ok(())
 }
 
@@ -3048,6 +3051,30 @@ mod subscription_stt_tests {
         assert!(!exported.has_subscription_stt_consent());
         assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
         assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
+    }
+
+    #[test]
+    fn save_to_path_removes_temp_file_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // Make the destination a directory so `std::fs::rename(&tmp, &target)`
+        // fails reliably on every OS, and verify the unique `.tmp` file with
+        // full config secrets is deleted rather than left behind.
+        let target = dir.path().join("config.json");
+        std::fs::create_dir(&target).unwrap();
+        let cfg = Config {
+            ai_bearer: "secret-should-not-remain".into(),
+            ..Config::default()
+        };
+        assert!(save_to_path(&target, &cfg).is_err());
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "rename failure must not leave temp config files behind: {leftover:?}"
+        );
     }
 }
 
