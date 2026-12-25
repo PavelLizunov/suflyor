@@ -73,9 +73,23 @@ pub enum LiveState {
 }
 
 static LIVE_STATE: OnceLock<RwLock<LiveState>> = OnceLock::new();
+static LIVE_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn live_lock() -> &'static RwLock<LiveState> {
     LIVE_STATE.get_or_init(|| RwLock::new(LiveState::Unchecked))
+}
+
+/// Begin a new live-state check generation. Older in-flight checks comparing
+/// against this generation will be ignored before mutating global state.
+#[must_use]
+pub fn begin_live_update() -> u64 {
+    LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
+}
+
+/// Read the current live-state check generation.
+#[must_use]
+pub fn current_live_generation() -> u64 {
+    LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Pure conversion from a validated gateway [`Status`] to [`LiveState`].
@@ -102,9 +116,22 @@ pub fn live_state() -> LiveState {
 pub fn record_status(status: &Status) -> LiveState {
     let next = live_state_from_status(status);
     if let Ok(mut guard) = live_lock().write() {
+        LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *guard = next.clone();
     }
     next
+}
+
+/// Record a validated gateway [`Status`] only if `generation` is still current.
+/// Returns `None` when a newer check or route change has superseded it.
+pub fn record_status_if_current(generation: u64, status: &Status) -> Option<LiveState> {
+    let next = live_state_from_status(status);
+    let mut guard = live_lock().write().ok()?;
+    if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+        return None;
+    }
+    *guard = next.clone();
+    Some(next)
 }
 
 /// Record a verified live model after connecting or receiving a successful reply.
@@ -114,42 +141,71 @@ pub fn record_connected(model: &str) {
         return;
     }
     if let Ok(mut guard) = live_lock().write() {
+        LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *guard = LiveState::Available {
             model: trimmed.to_string(),
         };
     }
 }
 
+/// Record a verified live model only when `generation` has not been superseded.
+pub fn record_connected_if_current(generation: u64, model: &str) -> bool {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(mut guard) = live_lock().write() else {
+        return false;
+    };
+    if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+        return false;
+    }
+    *guard = LiveState::Available {
+        model: trimmed.to_string(),
+    };
+    true
+}
+
 /// Record that the Ninitux AI endpoint is currently unavailable or unreachable.
 pub fn record_unavailable() {
     if let Ok(mut guard) = live_lock().write() {
+        LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *guard = LiveState::Unavailable;
     }
+}
+
+/// Record unavailability only if `generation` is still current.
+pub fn record_unavailable_if_current(generation: u64) -> bool {
+    let Ok(mut guard) = live_lock().write() else {
+        return false;
+    };
+    if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+        return false;
+    }
+    *guard = LiveState::Unavailable;
+    true
 }
 
 /// Reset the in-memory live P100 state (used on route switch or tests).
 pub fn reset_live_state() {
     if let Ok(mut guard) = live_lock().write() {
+        LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         *guard = LiveState::Unchecked;
     }
 }
 
-/// Pure display-model resolver: returns the confirmed live model when available,
-/// `None` when the server is confirmed unavailable or busy without a model name
-/// (never echoing a stale deleted filename from `config.json`), and falls back
-/// to `saved` only while `Unchecked`.
+/// Pure display-model resolver: returns the confirmed live model ONLY when the
+/// gateway confirmed it (`Available` or `Busy` with a non-empty model). Returns
+/// `None` when `Unchecked` or `Unavailable` so a stale deleted model filename
+/// from `config.json` is never echoed into any UI view.
 #[must_use]
-pub fn resolve_display_model(live: &LiveState, saved: &str) -> Option<String> {
+pub fn resolve_display_model(live: &LiveState, _saved: &str) -> Option<String> {
     match live {
         LiveState::Available { model } | LiveState::Busy { model } => {
             let trimmed = model.trim();
             (!trimmed.is_empty()).then(|| trimmed.to_string())
         }
-        LiveState::Unavailable => None,
-        LiveState::Unchecked => {
-            let trimmed = saved.trim();
-            (!trimmed.is_empty()).then(|| trimmed.to_string())
-        }
+        LiveState::Unavailable | LiveState::Unchecked => None,
     }
 }
 
@@ -179,28 +235,57 @@ pub fn live_model_or(saved: &str) -> String {
 }
 
 /// Record `status` into [`LiveState`] and, if the server advertises a different
-/// live model for an active `p100` route, update `cfg.ai_p100_model` and persist
-/// best-effort. Returns `true` when `cfg.ai_p100_model` changed.
-pub fn sync_config_from_status(cfg: &crate::config::SharedConfig, status: &Status) -> bool {
-    let live = record_status(status);
+/// live model for an active `p100` route matching `expected_base_url` /
+/// `expected_bearer`, atomically save and publish `cfg.ai_p100_model` under the
+/// config write lock. Returns `None` if `generation` is stale.
+pub fn sync_config_from_status_if_current(
+    cfg: &crate::config::SharedConfig,
+    generation: u64,
+    expected_base_url: &str,
+    expected_bearer: &str,
+    status: &Status,
+) -> Option<LiveState> {
+    let live = record_status_if_current(generation, status)?;
     let new_model = match &live {
         LiveState::Available { model } | LiveState::Busy { model } if !model.is_empty() => {
             model.as_str()
         }
-        _ => return false,
+        _ => return Some(live),
     };
     let mut guard = cfg.write();
-    if guard.ai_provider != crate::config::P100_PROVIDER || guard.ai_p100_model == new_model {
-        return false;
+    if current_live_generation() != generation
+        || guard.ai_provider != crate::config::P100_PROVIDER
+        || guard.ai_p100_base_url.trim() != expected_base_url.trim()
+        || guard.ai_p100_bearer.trim() != expected_bearer.trim()
+        || guard.ai_p100_model == new_model
+    {
+        return Some(live);
     }
     let mut next = guard.clone();
     next.ai_p100_model = new_model.to_string();
-    *guard = next.clone();
-    drop(guard);
-    if let Err(err) = crate::config::save(&next) {
-        log::warn!("p100 live model config sync save failed: {err:#}");
+    match crate::config::save(&next) {
+        Ok(()) => {
+            *guard = next;
+        }
+        Err(err) => {
+            log::warn!("p100 live model config sync save failed: {err:#}");
+        }
     }
-    true
+    Some(live)
+}
+
+/// Record `status` into [`LiveState`] and, if the server advertises a different
+/// live model for an active `p100` route, atomically update and save
+/// `cfg.ai_p100_model`. Returns `true` when `cfg.ai_p100_model` changed.
+pub fn sync_config_from_status(cfg: &crate::config::SharedConfig, status: &Status) -> bool {
+    let generation = begin_live_update();
+    let (base_url, bearer) = {
+        let guard = cfg.read();
+        (guard.ai_p100_base_url.clone(), guard.ai_p100_bearer.clone())
+    };
+    let before = cfg.read().ai_p100_model.clone();
+    let _ = sync_config_from_status_if_current(cfg, generation, &base_url, &bearer, status);
+    cfg.read().ai_p100_model != before
 }
 
 /// Current P100 capacity for the supplied identity.
@@ -302,8 +387,11 @@ pub fn status(link: &str) -> Result<Status, SetupError> {
 }
 
 fn validate_status(reply: Status, identity: &Identity) -> Result<Status, SetupError> {
-    let empty_unavailable =
-        reply.model.is_empty() && matches!(reply.state, Capacity::Offline | Capacity::Unknown);
+    let empty_unavailable = reply.model.is_empty()
+        && matches!(
+            reply.state,
+            Capacity::Offline | Capacity::Unknown | Capacity::Busy
+        );
     if empty_unavailable || valid_model(&reply.model, identity) {
         Ok(reply)
     } else {

@@ -144,7 +144,7 @@ Column {
       id: nowPill
       visible: root.provider === 1 || root.provider === 5
       readonly property int nowState: root.strataBusy || (root.builtinBusy && !root.p("model-speed-running", false)) ? 2 : root.p("now-state", 4)
-      readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 ? Commons.Color.urgent : Commons.Color.muted
+      readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 || nowState === 6 ? Commons.Color.urgent : Commons.Color.muted
       width: parent.width
       height: pillText.implicitHeight + Style.space(8)
       radius: Style.cornerRadius
@@ -154,7 +154,7 @@ Column {
         x: Style.space(4)
         y: Style.space(4)
         width: parent.width - Style.space(8)
-        text: root.tr(nowPill.nowState === 1 ? "Working" : nowPill.nowState === 2 ? "Starting/Loading" : nowPill.nowState === 3 ? "Not answering" : nowPill.nowState === 4 ? "Not set up" : nowPill.nowState === 5 ? "Configured" : "Checking…")
+        text: root.tr(nowPill.nowState === 1 ? "Working" : nowPill.nowState === 2 ? "Starting/Loading" : nowPill.nowState === 3 ? "Not answering" : nowPill.nowState === 4 ? "Not set up" : nowPill.nowState === 5 ? "Configured" : nowPill.nowState === 6 ? "Busy" : "Checking…")
         color: nowPill.tone
       }
     }

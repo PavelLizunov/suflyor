@@ -330,7 +330,10 @@ fn validates_status_and_model_bearer_fields() {
         };
         assert_eq!(
             validate_status(status, &identity).is_ok(),
-            matches!(state, Capacity::Offline | Capacity::Unknown)
+            matches!(
+                state,
+                Capacity::Offline | Capacity::Unknown | Capacity::Busy
+            )
         );
     }
     for model in [&identity.token, &identity.link, &MODEL_TOKEN.to_owned()] {
@@ -431,7 +434,59 @@ fn live_state_hides_deleted_saved_model_when_offline_and_prefers_live_model() {
     );
 
     assert_eq!(
-        resolve_display_model(&LiveState::Unchecked, stale_saved).as_deref(),
-        Some(stale_saved)
+        resolve_display_model(&LiveState::Unchecked, stale_saved),
+        None,
+        "unchecked server must never display a stale saved model before live confirmation"
     );
+    assert_eq!(
+        resolve_request_model(&LiveState::Unchecked, stale_saved),
+        stale_saved
+    );
+}
+
+#[test]
+fn validate_status_accepts_busy_with_empty_model() {
+    let store = Store {
+        saved: Some(LINK.into()),
+        ..Default::default()
+    };
+    let identity = setup::resolve_answer_identity(&store, "").unwrap();
+    let status = Status {
+        state: Capacity::Busy,
+        model: String::new(),
+        request_state: RequestState::None,
+    };
+    assert_eq!(validate_status(status.clone(), &identity), Ok(status));
+}
+
+#[test]
+fn stale_p100_generation_cannot_overwrite_newer_live_state() {
+    let g1 = begin_live_update();
+    let g2 = begin_live_update();
+    let newer = Status {
+        state: Capacity::Available,
+        model: "model-b".into(),
+        request_state: RequestState::None,
+    };
+    let older = Status {
+        state: Capacity::Available,
+        model: "model-a".into(),
+        request_state: RequestState::None,
+    };
+    assert_eq!(
+        record_status_if_current(g2, &newer),
+        Some(LiveState::Available {
+            model: "model-b".into()
+        })
+    );
+    assert_eq!(record_status_if_current(g1, &older), None);
+    assert!(!record_unavailable_if_current(g1));
+    assert!(!record_connected_if_current(g1, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    reset_live_state();
 }

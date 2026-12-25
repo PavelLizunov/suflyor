@@ -1440,7 +1440,10 @@ mod tests {
             settings_readiness_summary(&c),
             "Answers: Ninitux AI · Speech: Groq"
         );
-        assert_eq!(settings_ai_detail(&c), "Ninitux AI · qwen-p100");
+        // Before live status confirms a model, Ninitux AI never displays a
+        // stale saved model name (nor leaks host/token).
+        assert_eq!(settings_ai_detail(&c), "Ninitux AI");
+        assert!(!settings_ai_detail(&c).contains("qwen-p100"));
         assert!(!settings_ai_detail(&c).contains("ninitux.com"));
         assert!(!settings_ai_detail(&c).contains("scoped-p100-token"));
     }

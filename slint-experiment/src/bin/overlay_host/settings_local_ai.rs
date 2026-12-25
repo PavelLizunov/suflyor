@@ -2554,7 +2554,7 @@ pub(crate) fn p100_now_card(
             } else {
                 model.trim().to_string()
             },
-            2,
+            6,
             if ru {
                 "Сервер Ninitux AI занят другой задачей."
             } else {
@@ -2602,20 +2602,31 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
             return;
         }
         let generation = begin_now_check(win);
+        let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
         let weak = win.as_weak();
         let snap = cfg.clone();
         std::thread::spawn(move || {
-            let live = match overlay_backend::guided_setup::p100::status("") {
-                Ok(status) => overlay_backend::guided_setup::p100::record_status(&status),
+            use overlay_backend::guided_setup::p100;
+            let probed = p100::status("");
+            if !now_check_is_current(generation) || p100::current_live_generation() != live_gen {
+                return;
+            }
+            let live = match probed {
+                Ok(status) => match p100::record_status_if_current(live_gen, &status) {
+                    Some(live) => live,
+                    None => return,
+                },
                 Err(_) => {
-                    overlay_backend::guided_setup::p100::record_unavailable();
-                    overlay_backend::guided_setup::p100::LiveState::Unavailable
+                    if !p100::record_unavailable_if_current(live_gen) {
+                        return;
+                    }
+                    p100::LiveState::Unavailable
                 }
             };
             let (title, state, notice) = p100_now_card(&live, true, ru);
             let rows = super::settings_controller::active_rows(&snap);
             let _ = slint::invoke_from_event_loop(move || {
-                if now_check_is_current(generation) {
+                if now_check_is_current(generation) && p100::current_live_generation() == live_gen {
                     if let Some(w) = weak.upgrade() {
                         w.set_now_title(SharedString::from(title));
                         w.set_now_state(state);
@@ -3587,7 +3598,7 @@ mod p100_now_card_tests {
             false,
         );
         assert_eq!(title, "Ninitux AI");
-        assert_eq!(state, 2);
+        assert_eq!(state, 6);
         assert!(notice.contains("busy"));
     }
 }

@@ -299,7 +299,11 @@ mod tile_heading_tests {
             "scoped-p100-token",
         );
         let label = active_stack_label(&cfg);
-        assert!(label.contains("qwen"), "{label}");
+        assert!(label.contains("Ninitux AI"), "{label}");
+        assert!(
+            !label.contains("qwen-p100"),
+            "unchecked P100 must not display stale saved model: {label}"
+        );
         assert!(!label.contains("old"), "{label}");
     }
 

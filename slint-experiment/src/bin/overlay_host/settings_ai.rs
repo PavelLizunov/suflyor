@@ -1830,63 +1830,166 @@ pub(crate) fn wire_ai_settings(
             }));
             #[cfg(any(windows, target_os = "linux"))]
             if is_p100 {
-                let configured = {
+                let (configured, expected_base, expected_bearer, base_endpoint) = {
                     let c = cfg_c.read();
                     let ep = c.ai_endpoint(false);
-                    !ep.base_url.trim().is_empty() && !ep.bearer.trim().is_empty()
+                    let ok = !ep.base_url.trim().is_empty() && !ep.bearer.trim().is_empty();
+                    (
+                        ok,
+                        c.ai_p100_base_url.clone(),
+                        c.ai_p100_bearer.clone(),
+                        ep,
+                    )
                 };
+                if !configured {
+                    let msg = if ui_is_ru {
+                        "Ninitux AI ещё не подключён. Откройте мастер настройки для подключения."
+                    } else {
+                        "Ninitux AI is not connected yet. Open guided setup to connect it."
+                    };
+                    let (title, state, notice) = super::settings_local_ai::p100_now_card(
+                        &overlay_backend::guided_setup::p100::LiveState::Unchecked,
+                        false,
+                        ui_is_ru,
+                    );
+                    w.set_now_title(SharedString::from(title));
+                    w.set_now_state(state);
+                    w.set_now_notice(SharedString::from(notice));
+                    w.set_ai_local_test_result(SharedString::from(msg));
+                    return;
+                }
+                let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
                 let weak_res = w.as_weak();
                 let cfg_worker = cfg_c.clone();
                 let overlay_worker = overlay_c.clone();
                 std::thread::spawn(move || {
-                    let live = match overlay_backend::guided_setup::p100::status("") {
+                    use overlay_backend::guided_setup::p100::{self, LiveState};
+                    let probed_status = p100::status("");
+                    // Abort BEFORE mutating LiveState or config if a newer check superseded this one.
+                    if !super::settings_local_ai::now_check_is_current(generation)
+                        || p100::current_live_generation() != live_gen
+                    {
+                        return;
+                    }
+                    let (live, msg) = match probed_status {
                         Ok(status) => {
-                            let _ = overlay_backend::guided_setup::p100::sync_config_from_status(
-                                &cfg_worker,
-                                &status,
-                            );
-                            overlay_backend::guided_setup::p100::live_state()
+                            let mapped = p100::live_state_from_status(&status);
+                            match &mapped {
+                                LiveState::Available { model } => {
+                                    // Verify the actual model bearer + endpoint with a real probe
+                                    // before claiming "Connection works".
+                                    let mut probe_ep = base_endpoint.clone();
+                                    probe_ep.model = model.clone();
+                                    let answer_ok = tokio::runtime::Builder::new_current_thread()
+                                        .enable_all()
+                                        .build()
+                                        .ok()
+                                        .and_then(|rt| {
+                                            rt.block_on(overlay_backend::ai::probe_compatible_answer(
+                                                &probe_ep,
+                                            ))
+                                            .ok()
+                                        })
+                                        .is_some_and(|ans| !ans.trim().is_empty());
+                                    if !super::settings_local_ai::now_check_is_current(generation)
+                                        || p100::current_live_generation() != live_gen
+                                    {
+                                        return;
+                                    }
+                                    if answer_ok {
+                                        let Some(synced) = p100::sync_config_from_status_if_current(
+                                            &cfg_worker,
+                                            live_gen,
+                                            &expected_base,
+                                            &expected_bearer,
+                                            &status,
+                                        ) else {
+                                            return;
+                                        };
+                                        (
+                                            synced,
+                                            if ui_is_ru {
+                                                "Подключение работает"
+                                            } else {
+                                                "Connection works"
+                                            },
+                                        )
+                                    } else {
+                                        if !p100::record_unavailable_if_current(live_gen) {
+                                            return;
+                                        }
+                                        (
+                                            LiveState::Unavailable,
+                                            if ui_is_ru {
+                                                "Проверка ключа или модели Ninitux AI не прошла. Переподключите его через мастер настройки."
+                                            } else {
+                                                "Ninitux AI key or model check failed. Reconnect through guided setup."
+                                            },
+                                        )
+                                    }
+                                }
+                                LiveState::Busy { .. } => {
+                                    let Some(synced) = p100::sync_config_from_status_if_current(
+                                        &cfg_worker,
+                                        live_gen,
+                                        &expected_base,
+                                        &expected_bearer,
+                                        &status,
+                                    ) else {
+                                        return;
+                                    };
+                                    (
+                                        synced,
+                                        if ui_is_ru {
+                                            "Сервер Ninitux AI занят другой задачей."
+                                        } else {
+                                            "The Ninitux AI server is busy with another task."
+                                        },
+                                    )
+                                }
+                                _ => {
+                                    let Some(synced) = p100::record_status_if_current(live_gen, &status) else {
+                                        return;
+                                    };
+                                    (
+                                        synced,
+                                        if ui_is_ru {
+                                            "Модель Ninitux AI сейчас недоступна на сервере."
+                                        } else {
+                                            "The Ninitux AI model is currently unavailable on the server."
+                                        },
+                                    )
+                                }
+                            }
                         }
                         Err(_) => {
-                            overlay_backend::guided_setup::p100::record_unavailable();
-                            overlay_backend::guided_setup::p100::LiveState::Unavailable
+                            if !p100::record_unavailable_if_current(live_gen) {
+                                return;
+                            }
+                            (
+                                LiveState::Unavailable,
+                                if ui_is_ru {
+                                    "Модель Ninitux AI сейчас недоступна на сервере."
+                                } else {
+                                    "The Ninitux AI model is currently unavailable on the server."
+                                },
+                            )
                         }
                     };
                     let (title, state, notice) =
-                        super::settings_local_ai::p100_now_card(&live, configured, ui_is_ru);
-                    let msg = match &live {
-                        overlay_backend::guided_setup::p100::LiveState::Available { .. } => {
-                            if ui_is_ru {
-                                "Подключение работает"
-                            } else {
-                                "Connection works"
-                            }
-                        }
-                        overlay_backend::guided_setup::p100::LiveState::Busy { .. } => {
-                            if ui_is_ru {
-                                "Сервер Ninitux AI занят другой задачей."
-                            } else {
-                                "The Ninitux AI server is busy with another task."
-                            }
-                        }
-                        _ => {
-                            if ui_is_ru {
-                                "Модель Ninitux AI сейчас недоступна на сервере."
-                            } else {
-                                "The Ninitux AI model is currently unavailable on the server."
-                            }
-                        }
-                    }
-                    .to_string();
+                        super::settings_local_ai::p100_now_card(&live, true, ui_is_ru);
+                    let msg = msg.to_string();
                     let snap = cfg_worker.read().clone();
                     let rows = super::settings_controller::active_rows(&snap);
                     let stack = active_stack_label(&snap);
                     let _ = slint::invoke_from_event_loop(move || {
+                        if !super::settings_local_ai::now_check_is_current(generation)
+                            || p100::current_live_generation() != live_gen
+                        {
+                            return;
+                        }
                         if let Some(o) = overlay_worker.upgrade() {
                             o.set_active_stack(SharedString::from(stack));
-                        }
-                        if !super::settings_local_ai::now_check_is_current(generation) {
-                            return;
                         }
                         if let Some(w) = weak_res.upgrade() {
                             w.set_now_title(SharedString::from(title));

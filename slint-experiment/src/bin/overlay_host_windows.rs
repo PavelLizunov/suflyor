@@ -879,25 +879,45 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     {
         let cfg_p100 = cfg.clone();
         let overlay_p100 = overlay.as_weak();
-        let should_probe_p100 = {
+        let p100_startup = {
             let c = cfg.read();
-            c.ai_provider == overlay_backend::config::P100_PROVIDER
-                && !c.ai_endpoint(false).bearer.trim().is_empty()
+            (c.ai_provider == overlay_backend::config::P100_PROVIDER
+                && !c.ai_endpoint(false).bearer.trim().is_empty())
+            .then(|| (c.ai_p100_base_url.clone(), c.ai_p100_bearer.clone()))
         };
-        if should_probe_p100 {
+        if let Some((expected_base, expected_bearer)) = p100_startup {
+            let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
             std::thread::spawn(move || {
-                match overlay_backend::guided_setup::p100::status("") {
+                use overlay_backend::guided_setup::p100;
+                let probed = p100::status("");
+                if p100::current_live_generation() != live_gen {
+                    return;
+                }
+                match probed {
                     Ok(status) => {
-                        let _ = overlay_backend::guided_setup::p100::sync_config_from_status(
-                            &cfg_p100, &status,
-                        );
+                        if p100::sync_config_from_status_if_current(
+                            &cfg_p100,
+                            live_gen,
+                            &expected_base,
+                            &expected_bearer,
+                            &status,
+                        )
+                        .is_none()
+                        {
+                            return;
+                        }
                     }
                     Err(_) => {
-                        overlay_backend::guided_setup::p100::record_unavailable();
+                        if !p100::record_unavailable_if_current(live_gen) {
+                            return;
+                        }
                     }
                 }
                 let label = active_stack_label(&cfg_p100.read());
                 let _ = slint::invoke_from_event_loop(move || {
+                    if p100::current_live_generation() != live_gen {
+                        return;
+                    }
                     if let Some(o) = overlay_p100.upgrade() {
                         o.set_active_stack(SharedString::from(label));
                     }

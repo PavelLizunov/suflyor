@@ -241,25 +241,39 @@ pub(crate) fn is_p100_endpoint(endpoint: &AiEndpoint) -> bool {
         && crate::config::p100_origin_allowed(&endpoint.base_url)
 }
 
-pub(crate) fn record_p100_success(endpoint: &AiEndpoint) {
-    if is_p100_endpoint(endpoint) && !endpoint.model.trim().is_empty() {
-        crate::guided_setup::p100::record_connected(&endpoint.model);
+pub(crate) fn record_p100_success_if_current(
+    generation: u64,
+    endpoint: &AiEndpoint,
+    response_model: Option<&str>,
+) {
+    if !is_p100_endpoint(endpoint) {
+        return;
+    }
+    let model = response_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| endpoint.model.trim());
+    if !model.is_empty() {
+        let _ = crate::guided_setup::p100::record_connected_if_current(generation, model);
     }
 }
 
 /// When a Ninitux AI (P100) request fails because the model was swapped or the
 /// worker went offline (`400`/`404`/`422`/`503`) or transport failed, refresh
-/// the live gateway status once. Returns `Some(new_model)` if the server is
-/// available with a different active model so the caller can retry once.
+/// the live gateway status once (guarded by `generation` so a stale reply never
+/// overwrites a newer check). Returns `Some((new_model, next_generation))` if
+/// the server is available with a different active model so the caller can
+/// retry once.
 pub(crate) async fn refresh_p100_model_on_error(
     endpoint: &AiEndpoint,
     status_code: Option<u16>,
-) -> Option<String> {
+    generation: u64,
+) -> Option<(String, u64)> {
     if !is_p100_endpoint(endpoint) {
         return None;
     }
     let Some(code) = status_code else {
-        crate::guided_setup::p100::record_unavailable();
+        let _ = crate::guided_setup::p100::record_unavailable_if_current(generation);
         return None;
     };
     if !matches!(code, 400 | 404 | 422 | 503) {
@@ -272,23 +286,19 @@ pub(crate) async fn refresh_p100_model_on_error(
     .await;
     match probed {
         Ok(Ok(Ok(status))) => {
-            let live = crate::guided_setup::p100::record_status(&status);
+            let live = crate::guided_setup::p100::record_status_if_current(generation, &status)?;
             match live {
                 crate::guided_setup::p100::LiveState::Available { model }
                     if !model.is_empty() && model != endpoint.model =>
                 {
-                    log::info!(
-                        "Ninitux AI model refreshed from gateway ({} -> {})",
-                        endpoint.model,
-                        model
-                    );
-                    Some(model)
+                    log::info!("Ninitux AI active model refreshed from gateway");
+                    Some((model, crate::guided_setup::p100::current_live_generation()))
                 }
                 _ => None,
             }
         }
         _ => {
-            crate::guided_setup::p100::record_unavailable();
+            let _ = crate::guided_setup::p100::record_unavailable_if_current(generation);
             None
         }
     }

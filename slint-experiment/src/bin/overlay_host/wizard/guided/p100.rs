@@ -1563,7 +1563,11 @@ fn connect_and_verify(
         Err(_) => {
             return match p100::status(link) {
                 Ok(status) => {
-                    let _ = p100::record_status(&status);
+                    if before.ai_provider == config::P100_PROVIDER
+                        && current(rt, generation, global)
+                    {
+                        let _ = p100::record_status(&status);
+                    }
                     match status.state {
                         Capacity::Busy => Err(ConnectFailure::Busy),
                         Capacity::Offline => Err(ConnectFailure::Offline),
@@ -1571,15 +1575,16 @@ fn connect_and_verify(
                     }
                 }
                 Err(_) => {
-                    p100::record_unavailable();
+                    if before.ai_provider == config::P100_PROVIDER
+                        && current(rt, generation, global)
+                    {
+                        p100::record_unavailable();
+                    }
                     Err(ConnectFailure::NoAnswer)
                 }
             };
         }
     };
-    if connection.base_url.trim() == config::P100_RELEASE_BASE_URL {
-        p100::record_connected(&connection.model);
-    }
     if connection.base_url.trim().is_empty()
         || connection.model.trim().is_empty()
         || !safe_base_url(&connection.base_url)
@@ -1595,10 +1600,8 @@ fn connect_and_verify(
     if !current(rt, generation, global) {
         return Err(ConnectFailure::Race);
     }
-    // Build the complete named P100 route on a private clone first. This proves
-    // that the real resolver (`ai_endpoint(false)`) returns the remote candidate
-    // without touching the saved local/cloud credentials. The live probe then
-    // runs against that resolved remote endpoint, not the local-only helper.
+    // Build the complete named P100 route on a private clone first WITHOUT
+    // mutating global P100 LiveState before confirmation, probe, and save_route.
     let mut candidate = cfg.read().clone();
     candidate
         .set_guided_p100_route(
@@ -1607,16 +1610,17 @@ fn connect_and_verify(
             &connection.access_token,
         )
         .map_err(|_| ConnectFailure::KeepVision)?;
-    let resolved = candidate.ai_endpoint(false);
+    let mut resolved = candidate.ai_endpoint(false);
     let expected_base = expected_base_url(&connection.base_url);
     if resolved.is_local
         || resolved.protocol != AiProtocol::OpenAiCompatible
         || resolved.base_url != expected_base
-        || resolved.model != connection.model
         || resolved.bearer != connection.access_token.trim()
     {
         return Err(ConnectFailure::NoAnswer);
     }
+    // Probe the candidate's advertised model explicitly without touching global LiveState.
+    resolved.model = connection.model.clone();
     let answer = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -1637,6 +1641,9 @@ fn connect_and_verify(
     })?;
     if !current(rt, generation, global) {
         return Err(ConnectFailure::Race);
+    }
+    if connection.base_url.trim() == config::P100_RELEASE_BASE_URL {
+        p100::record_connected(&connection.model);
     }
     // Read back through the same resolver the normal ask path uses.
     let live = cfg.read();

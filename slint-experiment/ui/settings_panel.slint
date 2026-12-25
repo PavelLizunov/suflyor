@@ -2941,8 +2941,8 @@ export component SettingsWindow inherits Window {
                                 alignment: start;
                                 Text {
                                     property <int> state: root.strata-busy || (root.builtin-busy && !root.model-speed-running) ? 2 : root.now-state;
-                                    text: self.state == 1 ? @tr("Working") : self.state == 2 ? @tr("Starting/Loading") : self.state == 3 ? @tr("Not answering") : self.state == 4 ? @tr("Not set up") : self.state == 5 ? @tr("Configured") : @tr("Checking…");
-                                    color: self.state == 3 ? Theme.danger : self.state == 1 ? Theme.success : Theme.text-secondary;
+                                    text: self.state == 1 ? @tr("Working") : self.state == 2 ? @tr("Starting/Loading") : self.state == 3 ? @tr("Not answering") : self.state == 4 ? @tr("Not set up") : self.state == 5 ? @tr("Configured") : self.state == 6 ? @tr("Busy") : @tr("Checking…");
+                                    color: self.state == 3 ? Theme.danger : self.state == 1 ? Theme.success : self.state == 6 ? Theme.warning : Theme.text-secondary;
                                     font-size: Metrics.font-label;
                                     vertical-alignment: center;
                                     wrap: word-wrap;

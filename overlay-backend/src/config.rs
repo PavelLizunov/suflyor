@@ -2398,17 +2398,27 @@ fn migrate_macos_gigaam_default(cfg: &mut Config, managed_ready: bool) -> bool {
     }
 }
 
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CONFIG_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
+    let _save_guard = CONFIG_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let bytes = serde_json::to_vec_pretty(cfg)?;
-    // Atomic write: stream into a sibling temp file, then rename over the
+    // Atomic write: stream into a unique sibling temp file, then rename over the
     // target. A rename within the same directory is atomic on NTFS, so a crash
     // / power loss / full disk mid-write leaves either the OLD complete config
     // or the NEW complete one on disk — never a truncated file that the next
     // load() would fail to parse and silently replace with Config::defaults()
     // (wiping the user's live keys / profiles / devices / hotkeys). On Windows
     // std::fs::rename overwrites the destination (MoveFileEx replace-existing).
-    let tmp = path.with_extension("json.tmp");
-    crate::paths::write_private(&tmp, &bytes).context("write config (tmp)")?;
+    let seq = CONFIG_SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+    if let Err(err) = crate::paths::write_private(&tmp, &bytes).context("write config (tmp)") {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
 
     // Keep ONE generation of the previous on-disk config as config.json.bak
     // before we replace it. Atomic-save already guarantees we never see a torn

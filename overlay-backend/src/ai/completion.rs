@@ -1,8 +1,8 @@
 use super::control::{
     apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
-    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url, record_p100_success,
-    refresh_p100_model_on_error, resolve_managed_mlx_endpoint, transport_failure_kind,
-    PROMPT_CACHE,
+    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url, is_p100_endpoint,
+    record_p100_success_if_current, refresh_p100_model_on_error, resolve_managed_mlx_endpoint,
+    transport_failure_kind, PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
 use super::provider;
@@ -160,6 +160,30 @@ fn check_deep_lock_endpoint(endpoint: &AiEndpoint) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum P100RetryDecision {
+    TryModelRefresh,
+    MarkUnavailableKeepBudget,
+    FailAfterRefresh,
+    NormalLoop,
+}
+
+fn decide_p100_error(
+    is_p100: bool,
+    status_code: Option<u16>,
+    already_refreshed: bool,
+) -> P100RetryDecision {
+    if !is_p100 {
+        return P100RetryDecision::NormalLoop;
+    }
+    match status_code {
+        Some(400 | 404 | 422 | 503) if !already_refreshed => P100RetryDecision::TryModelRefresh,
+        Some(400 | 404 | 422 | 503) => P100RetryDecision::FailAfterRefresh,
+        None => P100RetryDecision::MarkUnavailableKeepBudget,
+        Some(_) => P100RetryDecision::NormalLoop,
+    }
+}
+
 async fn complete_with_usage_unlocked(
     endpoint: &AiEndpoint,
     messages: Vec<ChatMessage>,
@@ -169,43 +193,61 @@ async fn complete_with_usage_unlocked(
     const MAX_ATTEMPTS: usize = 3;
     let mut current_endpoint = endpoint.clone();
     let mut p100_refreshed = false;
-    let mut last_err = None;
+    let mut p100_gen = crate::guided_setup::p100::current_live_generation();
+    let mut attempt: usize = 1;
 
-    for attempt in 1..=MAX_ATTEMPTS {
+    loop {
         check_deep_lock_endpoint(&current_endpoint)?;
         let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(current_endpoint.clone()).await?;
 
         check_deep_lock_endpoint(&resolved)?;
         match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
             Ok(result) => {
-                record_p100_success(&resolved);
+                record_p100_success_if_current(p100_gen, &resolved, None);
                 return Ok(result);
             }
             Err(e) => {
-                let msg = format!("{e:#}");
-                if !p100_refreshed {
-                    let status_code = parse_http_status_code(&msg);
-                    if let Some(new_model) =
-                        refresh_p100_model_on_error(&resolved, status_code).await
-                    {
-                        p100_refreshed = true;
-                        current_endpoint.model = new_model;
-                        continue;
-                    }
-                    if status_code.is_some_and(|c| matches!(c, 400 | 404 | 422 | 503))
-                        || status_code.is_none()
-                    {
-                        p100_refreshed = true;
-                    }
+                // Always handle explicit RateLimit (HTTP 429) before P100 error
+                // classification so 429 never falls into the transport/None branch
+                // and wrongly marks P100 unavailable.
+                if e.is::<crate::RateLimit>() {
+                    log::warn!("AI complete rate-limited (no retry)");
+                    return Err(e);
                 }
-                if e.is::<crate::RateLimit>() || is_permanent_ai_error(&msg) {
+                let msg = format!("{e:#}");
+                let status_code = parse_http_status_code(&msg);
+                match decide_p100_error(is_p100_endpoint(&resolved), status_code, p100_refreshed) {
+                    P100RetryDecision::TryModelRefresh => {
+                        p100_refreshed = true;
+                        if let Some((new_model, next_gen)) =
+                            refresh_p100_model_on_error(&resolved, status_code, p100_gen).await
+                        {
+                            current_endpoint.model = new_model;
+                            p100_gen = next_gen;
+                            // Perform exactly one immediate retry with the
+                            // refreshed model (even if this was attempt 3).
+                            continue;
+                        }
+                    }
+                    P100RetryDecision::FailAfterRefresh => {
+                        log::warn!(
+                            "AI complete P100 failure after model refresh (no further retry): {msg}"
+                        );
+                        return Err(e);
+                    }
+                    P100RetryDecision::MarkUnavailableKeepBudget => {
+                        let _ = refresh_p100_model_on_error(&resolved, None, p100_gen).await;
+                    }
+                    P100RetryDecision::NormalLoop => {}
+                }
+
+                if is_permanent_ai_error(&msg) {
                     log::warn!("AI complete permanent failure (no retry): {msg}");
                     return Err(e);
                 }
-                if attempt == MAX_ATTEMPTS {
+                if attempt >= MAX_ATTEMPTS {
                     log::warn!("AI complete final attempt {} failed: {msg}", attempt);
-                    last_err = Some(e);
-                    break;
+                    return Err(e);
                 }
                 let delay_ms = 1000u64 * (1u64 << (attempt - 1)); // 1s, 2s, 4s
                 log::warn!(
@@ -214,11 +256,11 @@ async fn complete_with_usage_unlocked(
                     MAX_ATTEMPTS,
                     delay_ms
                 );
+                attempt += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| anyhow!("AI complete failed without specific error")))
 }
 
 fn parse_http_status_code(msg: &str) -> Option<u16> {
@@ -356,4 +398,37 @@ pub async fn count_chat_tokens(
         .get("input_tokens")
         .and_then(Value::as_u64)
         .ok_or_else(|| anyhow!("local prompt token count missing"))
+}
+
+#[cfg(test)]
+mod p100_retry_tests {
+    use super::*;
+
+    #[test]
+    fn p100_retry_policy_handles_404_503_transport_and_second_failure() {
+        // First 404/503 triggers a single model refresh.
+        assert_eq!(
+            decide_p100_error(true, Some(404), false),
+            P100RetryDecision::TryModelRefresh
+        );
+        // After model refresh, a subsequent 503 fails immediately (no 3rd send).
+        assert_eq!(
+            decide_p100_error(true, Some(503), true),
+            P100RetryDecision::FailAfterRefresh
+        );
+        // Transport failure does not consume the HTTP-status refresh budget.
+        assert_eq!(
+            decide_p100_error(true, None, false),
+            P100RetryDecision::MarkUnavailableKeepBudget
+        );
+        // 500 stays in the normal transient retry loop; non-P100 always NormalLoop.
+        assert_eq!(
+            decide_p100_error(true, Some(500), false),
+            P100RetryDecision::NormalLoop
+        );
+        assert_eq!(
+            decide_p100_error(false, Some(404), false),
+            P100RetryDecision::NormalLoop
+        );
+    }
 }

@@ -1580,11 +1580,11 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
                 }
                 LiveState::Unchecked => (
                     base_ready,
-                    endpoint_detail(&snap.ai_provider, &answers, ru),
+                    provider_name(&snap.ai_provider, ru).to_string(),
                     if ru {
-                        "Не настроено: укажите ключ и модель в AI-провайдерах"
+                        "Не настроено: подключите Ninitux AI через мастер настройки"
                     } else {
-                        "Not set up: enter the key and model in AI providers"
+                        "Not set up: connect Ninitux AI through guided setup"
                     },
                 ),
             }
@@ -1613,22 +1613,46 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     } else {
         snap.vision_provider.as_str()
     };
+    let (vision_ready, vision_detail) = if vision_provider == config::P100_PROVIDER {
+        let p100_live = overlay_backend::guided_setup::p100::live_state();
+        let base_ready = vision.as_ref().is_some_and(|ep| endpoint_ready(ep, false));
+        let ready = base_ready
+            && !matches!(
+                p100_live,
+                overlay_backend::guided_setup::p100::LiveState::Unavailable
+            );
+        let detail = match vision.as_ref() {
+            Some(ep) => match overlay_backend::guided_setup::p100::resolve_display_model(
+                &p100_live, &ep.model,
+            ) {
+                Some(model) => format!("{} · {}", provider_name(vision_provider, ru), model),
+                None => provider_name(vision_provider, ru).to_string(),
+            },
+            None => String::new(),
+        };
+        (ready, detail)
+    } else {
+        (
+            vision.as_ref().is_some_and(|ep| {
+                endpoint_ready(
+                    ep,
+                    snap.vision_provider == "cloud" && !snap.vision_base_url.trim().is_empty(),
+                )
+            }),
+            vision
+                .as_ref()
+                .map(|ep| endpoint_detail(vision_provider, ep, ru))
+                .unwrap_or_default(),
+        )
+    };
     let vision_row = row(
         if ru {
             "Скриншоты (F8)"
         } else {
             "Screenshots (F8)"
         },
-        vision.as_ref().is_some_and(|ep| {
-            endpoint_ready(
-                ep,
-                snap.vision_provider == "cloud" && !snap.vision_base_url.trim().is_empty(),
-            )
-        }),
-        vision
-            .as_ref()
-            .map(|ep| endpoint_detail(vision_provider, ep, ru))
-            .unwrap_or_default(),
+        vision_ready,
+        vision_detail,
         match (snap.vision_provider.as_str(), ru) {
             ("off", true) => "Выключено: выберите модель для скриншотов",
             ("off", false) => "Off: choose a model for screenshots",
@@ -2501,7 +2525,11 @@ mod tests {
         let rows = active_rows(&c);
         assert!(rows[0].installed, "a verified P100 route is set up");
         assert!(rows[0].detail.contains("Ninitux AI"), "{}", rows[0].detail);
-        assert!(rows[0].detail.contains("qwen-p100"), "{}", rows[0].detail);
+        assert!(
+            !rows[0].detail.contains("qwen-p100"),
+            "unchecked P100 must not show stale saved model: {}",
+            rows[0].detail
+        );
         assert!(!rows[0].detail.contains("old-cloud-model"));
         assert!(!rows[0].detail.contains("scoped-p100-token"));
         assert!(!rows[0].detail.contains("ninitux.com"));
