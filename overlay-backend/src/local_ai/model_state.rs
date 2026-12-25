@@ -29,23 +29,60 @@ pub fn default_root() -> PathBuf {
     })
 }
 
+fn same_loopback_managed_target(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (reqwest::Url::parse(a), reqwest::Url::parse(b)) else {
+        return false;
+    };
+    let is_loopback = |u: &reqwest::Url| match u.host() {
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    is_loopback(&ua)
+        && is_loopback(&ub)
+        && ua.port_or_known_default().is_some()
+        && ua.port_or_known_default() == ub.port_or_known_default()
+}
+
 /// Preserve the origin URL of a separately saved `vision_local_bearer` that
 /// previously inherited `ai_local_base_url`, so moving the text route to
 /// another server (managed llama.cpp, Strata, Basalt, or another external host)
 /// never sends the old Vision token to the new text endpoint. When switching to
-/// a managed local engine on the SAME URL (which never accepts bearer auth) or
-/// when the previous URL cannot be normalized, clear the unbound token.
+/// a managed local engine whose URL/loopback port matches either the inherited
+/// or explicitly pinned Vision URL (managed engines never accept bearer auth),
+/// or when the previous URL cannot be normalized, clear `vision_local_bearer`.
 pub(crate) fn retain_local_vision_token_origin(
     cfg: &mut crate::config::Config,
     new_text_url: &str,
     new_is_managed: bool,
 ) {
-    if !cfg.vision_local_base_url.trim().is_empty() || cfg.vision_local_bearer.is_empty() {
+    if cfg.vision_local_bearer.is_empty() {
         return;
     }
     let new_norm = crate::ai::normalize_compatible_base_url(new_text_url).ok();
+    if !cfg.vision_local_base_url.trim().is_empty() {
+        if new_is_managed {
+            let vision_norm =
+                crate::ai::normalize_compatible_base_url(&cfg.vision_local_base_url).ok();
+            let same_target = match (vision_norm.as_deref(), new_norm.as_deref()) {
+                (Some(v), Some(n)) => v == n || same_loopback_managed_target(v, n),
+                _ => false,
+            };
+            if same_target {
+                cfg.vision_local_bearer.clear();
+            }
+        }
+        return;
+    }
     match crate::ai::normalize_compatible_base_url(&cfg.ai_local_base_url) {
-        Ok(old) if new_norm.as_deref() != Some(old.as_str()) => {
+        Ok(old)
+            if new_norm.as_deref() != Some(old.as_str())
+                && !(new_is_managed
+                    && new_norm
+                        .as_deref()
+                        .is_some_and(|n| same_loopback_managed_target(&old, n))) =>
+        {
             cfg.vision_local_base_url = old;
         }
         Ok(_) if new_is_managed => {
@@ -729,5 +766,34 @@ mod managed_bearer_isolation_tests {
         };
         apply_strata_choice(&mut cfg_same_port, "strata-model");
         assert!(cfg_same_port.vision_local_bearer.is_empty());
+
+        // Two-step hop: external :8090 -> managed llama :8080 (pins vision_local_base_url
+        // to :8090) -> managed Strata :8090 must clear vision_local_bearer so F8 never
+        // sends the old external key to managed Strata.
+        let mut cfg_two_step = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://localhost:8090/v1".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "ext-two-step-vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        apply_llama_choice(&mut cfg_two_step, root, &choice);
+        assert_eq!(
+            cfg_two_step.vision_local_base_url,
+            "http://localhost:8090/v1"
+        );
+        assert_eq!(
+            cfg_two_step.vision_local_bearer,
+            "ext-two-step-vision-secret"
+        );
+        apply_strata_choice(&mut cfg_two_step, "strata-model");
+        assert!(
+            cfg_two_step.vision_local_bearer.is_empty(),
+            "two-step external :8090 -> llama -> managed Strata :8090 must clear vision bearer"
+        );
+        let vep = cfg_two_step.vision_endpoint().expect("vision endpoint");
+        assert!(vep.bearer.is_empty());
     }
 }

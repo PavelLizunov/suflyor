@@ -3731,6 +3731,33 @@ pub(crate) fn wire_strata(
                         if stop_spawned_strata {
                             if spawned_new_strata {
                                 overlay_backend::local_ai::stop_strata();
+                                // `start_strata_at` stopped the previously managed
+                                // llama.cpp before launching Strata. When saving
+                                // failed (or Strata reported no model) while the
+                                // route stayed unchanged, restore the previous
+                                // llama.cpp so config never points at a dead server.
+                                if let Some(choice) = previous.filter(|_| {
+                                    let c = cfg_t.read();
+                                    !c.deep_lock
+                                        && c.same_local_route(&before)
+                                        && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                                }) {
+                                    let (back, children) =
+                                        overlay_backend::local_ai::restart_llama_server(
+                                            &root, choice,
+                                        );
+                                    let still_unchanged = {
+                                        let c = cfg_t.read();
+                                        !c.deep_lock && c.same_local_route(&before)
+                                    };
+                                    if still_unchanged
+                                        && overlay_backend::local_ai::switch_has_ready_server(back)
+                                    {
+                                        started = children;
+                                    } else {
+                                        overlay_backend::local_ai::terminate_servers(children);
+                                    }
+                                }
                             }
                             strata_ready = overlay_backend::local_ai::strata_running();
                         }
@@ -3742,7 +3769,13 @@ pub(crate) fn wire_strata(
                         // previous model back.
                         let (back, children) =
                             overlay_backend::local_ai::restart_llama_server(&root, choice);
-                        if overlay_backend::local_ai::switch_has_ready_server(back) {
+                        let still_unchanged = {
+                            let c = cfg_t.read();
+                            !c.deep_lock && c.same_local_route(&before)
+                        };
+                        if still_unchanged
+                            && overlay_backend::local_ai::switch_has_ready_server(back)
+                        {
                             started = children;
                         } else {
                             overlay_backend::local_ai::terminate_servers(children);
