@@ -17,9 +17,7 @@ static EDIT: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_TEXT_ONLY: Mutex<Option<(u64, Config, ai::AiEndpoint)>> = Mutex::new(None);
 
 fn clear_fallback(win: &SettingsWindow) {
-    *FALLBACK_TEXT_ONLY
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = None;
+    *FALLBACK_TEXT_ONLY.lock().unwrap_or_else(|p| p.into_inner()) = None;
     win.set_server_vision_fallback_ready(false);
 }
 
@@ -352,7 +350,10 @@ fn apply_endpoint_with_vision(
                 c.vision_local_bearer = old_local_bearer;
             }
         }
-        if local_vision_model_inherited && (url_changed || model_changed) && !old_local_model.trim().is_empty() {
+        if local_vision_model_inherited
+            && (url_changed || model_changed)
+            && !old_local_model.trim().is_empty()
+        {
             c.vision_local_model = old_local_model;
         }
     }
@@ -491,8 +492,7 @@ fn commit_verified_endpoint(
     before: &Config,
     endpoint: ai::AiEndpoint,
     vision_verified: bool,
-    status_en: &str,
-    status_ru: &str,
+    (status_en, status_ru): (&str, &str),
 ) {
     let mut c = shared.write();
     let ru = c.ui_is_ru();
@@ -603,15 +603,13 @@ fn finish(
                 &before,
                 endpoint,
                 vision_verified,
-                en,
-                ru_msg,
+                (en, ru_msg),
             );
         }
         Ok(Outcome::TextOnlyFallback) => {
             drop(c);
-            *FALLBACK_TEXT_ONLY
-                .lock()
-                .unwrap_or_else(|p| p.into_inner()) = Some((ticket, before, endpoint));
+            *FALLBACK_TEXT_ONLY.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some((ticket, before, endpoint));
             w.set_server_vision_fallback_ready(true);
             status(
                 w,
@@ -796,8 +794,10 @@ pub(super) fn wire(
             &before,
             endpoint,
             false,
-            "Connection saved for text answers only.",
-            "Подключение сохранено только для текстовых ответов.",
+            (
+                "Connection saved for text answers only.",
+                "Подключение сохранено только для текстовых ответов.",
+            ),
         );
     });
 }
@@ -1164,6 +1164,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
     fn verified_vision_sets_cloud_or_local_flag_and_resets_when_model_or_url_changes() {
         let mut c = Config::defaults();
         let cloud_ep = ai::AiEndpoint {
@@ -1251,7 +1252,10 @@ mod tests {
         };
         apply_endpoint_with_vision(&mut prev_local, new_local_ep.clone(), Some(false));
         assert_eq!(prev_local.vision_provider, "local");
-        assert_eq!(prev_local.vision_local_base_url, "http://127.0.0.1:11434/v1");
+        assert_eq!(
+            prev_local.vision_local_base_url,
+            "http://127.0.0.1:11434/v1"
+        );
         assert_eq!(prev_local.vision_local_bearer, "old-ltok");
         assert_eq!(prev_local.vision_local_model, "old-local-vlm");
 

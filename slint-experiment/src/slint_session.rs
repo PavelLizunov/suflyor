@@ -2438,12 +2438,14 @@ mod tests {
         c.deep_lock = false;
         c.suppress_tiles = true;
         assert!(!auto_allowed(&c, AudioSource::System));
-        let mut s = SlintRuntime::default();
-        s.auto_semantic = Some(LiveSemanticSession::start(LiveOptions {
-            detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
-            trigger_keywords: String::new(),
-            meeting_context: String::new(),
-        }));
+        let mut s = SlintRuntime {
+            auto_semantic: Some(LiveSemanticSession::start(LiveOptions {
+                detector: overlay_backend::semantic_engine::live::LiveDetectorKind::RulesFallback,
+                trigger_keywords: String::new(),
+                meeting_context: String::new(),
+            })),
+            ..SlintRuntime::default()
+        };
         assert!(live_result_allowed(&s, 0, AudioSource::Mic, 0));
         s.paused = true;
         assert!(!live_result_allowed(&s, 0, AudioSource::System, 0));

@@ -83,7 +83,7 @@ fn canonical_pcm16_wav_spec(wav: &Path) -> Result<Option<PcmWavSpec>> {
     let data_bytes = len - CANONICAL_WAV_HEADER_LEN;
     if hdr[4..8] != ((len - 8) as u32).to_le_bytes()
         || hdr[40..44] != (data_bytes as u32).to_le_bytes()
-        || data_bytes % (2 * u64::from(channels)) != 0
+        || !data_bytes.is_multiple_of(2 * u64::from(channels))
     {
         return Ok(None);
     }
