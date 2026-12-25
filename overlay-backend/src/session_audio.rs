@@ -1,21 +1,25 @@
 //! Load + downmix a session's saved recordings for in-app playback (ТЗ2b).
 //!
-//! The recorder writes two per-channel WAVs (`mic.wav` + `system.wav`, 16 kHz
-//! mono i16), each appended contiguously from its FIRST captured chunk — so they
-//! are APPROXIMATELY (not sample-perfectly) co-aligned: a sub-second per-channel
-//! skew is possible (independent WASAPI device bring-up; no shared epoch is
-//! stamped). The player needs ONE stream seeked to a clicked line's timecode
-//! (decision: mix on the fly, no channel toggle), so we sum the channels into a
-//! single buffer here — pure + testable; the player feeds the result to the audio
-//! engine. Same sample rate ⇒ sample index ≈ time (within that sub-second skew),
-//! so no resampling is needed. True sample-accuracy (a shared capture epoch +
-//! per-channel WAV padding) is deferred — see F1 notes / line_start_offset_ms.
+//! Mix separate Opus or legacy WAV tracks on the same 16 kHz timeline.
+//! Timestamp padding preserves idle gaps. Device startup skew and gaps beyond
+//! the recorder's padding budget may still affect alignment.
 
 use crate::audio::AudioSource;
 use crate::recorder::TtsMaskSpan;
 use crate::recording_storage::plain_metadata;
 use anyhow::{bail, Result};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+/// Resolve one saved channel, preferring its Ogg Opus file when present and
+/// otherwise retaining the legacy per-track WAV independently.
+pub(crate) fn track_path(session_dir: &Path, stem: &str) -> Option<PathBuf> {
+    let opus = session_dir.join(format!("{stem}.opus"));
+    if plain_metadata(&opus, false).is_ok() {
+        return Some(opus);
+    }
+    let wav = session_dir.join(format!("{stem}.wav"));
+    plain_metadata(&wav, false).ok().map(|_| wav)
+}
 
 /// Sum two i16 PCM channels into one (clamped to i16), padding the shorter with
 /// silence so the mix is as long as the longer channel.
@@ -57,7 +61,7 @@ fn playback_gain(pcm: &[i16], sample_rate: u32) -> f64 {
 }
 
 /// Balance the saved channels only in the playback buffer, then leave peak
-/// headroom for overlapping voices. Neither WAV nor the STT/diarization input changes.
+/// headroom for overlapping voices. The stored audio and STT/diarization inputs stay unchanged.
 fn mix_playback_pcm(mut longer: Vec<i16>, mut shorter: Vec<i16>, sample_rate: u32) -> Vec<i16> {
     // Reuse the longer channel. A separate hour-long 16 kHz mix costs 115 MB.
     if longer.len() < shorter.len() {
@@ -130,17 +134,33 @@ fn read_wav_i16(path: &Path) -> Option<(Vec<i16>, u32)> {
     Some((samples, sr))
 }
 
-/// Mixed playback PCM for a session's recordings dir (`<dir>/mic.wav` +
-/// `<dir>/system.wav`). Either channel may be absent (→ silence); at least one
-/// must exist. Returns (mixed i16 PCM, sample_rate). Test seam for
-/// [`load_mixed_session_audio`].
+/// Read one Ogg Opus channel into PCM; `None` if absent/unreadable.
+fn read_opus_i16(path: &Path) -> Option<Vec<i16>> {
+    let mut reader = crate::recording_opus::Reader::open(path).ok()?;
+    reader.read_chunk(usize::MAX).ok()
+}
+
+/// Read one saved track into PCM + its sample rate, preferring Opus per track.
+fn read_track_i16(session_dir: &Path, stem: &str) -> Option<(Vec<i16>, u32)> {
+    let path = track_path(session_dir, stem)?;
+    if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
+        read_opus_i16(&path).map(|pcm| (pcm, crate::recorder::SAMPLE_RATE))
+    } else {
+        read_wav_i16(&path)
+    }
+}
+
+/// Mixed playback PCM for a session's recordings dir (`<dir>/mic.opus` or
+/// `<dir>/mic.wav` plus the system counterpart). Either channel may be absent
+/// (→ silence); at least one must exist. Returns (mixed i16 PCM, sample_rate).
+/// Test seam for [`load_mixed_session_audio`].
 ///
 /// # Errors
 /// When both channels are unreadable or the sample rates differ.
 pub fn load_mixed_from_dir(session_dir: &Path) -> Result<(Vec<i16>, u32)> {
     plain_metadata(session_dir, true)?;
-    let mic = read_wav_i16(&session_dir.join("mic.wav"));
-    let sys = read_wav_i16(&session_dir.join("system.wav"));
+    let mic = read_track_i16(session_dir, "mic");
+    let sys = read_track_i16(session_dir, "system");
     if let (Some((_, mic_rate)), Some((_, sys_rate))) = (&mic, &sys) {
         if mic_rate != sys_rate {
             bail!("recording sample rates differ: {mic_rate} Hz vs {sys_rate} Hz");
@@ -167,7 +187,7 @@ pub fn load_mixed_from_dir(session_dir: &Path) -> Result<(Vec<i16>, u32)> {
     Ok((mix_playback_pcm(mic_pcm, sys_pcm, sample_rate), sample_rate))
 }
 
-fn session_dir_in(root: &Path, session_id: &str) -> Option<std::path::PathBuf> {
+pub(crate) fn session_dir_in(root: &Path, session_id: &str) -> Option<std::path::PathBuf> {
     if !crate::session_admin::is_safe_id(session_id) {
         return None;
     }
@@ -188,9 +208,16 @@ pub fn session_has_recordings(session_id: &str) -> bool {
     let Some(d) = session_dir_in(&root, session_id) else {
         return false;
     };
-    ["mic.wav", "system.wav"]
-        .iter()
-        .any(|name| plain_metadata(&d.join(name), false).is_ok())
+    has_tracks_in(&d)
+}
+
+/// Cheap archive-list check for either channel, ignoring links and mask-only directories.
+#[must_use]
+pub fn has_tracks_in(dir: &Path) -> bool {
+    plain_metadata(dir, true).is_ok()
+        && ["mic.opus", "system.opus", "mic.wav", "system.wav"]
+            .iter()
+            .any(|name| plain_metadata(&dir.join(name), false).is_ok())
 }
 
 /// Mixed playback PCM for an archived session by id (its `recordings/<id>/`).
@@ -205,18 +232,22 @@ pub fn load_mixed_session_audio(session_id: &str) -> Result<(Vec<i16>, u32)> {
     load_mixed_from_dir(&dir)
 }
 
-/// Duration (ms) of a recordings dir's `system.wav`, read from the WAV HEADER
-/// (cheap — no sample decode). Diarization aligns speaker segments to system.wav's
-/// timeline, so comparing this against the transcript's wall-clock span tells a
-/// wall-clock-padded recording (post-D0.5) from a legacy one that ran short by its
-/// idle gaps. `None` when the file is absent/unreadable. Test seam for
-/// [`system_recording_ms`].
+/// Duration (ms) of a recordings dir's `system.opus` or `system.wav`, read
+/// from the container/header (cheap — no sample decode). Diarization aligns
+/// speaker segments to the system recording's timeline, so comparing this
+/// against the transcript's wall-clock span tells a wall-clock-padded recording
+/// (post-D0.5) from a legacy one that ran short by its idle gaps. `None` when
+/// the file is absent/unreadable. Test seam for [`system_recording_ms`].
 #[must_use]
 pub fn system_recording_ms_in_dir(session_dir: &Path) -> Option<i64> {
-    let wav = session_dir.join("system.wav");
     plain_metadata(session_dir, true).ok()?;
-    plain_metadata(&wav, false).ok()?;
-    let reader = hound::WavReader::open(wav).ok()?;
+    let path = track_path(session_dir, "system")?;
+    if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
+        let reader = crate::recording_opus::Reader::open(&path).ok()?;
+        let samples = i128::from(reader.len_samples());
+        return Some((samples * 1000 / i128::from(crate::recorder::SAMPLE_RATE)) as i64);
+    }
+    let reader = hound::WavReader::open(path).ok()?;
     let sr = reader.spec().sample_rate;
     Some(ms_for_sample(reader.duration() as usize, sr))
 }
@@ -506,6 +537,10 @@ mod tests {
         std::fs::create_dir_all(&valid).unwrap();
         assert_eq!(session_dir_in(&root, "valid").as_ref(), Some(&valid));
         symlink(outside.join("mic.wav"), valid.join("system.wav")).unwrap();
+        write_opus(&outside.join("system.opus"), &[0; 320]);
+        symlink(outside.join("system.opus"), valid.join("system.opus")).unwrap();
+        assert!(!has_tracks_in(&valid));
+        assert!(track_path(&valid, "system").is_none());
         assert!(load_mixed_from_dir(&valid).is_err());
         assert!(system_recording_ms_in_dir(&valid).is_none());
     }
@@ -528,5 +563,56 @@ mod tests {
         std::fs::write(dir.join(crate::recorder::TTS_MASK_FILE), "truncated").unwrap();
         let (raw, _) = load_mixed_from_dir(dir).unwrap();
         assert_eq!(raw, vec![11, 12, 13, 14, 15]);
+    }
+
+    fn write_opus(path: &Path, samples: &[i16]) {
+        let mut writer = crate::recording_opus::Writer::create(path).unwrap();
+        writer.write(samples).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn opus_tracks_are_preferred_per_channel_and_keep_tts_masks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_opus(&dir.join("mic.opus"), &[0; 6400]);
+        write_wav(&dir.join("mic.wav"), &[9000; 6400]);
+        let tone: Vec<_> = (0..6400)
+            .map(|i| if i % 40 < 20 { 5000 } else { -5000 })
+            .collect();
+        write_opus(&dir.join("system.opus"), &tone);
+        std::fs::write(
+            dir.join(crate::recorder::TTS_MASK_FILE),
+            r#"{"source":"system","start_sample":1600,"end_sample":4800}"#,
+        )
+        .unwrap();
+        let (masked, sr) = load_mixed_from_dir(dir).unwrap();
+        assert_eq!(sr, 16_000);
+        assert_eq!(masked.len(), 6400);
+        assert!(masked[1600..4800].iter().all(|s| s.unsigned_abs() < 200));
+        for part in [&masked[..1600], &masked[4800..]] {
+            assert!(part.iter().any(|s| s.unsigned_abs() > 500));
+        }
+    }
+
+    #[test]
+    fn mixed_opus_and_legacy_wav_tracks_independently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_opus(&dir.join("mic.opus"), &[100, 200]);
+        write_wav(&dir.join("system.wav"), &[10, 20, 30]);
+        let (pcm, sr) = load_mixed_from_dir(dir).unwrap();
+        assert_eq!(sr, 16_000);
+        let mic = read_opus_i16(&dir.join("mic.opus")).unwrap();
+        assert_eq!(pcm, mix_pcm(&mic, &[10, 20, 30]));
+    }
+
+    #[test]
+    fn system_recording_ms_prefers_opus_duration_over_legacy_wav() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_opus(&dir.join("system.opus"), &vec![0i16; 32_000]);
+        write_wav(&dir.join("system.wav"), &vec![0i16; 16_000]);
+        assert_eq!(system_recording_ms_in_dir(dir), Some(2000));
     }
 }

@@ -2827,7 +2827,7 @@ mod tests {
     /// Suflyor E5 (recorder half of the v0.13.1 mute contract) — muted mic
     /// audio is NOT written to the session recording while system audio IS.
     /// The WAV writer creates each channel file lazily on the first sample,
-    /// so a fully muted-mic stream must leave no `mic.wav` at all.
+    /// so a fully muted-mic stream must leave no `mic.opus` at all.
     #[tokio::test]
     async fn audio_forwarder_keeps_muted_mic_out_of_recording() {
         use crate::runtime_state::{lock, shared_runtime};
@@ -2860,17 +2860,17 @@ mod tests {
         drop(source_tx);
         while stt_rx.recv().await.is_some() {}
         // The forwarder finalises the recorder on the blocking pool; wait
-        // (bounded) for the writer thread to flush system.wav.
+        // (bounded) for the writer thread to flush system.opus.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !dir.join("system.wav").exists() {
-            assert!(std::time::Instant::now() < deadline, "system.wav missing");
+        while !dir.join("system.opus").exists() {
+            assert!(std::time::Instant::now() < deadline, "system.opus missing");
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
         // Let the writer thread finish finalising before the assertions +
         // cleanup touch the dir.
         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
         assert!(
-            !dir.join("mic.wav").exists(),
+            !dir.join("mic.opus").exists(),
             "muted mic must not be recorded"
         );
         let _ = std::fs::remove_dir_all(&dir);

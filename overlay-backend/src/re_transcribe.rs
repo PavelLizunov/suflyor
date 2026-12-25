@@ -1,6 +1,6 @@
 //! Offline re-transcription of a saved session's recordings (v0.14.0).
 //!
-//! v0.13.0 saves raw per-channel WAVs under `recordings/<session_id>/`. This
+//! Sessions save separate Opus tracks (legacy WAVs) under `recordings/<session_id>/`. This
 //! module re-runs STT over them OFFLINE — unconstrained by the real-time budget,
 //! so the transcript is typically better than the live one — and assembles a
 //! `Vec<TranscriptLine>` that feeds the SAME [`crate::runtime::run_meeting_summary`]
@@ -8,7 +8,7 @@
 //!
 //! ## Channel assembly (Option A)
 //!
-//! `mic.wav` → the user's full speech, `system.wav` → the other side's. Without
+//! `mic` → the user's full speech, `system` → the other side's. Without
 //! per-segment timestamps we can't interleave turns, so each channel becomes one
 //! labelled block (Вы: / Собеседник:). The summary model extracts participants /
 //! topics / decisions / tasks from both sides regardless of fine turn order, and
@@ -17,7 +17,7 @@
 //!
 //! ## Chunked streaming (v0.17.0 — план B, 7-8 h workdays)
 //!
-//! The v0.14 implementation loaded a channel's WHOLE WAV into RAM and ran ONE
+//! The v0.14 implementation loaded a channel's WHOLE recording into RAM and ran ONE
 //! STT inference over it, behind a hard 2-hour guard. That blocked exactly the
 //! sessions the tester records (7-8+ h) and would have cost GigaAM a ~1.8 GB
 //! f32 peak at 8 h. Now each channel is STREAMED from disk in per-backend
@@ -101,6 +101,29 @@ fn read_next_chunk<R: std::io::Read>(
     Ok(buf)
 }
 
+enum ChannelReader {
+    Wav(hound::WavIntoSamples<std::io::BufReader<std::fs::File>, i16>),
+    Opus(Box<crate::recording_opus::Reader>),
+}
+
+impl ChannelReader {
+    fn read_chunk(&mut self, max: usize) -> Result<Vec<i16>> {
+        match self {
+            Self::Wav(samples) => read_next_chunk(samples, max),
+            Self::Opus(reader) => reader.read_chunk(max),
+        }
+    }
+}
+
+/// Guard a channel's streamed re-transcription length from cheap metadata
+/// before decoding any audio.
+fn guard_reasonable_len(total_samples: u64) -> Result<()> {
+    if total_samples > MAX_REASONABLE_SECS * u64::from(recorder::SAMPLE_RATE) {
+        bail!("recording too long to re-transcribe (over 24 hours)");
+    }
+    Ok(())
+}
+
 /// Append a transcribed chunk to the channel text with a single-space joint.
 fn append_chunk_text(acc: &mut String, piece: &str) {
     let piece = piece.trim();
@@ -114,7 +137,7 @@ fn append_chunk_text(acc: &mut String, piece: &str) {
 }
 
 /// A window whose peak amplitude is below this is treated as SILENCE and skipped
-/// before STT. The recorder pads idle gaps with zero samples to keep the WAV a
+/// before STT. The recorder pads idle gaps with zero samples to keep the recording a
 /// wall-clock timeline (D0.5); feeding that silence to STT is wasted local inference
 /// and — worse — extra PAID Cloud requests over a long idle channel. Well below
 /// speech (~−44 dBFS), so any window holding a real utterance is still transcribed;
@@ -128,14 +151,23 @@ fn is_silent_window(buf: &[i16]) -> bool {
     buf.iter().all(|&s| s.unsigned_abs() < SILENCE_MAX_ABS)
 }
 
-/// Read a saved 16 kHz mono i16 WAV back into PCM samples — FULL-LOAD helper
-/// for tests/tools. The production path streams via [`read_next_chunk`].
+/// Read a saved 16 kHz mono i16 Opus or WAV recording back into PCM samples —
+/// FULL-LOAD helper for tests/tools. The production path streams via
+/// [`ChannelReader::read_chunk`].
 ///
 /// # Errors
-/// Returns Err if the file can't be opened, isn't the canonical 1 ch / 16 kHz /
-/// 16-bit format the recorder writes, exceeds [`MAX_CHANNEL_SAMPLES`], or a
-/// sample can't be decoded.
+/// Returns Err if the file can't be opened, a WAV isn't the canonical 1 ch /
+/// 16 kHz / 16-bit format the recorder writes, exceeds [`MAX_CHANNEL_SAMPLES`],
+/// or a sample can't be decoded.
 pub fn load_wav_pcm(path: &Path) -> Result<Vec<i16>> {
+    if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
+        let mut reader = crate::recording_opus::Reader::open(path)
+            .with_context(|| format!("open {}", path.display()))?;
+        if reader.len_samples() > MAX_CHANNEL_SAMPLES as u64 {
+            bail!("recording too long for a full in-memory load (over 2 hours)");
+        }
+        return reader.read_chunk(MAX_CHANNEL_SAMPLES);
+    }
     let reader =
         hound::WavReader::open(path).with_context(|| format!("open {}", path.display()))?;
     validate_wav_spec(&reader.spec())?;
@@ -174,17 +206,15 @@ pub fn assemble_lines(mic_text: &str, system_text: &str) -> Vec<TranscriptLine> 
 ///
 /// # Errors
 /// Returns Err if the recordings dir is missing, both channels are absent/empty,
-/// a WAV is malformed, or the STT backend fails.
+/// a recording is malformed, or the STT backend fails.
 pub async fn transcribe_session(
     cfg: &SharedConfig,
     session_id: &str,
     ru: bool,
     on_progress: &impl Fn(Progress),
 ) -> Result<Vec<TranscriptLine>> {
-    let dir = recorder::recordings_dir()?.join(session_id);
-    if !dir.exists() {
-        bail!("no recordings found for this session");
-    }
+    let dir = crate::session_audio::session_dir_in(&recorder::recordings_dir()?, session_id)
+        .context("no recordings found for this session")?;
     // Snapshot the STT config once (provider, language, whisper prompt).
     let (backend, language, whisper_prompt) = {
         let c = cfg.read();
@@ -196,7 +226,7 @@ pub async fn transcribe_session(
     };
 
     // Fail fast (mirror `start_session_inner`'s pre-flight) BEFORE loading any
-    // WAV into RAM: a misconfigured backend should error in milliseconds, not
+    // recording into RAM: a misconfigured backend should error in milliseconds, not
     // after reading up to ~230 MB/channel only to fail inside `transcribe_once`.
     match &backend {
         SttBackendCfg::Cloud { api_key, .. } if api_key.trim().is_empty() => {
@@ -220,26 +250,37 @@ pub async fn transcribe_session(
     };
 
     let mut texts = [String::new(), String::new()]; // [mic, system]
-    for (idx, file, source) in [
-        (0usize, "mic.wav", AudioSource::Mic),
-        (1, "system.wav", AudioSource::System),
+    for (idx, stem, source) in [
+        (0usize, "mic", AudioSource::Mic),
+        (1, "system", AudioSource::System),
     ] {
-        let path = dir.join(file);
-        if !path.exists() {
+        let Some(path) = crate::session_audio::track_path(&dir, stem) else {
             continue;
-        }
+        };
+        let file = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or(stem)
+            .to_string();
         // v0.17.0 — STREAM the channel in per-backend windows instead of one
         // full-file load + one giant inference (план B: 7-8 h recordings).
-        let reader =
-            hound::WavReader::open(&path).with_context(|| format!("open {}", path.display()))?;
-        validate_wav_spec(&reader.spec()).with_context(|| format!("load {file}"))?;
-        let total_samples = u64::from(reader.len());
-        if total_samples == 0 {
-            continue;
-        }
-        if total_samples > MAX_REASONABLE_SECS * u64::from(recorder::SAMPLE_RATE) {
-            bail!("recording too long to re-transcribe (over 24 hours)");
-        }
+        let (mut stream, total_samples) =
+            if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
+                let reader = crate::recording_opus::Reader::open(&path)
+                    .with_context(|| format!("open {}", path.display()))?;
+                let total_samples = reader.len_samples();
+                (ChannelReader::Opus(Box::new(reader)), total_samples)
+            } else {
+                let reader = hound::WavReader::open(&path)
+                    .with_context(|| format!("open {}", path.display()))?;
+                validate_wav_spec(&reader.spec()).with_context(|| format!("load {file}"))?;
+                let total_samples = u64::from(reader.len());
+                (
+                    ChannelReader::Wav(reader.into_samples::<i16>()),
+                    total_samples,
+                )
+            };
+        guard_reasonable_len(total_samples)?;
         let chunk = usize::try_from(chunk_secs(&backend) * u64::from(recorder::SAMPLE_RATE))
             .unwrap_or(usize::MAX);
         let n_chunks = usize::try_from(total_samples.div_ceil(chunk as u64)).unwrap_or(1);
@@ -247,7 +288,6 @@ pub async fn transcribe_session(
             "re-transcribe {file}: {total_samples} samples → {n_chunks} chunk(s) × {}s",
             chunk_secs(&backend)
         );
-        let mut samples = reader.into_samples::<i16>();
         let mut text = String::new();
         for part in 1..=n_chunks {
             on_progress(Progress::Step(transcription_progress(
@@ -256,15 +296,16 @@ pub async fn transcribe_session(
                 part,
                 n_chunks,
             )));
-            let mut buf =
-                read_next_chunk(&mut samples, chunk).with_context(|| format!("load {file}"))?;
+            let mut buf = stream
+                .read_chunk(chunk)
+                .with_context(|| format!("load {file}"))?;
             if buf.is_empty() {
                 break; // end-of-file (header over-claimed)
             }
             let window_start = ((part - 1) as u64).saturating_mul(chunk as u64);
             crate::session_audio::silence_tts_spans(&mut buf, &tts_mask, source, window_start);
             // Skip padded / silent windows: the recorder pads idle gaps with zeros to
-            // keep the WAV a wall-clock timeline (D0.5), and running STT over silence
+            // keep the recording a wall-clock timeline (D0.5), and running STT over silence
             // is wasted local inference / paid Cloud requests for no transcript.
             if is_silent_window(&buf) {
                 continue;
@@ -475,5 +516,44 @@ mod tests {
         assert!(is_silent_window(&[10, -30, 5, -12])); // noise floor
         assert!(!is_silent_window(&[0, 0, 5000, 0])); // one real sample → transcribe it
         assert!(!is_silent_window(&[i16::MIN])); // extreme; unsigned_abs → no panic
+    }
+
+    fn write_opus(path: &Path, samples: &[i16]) {
+        let mut writer = crate::recording_opus::Writer::create(path).unwrap();
+        writer.write(samples).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn opus_streaming_windows_round_trip_and_reach_eof() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mic.opus");
+        let input: Vec<_> = (0..6405)
+            .map(|i| if i % 40 < 20 { 5000 } else { -5000 })
+            .collect();
+        write_opus(&path, &input);
+        let mut stream = ChannelReader::Opus(Box::new(
+            crate::recording_opus::Reader::open(&path).unwrap(),
+        ));
+        let mut pcm = stream.read_chunk(3201).unwrap();
+        assert_eq!(pcm.len(), 3201);
+        pcm.extend(stream.read_chunk(3201).unwrap());
+        assert_eq!(pcm.len(), 6402);
+        pcm.extend(stream.read_chunk(3201).unwrap());
+        assert_eq!(pcm.len(), input.len());
+        assert!(!is_silent_window(&pcm));
+        assert_eq!(pcm, load_wav_pcm(&path).unwrap());
+        assert!(stream.read_chunk(3201).unwrap().is_empty());
+    }
+
+    #[test]
+    fn load_pcm_reads_opus_recordings_and_guards_reasonable_length() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("mic.opus");
+        write_opus(&path, &[0; 3200]);
+        assert!(is_silent_window(&load_wav_pcm(&path).unwrap()));
+        let limit = MAX_REASONABLE_SECS * u64::from(recorder::SAMPLE_RATE);
+        assert!(guard_reasonable_len(limit).is_ok());
+        assert!(guard_reasonable_len(limit + 1).is_err());
     }
 }

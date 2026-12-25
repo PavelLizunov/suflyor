@@ -58,6 +58,7 @@ pub mod paths;
 pub mod persistence;
 pub mod re_transcribe;
 pub mod recorder;
+mod recording_opus;
 pub mod recording_storage;
 pub mod runtime;
 pub mod semantic_engine;

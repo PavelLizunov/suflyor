@@ -1,7 +1,7 @@
-//! Session audio recorder (v0.13.0).
+//! Session audio recorder (v0.13.0; Opus files for new sessions).
 //!
-//! Tees the live 16 kHz mono i16 PCM `AudioChunk` stream to per-channel WAV
-//! files — `mic.wav` + `system.wav` — under
+//! Tees the live 16 kHz mono i16 PCM `AudioChunk` stream to per-channel Opus
+//! files — `mic.opus` + `system.opus` — under
 //! `%APPDATA%\suflyor\recordings\<session_id>\`. Keeping the two channels
 //! SEPARATE preserves "who spoke" at the audio level (the user vs the other
 //! side) and is what a future offline re-transcribe / re-summary flow consumes.
@@ -12,29 +12,33 @@
 //! into a bounded channel and, on overflow, DROPS the chunk and bumps a counter.
 //! It never back-pressures the audio path, so a slow disk degrades the recording
 //! (a few dropped chunks) but never the real-time transcript. A dedicated std
-//! writer thread owns the `hound` WAV writers and finalises the headers when the
-//! recorder is dropped (on session stop).
+//! writer thread owns the Opus writers and finishes them when the recorder is
+//! dropped (on session stop).
 //!
-//! ## Crash safety
+//! ## Crash safety / legacy WAV repair
 //!
-//! `hound` only writes the real RIFF/`data` chunk sizes on `finalize()`. A crash
-//! (or force-kill) leaves a WAV whose header still claims zero samples even
-//! though the PCM is on disk. [`repair_unfinalized_in`] runs at the next session
-//! start and patches such headers from the actual file length, so a recording
-//! interrupted by a crash is still playable.
+//! New sessions write Opus streams via [`crate::recording_opus`]. Older versions
+//! wrote `mic.wav` / `system.wav` through `hound`, which only wrote the real
+//! RIFF/`data` chunk sizes on `finalize()`: a crash could leave a WAV whose
+//! header still claims zero samples even though the PCM is on disk.
+//! [`repair_unfinalized_in`] still runs at the next session start and patches
+//! such legacy WAV headers from the actual file length, so old recordings
+//! interrupted by a crash stay playable.
 //!
 //! ## Wall-clock timeline (D0.5 — diarization / player-seek alignment)
 //!
 //! Each chunk carries a `timestamp_ms` = wall-clock ms since its channel's capture
 //! start (`audio.rs`). WASAPI loopback delivers NO packets while nothing renders,
-//! so a naive append makes the WAV run SHORTER than wall-clock by the total quiet
-//! time — and `audio_ms` (wall-clock) then no longer maps to a sample offset (the
-//! mapping drifts, unboundedly, on any session with idle gaps). The writer PADS
-//! silence per channel ([`plan_pad`]) so the WAV stays a true wall-clock timeline:
-//! `sample_offset == audio_ms`. This is what the offline diarizer and the archive
-//! player both rely on to line a transcript line up with its audio.
+//! so a naive append makes the recording run SHORTER than wall-clock by the total
+//! quiet time — and `audio_ms` (wall-clock) then no longer maps to a sample offset
+//! (the mapping drifts, unboundedly, on any session with idle gaps). The writer
+//! PADS silence per channel ([`plan_pad`]) so the recording stays a true
+//! wall-clock timeline: `sample_offset == audio_ms`. This is what the offline
+//! diarizer and the archive player both rely on to line a transcript line up
+//! with its audio.
 
 use crate::audio::{AudioChunk, AudioSource};
+use crate::recording_opus::Writer;
 use crate::recording_storage::{plain_metadata, RecordingLease};
 use anyhow::{Context, Result};
 use std::fs::File;
@@ -54,12 +58,20 @@ pub const SAMPLE_RATE: u32 = 16_000;
 /// ride out a brief disk stall without dropping, shallow enough to bound memory.
 const WRITER_QUEUE: usize = 256;
 
-/// Canonical `hound` WAV header length (RIFF + fmt(16) + data) in bytes.
+/// Output file names for new sessions (mono 16 kHz Opus).
+pub(crate) const MIC_OPUS: &str = "mic.opus";
+pub(crate) const SYSTEM_OPUS: &str = "system.opus";
+
+/// Bound each Opus `write` call so timestamp padding never allocates a huge
+/// buffer or passes an unbounded slice to the encoder (200 ms @ 16 kHz).
+const WRITE_BLOCK_SAMPLES: usize = 3200;
+
+/// Canonical legacy `hound` WAV header length (RIFF + fmt(16) + data) in bytes.
 const WAV_HEADER_LEN: u64 = 44;
 
 pub(crate) const MIC_WAV: &str = "mic.wav";
 pub(crate) const SYSTEM_WAV: &str = "system.wav";
-const RECORDING_FILES: [&str; 3] = [MIC_WAV, SYSTEM_WAV, TTS_MASK_FILE];
+const RECORDING_FILES: [&str; 5] = [MIC_OPUS, SYSTEM_OPUS, MIC_WAV, SYSTEM_WAV, TTS_MASK_FILE];
 pub const TTS_MASK_FILE: &str = "tts-mask-v1.jsonl";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,18 +90,20 @@ struct StoredTtsMaskSpan {
 
 /// Max silence a single gap may pad (D0.5): 10 min of 16 kHz samples. A session
 /// left armed for hours with no audio would otherwise write gigabytes of zeros;
-/// beyond this the excess is absorbed into `skew` (the WAV then runs earlier than
-/// wall-clock for the rest of the session, which the diarization view discloses
-/// with its «метки времени неточны» banner). Comfortably covers real meeting
-/// pauses (a mute / bathroom break), so the common case stays sample-exact.
+/// beyond this the excess is absorbed into `skew` (the recording then runs earlier
+/// than wall-clock for the rest of the session, which the diarization view
+/// discloses with its «метки времени неточны» banner). Comfortably covers real
+/// meeting pauses (a mute / bathroom break), so the common case stays
+/// sample-exact.
 const MAX_PAD_SAMPLES: u64 = 10 * 60 * SAMPLE_RATE as u64;
 
 /// Max TOTAL silence a channel may pad across a whole session (D0.5 disk guard):
-/// 30 min of 16 kHz samples (~57 MB). `MAX_PAD_SAMPLES` bounds one gap; this bounds
-/// the SUM, so a session left armed all day with a sparse channel can't grow the WAV
-/// to gigabytes of zeros. A real meeting's cumulative silence is far below this, so
-/// it stays sample-exact; past the budget the WAV runs earlier than wall-clock and
-/// the diarization view discloses it with the «метки времени неточны» banner.
+/// 30 min of 16 kHz samples (~57 MB raw). `MAX_PAD_SAMPLES` bounds one gap; this
+/// bounds the SUM, so a session left armed all day with a sparse channel can't
+/// grow the recording without bound. A real meeting's cumulative silence is far
+/// below this, so it stays sample-exact; past the budget the recording runs
+/// earlier than wall-clock and the diarization view discloses it with the
+/// «метки времени неточны» banner.
 /// `// ponytail: raise if genuinely long, gap-heavy sessions need exact labels`.
 const MAX_TOTAL_PAD_SAMPLES: u64 = 30 * 60 * SAMPLE_RATE as u64;
 
@@ -101,7 +115,7 @@ enum RecMsg {
 }
 
 /// A live session recorder. Hold it for the lifetime of a session; drop it
-/// (e.g. when the audio tee ends on session stop) to flush + finalise the WAVs.
+/// (e.g. when the audio tee ends on session stop) to flush + finish the Opus files.
 pub struct SessionRecorder {
     tx: Option<SyncSender<RecMsg>>,
     dropped: Arc<AtomicU64>,
@@ -121,19 +135,11 @@ fn prepare_recording_dir(root: &Path, session_id: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn create_recording(
-    path: &Path,
-    spec: hound::WavSpec,
-) -> hound::Result<hound::WavWriter<BufWriter<File>>> {
-    hound::WavWriter::new(BufWriter::new(crate::paths::create_private(path)?), spec)
-}
-
 impl SessionRecorder {
     /// Open a recorder for `session_id` under the per-user recordings root.
     /// Reserves the new session before repairing and pruning previous recordings.
-    /// WAV files are created lazily
-    /// on the first sample of each channel, so a mic-only or system-only session
-    /// leaves just one file.
+    /// Opus files are created lazily on the first sample of each channel, so a
+    /// mic-only or system-only session leaves just one file.
     ///
     /// # Errors
     /// Returns Err if storage is unavailable, the ID already has a recording,
@@ -250,8 +256,8 @@ impl SessionRecorder {
 
 impl Drop for SessionRecorder {
     fn drop(&mut self) {
-        // Signal end-of-stream so the writer flushes queued chunks + finalises
-        // the WAV headers, then wait for it (headers MUST be valid on disk).
+        // Signal end-of-stream so the writer flushes queued chunks + finishes
+        // the Opus streams, then wait for it (files MUST be complete on disk).
         // try_send (not blocking send): if the queue is momentarily full during a
         // disk stall we don't park this (possibly tokio-worker) thread — dropping
         // `tx` right after disconnects the channel, and the writer finalises on
@@ -277,10 +283,11 @@ impl Drop for SessionRecorder {
 /// truncates the file, which would WIPE all audio already recorded this session
 /// (review v0.13.0). A failed channel stays permanently closed.
 struct ChannelWriter {
-    writer: Option<hound::WavWriter<BufWriter<File>>>,
+    writer: Option<Writer>,
     failed: bool,
-    /// Samples written so far (audio + silence padding) = the WAV's timeline
-    /// position, kept ≈ wall-clock via [`plan_pad`] (D0.5).
+    /// Logical 16 kHz samples written so far (audio + silence padding) = the
+    /// recording's timeline position, kept ≈ wall-clock via [`plan_pad`] (D0.5)
+    /// and used for TTS-mask offsets.
     written: u64,
     /// Wall-clock samples deliberately NOT padded (gaps over [`MAX_PAD_SAMPLES`] or
     /// the per-session [`MAX_TOTAL_PAD_SAMPLES`] budget). Subtracted from each chunk's
@@ -302,33 +309,24 @@ impl ChannelWriter {
         }
     }
 
-    /// Write one chunk, lazily creating the file on first sample. A create or
-    /// write error marks the channel permanently failed (no truncate-and-retry).
-    /// D0.5: first pads silence so the WAV stays a wall-clock timeline (see
-    /// [`plan_pad`]); `timestamp_ms` is wall-clock ms since capture start.
+    /// Write one chunk, lazily creating the Opus file on first sample (or first
+    /// timestamp pad). A create or write error marks the channel permanently
+    /// failed (no truncate-and-retry). D0.5: first pads silence so the recording
+    /// stays a wall-clock timeline (see [`plan_pad`]); `timestamp_ms` is
+    /// wall-clock ms since capture start. Padding and PCM are written in bounded
+    /// blocks (200 ms max per call).
     fn write_chunk(
         &mut self,
         dir: &Path,
         name: &str,
-        spec: hound::WavSpec,
         pcm: &[i16],
         timestamp_ms: u64,
     ) -> Option<(u64, u64)> {
         if self.failed {
             return None; // dead channel — never re-create (would truncate prior audio)
         }
-        if self.writer.is_none() {
-            match create_recording(&dir.join(name), spec) {
-                Ok(w) => self.writer = Some(w),
-                Err(e) => {
-                    log::warn!("recorder: cannot create {name}: {e}");
-                    self.failed = true;
-                    return None;
-                }
-            }
-        }
         // Per-session disk guard: cap TOTAL padding; over-budget silence is absorbed
-        // into `skew` (like an over-cap gap) so the WAV can't balloon to gigabytes.
+        // into `skew` (like an over-cap gap) so the recording can't balloon.
         let pad_budget = MAX_TOTAL_PAD_SAMPLES.saturating_sub(self.total_pad);
         let (pad, new_skew) = plan_pad(
             self.written,
@@ -339,47 +337,60 @@ impl ChannelWriter {
         );
         self.skew = new_skew;
         self.total_pad += pad;
-        if let Some(w) = self.writer.as_mut() {
-            for _ in 0..pad {
-                if w.write_sample(0i16).is_err() {
-                    log::warn!("recorder: write error padding {name} — channel closed");
+        if pad == 0 && pcm.is_empty() {
+            return None; // nothing to write — don't create an empty file
+        }
+        if self.writer.is_none() {
+            let path = dir.join(name);
+            match Writer::create(&path) {
+                Ok(w) => self.writer = Some(w),
+                Err(e) => {
+                    log::warn!("recorder: cannot create {name}: {e}");
                     self.failed = true;
                     return None;
                 }
             }
-            self.written += pad;
-            let start = self.written;
-            for &s in pcm {
-                if w.write_sample(s).is_err() {
-                    // Mark failed + DROP the writer (so no re-create truncates the
-                    // partial file); the samples written so far stay on disk and
-                    // are finalised on Stop.
-                    log::warn!(
-                        "recorder: write error on {name} — channel closed (kept what was written)"
-                    );
-                    self.failed = true;
-                    break;
-                }
-                self.written += 1;
-            }
-            return (self.written > start).then_some((start, self.written));
         }
-        None
+        let writer = self.writer.as_mut()?;
+        let silence = [0i16; WRITE_BLOCK_SAMPLES];
+        let mut remaining = pad;
+        while remaining > 0 {
+            let n = remaining.min(WRITE_BLOCK_SAMPLES as u64) as usize;
+            if let Err(e) = writer.write(&silence[..n]) {
+                log::warn!("recorder: write error padding {name}: {e}");
+                self.failed = true;
+                return None;
+            }
+            self.written += n as u64;
+            remaining -= n as u64;
+        }
+        let start = self.written;
+        if let Err(e) = writer.write(pcm) {
+            log::warn!("recorder: write error on {name}: {e}");
+            self.failed = true;
+            return None;
+        }
+        self.written += pcm.len() as u64;
+        (self.written > start).then_some((start, self.written))
     }
 
     fn finalize(self, name: &str) {
+        if self.failed {
+            return;
+        }
         if let Some(w) = self.writer {
-            if let Err(e) = w.finalize() {
+            if let Err(e) = w.finish() {
                 log::warn!("recorder: finalize {name} failed: {e}");
             }
         }
     }
 }
 
-/// Silence-padding plan (D0.5) that keeps a channel's WAV a WALL-CLOCK timeline so
-/// `audio_ms` maps straight to a sample offset (offline diarization + archive-player
-/// seek). Pure + unit-tested. `timestamp_ms` is the chunk's emit time = wall-clock
-/// ms since this channel's capture start ≈ the END of the chunk's audio (`audio.rs`).
+/// Silence-padding plan (D0.5) that keeps a channel's recording a WALL-CLOCK
+/// timeline so `audio_ms` maps straight to a logical sample offset (offline
+/// diarization + archive-player seek). Pure + unit-tested. `timestamp_ms` is the
+/// chunk's emit time = wall-clock ms since this channel's capture start ≈ the END
+/// of the chunk's audio (`audio.rs`).
 ///
 /// Returns `(pad_samples, new_skew)`: pad silence so `written` reaches the chunk's
 /// start offset, but never more than [`MAX_PAD_SAMPLES`] in one gap NOR more than
@@ -388,7 +399,7 @@ impl ChannelWriter {
 /// (over either cap) is absorbed into `skew` and subtracted from every later chunk's
 /// target, so the FOLLOWING chunks stay aligned to each other instead of each
 /// re-padding the same deficit (which would splice big silences into post-gap speech).
-/// A backwards / overlapping timestamp yields 0 — forward-only, the WAV never seeks back.
+/// A backwards / overlapping timestamp yields 0 — forward-only, never seeks back.
 fn plan_pad(
     written: u64,
     skew: u64,
@@ -404,15 +415,9 @@ fn plan_pad(
     (pad, skew + (gap - pad))
 }
 
-/// Writer thread body — drains the queue, lazily opening one WAV per channel,
-/// and finalises both on `Stop` or channel disconnect.
+/// Writer thread body — drains the queue, lazily opening one Opus file per
+/// channel, and finishes both on `Stop` or channel disconnect.
 fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate: SAMPLE_RATE,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
     let mut mic = ChannelWriter::new();
     let mut sys = ChannelWriter::new();
     let mut mask: Option<BufWriter<File>> = None;
@@ -421,10 +426,10 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
         match msg {
             RecMsg::Chunk(source, pcm, timestamp_ms, tts_suppressed) => {
                 let (ch, name) = match source {
-                    AudioSource::Mic => (&mut mic, MIC_WAV),
-                    AudioSource::System => (&mut sys, SYSTEM_WAV),
+                    AudioSource::Mic => (&mut mic, MIC_OPUS),
+                    AudioSource::System => (&mut sys, SYSTEM_OPUS),
                 };
-                let written = ch.write_chunk(dir, name, spec, &pcm, timestamp_ms);
+                let written = ch.write_chunk(dir, name, &pcm, timestamp_ms);
                 if tts_suppressed && !mask_failed {
                     if let Some((start_sample, end_sample)) = written {
                         let source = match source {
@@ -459,13 +464,15 @@ fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path) {
             RecMsg::Stop => break,
         }
     }
-    mic.finalize(MIC_WAV);
-    sys.finalize(SYSTEM_WAV);
+    mic.finalize(MIC_OPUS);
+    sys.finalize(SYSTEM_OPUS);
     log::debug!("audio-recorder thread exit: {}", dir.display());
 }
 
-/// Read the text-free app-TTS mask. A malformed file is rejected as a whole;
-/// callers then keep the raw audio unchanged rather than applying a partial mask.
+/// Read the text-free app-TTS mask. Offsets are logical 16 kHz sample positions
+/// in the channel's recording timeline (including timestamp padding). A malformed
+/// file is rejected as a whole; callers then keep the raw audio unchanged rather
+/// than applying a partial mask.
 pub fn load_tts_mask_in(session_dir: &Path) -> Result<Vec<TtsMaskSpan>> {
     let path = session_dir.join(TTS_MASK_FILE);
     if !path.exists() {
@@ -655,10 +662,10 @@ pub fn prune_recordings_over_total_in(
     prune_recordings_at(root, 0, 0, max_total_mb, min_age, SystemTime::now())
 }
 
-/// Sweep `root/*/*.wav` and patch any header whose stored `data` size doesn't
-/// match the file length (a crash-truncated, never-finalised recording),
-/// rewriting the RIFF + `data` chunk sizes from the actual file size so the WAV
-/// becomes playable. Returns the number of files repaired. A file modified within
+/// Sweep `root/*/*.wav` (legacy recordings) and patch any header whose stored
+/// `data` size doesn't match the file length (a crash-truncated, never-finalised
+/// WAV), rewriting the RIFF + `data` chunk sizes from the actual file size so the
+/// WAV becomes playable. Returns the number of files repaired. A file modified within
 /// `min_age` of now is SKIPPED — it may be a prior session still being written
 /// after a rapid restart, and patching its header concurrently is a spurious
 /// (though self-healing) write (review v0.13.0). Best-effort: a single unreadable
@@ -773,6 +780,53 @@ mod tests {
         }
     }
 
+    /// Square-wave tone (400 Hz at period 40) so lossy Opus has a meaningful
+    /// signal to preserve (constant DC is not a fair codec test).
+    fn tone(samples: usize, amplitude: i16, period: usize) -> Vec<i16> {
+        (0..samples)
+            .map(|i| {
+                if (i % period) < period / 2 {
+                    amplitude
+                } else {
+                    -amplitude
+                }
+            })
+            .collect()
+    }
+
+    fn rms(samples: &[i16]) -> f64 {
+        if samples.is_empty() {
+            return 0.0;
+        }
+        let sum_sq: f64 = samples.iter().map(|&s| f64::from(s) * f64::from(s)).sum();
+        (sum_sq / samples.len() as f64).sqrt()
+    }
+
+    /// Decode a recording through the Opus reader and check its declared
+    /// logical sample length matches what `read_chunk` yields.
+    fn read_recording(path: &Path) -> Vec<i16> {
+        let mut reader =
+            crate::recording_opus::Reader::open(path).expect("open recorded opus file");
+        let expected = usize::try_from(reader.len_samples()).expect("sample count fits usize");
+        let mut samples = Vec::with_capacity(expected);
+        while samples.len() < expected {
+            let want = (expected - samples.len()).min(960);
+            let chunk = reader.read_chunk(want).expect("read opus chunk");
+            assert!(
+                !chunk.is_empty(),
+                "opus reader ended before len_samples ({})",
+                expected
+            );
+            samples.extend(chunk);
+        }
+        assert_eq!(
+            samples.len(),
+            expected,
+            "decoded length matches len_samples"
+        );
+        samples
+    }
+
     // ── D0.5 wall-clock silence padding ──
 
     /// `plan_pad` with an unlimited per-session budget — these cases pin the
@@ -782,7 +836,7 @@ mod tests {
     }
 
     #[test]
-    fn plan_pad_no_gap_when_wav_tracks_wall_clock() {
+    fn plan_pad_no_gap_when_recording_tracks_wall_clock() {
         // A 200 ms (3200-sample) chunk emitted at t=200 ms: target_end 3200,
         // start 0, written 0 → no pad. A contiguous chunk at t=400 ms, written
         // 3200 → still no pad. The steady-state case pads nothing.
@@ -808,8 +862,8 @@ mod tests {
 
     #[test]
     fn plan_pad_forward_only_on_backwards_timestamp() {
-        // A timestamp that would place the chunk BEFORE the current WAV position
-        // (jitter / overlap) pads 0 — the WAV never seeks back.
+        // A timestamp that would place the chunk BEFORE the current recording
+        // position (jitter / overlap) pads 0 — it never seeks back.
         assert_eq!(pp(100_000, 0, 1000, 3200), (0, 0));
     }
 
@@ -861,30 +915,42 @@ mod tests {
         assert_eq!(mode(&dir), 0o700);
         let target = shared.join("existing");
         std::fs::write(&target, b"saved").unwrap();
-        symlink(&target, dir.join("system.wav")).unwrap();
-        assert!(SessionRecorder::start_in(dir.clone()).is_err());
-        assert!(!dir.join("mic.wav").exists());
-        assert_eq!(std::fs::read(&target).unwrap(), b"saved");
-        std::fs::remove_file(dir.join("system.wav")).unwrap();
+        for name in RECORDING_FILES {
+            let link = dir.join(name);
+            symlink(&target, &link).unwrap();
+            assert!(
+                SessionRecorder::start_in(dir.clone()).is_err(),
+                "accepted existing {name}"
+            );
+            assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+            std::fs::remove_file(&link).unwrap();
+            assert!(!dir.join(MIC_OPUS).exists());
+        }
         {
             let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
-            recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
-            recorder.feed(&chunk(AudioSource::System, &[1, 2]));
+            recorder.feed(&chunk(AudioSource::Mic, &tone(320, 6000, 40)));
+            recorder.feed(&chunk(AudioSource::System, &tone(320, 6000, 40)));
         }
-        assert_eq!(mode(&dir.join("mic.wav")), 0o600);
-        assert_eq!(mode(&dir.join("system.wav")), 0o600);
+        assert_eq!(mode(&dir.join(MIC_OPUS)), 0o600);
+        assert_eq!(mode(&dir.join(SYSTEM_OPUS)), 0o600);
         assert_eq!(mode(&root), 0o700);
         assert_eq!(mode(&dir), 0o700);
         assert_eq!(mode(&shared), 0o755);
         assert_eq!(std::fs::read(&target).unwrap(), b"saved");
+        assert!(!dir.join(MIC_WAV).exists() && !dir.join(SYSTEM_WAV).exists());
         let late = prepare_recording_dir(&root, "late_link").unwrap();
         {
             let recorder = SessionRecorder::start_in(late.clone()).unwrap();
-            symlink(&target, late.join("system.wav")).unwrap();
-            recorder.feed(&chunk(AudioSource::Mic, &[1, 2]));
-            recorder.feed(&chunk(AudioSource::System, &[1, 2]));
+            symlink(&target, late.join(SYSTEM_OPUS)).unwrap();
+            recorder.feed(&chunk(AudioSource::Mic, &tone(320, 6000, 40)));
+            recorder.feed(&chunk(AudioSource::System, &tone(320, 6000, 40)));
         }
-        assert_eq!(mode(&late.join("mic.wav")), 0o600);
+        assert_eq!(mode(&late.join(MIC_OPUS)), 0o600);
+        assert!(std::fs::symlink_metadata(late.join(SYSTEM_OPUS))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!late.join(MIC_WAV).exists() && !late.join(SYSTEM_WAV).exists());
         assert_eq!(std::fs::read(&target).unwrap(), b"saved");
         symlink(&shared, root.join("alias")).unwrap();
         assert!(prepare_recording_dir(&root, "alias").is_err());
@@ -902,56 +968,63 @@ mod tests {
     }
 
     #[test]
-    fn feed_pads_silence_so_the_wav_is_a_wall_clock_timeline() {
+    fn feed_pads_silence_so_the_recording_is_a_wall_clock_timeline() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sess_pad");
         {
             let rec = SessionRecorder::start_in(dir.clone()).unwrap();
             // 200 ms tone at t=200, then (after an 800 ms quiet gap) 200 ms tone at
-            // t=1200. The WAV must span wall-clock 1200 ms = 19200 samples:
-            // tone | silence | tone.
-            rec.feed(&chunk_ts(AudioSource::System, &vec![50i16; 3200], 200));
-            rec.feed(&chunk_ts(AudioSource::System, &vec![70i16; 3200], 1200));
+            // t=1200. The Opus recording must span wall-clock 1200 ms = 19200
+            // samples: tone | silence | tone.
+            rec.feed(&chunk_ts(AudioSource::System, &tone(3200, 6000, 40), 200));
+            rec.feed(&chunk_ts(AudioSource::System, &tone(3200, 9000, 40), 1200));
         }
-        let samples: Vec<i16> = hound::WavReader::open(dir.join("system.wav"))
-            .expect("sys readable")
-            .into_samples::<i16>()
-            .map(|s| s.unwrap())
-            .collect();
-        assert_eq!(samples.len(), 19200, "WAV spans wall-clock 1200 ms");
-        assert_eq!(samples[0], 50, "first tone present");
-        assert_eq!(samples[3199], 50);
-        assert_eq!(samples[3200], 0, "gap padded with silence");
-        assert_eq!(samples[15999], 0);
-        assert_eq!(samples[16000], 70, "second tone at its wall-clock offset");
-        assert_eq!(samples[19199], 70);
+        let samples = read_recording(&dir.join(SYSTEM_OPUS));
+        assert_eq!(samples.len(), 19200, "recording spans wall-clock 1200 ms");
+        assert!(
+            rms(&samples[800..2400]) > 2000.0,
+            "first tone present at t=0"
+        );
+        assert!(
+            rms(&samples[6000..12000]) < 500.0,
+            "gap padded with silence"
+        );
+        assert!(
+            rms(&samples[16800..18400]) > 3000.0,
+            "second tone at its wall-clock offset"
+        );
     }
 
     #[test]
     fn feed_pads_each_channel_on_its_own_wall_clock() {
         // Mic + system have INDEPENDENT capture clocks (separate WASAPI threads),
-        // so each WAV is padded on its own timeline. Different gaps → each spans its
-        // own last-chunk wall-clock. The diarizer reads system.wav against system
-        // audio_ms, so this per-channel independence is what it relies on.
+        // so each recording is padded on its own timeline. Different gaps → each
+        // spans its own last-chunk wall-clock. The diarizer reads system.opus
+        // against system audio_ms, so this per-channel independence matters.
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sess_two");
         {
             let rec = SessionRecorder::start_in(dir.clone()).unwrap();
             // System: 200 ms at t=200, then 200 ms at t=1200 → 1200 ms = 19200.
-            rec.feed(&chunk_ts(AudioSource::System, &vec![70i16; 3200], 200));
-            rec.feed(&chunk_ts(AudioSource::System, &vec![70i16; 3200], 1200));
+            rec.feed(&chunk_ts(AudioSource::System, &tone(3200, 6000, 40), 200));
+            rec.feed(&chunk_ts(AudioSource::System, &tone(3200, 7000, 40), 1200));
             // Mic: 200 ms at t=200, then 200 ms at t=700 → 700 ms = 11200.
-            rec.feed(&chunk_ts(AudioSource::Mic, &vec![50i16; 3200], 200));
-            rec.feed(&chunk_ts(AudioSource::Mic, &vec![50i16; 3200], 700));
+            rec.feed(&chunk_ts(AudioSource::Mic, &tone(3200, 6000, 40), 200));
+            rec.feed(&chunk_ts(AudioSource::Mic, &tone(3200, 8000, 40), 700));
         }
-        let len = |name: &str| {
-            hound::WavReader::open(dir.join(name))
-                .unwrap()
-                .into_samples::<i16>()
-                .count()
-        };
-        assert_eq!(len("system.wav"), 19200, "system on its own 1200 ms clock");
-        assert_eq!(len("mic.wav"), 11200, "mic on its own 700 ms clock");
+        let system = read_recording(&dir.join(SYSTEM_OPUS));
+        let mic = read_recording(&dir.join(MIC_OPUS));
+        assert_eq!(system.len(), 19200, "system on its own 1200 ms clock");
+        assert_eq!(mic.len(), 11200, "mic on its own 700 ms clock");
+        assert!(
+            rms(&system[16800..18400]) > 2500.0,
+            "system second tone at 1.0 s offset"
+        );
+        assert!(rms(&mic[4000..7000]) < 500.0, "mic padded gap is silent");
+        assert!(
+            rms(&mic[8400..10400]) > 2500.0,
+            "mic second tone at its own 0.5 s offset"
+        );
     }
 
     #[test]
@@ -962,7 +1035,8 @@ mod tests {
         for i in 0..6 {
             let d = root.join(format!("2026-06-1{i}_00-00-00_aaaa{i}"));
             std::fs::create_dir_all(&d).unwrap();
-            std::fs::write(d.join("mic.wav"), vec![0u8; 256 * 1024]).unwrap();
+            std::fs::write(d.join(MIC_WAV), vec![0u8; 128 * 1024]).unwrap();
+            std::fs::write(d.join(SYSTEM_OPUS), vec![0u8; 128 * 1024]).unwrap();
         }
         let zero = std::time::Duration::ZERO; // fresh dirs eligible (no grace)
 
@@ -986,26 +1060,31 @@ mod tests {
     }
 
     #[test]
-    fn records_two_channels_to_separate_finalised_wavs() {
+    fn records_two_channels_to_separate_finalised_opus_files() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("sess1");
         {
             let rec = SessionRecorder::start_in(dir.clone()).unwrap();
-            rec.feed(&chunk(AudioSource::Mic, &[100, -100, 200, -200]));
-            rec.feed(&chunk(AudioSource::System, &[1, 2, 3]));
-            rec.feed(&chunk(AudioSource::Mic, &[300, -300]));
-            // drop → Stop + join → headers finalised
+            rec.feed(&chunk(AudioSource::Mic, &tone(640, 6000, 40)));
+            rec.feed(&chunk(AudioSource::System, &tone(640, 5000, 40)));
+            rec.feed(&chunk(AudioSource::Mic, &tone(320, 8000, 40)));
+            // drop → Stop + join → Opus streams finished
         }
-        // mic.wav has 6 samples, system.wav has 3 — both valid + readable.
-        let mic = hound::WavReader::open(dir.join("mic.wav")).expect("mic readable");
-        assert_eq!(mic.spec().sample_rate, SAMPLE_RATE);
-        assert_eq!(mic.spec().channels, 1);
-        let mic_samples: Vec<i16> = mic.into_samples::<i16>().map(|s| s.unwrap()).collect();
-        assert_eq!(mic_samples, vec![100, -100, 200, -200, 300, -300]);
+        assert!(dir.join(MIC_OPUS).exists());
+        assert!(dir.join(SYSTEM_OPUS).exists());
+        assert!(!dir.join("mic.wav").exists());
+        assert!(!dir.join("system.wav").exists());
 
-        let sys = hound::WavReader::open(dir.join("system.wav")).expect("sys readable");
-        let sys_samples: Vec<i16> = sys.into_samples::<i16>().map(|s| s.unwrap()).collect();
-        assert_eq!(sys_samples, vec![1, 2, 3]);
+        // mic has 960 logical samples (two chunks), system has 640 — both decode
+        // with meaningful signal, though not bit-exact through lossy Opus.
+        let mic_samples = read_recording(&dir.join(MIC_OPUS));
+        assert_eq!(mic_samples.len(), 960);
+        assert!(rms(&mic_samples[..640]) > 2000.0);
+        assert!(rms(&mic_samples[640..]) > 2500.0);
+
+        let sys_samples = read_recording(&dir.join(SYSTEM_OPUS));
+        assert_eq!(sys_samples.len(), 640);
+        assert!(rms(&sys_samples) > 1500.0);
     }
 
     #[test]
@@ -1016,18 +1095,12 @@ mod tests {
         // verify the channel latches failed + short-circuits the next chunk.
         let tmp = tempfile::tempdir().unwrap();
         let bad_dir = tmp.path().join("missing_parent");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
         let mut ch = ChannelWriter::new();
-        ch.write_chunk(&bad_dir, "system.wav", spec, &[1, 2, 3], 0);
+        ch.write_chunk(&bad_dir, SYSTEM_OPUS, &[1, 2, 3], 0);
         assert!(ch.failed, "a create failure latches the channel failed");
         assert!(ch.writer.is_none());
         // Second chunk must short-circuit on `failed` (no second create attempt).
-        ch.write_chunk(&bad_dir, "system.wav", spec, &[4, 5, 6], 0);
+        ch.write_chunk(&bad_dir, SYSTEM_OPUS, &[4, 5, 6], 0);
         assert!(ch.failed);
         assert!(!bad_dir.exists(), "a failed channel creates nothing");
     }
@@ -1038,12 +1111,42 @@ mod tests {
         let dir = tmp.path().join("mic_only");
         {
             let rec = SessionRecorder::start_in(dir.clone()).unwrap();
-            rec.feed(&chunk(AudioSource::Mic, &[1, 2, 3]));
+            rec.feed(&chunk(AudioSource::System, &[]));
+            rec.feed(&chunk(AudioSource::Mic, &tone(320, 6000, 40)));
         }
-        assert!(dir.join("mic.wav").exists());
+        assert!(dir.join(MIC_OPUS).exists());
+        assert!(!dir.join(SYSTEM_OPUS).exists(), "no system audio → no file");
+        assert!(!dir.join("mic.wav").exists());
+    }
+
+    #[test]
+    fn opus_silence_stays_small_and_new_sessions_write_no_wav() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("silence");
+        {
+            let rec = SessionRecorder::start_in(dir.clone()).unwrap();
+            // 60 s of wall-clock silence encoded as timestamp padding between two
+            // 20 ms anchors.
+            rec.feed(&chunk_ts(AudioSource::System, &tone(320, 6000, 40), 20));
+            rec.feed(&chunk_ts(AudioSource::System, &tone(320, 6000, 40), 60_020));
+        }
+        let path = dir.join(SYSTEM_OPUS);
+        assert!(path.exists());
+        assert!(!dir.join("system.wav").exists(), "no legacy WAV written");
+        assert!(!dir.join("mic.wav").exists(), "no legacy WAV written");
+        assert!(!dir.join(MIC_OPUS).exists(), "no mic chunks → no mic file");
+        let samples = read_recording(&path);
+        let expected = (60_020u64 * u64::from(SAMPLE_RATE) / 1000) as usize;
+        assert_eq!(samples.len(), expected, "padding spans the 60 s gap");
         assert!(
-            !dir.join("system.wav").exists(),
-            "no system audio → no file"
+            rms(&samples[30_000..31_920]) < 500.0,
+            "padded gap is silent"
+        );
+        let opus_bytes = std::fs::metadata(&path).unwrap().len();
+        let raw_pcm_bytes = (expected * 2) as u64;
+        assert!(
+            opus_bytes * 50 < raw_pcm_bytes,
+            "Opus silence ({opus_bytes} B) must stay far below raw PCM ({raw_pcm_bytes} B)"
         );
     }
 
@@ -1189,6 +1292,8 @@ mod tests {
         std::fs::write(&notes, b"keep")?;
         let mic = dir.join("mic.wav");
         test_recording(&mic, 8);
+        let opus = dir.join(SYSTEM_OPUS);
+        File::create(&opus)?.set_len(32)?;
         std::fs::write(dir.join(TTS_MASK_FILE), b"{}")?;
 
         assert_eq!(repair_unfinalized_in(root, Duration::ZERO)?, 0);
@@ -1197,7 +1302,7 @@ mod tests {
             prune_recordings_at(root, 0, 1, 0, Duration::ZERO, future)?,
             1
         );
-        assert!(!mic.exists() && !dir.join(TTS_MASK_FILE).exists());
+        assert!(!mic.exists() && !opus.exists() && !dir.join(TTS_MASK_FILE).exists());
         assert_eq!(std::fs::read(other)?, bytes);
         assert_eq!(std::fs::read(notes)?, b"keep");
         assert_eq!(
@@ -1268,7 +1373,9 @@ mod tests {
         let sdir = tmp.path().join("s");
         std::fs::create_dir_all(&sdir).unwrap();
         std::fs::write(sdir.join("notes.txt"), b"hello").unwrap();
+        std::fs::write(sdir.join(SYSTEM_OPUS), b"not a wav").unwrap();
         assert_eq!(repair_unfinalized_in(tmp.path(), z).unwrap(), 0);
+        assert_eq!(std::fs::read(sdir.join(SYSTEM_OPUS)).unwrap(), b"not a wav");
     }
 
     fn prune_recordings_older_than_at(
@@ -1386,20 +1493,24 @@ mod tests {
     }
 
     #[test]
-    fn tts_mask_records_written_offsets_without_modifying_raw_wav() {
+    fn tts_mask_records_written_offsets_without_modifying_raw_recording() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("session");
         let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
-        let raw = vec![7i16; 320];
+        let raw = tone(320, 6000, 40);
         recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &raw, 20), true);
         drop(recorder);
 
-        let saved: Vec<i16> = hound::WavReader::open(dir.join("system.wav"))
-            .unwrap()
-            .into_samples::<i16>()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(saved, raw, "mask metadata must not alter raw recording");
+        let saved = read_recording(&dir.join(SYSTEM_OPUS));
+        assert_eq!(
+            saved.len(),
+            raw.len(),
+            "lossy codec preserves the logical sample count"
+        );
+        assert!(
+            rms(&saved) > 2000.0,
+            "mask metadata must not silence the raw recording"
+        );
         assert_eq!(
             load_tts_mask_in(&dir).unwrap(),
             vec![TtsMaskSpan {
@@ -1418,20 +1529,26 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("session");
         let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
-        let first = vec![3i16; 320];
-        let masked = vec![7i16; 320];
+        let first = tone(320, 5000, 40);
+        let masked = tone(320, 8000, 40);
         recorder.feed(&chunk_ts(AudioSource::System, &first, 20));
         recorder.feed_with_tts_mask(&chunk_ts(AudioSource::System, &masked, 60), true);
         drop(recorder);
 
-        let saved: Vec<i16> = hound::WavReader::open(dir.join("system.wav"))
-            .unwrap()
-            .into_samples::<i16>()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(&saved[..320], first.as_slice());
-        assert!(saved[320..640].iter().all(|sample| *sample == 0));
-        assert_eq!(&saved[640..], masked.as_slice());
+        let saved = read_recording(&dir.join(SYSTEM_OPUS));
+        assert_eq!(saved.len(), 960);
+        assert!(
+            rms(&saved[..320]) > 1500.0,
+            "first chunk decoded at the start"
+        );
+        assert!(
+            rms(&saved[400..600]) < 500.0,
+            "padded gap between chunks is silent"
+        );
+        assert!(
+            rms(&saved[640..960]) > 2500.0,
+            "masked chunk decoded at the padded logical offset"
+        );
         assert_eq!(
             load_tts_mask_in(&dir).unwrap(),
             vec![TtsMaskSpan {
@@ -1628,9 +1745,10 @@ mod tests {
             assert_eq!(std::fs::read_dir(&dir)?.count(), 1);
             std::fs::remove_file(dir.join(name))?;
             let retry = SessionRecorder::start_in(dir.clone())?;
-            retry.feed(&chunk(AudioSource::System, &[1, 2, 3]));
+            retry.feed(&chunk(AudioSource::System, &tone(320, 6000, 40)));
             drop(retry);
-            assert!(dir.join(SYSTEM_WAV).exists());
+            assert!(dir.join(SYSTEM_OPUS).exists());
+            assert!(!dir.join(SYSTEM_WAV).exists());
         }
         Ok(())
     }
@@ -1658,14 +1776,12 @@ mod tests {
             0
         );
         assert!(active.exists() && other.exists());
-        rec.feed(&chunk(AudioSource::Mic, &[10, 20, 30]));
+        rec.feed(&chunk(AudioSource::Mic, &tone(320, 6000, 40)));
         drop(rec);
-        let saved: Vec<i16> = hound::WavReader::open(active.join("mic.wav"))
-            .unwrap()
-            .into_samples::<i16>()
-            .map(Result::unwrap)
-            .collect();
-        assert_eq!(saved, vec![10, 20, 30]);
+        let saved = read_recording(&active.join(MIC_OPUS));
+        assert_eq!(saved.len(), 320);
+        assert!(rms(&saved) > 2000.0);
+        assert!(!active.join(MIC_WAV).exists());
     }
 
     #[test]

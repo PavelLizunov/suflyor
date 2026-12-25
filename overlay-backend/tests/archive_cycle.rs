@@ -1,8 +1,8 @@
 //! v0.17.2 — сквозной (E2E) backend-тест цикла архива, явно запрошенный
 //! тестером (P0.1: «звонок → запись → транскрибация → сводка → архив»).
 //!
-//! Покрывает РЕАЛЬНУЮ цепочку на диске: рекордер пишет настоящие WAV из
-//! синтетических аудио-чанков → WAV читаются/валидируются тем же кодом, что
+//! Покрывает РЕАЛЬНУЮ цепочку на диске: рекордер пишет настоящие Opus из
+//! синтетических аудио-чанков → Opus читаются/валидируются тем же кодом, что
 //! и офлайн ре-STT → транскрипт собирается из канальных текстов (сам
 //! STT-движок подменён готовым текстом — единственное звено, требующее
 //! модели) → журнал сессии проецируется индексером в SQLite-каталог → архив
@@ -35,7 +35,7 @@ fn full_cycle_record_transcribe_journal_index_archive() {
     let tmp = tempfile::tempdir().unwrap();
     let id = "2026-06-11_10-00-00_e2e1";
 
-    // ── 1) ЗАПИСЬ: рекордер пишет настоящие mic.wav / system.wav ──
+    // ── 1) ЗАПИСЬ: рекордер пишет настоящие mic.opus / system.opus ──
     let rec_dir = tmp.path().join("recordings").join(id);
     {
         let rec = SessionRecorder::start_in(rec_dir.clone()).unwrap();
@@ -51,16 +51,12 @@ fn full_cycle_record_transcribe_journal_index_archive() {
             timestamp_ms: 10,
         });
         assert_eq!(rec.dropped_chunks(), 0);
-    } // drop → WAV-заголовки финализированы
+    } // drop → Opus-заголовки финализированы
 
     // ── 2) РЕ-ТРАНСКРИБАЦИЯ: тот же загрузчик/валидатор, что у офлайн ре-STT ──
-    let mic_pcm = load_wav_pcm(&rec_dir.join("mic.wav")).unwrap();
-    assert_eq!(
-        mic_pcm.len(),
-        16_000,
-        "записанные сэмплы читаются без потерь"
-    );
-    assert!(rec_dir.join("system.wav").is_file());
+    let mic_pcm = load_wav_pcm(&rec_dir.join("mic.opus")).unwrap();
+    assert_eq!(mic_pcm.len(), 16_000, "длительность записи сохраняется");
+    assert!(rec_dir.join("system.opus").is_file());
     // STT-движок подменён готовым текстом; сборка транскрипта — боевая.
     let lines = assemble_lines("привет, это сквозной тест", "ответ собеседника");
     assert_eq!(lines.len(), 2, "оба канала попали в транскрипт");

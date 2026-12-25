@@ -69,10 +69,10 @@ sha1 = "0.11"
 ed25519-dalek = { version = "3", default-features = false }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 
-# WAV encode/decode (recorder.rs — session audio recording, v0.13.0). Was a
-# dev-dep (STT test round-trip); promoted to a real dep now that recorder.rs
-# writes the per-channel session WAVs at runtime. Tests still use it freely
-# (a [dependencies] entry is visible to the test target too).
+# Ogg Opus for new recordings. libopus is bundled by opusic-sys.
+# WAV remains supported for legacy sessions and speech tools.
+ogg = "0.9.2"
+opus = "0.4"
 hound = "3"
 tiny_http = "0.12"
 getrandom = "0.2"
