@@ -139,7 +139,8 @@ mod tests {
     fn curl_download_rejects_non_https_urls() {
         let dest = std::env::temp_dir().join("suflyor-non-https-test");
         for url in ["http://example.com/model", "file:///tmp/model", ""] {
-            assert!(curl_download(url, &dest).is_err());
+            let err = curl_download(url, &dest).unwrap_err();
+            assert!(err.to_string().contains("non-HTTPS"), "{err:#}");
         }
     }
 }
