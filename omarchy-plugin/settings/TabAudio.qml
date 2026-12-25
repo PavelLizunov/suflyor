@@ -194,7 +194,7 @@ Column {
       onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "open-recordings-clicked", [])
     }
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Logs store transcripts and AI answers for the archive (F7). The disk cap removes the oldest logs first.", []) : ""
+      text: root.service && root.win ? root.service.tr("Logs store transcripts and AI answers for the archive ({}). The disk cap removes the oldest logs first.", [root.win.prop("shortcut-labels", [])[12]]) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsRow {

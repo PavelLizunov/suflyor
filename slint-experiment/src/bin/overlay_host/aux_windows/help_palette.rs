@@ -24,6 +24,7 @@ pub(in super::super) fn open_help(
             return;
         }
     };
+    crate::hotkeys::attach_help(&win);
     win.global::<ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
     win.global::<ui::Platform>()

@@ -1,4 +1,5 @@
 import { ScrollView, Palette } from "std-widgets.slint";
+import { ShortcutText } from "shortcuts.slint";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { BrandHeaderMark, CloseButton, DragGrip, WindowHeader } from "controls.slint";
@@ -74,7 +75,7 @@ component TableRow inherits Rectangle {
     in property <string> glyph: "";
     in property <string> desc;
     in property <bool> key-row: false;
-    height: 42px;
+    height: max(42px, detail.preferred-height + 2 * Metrics.space-xs);
     background: transparent;
     border-width: 1px;
     border-color: Theme.border;
@@ -85,8 +86,8 @@ component TableRow inherits Rectangle {
             width: 124px;
             height: parent.height;
             Rectangle {
-                width: root.key-row ? (Platform.is-linux ? 116px : 86px) : (root.glyph != "" ? 104px : 28px);
-                height: 26px;
+                width: root.key-row ? 116px : (root.glyph != "" ? 104px : 28px);
+                height: root.key-row ? 36px : 26px;
                 border-radius: 7px;
                 border-width: 1px;
                 border-color: Theme.border-strong;
@@ -112,6 +113,7 @@ component TableRow inherits Rectangle {
                     color: root.key-row ? Theme.accent : Theme.text-primary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
+                    wrap: root.key-row ? char-wrap : no-wrap;
                     overflow: elide;
                 }
             }
@@ -127,7 +129,7 @@ component TableRow inherits Rectangle {
             horizontal-stretch: 1;
             padding-left: Metrics.space-md;
             padding-right: Metrics.space-sm;
-            Text {
+            detail := Text {
                 text: root.desc;
                 font-size: Metrics.font-body;
                 color: Theme.text-secondary;
@@ -139,6 +141,7 @@ component TableRow inherits Rectangle {
 }
 
 export component HelpWindow inherits Window {
+    in property <[string]> shortcut-labels: ["F9", "Shift+F9", "F3", "F6", "F8", "Shift+F8", "Ctrl+F8", "Shift+Alt+1", "Shift+Alt+2", "Shift+Alt+3", "F4", "F1", "F7"];
     // std-widgets follow the active colour scheme instead of the light default.
     property <bool> widgets-light: Theme.is-light;
     init => { Palette.color-scheme = root.widgets-light ? ColorScheme.light : ColorScheme.dark; }
@@ -201,14 +204,14 @@ export component HelpWindow inherits Window {
                     }
                     Rectangle { height: Metrics.space-md / 2; }
                     Text {
-                        text: @tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press F9. Answers appear in tiles.");
+                        text: @tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles.", root.shortcut-labels[0]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
                     }
                     Rectangle { height: Metrics.space-md / 2; }
                     Text {
-                        text: @tr("3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive (F7) for transcripts and summaries.");
+                        text: @tr("3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries.", root.shortcut-labels[12]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
@@ -234,13 +237,13 @@ export component HelpWindow inherits Window {
                         { ico: @image-url("../assets/icons/stealth.svg"), hasicon: true, glyph: "", desc: @tr("Stealth: hide Suflyor windows from screen capture") },
                         { ico: @image-url("../assets/icons/flame.svg"), hasicon: true, glyph: "", desc: @tr("Frequent auto-tiles: answer more phrases") },
                         { ico: @image-url("../assets/icons/unlock.svg"), hasicon: true, glyph: "", desc: @tr("Tile lock: keep listening without opening new tiles") },
-                        { ico: @image-url("../assets/icons/archive.svg"), hasicon: true, glyph: "", desc: @tr("Session archive (also F7)") },
+                        { ico: @image-url("../assets/icons/archive.svg"), hasicon: true, glyph: "", desc: @tr("Session archive (also {})", root.shortcut-labels[12]) },
                         { ico: @image-url("../assets/icons/summary.svg"), hasicon: true, glyph: "", desc: @tr("Meeting summary: participants, topics, decisions, tasks") },
                         { ico: @image-url("../assets/icons/pencil.svg"), hasicon: true, glyph: "", desc: @tr("Write a question as text") },
-                        { ico: @image-url("../assets/icons/plus.svg"), hasicon: true, glyph: "", desc: @tr("New tile from the last phrase (also F6)") },
-                        { ico: @image-url("../assets/icons/camera.svg"), hasicon: true, glyph: "", desc: @tr("Screenshot a region, AI answers (also F8)") },
+                        { ico: @image-url("../assets/icons/plus.svg"), hasicon: true, glyph: "", desc: @tr("New tile from the last phrase (also {})", root.shortcut-labels[3]) },
+                        { ico: @image-url("../assets/icons/camera.svg"), hasicon: true, glyph: "", desc: @tr("Screenshot a region, AI answers (also {})", root.shortcut-labels[4]) },
                         { ico: @image-url("../assets/icons/gear.svg"), hasicon: true, glyph: "", desc: @tr("Settings") },
-                        { ico: @image-url("../assets/icons/sos.svg"), hasicon: true, glyph: "", desc: @tr("This help (also F1)") },
+                        { ico: @image-url("../assets/icons/sos.svg"), hasicon: true, glyph: "", desc: @tr("This help (also {})", root.shortcut-labels[11]) },
                         { ico: @image-url("../assets/icons/restart.svg"), hasicon: true, glyph: "", desc: @tr("Restart Suflyor (two clicks; settings are kept)") },
                         { ico: @image-url("../assets/icons/minimize.svg"), hasicon: true, glyph: "", desc: @tr("Compact mode: only the main buttons") },
                         { ico: @image-url("../assets/icons/tray.svg"), hasicon: true, glyph: "", desc: @tr("Hide to tray") },
@@ -261,46 +264,16 @@ export component HelpWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     TableHeader { left: @tr("Key"); right: @tr("Action"); }
-                    if Platform.is-linux : VerticalLayout {
-                        spacing: 0px;
-                        Text {
-                            text: @tr("Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.");
-                            font-size: Metrics.font-label;
-                            color: Theme.text-muted;
-                            wrap: word-wrap;
-                        }
-                        for row in [
-                            ["Super+F9", @tr("Hold to record a microphone question; release to send it to AI")],
-                            ["Super+Shift+F9", @tr("Hold to record system audio; release to send it to AI")],
-                        ] : TableRow {
-                            key-row: true;
-                            glyph: row[0];
-                            desc: row[1];
-                        }
+                    if Platform.is-linux : Text {
+                        text: @tr("Super is the Windows key.");
+                        font-size: Metrics.font-label;
+                        color: Theme.text-muted;
+                        wrap: word-wrap;
                     }
-                    for row in [
-                        ["F9", @tr("Ask AI now (streams the answer into a tile)")],
-                        ["Shift+F9", @tr("Ask AI escalated to the smart cloud model (one-shot; tile shows a cloud badge)")],
-                        ["F3", @tr("Re-ask the last question with fresh context")],
-                        ["F6", @tr("Manual tile from the last transcript line")],
-                        ["F8", @tr("Screenshot → AI explains it")],
-                        ["Shift+F8", @tr("Screenshot → translate only (no screen description)")],
-                        ["Ctrl+F8", @tr("Screenshot → OCR the text, then read it aloud")],
-                        ["Shift+Alt+1", @tr("Read the selected text aloud")],
-                        ["Shift+Alt+2", @tr("OCR a screen region and read it aloud")],
-                        ["Shift+Alt+3", @tr("Pause / resume reading aloud")],
-                        ["F4", @tr("Knowledge-base palette (open / close)")],
-                        ["F1", @tr("Help (open / close)")],
-                        ["F7", @tr("Session archive (open / close)")],
-                    ] : TableRow {
+                    for chord[i] in root.shortcut-labels : TableRow {
                         key-row: true;
-                        glyph: Platform.is-macos ? (
-                            row[0] == "Ctrl+F8" ? @tr("Control+F8") :
-                            row[0] == "Shift+Alt+1" ? @tr("Shift+Option+1") :
-                            row[0] == "Shift+Alt+2" ? @tr("Shift+Option+2") :
-                            row[0] == "Shift+Alt+3" ? @tr("Shift+Option+3") : row[0]
-                        ) : row[0];
-                        desc: row[1];
+                        glyph: chord;
+                        desc: ShortcutText.actions[i];
                     }
 
                     Rectangle { height: 18px; }
@@ -326,7 +299,7 @@ export component HelpWindow inherits Window {
                     }
                     Rectangle { height: 8px; }
                     Text {
-                        text: @tr("The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots (F8). Speech recognition is set up in Settings → STT.");
+                        text: @tr("The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT.", root.shortcut-labels[4]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
@@ -342,8 +315,8 @@ export component HelpWindow inherits Window {
                     Rectangle { height: 8px; }
                     Text {
                         text: Platform.is-macos
-                            ? @tr("Shift+Option+1 — read the selected text aloud; Shift+Option+2 — recognize a screen region with Apple Vision and read it; Shift+Option+3 — pause/resume. Voices are configured in Settings → TTS; Apple Vision is built into macOS. Compact reader mode uses the collapse chip on the bar. Listening mode in Settings → Auto-tiles mutes automatic tiles.")
-                            : @tr("Shift+Alt+1 — read the selected text aloud; Shift+Alt+2 — recognize text in a screen region and read it; Shift+Alt+3 — pause or resume. Voices are set up in Settings → TTS, text recognition is installed in Settings → Components. Compact mode keeps only the main buttons on the bar. Listening mode (the lock on the bar or Settings → Auto-tiles) keeps recording without opening tiles.");
+                            ? @tr("{} — read the selected text aloud; {} — recognize a screen region with Apple Vision and read it; {} — pause/resume. Voices are configured in Settings → TTS; Apple Vision is built into macOS. Compact reader mode uses the collapse chip on the bar. Listening mode in Settings → Auto-tiles mutes automatic tiles.", root.shortcut-labels[7], root.shortcut-labels[8], root.shortcut-labels[9])
+                            : @tr("{} — read the selected text aloud; {} — recognize text in a screen region and read it; {} — pause or resume. Voices are set up in Settings → TTS, text recognition is installed in Settings → Components. Compact mode keeps only the main buttons on the bar. Listening mode (the lock on the bar or Settings → Auto-tiles) keeps recording without opening tiles.", root.shortcut-labels[7], root.shortcut-labels[8], root.shortcut-labels[9]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;

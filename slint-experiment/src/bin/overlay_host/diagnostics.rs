@@ -242,6 +242,25 @@ pub(super) fn mac_system_cue_message(
     (level, if ru { ru_text } else { en }.to_string())
 }
 
+pub(super) fn populate_hotkey_status(win: &SettingsWindow, ru: bool) {
+    // P1.2 — global-hotkey registration outcome (per-key conflict surfacing).
+    let (hk_level, hk_registered, hk_failed) = hotkey_diag_row();
+    win.set_diag_hotkeys_level(hk_level);
+    // Keep the complete key list in the copied report, not the Settings row.
+    let hk_detail = if hk_level == 0 && hk_failed.is_empty() {
+        let n = hk_registered.split_whitespace().count();
+        if ru {
+            format!("зарегистрировано: {n}")
+        } else {
+            format!("registered: {n}")
+        }
+    } else {
+        hk_registered
+    };
+    win.set_diag_hotkeys_detail(SharedString::from(hk_detail));
+    win.set_diag_hotkeys_failed(SharedString::from(hk_failed));
+}
+
 /// #131 — push the config-only readiness snapshot + the active-stack summary
 /// into the diagnostics tab. Live AI/STT pings are layered on by the
 /// `on_diagnostics_check_all_clicked` handler.
@@ -282,22 +301,7 @@ pub(crate) fn populate_diagnostics(
     // P1.1 — Vision (F8): 0=ready (configured), 3=neutral "off" (intentional).
     win.set_diag_vision_level(if r.vision.configured { 0 } else { 3 });
     win.set_diag_vision_detail(SharedString::from(r.vision.detail));
-    // P1.2 — global-hotkey registration outcome (per-key conflict surfacing).
-    let (hk_level, hk_registered, hk_failed) = hotkey_diag_row();
-    win.set_diag_hotkeys_level(hk_level);
-    // Keep the complete key list in the copied report, not the Settings row.
-    let hk_detail = if hk_level == 0 && hk_failed.is_empty() {
-        let n = hk_registered.split_whitespace().count();
-        if c.ui_is_ru() {
-            format!("зарегистрировано: {n}")
-        } else {
-            format!("registered: {n}")
-        }
-    } else {
-        hk_registered
-    };
-    win.set_diag_hotkeys_detail(SharedString::from(hk_detail));
-    win.set_diag_hotkeys_failed(SharedString::from(hk_failed));
+    populate_hotkey_status(win, c.ui_is_ru());
     // I1 — the stealth row reports the EFFECTIVE state (the bar's last
     // verified WDA apply + readback), not the config intent: a failed
     // exclusion must read "off" here, never a false "on". LIMITATION: the

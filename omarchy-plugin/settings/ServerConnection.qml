@@ -8,7 +8,7 @@ C.SettingsCard {
   id: root
   required property var view
   function p(key, fallback) { return view.p(key, fallback) }
-  function tr(key) { return view.tr(key) }
+  function tr(key, args) { return view.tr(key, args) }
   function set(key, value) { view.set(key, value) }
   function edited(source) { view.call("server-edited", [source]) }
   readonly property int page: p("model-source-page", 0)
@@ -93,7 +93,7 @@ C.SettingsCard {
       }
     }
     C.DarkCheck {
-      text: root.tr("Use this model for screenshots (F8)")
+      text: root.tr("Use this model for screenshots ({})", [root.p("shortcut-labels", [])[4]])
       checked: root.p("server-vision", false)
       enabled: !root.busy
       onToggled: function(value) { root.set("server-vision", value); root.edited(false) }

@@ -649,8 +649,8 @@ fn finish(
             drop(c);
             let (en, ru_msg) = if vision_verified {
                 (
-                    "Model and screenshots (F8) verified. Connection saved.",
-                    "Модель и скриншоты (F8) проверены. Подключение сохранено.",
+                    "Model and screenshots verified. Connection saved.",
+                    "Модель и скриншоты проверены. Подключение сохранено.",
                 )
             } else {
                 (

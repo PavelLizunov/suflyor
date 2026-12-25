@@ -1153,8 +1153,8 @@ async fn manual_spawn_tile_empty_transcript_returns_none() {
 #[tokio::test]
 async fn manual_spawn_empty_notice_follows_ui_not_response_language() {
     for (ui, response, title, body_prefix) in [
-        ("en", "ru", "Manual ask (F6)", "Transcript is empty"),
-        ("ru", "en", "Ручной запрос (F6)", "Стенограмма пустая"),
+        ("en", "ru", "Manual ask", "Transcript is empty"),
+        ("ru", "en", "Ручной запрос", "Стенограмма пустая"),
     ] {
         let cfg = hermetic_empty_config();
         {

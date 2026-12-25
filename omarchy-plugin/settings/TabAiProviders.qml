@@ -575,7 +575,7 @@ Column {
           visible: root.llamaInstalled && root.managed && !root.p("ai-local-vision-available", true)
           C.StatusLine {
             text: root.tr(root.modelProfile !== 2
-              ? "Local images need the installed 12B model and its projector. For the cloud or another server, use the Screenshots (F8) tab."
+              ? "Local images need the installed 12B model and its projector. To use the cloud or another server, open Screenshots."
               : root.p("quality-vision-supported", false)
               ? "Vision for 26B requires its matching ~1.1 GiB projector."
               : "Update the local engine before installing Vision for 26B.")

@@ -1961,7 +1961,7 @@ fn start_speech(
                                 }
                                 set_form(w);
                                 w.set_p100_phase(11);
-                                w.set_p100_detail(text(ru,"Model, speech and system audio verified. Press F9 for an answer during a call.","Модель, распознавание и системный звук проверены. Во время созвона нажмите F9 для ответа.").into());
+                                w.set_p100_detail(text(ru,"Model, speech and system audio verified. Use Ask on the panel during a call.","Модель, распознавание и системный звук проверены. Во время созвона нажмите «Спросить» на панели.").into());
                                 w.set_p100_speech_detail(voice_note.trim().into());
                             });
                             return;

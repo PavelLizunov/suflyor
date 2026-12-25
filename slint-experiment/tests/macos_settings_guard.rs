@@ -331,8 +331,15 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
         "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0",
         " : HorizontalLayout"
     )));
-    assert!(ui.contains("entry[0] == \"Ctrl+F8\" ? @tr(\"Control+F8\")"));
-    assert!(ui.contains("entry[0] == \"Shift+Alt+2\" ? @tr(\"Shift+Option+2\")"));
+    let bindings = read("src/bin/overlay_host/hotkeys/bindings.rs");
+    assert!(ui.contains("for chord[i] in root.shortcut-labels"));
+    for (canonical, mac) in [
+        ("Ctrl+", "Control+"),
+        ("Alt+", "Option+"),
+        ("Super+", "Command+"),
+    ] {
+        assert!(bindings.contains(&format!("replace(\"{canonical}\", \"{mac}\")")));
+    }
     assert!(ui.contains(
         "Microphone device selection. The list comes from the audio devices available to macOS."
     ));

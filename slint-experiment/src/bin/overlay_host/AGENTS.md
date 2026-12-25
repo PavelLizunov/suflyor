@@ -15,7 +15,7 @@ The host orchestration layer lives under `slint-experiment/src/bin/overlay_host/
 | **Platform Assembly** | `overlay_host.rs` | Thin binary entrypoint (`windows_subsystem = "windows"`), compiles Slint UI via `mod ui`, includes platform root. |
 | | `overlay_host_windows.rs` | Canonical platform runtime root (`main()`), Tokio runtime initialization, event loop timers, module globs. |
 | **Window Lifecycle & Stealth** | `window_lifecycle.rs` | `WindowRegistry`, global stealth (`STEALTH_ON`, `STEALTH_EFFECTIVE`), theme schemes (`COLOR_SCHEME`), tile opacity (`TILE_BODY_OPACITY_BITS`), off-screen window parking (`present_window_stealth_aware`). |
-| **Hotkeys & Input** | `hotkeys.rs` | Global hotkey registration (`register_hotkeys`, `RegisteredHotkeys`) via `GlobalHotKeyManager`, hotkey diagnostics (`HotkeyDiag`). |
+| **Hotkeys & Input** | `hotkeys.rs` | Live shortcut registry and diagnostics. Editing, validation, and Hyprland dispatch live under `hotkeys/`. |
 | | `kbd_shortcuts.rs` | Per-window Winit keyboard shortcut filter (`kbd_shortcuts::install`) handling Ctrl+C/V/X/A/Z/Y for editable Slint fields. |
 | **Tile Engine** | `tile_controller.rs` | `OverlayBarBridge` (`RuntimeEvents` sink, conversation map, `handle_ai_event`), `install_streaming_tile`, wrong-tile race guard (`GenGatedEvents`), `PttStreamSink`. |
 | | `tile_window.rs` | Tile presentation, HWND positioning (`pick_monitor`), HiDPI, layered transparency (`WS_EX_LAYERED`), stealth affinity, window drag/maximize, `TILE_DISPLAY_SEQ`. |
@@ -91,7 +91,7 @@ Slint requires all window instantiation, widget property updates, and event call
 ### Global Hotkeys (`hotkeys.rs`)
 
 - Registered at startup via `register_hotkeys()`. Windows/macOS use `global_hotkey::GlobalHotKeyManager`. Linux installs Hyprland bindings through the native desktop adapter and restores them after compositor config reloads.
-- System-wide hotkey table:
+- Default system-wide hotkeys. Read current labels from the registry, since Settings can rebind them at runtime.
   - **F1:** Help window (`open_help`)
   - **F3:** Re-ask last question (`fire_f3_reask`)
   - **F4:** KB Palette inline search (`open_palette`)
@@ -100,7 +100,7 @@ Slint requires all window instantiation, widget property updates, and event call
   - **F8 / Shift+F8 / Ctrl+F8:** Region capture: describe (or test-practice when enabled) / translate / OCR. Linux uses native `slurp`/`grim` region selection for all three.
   - **F9 / Shift+F9:** Text ask main / variant (`fire_f9_ask`)
   - **Shift+Alt+1 / +2 / +3:** Neural read-aloud (read selection / OCR region / pause)
-- Polled in `overlay_host_windows.rs` `main()` event loop. Registration state is exposed to diagnostics via `HotkeyDiag`.
+- Polled in `overlay_host_windows.rs` `main()` event loop. Diagnostics, Settings and Help read the same registry. Capture must consume registered keys before they reach dispatch and must end when Settings closes or leaves the tab.
 
 ### Winit Keyboard Filter (`kbd_shortcuts.rs`)
 

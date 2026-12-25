@@ -71,7 +71,8 @@ PanelWindow {
       win: surface.win
       service: surface.service
       focus: true
-      Keys.onEscapePressed: surface.service.client.call(surface.win.winId, "close-clicked", [])
+      Keys.onEscapePressed: surface.service.client.call(surface.win.winId,
+        surface.win.prop("shortcut-edit", -1) >= 0 ? "shortcut-cancel" : "close-clicked", [])
     }
   }
   Component.onCompleted: {

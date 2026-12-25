@@ -25,7 +25,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 
 /// Wire the layout-independent shortcut filter onto a Slint window. Slint
 /// stores one filter per window, so tiles install their input observer here too.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn install(win: &slint::Window) {
     install_with_observer(win, |_, _| {});
 }
@@ -42,6 +42,9 @@ pub(super) fn install_with_observer(
 
     win.on_winit_window_event(move |slint_win, ev| {
         observer(slint_win, ev);
+        if super::hotkeys::filter(slint_win, ev) {
+            return EventResult::PreventDefault;
+        }
         let WindowEvent::KeyboardInput {
             event,
             is_synthetic: false,
@@ -90,6 +93,9 @@ pub(super) fn install_with_observer(
 
     win.on_winit_window_event(move |window, event| {
         observer(window, event);
+        if super::hotkeys::filter(window, event) {
+            return EventResult::PreventDefault;
+        }
         EventResult::Propagate
     });
 }
@@ -120,6 +126,9 @@ pub(crate) fn install(win: &slint::Window) {
     win.on_winit_window_event(move |window, event| {
         if let WindowEvent::ModifiersChanged(value) = event {
             modifiers.set(value.state());
+        }
+        if super::hotkeys::filter(window, event) {
+            return EventResult::PreventDefault;
         }
         let WindowEvent::KeyboardInput {
             event,
@@ -153,7 +162,7 @@ pub(crate) fn install(win: &slint::Window) {
     });
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn install(_win: &slint::Window) {}
 
 #[cfg(test)]

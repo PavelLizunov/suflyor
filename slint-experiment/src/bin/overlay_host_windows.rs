@@ -74,17 +74,10 @@ mod kbd_shortcuts;
 mod diagnostics;
 use diagnostics::*;
 
-// Phase 3 of the modularization (docs/overlay-host-modularization-plan.md §5.3):
-// the one-time global-hotkey REGISTRATION + the hotkey-registration diagnostics
-// state live in their own file alongside the binary. `use hotkeys::*;` re-exports
-// the moved `HotkeyDiag`, `hotkey_diag_row` (read by diagnostics.rs via its own
-// glob), and the extracted `register_hotkeys` / `RegisteredHotkeys` so the inline
-// block formerly in `main` is now one call. The hotkey EVENT-DISPATCH timer stays
-// in `main` (it captures a dozen Rc-borrowed slots + closures) and matches on the
-// ids `register_hotkeys` hands back.
+// Registration and editing share the same live command table.
 #[path = "overlay_host/hotkeys.rs"]
 mod hotkeys;
-use hotkeys::*;
+use hotkeys::{hotkey_diag_row, register_hotkeys};
 
 // Phase 4 of the modularization (docs/overlay-host-modularization-plan.md §5.5):
 // crash-recovery — the recovered-context string composition (`build_recovery_block`
@@ -2783,35 +2776,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
     configure_native_tile_idle(&cfg, &capture_overlay);
 
-    // ===== Global hotkeys (Phase D2 + B3 extra) =====
-    //
-    // Registration (manager + F3/F4/F6/F8/Shift+F8/F9/Shift+F9/F1, the per-key
-    // log lines, and the Diagnostics-tab outcome) moved verbatim into
-    // `hotkeys::register_hotkeys` (Phase 3, docs/overlay-host-modularization-plan
-    // .md §5.3). `hotkey_manager` MUST stay bound here for the rest of `main` —
-    // dropping the `GlobalHotKeyManager` unregisters every hotkey. The returned
-    // ids are rebound to the same local names the dispatch loop below matches on,
-    // so that loop is unchanged.
-    // `_hotkey_manager`: bound (not `_`) so it lives to the end of `main` — its
-    // Drop unregisters every hotkey. Leading underscore silences the unused warn
-    // without changing the drop point (it was read inside the moved block before).
-    let RegisteredHotkeys {
-        manager: _hotkey_manager,
-        f1_id,
-        f3_id,
-        f4_id,
-        f6_id,
-        f7_id,
-        f8_id,
-        sf8_id,
-        cf8_id,
-        f9_id,
-        sf9_id,
-        sa1_id,
-        sa2_id,
-        sa3_id,
-    } = register_hotkeys();
-
+    register_hotkeys(&cfg);
     let hotkey_poll = Timer::default();
     let hp_palette = palette.clone();
     let hp_help = help.clone();
@@ -2830,11 +2795,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         TimerMode::Repeated,
         Duration::from_millis(HOTKEY_POLL_MS),
         move || {
-            while let Some(event) = hotkeys::next_event() {
-                if event.state != global_hotkey::HotKeyState::Pressed {
-                    continue;
-                }
-                if event.id == f4_id {
+            while let Some(command) = hotkeys::next_event() {
+                if command == "f4" {
                     // Phase E6 v37 — F4 is a TOGGLE, not open-only. User
                     // report: "при вызове f4 я не могу сразу закрыть его".
                     // Previously the second F4 press hit open_palette's
@@ -2853,7 +2815,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] F4 pressed — opening palette");
                         open_palette(&hp_palette, &hp_tiles, &hp_state, &hp_weak_overlay);
                     }
-                } else if event.id == f1_id {
+                } else if command == "f1" {
                     // V0.8.4 — F1 toggles the 🆘 help (focus-independent, like F4;
                     // a hotkey-spawned always-on-top window has no keyboard focus,
                     // so Esc inside it wouldn't fire reliably as the only closer).
@@ -2870,7 +2832,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] F1 pressed — opening help");
                         open_help(&hp_help, &hp_weak_overlay);
                     }
-                } else if event.id == f7_id {
+                } else if command == "f7" {
                     // Phase 3a — F7 toggles the 🗄 session archive (focus-
                     // independent, like F4/F1; a hotkey-spawned always-on-top
                     // window starts unfocused, so a toggle is the reliable
@@ -2898,14 +2860,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             &hp_rt,
                         );
                     }
-                } else if event.id == f3_id {
+                } else if command == "f3" {
                     // Phase E3 slice 3 — F3 reask via overlay-backend's
                     // ported reask_last. Refines the last AI answer using
                     // newest transcript context. Replaces the prior D2
                     // stub that re-invoked the +tile chip.
                     diag!("[overlay-host] F3 pressed — reask_last");
                     fire_f3_reask(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
-                } else if event.id == f6_id {
+                } else if command == "f6" {
                     // Phase E3 slice 3 — F6 manual spawn from last
                     // transcript line (bypasses auto-detector).
                     diag!("[overlay-host] F6 pressed — manual_spawn_tile");
@@ -2919,7 +2881,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     } else {
                         fire_f6_manual_spawn(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
                     }
-                } else if event.id == f9_id {
+                } else if command == "f9" {
                     // Phase E3 slice 2 — F9 live AI ask via overlay-backend's
                     // `ask_stream_loop`. Synchronously creates a placeholder
                     // tile + registers it in the bridge's current_streaming
@@ -2938,7 +2900,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         AskRoute::Text,
                         None,
                     );
-                } else if event.id == sf9_id {
+                } else if command == "sf9" {
                     // V0.8.0 (Поток D) — Shift+F9 escalates ONE ask to the smart
                     // cloud model (deeper reasoning), without flipping the
                     // persistent provider. Egress is intentional + visible (the
@@ -2955,7 +2917,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         AskRoute::Cloud,
                         None,
                     );
-                } else if event.id == f8_id {
+                } else if command == "f8" {
                     // V3 — F8 screenshot → Lightshot region select → vision (describe).
                     diag!("[overlay-host] F8 pressed — capture overlay");
                     fire_f8_vision_capture(
@@ -2975,7 +2937,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             overlay_backend::vision::VisionMode::Describe
                         },
                     );
-                } else if event.id == sf8_id {
+                } else if command == "sf8" {
                     // Feature #3 — Shift+F8: same region capture, TRANSLATE mode.
                     diag!("[overlay-host] Shift+F8 pressed — translate capture");
                     fire_f8_vision_capture(
@@ -2989,7 +2951,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Translate,
                     );
-                } else if event.id == cf8_id {
+                } else if command == "cf8" {
                     // Read-aloud feature — Ctrl+F8: same region capture, OCR mode
                     // (verbatim transcription of the selected text → later TTS).
                     diag!("[overlay-host] Ctrl+F8 pressed — OCR / read-aloud capture");
@@ -3004,7 +2966,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Ocr,
                     );
-                } else if event.id == sa1_id {
+                } else if command == "sa1" {
                     // Shift+Alt+1 — read the SELECTED text: copy the foreground
                     // selection, then read the clipboard aloud (zero OCR artifacts).
                     diag!("[overlay-host] Shift+Alt+1 — read selection (clipboard)");
@@ -3087,7 +3049,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 spawn_text_tile(
                                     &text,
                                     &title,
-                                    "Shift+Alt+1",
+                                    &hotkeys::label("sa1"),
                                     &bridge_sa1,
                                     (&events_sa1, &cfg_sa1, &slint_rt_sa1, &rt_sa1),
                                     &tiles_sa1,
@@ -3096,15 +3058,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             } else {
                                 // The key must visibly react: say that nothing was
                                 // selected instead of doing nothing.
+                                let shortcut = hotkeys::label("sa1");
                                 let nothing_selected = if is_ru {
-                                    "Нет выделенного текста. Выделите текст в любом окне и нажмите Shift+Alt+1."
+                                    format!("Нет выделенного текста. Выделите текст в любом окне и нажмите {shortcut}.")
                                 } else {
-                                    "No text is selected. Select text in any window and press Shift+Alt+1."
+                                    format!("No text is selected. Select text in any window and press {shortcut}.")
                                 };
                                 let _ = events_sa1.spawn_tile_full(
                                     TileSpec {
                                         question: title.clone(),
-                                        answer: nothing_selected.into(),
+                                        answer: nothing_selected,
                                         source: "read_aloud_error".into(),
                                         is_translation: false,
                                         highlights: vec![],
@@ -3120,7 +3083,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // Poll the actual key state instead of guessing a fixed
                     // release delay. At 25 ms x 40 this remains bounded.
                     after_read_aloud_hotkey_release(40, copy_selection);
-                } else if event.id == sa2_id {
+                } else if command == "sa2" {
                     // Shift+Alt+2 — OCR a screen region and read it using the
                     // platform-local engine (Tesseract / Apple Vision).
                     diag!("[overlay-host] Shift+Alt+2 — OCR region + read");
@@ -3135,7 +3098,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Ocr,
                     );
-                } else if event.id == sa3_id {
+                } else if command == "sa3" {
                     // Shift+Alt+3 — pause / resume the current read-aloud (shares
                     // the latch with the tile's ⏯, and syncs that tile's icon).
                     diag!("[overlay-host] Shift+Alt+3 — pause/resume read-aloud");

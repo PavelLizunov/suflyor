@@ -5,8 +5,8 @@ pub(crate) fn ask_title(is_text: bool, is_ru: bool) -> &'static str {
     match (is_text, is_ru) {
         (true, true) => "Вопрос текстом",
         (true, false) => "text · live",
-        (false, true) => "Вопрос F9",
-        (false, false) => "F9 ask · live",
+        (false, true) => "Вопрос по встрече",
+        (false, false) => "Meeting question",
     }
 }
 
@@ -22,18 +22,18 @@ pub(crate) fn text_ask_badge(is_ru: bool) -> &'static str {
 /// Badge of an ask sent to the cloud model with Shift+F9.
 pub(crate) fn cloud_ask_badge(is_ru: bool) -> &'static str {
     if is_ru {
-        "облако (Shift+F9)"
+        "облако"
     } else {
-        "cloud (Shift+F9)"
+        "cloud"
     }
 }
 
 /// Badge of a plain F9 ask.
 pub(crate) fn f9_ask_badge(is_ru: bool) -> &'static str {
     if is_ru {
-        "вопрос F9"
+        "ручной запрос"
     } else {
-        "F9 manual ask"
+        "manual ask"
     }
 }
 

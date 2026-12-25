@@ -1943,10 +1943,31 @@ impl slint::ComponentHandle for CaptureOverlay {
 }
 
 // ---- HelpWindow
-struct HelpWindowProps {}
+struct HelpWindowProps {
+    shortcut_labels: slint::ModelRc<slint::SharedString>,
+}
 impl Default for HelpWindowProps {
     fn default() -> Self {
-        Self {}
+        Self {
+            shortcut_labels: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!(
+                [
+                    "F9",
+                    "Shift+F9",
+                    "F3",
+                    "F6",
+                    "F8",
+                    "Shift+F8",
+                    "Ctrl+F8",
+                    "Shift+Alt+1",
+                    "Shift+Alt+2",
+                    "Shift+Alt+3",
+                    "F4",
+                    "F1",
+                    "F7"
+                ]
+            ))
+            .unwrap_or_default(),
+        }
     }
 }
 #[derive(Default)]
@@ -1976,6 +1997,13 @@ impl HelpWindow {
         );
         inner.base.send_snapshot(inner.snapshot());
         Ok(Self(inner))
+    }
+    pub fn set_shortcut_labels(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("shortcut-labels", value.to_json());
+        self.0.props.borrow_mut().shortcut_labels = value;
+    }
+    pub fn get_shortcut_labels(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().shortcut_labels.clone()
     }
     pub fn on_cancelled(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
@@ -2027,6 +2055,7 @@ impl RemoteObject for HelpWindowInner {
     fn snapshot(&self) -> Value {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
+        m.insert("shortcut-labels".into(), p.shortcut_labels.to_json());
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -2062,7 +2091,11 @@ impl RemoteObject for HelpWindowInner {
             _ => Err(format!("unknown callback: {name}")),
         }
     }
-    fn poll_models(&self) {}
+    fn poll_models(&self) {
+        let p = self.props.borrow();
+        self.base
+            .poll_model("shortcut-labels", p.shortcut_labels.to_json());
+    }
 }
 
 impl Drop for HelpWindowInner {
@@ -4911,6 +4944,13 @@ struct SettingsWindowProps {
     server_verifying: bool,
     server_vision: bool,
     server_vision_fallback_ready: bool,
+    shortcut_conflict: i32,
+    shortcut_edit: i32,
+    shortcut_error: i32,
+    shortcut_labels: slint::ModelRc<slint::SharedString>,
+    shortcut_missing: slint::ModelRc<bool>,
+    shortcut_preview: slint::SharedString,
+    shortcut_standard: slint::SharedString,
     show_unavailable_models: bool,
     simple_settings_available: bool,
     stealth_effective: bool,
@@ -5424,6 +5464,33 @@ impl Default for SettingsWindowProps {
             server_vision: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             server_vision_fallback_ready: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
+            shortcut_conflict: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
+            shortcut_edit: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
+            shortcut_error: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            shortcut_labels: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!(
+                [
+                    "F9",
+                    "Shift+F9",
+                    "F3",
+                    "F6",
+                    "F8",
+                    "Shift+F8",
+                    "Ctrl+F8",
+                    "Shift+Alt+1",
+                    "Shift+Alt+2",
+                    "Shift+Alt+3",
+                    "F4",
+                    "F1",
+                    "F7"
+                ]
+            ))
+            .unwrap_or_default(),
+            shortcut_missing: <slint::ModelRc<bool>>::from_json(&serde_json::json!([]))
+                .unwrap_or_default(),
+            shortcut_preview: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
+            shortcut_standard: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
             show_unavailable_models: Default::default(),
             simple_settings_available: <bool>::from_json(&serde_json::json!(false))
                 .unwrap_or_default(),
@@ -5700,6 +5767,11 @@ struct SettingsWindowCallbacks {
     server_apply_text_only: Handler<dyn FnMut() -> ()>,
     server_edited: Handler<dyn FnMut(bool) -> ()>,
     server_request: Handler<dyn FnMut(bool) -> ()>,
+    shortcut_apply: Handler<dyn FnMut() -> ()>,
+    shortcut_begin: Handler<dyn FnMut(i32) -> ()>,
+    shortcut_cancel: Handler<dyn FnMut() -> ()>,
+    shortcut_default: Handler<dyn FnMut() -> ()>,
+    shortcut_input: Handler<dyn FnMut(slint::SharedString) -> ()>,
     stealth_changed: Handler<dyn FnMut(bool) -> ()>,
     strata_choose: Handler<dyn FnMut(bool) -> ()>,
     strata_engine_check: Handler<dyn FnMut() -> ()>,
@@ -7906,6 +7978,55 @@ impl SettingsWindow {
     }
     pub fn get_server_vision_fallback_ready(&self) -> bool {
         self.0.props.borrow().server_vision_fallback_ready.clone()
+    }
+    pub fn set_shortcut_conflict(&self, value: i32) {
+        self.0.base.send_prop("shortcut-conflict", value.to_json());
+        self.0.props.borrow_mut().shortcut_conflict = value;
+    }
+    pub fn get_shortcut_conflict(&self) -> i32 {
+        self.0.props.borrow().shortcut_conflict.clone()
+    }
+    pub fn set_shortcut_edit(&self, value: i32) {
+        self.0.base.send_prop("shortcut-edit", value.to_json());
+        self.0.props.borrow_mut().shortcut_edit = value;
+    }
+    pub fn get_shortcut_edit(&self) -> i32 {
+        self.0.props.borrow().shortcut_edit.clone()
+    }
+    pub fn set_shortcut_error(&self, value: i32) {
+        self.0.base.send_prop("shortcut-error", value.to_json());
+        self.0.props.borrow_mut().shortcut_error = value;
+    }
+    pub fn get_shortcut_error(&self) -> i32 {
+        self.0.props.borrow().shortcut_error.clone()
+    }
+    pub fn set_shortcut_labels(&self, value: slint::ModelRc<slint::SharedString>) {
+        self.0.base.send_prop("shortcut-labels", value.to_json());
+        self.0.props.borrow_mut().shortcut_labels = value;
+    }
+    pub fn get_shortcut_labels(&self) -> slint::ModelRc<slint::SharedString> {
+        self.0.props.borrow().shortcut_labels.clone()
+    }
+    pub fn set_shortcut_missing(&self, value: slint::ModelRc<bool>) {
+        self.0.base.send_prop("shortcut-missing", value.to_json());
+        self.0.props.borrow_mut().shortcut_missing = value;
+    }
+    pub fn get_shortcut_missing(&self) -> slint::ModelRc<bool> {
+        self.0.props.borrow().shortcut_missing.clone()
+    }
+    pub fn set_shortcut_preview(&self, value: slint::SharedString) {
+        self.0.base.send_prop("shortcut-preview", value.to_json());
+        self.0.props.borrow_mut().shortcut_preview = value;
+    }
+    pub fn get_shortcut_preview(&self) -> slint::SharedString {
+        self.0.props.borrow().shortcut_preview.clone()
+    }
+    pub fn set_shortcut_standard(&self, value: slint::SharedString) {
+        self.0.base.send_prop("shortcut-standard", value.to_json());
+        self.0.props.borrow_mut().shortcut_standard = value;
+    }
+    pub fn get_shortcut_standard(&self) -> slint::SharedString {
+        self.0.props.borrow().shortcut_standard.clone()
     }
     pub fn set_show_unavailable_models(&self, value: bool) {
         self.0
@@ -10691,6 +10812,70 @@ impl SettingsWindow {
             .send_invoke("server-request", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_shortcut_apply(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().shortcut_apply = Handler(Some(f));
+    }
+    pub fn invoke_shortcut_apply(&self) -> () {
+        let handler = self.0.callbacks.borrow().shortcut_apply.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("shortcut-apply", vec![]);
+        Default::default()
+    }
+    pub fn on_shortcut_begin(&self, f: impl FnMut(i32) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().shortcut_begin = Handler(Some(f));
+    }
+    pub fn invoke_shortcut_begin(&self, arg0: i32) -> () {
+        let handler = self.0.callbacks.borrow().shortcut_begin.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("shortcut-begin", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_shortcut_cancel(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().shortcut_cancel = Handler(Some(f));
+    }
+    pub fn invoke_shortcut_cancel(&self) -> () {
+        let handler = self.0.callbacks.borrow().shortcut_cancel.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("shortcut-cancel", vec![]);
+        Default::default()
+    }
+    pub fn on_shortcut_default(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().shortcut_default = Handler(Some(f));
+    }
+    pub fn invoke_shortcut_default(&self) -> () {
+        let handler = self.0.callbacks.borrow().shortcut_default.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("shortcut-default", vec![]);
+        Default::default()
+    }
+    pub fn on_shortcut_input(&self, f: impl FnMut(slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().shortcut_input = Handler(Some(f));
+    }
+    pub fn invoke_shortcut_input(&self, arg0: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().shortcut_input.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("shortcut-input", vec![arg0.to_json()]);
+        Default::default()
+    }
     pub fn on_stealth_changed(&self, f: impl FnMut(bool) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().stealth_changed = Handler(Some(f));
@@ -12004,6 +12189,13 @@ impl RemoteObject for SettingsWindowInner {
             "server-vision-fallback-ready".into(),
             p.server_vision_fallback_ready.to_json(),
         );
+        m.insert("shortcut-conflict".into(), p.shortcut_conflict.to_json());
+        m.insert("shortcut-edit".into(), p.shortcut_edit.to_json());
+        m.insert("shortcut-error".into(), p.shortcut_error.to_json());
+        m.insert("shortcut-labels".into(), p.shortcut_labels.to_json());
+        m.insert("shortcut-missing".into(), p.shortcut_missing.to_json());
+        m.insert("shortcut-preview".into(), p.shortcut_preview.to_json());
+        m.insert("shortcut-standard".into(), p.shortcut_standard.to_json());
         m.insert(
             "show-unavailable-models".into(),
             p.show_unavailable_models.to_json(),
@@ -14598,6 +14790,47 @@ impl RemoteObject for SettingsWindowInner {
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
+            "shortcut-apply" => {
+                let handler = self.callbacks.borrow().shortcut_apply.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "shortcut-begin" => {
+                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                    .ok_or("bad argument 0")?,);
+                let handler = self.callbacks.borrow().shortcut_begin.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "shortcut-cancel" => {
+                let handler = self.callbacks.borrow().shortcut_cancel.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "shortcut-default" => {
+                let handler = self.callbacks.borrow().shortcut_default.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "shortcut-input" => {
+                let (a0,) = (
+                    <slint::SharedString>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                );
+                let handler = self.callbacks.borrow().shortcut_input.clone();
+                Ok(handler
+                    .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
             "stealth-changed" => {
                 let (a0,) = (<bool>::from_json(args.get(0).unwrap_or(&Value::Null))
                     .ok_or("bad argument 0")?,);
@@ -15082,6 +15315,10 @@ impl RemoteObject for SettingsWindowInner {
             .poll_model("profile-templates", p.profile_templates.to_json());
         self.base
             .poll_model("server-options", p.server_options.to_json());
+        self.base
+            .poll_model("shortcut-labels", p.shortcut_labels.to_json());
+        self.base
+            .poll_model("shortcut-missing", p.shortcut_missing.to_json());
         self.base
             .poll_model("system-devices", p.system_devices.to_json());
         self.base

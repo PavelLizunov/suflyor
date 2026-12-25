@@ -617,6 +617,10 @@ pub struct Config {
     #[serde(default)]
     pub color_scheme: i32,
 
+    /// Machine-local overrides only. Missing actions use the platform defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcut_overrides: std::collections::BTreeMap<String, String>,
+
     /// Tile body font size in px. Default 12. Reasonable range 11-18.
     /// Stored here (not localStorage) because tile windows can't read
     /// localStorage from the overlay window — has to be passed via
@@ -1056,6 +1060,7 @@ impl Config {
             hermes_api_url: default_hermes_api_url(),
             hermes_api_key: String::new(),
             color_scheme: 0,
+            shortcut_overrides: Default::default(),
             tile_font_size: default_tile_font_size(),
             snippets: default_snippets(),
             post_meeting_debrief_enabled: default_post_meeting_debrief_enabled(),
@@ -2551,6 +2556,7 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("shortcut_overrides");
         fields.remove("deleted_profiles");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
@@ -2586,6 +2592,7 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let bytes = std::fs::read(path).context("read import file")?;
     let cfg: Config = parse_config_bytes(&bytes).context("parse import JSON")?;
     let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
+    cfg.shortcut_overrides.clone_from(&local.shortcut_overrides);
     cfg.macos_system_output_uid
         .clone_from(&local.macos_system_output_uid);
     cfg.stt_gigaam_v3_custom_dir
