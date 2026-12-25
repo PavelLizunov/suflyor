@@ -2936,7 +2936,7 @@ export component SettingsWindow inherits Window {
                             title: @tr("Now answering");
                             Text { text: root.now-title; min-width: 0px; font-size: Metrics.font-body; font-weight: 700; color: Theme.text-primary; wrap: word-wrap; }
                             if root.now-detail != "" : Text { text: root.now-detail; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
-                            if root.ai-provider-index == 1 : HorizontalLayout {
+                            if root.ai-provider-index == 1 || root.ai-provider-index == 5 : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 alignment: start;
                                 Text {
@@ -2949,7 +2949,7 @@ export component SettingsWindow inherits Window {
                                 }
                                 Button { text: @tr("Check"); enabled: !root.builtin-busy && !root.strata-busy; clicked => { root.ai-local-test-clicked(); } }
                             }
-                            if root.ai-provider-index == 1 && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
+                            if (root.ai-provider-index == 1 || root.ai-provider-index == 5) && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
                             if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
                         }
                         if !Platform.is-macos : Button {

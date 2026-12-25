@@ -1814,20 +1814,99 @@ pub(crate) fn wire_ai_settings(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let overlay_c = overlay_weak.clone();
         win.on_ai_local_test_clicked(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             let generation = super::settings_local_ai::begin_now_check(&w);
-            w.set_ai_local_test_result(SharedString::from(if cfg_c.read().ui_is_ru() { "Проверка…" } else { "Checking…" }));
-            let (base_url, bearer, model, ui_is_ru) = {
+            let is_p100 = cfg_c.read().ai_provider == overlay_backend::config::P100_PROVIDER;
+            let ui_is_ru = cfg_c.read().ui_is_ru();
+            w.set_ai_local_test_result(SharedString::from(if ui_is_ru {
+                "Проверка…"
+            } else {
+                "Checking…"
+            }));
+            #[cfg(any(windows, target_os = "linux"))]
+            if is_p100 {
+                let configured = {
+                    let c = cfg_c.read();
+                    let ep = c.ai_endpoint(false);
+                    !ep.base_url.trim().is_empty() && !ep.bearer.trim().is_empty()
+                };
+                let weak_res = w.as_weak();
+                let cfg_worker = cfg_c.clone();
+                let overlay_worker = overlay_c.clone();
+                std::thread::spawn(move || {
+                    let live = match overlay_backend::guided_setup::p100::status("") {
+                        Ok(status) => {
+                            let _ = overlay_backend::guided_setup::p100::sync_config_from_status(
+                                &cfg_worker,
+                                &status,
+                            );
+                            overlay_backend::guided_setup::p100::live_state()
+                        }
+                        Err(_) => {
+                            overlay_backend::guided_setup::p100::record_unavailable();
+                            overlay_backend::guided_setup::p100::LiveState::Unavailable
+                        }
+                    };
+                    let (title, state, notice) =
+                        super::settings_local_ai::p100_now_card(&live, configured, ui_is_ru);
+                    let msg = match &live {
+                        overlay_backend::guided_setup::p100::LiveState::Available { .. } => {
+                            if ui_is_ru {
+                                "Подключение работает"
+                            } else {
+                                "Connection works"
+                            }
+                        }
+                        overlay_backend::guided_setup::p100::LiveState::Busy { .. } => {
+                            if ui_is_ru {
+                                "Сервер Ninitux AI занят другой задачей."
+                            } else {
+                                "The Ninitux AI server is busy with another task."
+                            }
+                        }
+                        _ => {
+                            if ui_is_ru {
+                                "Модель Ninitux AI сейчас недоступна на сервере."
+                            } else {
+                                "The Ninitux AI model is currently unavailable on the server."
+                            }
+                        }
+                    }
+                    .to_string();
+                    let snap = cfg_worker.read().clone();
+                    let rows = super::settings_controller::active_rows(&snap);
+                    let stack = active_stack_label(&snap);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(o) = overlay_worker.upgrade() {
+                            o.set_active_stack(SharedString::from(stack));
+                        }
+                        if !super::settings_local_ai::now_check_is_current(generation) {
+                            return;
+                        }
+                        if let Some(w) = weak_res.upgrade() {
+                            w.set_now_title(SharedString::from(title));
+                            w.set_now_state(state);
+                            w.set_now_notice(SharedString::from(notice));
+                            w.set_ai_local_test_result(SharedString::from(msg));
+                            w.set_active_rows(ModelRc::new(VecModel::from(rows)));
+                        }
+                    });
+                });
+                return;
+            }
+            #[cfg(target_os = "macos")]
+            let _ = (&is_p100, &overlay_c);
+            let (base_url, bearer, model) = {
                 let c = cfg_c.read();
                 (
                     c.ai_local_base_url.clone(),
                     c.ai_local_bearer.clone(),
                     c.ai_local_model.clone(),
-                    c.ui_is_ru(),
                 )
             };
             let weak_res = w.as_weak();
@@ -1874,7 +1953,7 @@ pub(crate) fn wire_ai_settings(
                     Err(_) => if ui_is_ru { "Не удалось проверить подключение." } else { "Could not check the connection." }.to_string(),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "linux"))]
                     if !super::settings_local_ai::now_check_is_current(generation) {
                         return;
                     }

@@ -1,7 +1,8 @@
 use super::control::{
     apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
-    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url,
-    resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url, record_p100_success,
+    refresh_p100_model_on_error, resolve_managed_mlx_endpoint, transport_failure_kind,
+    PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
 use super::provider;
@@ -166,17 +167,37 @@ async fn complete_with_usage_unlocked(
     mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
     const MAX_ATTEMPTS: usize = 3;
+    let mut current_endpoint = endpoint.clone();
+    let mut p100_refreshed = false;
     let mut last_err = None;
 
     for attempt in 1..=MAX_ATTEMPTS {
-        check_deep_lock_endpoint(endpoint)?;
-        let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
+        check_deep_lock_endpoint(&current_endpoint)?;
+        let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(current_endpoint.clone()).await?;
 
         check_deep_lock_endpoint(&resolved)?;
         match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
-            Ok(result) => return Ok(result),
+            Ok(result) => {
+                record_p100_success(&resolved);
+                return Ok(result);
+            }
             Err(e) => {
                 let msg = format!("{e:#}");
+                if !p100_refreshed {
+                    let status_code = parse_http_status_code(&msg);
+                    if let Some(new_model) =
+                        refresh_p100_model_on_error(&resolved, status_code).await
+                    {
+                        p100_refreshed = true;
+                        current_endpoint.model = new_model;
+                        continue;
+                    }
+                    if status_code.is_some_and(|c| matches!(c, 400 | 404 | 422 | 503))
+                        || status_code.is_none()
+                    {
+                        p100_refreshed = true;
+                    }
+                }
                 if e.is::<crate::RateLimit>() || is_permanent_ai_error(&msg) {
                     log::warn!("AI complete permanent failure (no retry): {msg}");
                     return Err(e);
@@ -200,17 +221,17 @@ async fn complete_with_usage_unlocked(
     Err(last_err.unwrap_or_else(|| anyhow!("AI complete failed without specific error")))
 }
 
+fn parse_http_status_code(msg: &str) -> Option<u16> {
+    let rest = msg.split("HTTP ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
 pub fn is_permanent_ai_error(msg: &str) -> bool {
     if crate::deep_lock::is_blocked_error(msg) {
         return true;
     }
-    if let Some(rest) = msg.split("HTTP ").nth(1) {
-        let code: u16 = rest
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap_or(0);
+    if let Some(code) = parse_http_status_code(msg) {
         return (400..500).contains(&code) && code != 429;
     }
     false

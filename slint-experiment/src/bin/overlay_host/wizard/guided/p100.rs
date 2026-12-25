@@ -925,6 +925,9 @@ fn apply_status(
     if !current(rt, generation, global) {
         return;
     }
+    if matches!(status.state, Capacity::Offline | Capacity::Unknown) {
+        p100::record_unavailable();
+    }
     if !status.model.trim().is_empty() {
         w.set_p100_model(status.model.trim().into());
     }
@@ -1559,14 +1562,24 @@ fn connect_and_verify(
         Ok(connection) => connection,
         Err(_) => {
             return match p100::status(link) {
-                Ok(status) if matches!(status.state, Capacity::Busy) => Err(ConnectFailure::Busy),
-                Ok(status) if matches!(status.state, Capacity::Offline) => {
-                    Err(ConnectFailure::Offline)
+                Ok(status) => {
+                    let _ = p100::record_status(&status);
+                    match status.state {
+                        Capacity::Busy => Err(ConnectFailure::Busy),
+                        Capacity::Offline => Err(ConnectFailure::Offline),
+                        _ => Err(ConnectFailure::NoAnswer),
+                    }
                 }
-                _ => Err(ConnectFailure::NoAnswer),
+                Err(_) => {
+                    p100::record_unavailable();
+                    Err(ConnectFailure::NoAnswer)
+                }
             };
         }
     };
+    if connection.base_url.trim() == config::P100_RELEASE_BASE_URL {
+        p100::record_connected(&connection.model);
+    }
     if connection.base_url.trim().is_empty()
         || connection.model.trim().is_empty()
         || !safe_base_url(&connection.base_url)

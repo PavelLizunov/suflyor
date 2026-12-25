@@ -380,3 +380,58 @@ fn accepts_only_a_single_telegram_start_pair_without_credential_echoes() {
         assert!(!valid_telegram_url(&url, &identity), "{url}");
     }
 }
+
+#[test]
+fn live_state_hides_deleted_saved_model_when_offline_and_prefers_live_model() {
+    let stale_saved = "Deleted-Qwen4-Old";
+    let live_available = live_state_from_status(&Status {
+        state: Capacity::Available,
+        model: "Muse-Glimmer-1.5-30B-INT4-Projection".into(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(
+        live_available,
+        LiveState::Available {
+            model: "Muse-Glimmer-1.5-30B-INT4-Projection".into()
+        }
+    );
+    assert_eq!(
+        resolve_display_model(&live_available, stale_saved).as_deref(),
+        Some("Muse-Glimmer-1.5-30B-INT4-Projection")
+    );
+    assert_eq!(
+        resolve_request_model(&live_available, stale_saved),
+        "Muse-Glimmer-1.5-30B-INT4-Projection"
+    );
+
+    let live_offline = live_state_from_status(&Status {
+        state: Capacity::Offline,
+        model: String::new(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(live_offline, LiveState::Unavailable);
+    assert_eq!(
+        resolve_display_model(&live_offline, stale_saved),
+        None,
+        "offline server must never display a stale deleted model name"
+    );
+    assert_eq!(
+        resolve_request_model(&live_offline, stale_saved),
+        stale_saved
+    );
+
+    let live_busy_nameless = live_state_from_status(&Status {
+        state: Capacity::Busy,
+        model: String::new(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(
+        resolve_display_model(&live_busy_nameless, stale_saved),
+        None
+    );
+
+    assert_eq!(
+        resolve_display_model(&LiveState::Unchecked, stale_saved).as_deref(),
+        Some(stale_saved)
+    );
+}

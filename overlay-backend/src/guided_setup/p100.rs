@@ -2,6 +2,8 @@
 //! worker thread. The VPNRouter identity authenticates the three control
 //! requests, and the separate stable P100 token authenticates model requests.
 
+use std::sync::{OnceLock, RwLock};
+
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::Identity;
@@ -52,6 +54,153 @@ fn remember_in(
 ) -> Result<(), SetupError> {
     let identity = super::parse_supplied_link(link).ok_or(SetupError::InvalidLink)?;
     save(&identity.link)
+}
+
+/// Live runtime availability of the Ninitux AI (P100) endpoint observed in this
+/// process. Never persisted: keeps UI readouts honest when the server swaps or
+/// removes models instead of echoing a stale `config.json` filename.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum LiveState {
+    /// Not probed yet in this session.
+    #[default]
+    Unchecked,
+    /// Server confirmed an active model (`state == available`).
+    Available { model: String },
+    /// Server is reachable but currently busy (`state == busy`).
+    Busy { model: String },
+    /// Server confirmed unavailable (`offline` / `unknown`) or unreachable.
+    Unavailable,
+}
+
+static LIVE_STATE: OnceLock<RwLock<LiveState>> = OnceLock::new();
+
+fn live_lock() -> &'static RwLock<LiveState> {
+    LIVE_STATE.get_or_init(|| RwLock::new(LiveState::Unchecked))
+}
+
+/// Pure conversion from a validated gateway [`Status`] to [`LiveState`].
+#[must_use]
+pub fn live_state_from_status(status: &Status) -> LiveState {
+    let model = status.model.trim().to_string();
+    match status.state {
+        Capacity::Available if !model.is_empty() => LiveState::Available { model },
+        Capacity::Busy => LiveState::Busy { model },
+        Capacity::Available | Capacity::Offline | Capacity::Unknown => LiveState::Unavailable,
+    }
+}
+
+/// Snapshot of the last live P100 state observed in this session.
+#[must_use]
+pub fn live_state() -> LiveState {
+    live_lock()
+        .read()
+        .map(|g| g.clone())
+        .unwrap_or(LiveState::Unchecked)
+}
+
+/// Record a validated gateway [`Status`] as the current session's live state.
+pub fn record_status(status: &Status) -> LiveState {
+    let next = live_state_from_status(status);
+    if let Ok(mut guard) = live_lock().write() {
+        *guard = next.clone();
+    }
+    next
+}
+
+/// Record a verified live model after connecting or receiving a successful reply.
+pub fn record_connected(model: &str) {
+    let trimmed = model.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = live_lock().write() {
+        *guard = LiveState::Available {
+            model: trimmed.to_string(),
+        };
+    }
+}
+
+/// Record that the Ninitux AI endpoint is currently unavailable or unreachable.
+pub fn record_unavailable() {
+    if let Ok(mut guard) = live_lock().write() {
+        *guard = LiveState::Unavailable;
+    }
+}
+
+/// Reset the in-memory live P100 state (used on route switch or tests).
+pub fn reset_live_state() {
+    if let Ok(mut guard) = live_lock().write() {
+        *guard = LiveState::Unchecked;
+    }
+}
+
+/// Pure display-model resolver: returns the confirmed live model when available,
+/// `None` when the server is confirmed unavailable or busy without a model name
+/// (never echoing a stale deleted filename from `config.json`), and falls back
+/// to `saved` only while `Unchecked`.
+#[must_use]
+pub fn resolve_display_model(live: &LiveState, saved: &str) -> Option<String> {
+    match live {
+        LiveState::Available { model } | LiveState::Busy { model } => {
+            let trimmed = model.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        LiveState::Unavailable => None,
+        LiveState::Unchecked => {
+            let trimmed = saved.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+    }
+}
+
+/// Pure request-model resolver: prefers the live server model when known,
+/// falling back to `saved` when `Unchecked` or `Unavailable` (so a request can
+/// still reach the gateway and trigger automatic model resync on recovery).
+#[must_use]
+pub fn resolve_request_model(live: &LiveState, saved: &str) -> String {
+    match live {
+        LiveState::Available { model } | LiveState::Busy { model } if !model.trim().is_empty() => {
+            model.trim().to_string()
+        }
+        _ => saved.trim().to_string(),
+    }
+}
+
+/// Display model for the Ninitux AI provider using the current session's live state.
+#[must_use]
+pub fn effective_display_model(saved: &str) -> Option<String> {
+    resolve_display_model(&live_state(), saved)
+}
+
+/// Request model for the Ninitux AI provider using the current session's live state.
+#[must_use]
+pub fn live_model_or(saved: &str) -> String {
+    resolve_request_model(&live_state(), saved)
+}
+
+/// Record `status` into [`LiveState`] and, if the server advertises a different
+/// live model for an active `p100` route, update `cfg.ai_p100_model` and persist
+/// best-effort. Returns `true` when `cfg.ai_p100_model` changed.
+pub fn sync_config_from_status(cfg: &crate::config::SharedConfig, status: &Status) -> bool {
+    let live = record_status(status);
+    let new_model = match &live {
+        LiveState::Available { model } | LiveState::Busy { model } if !model.is_empty() => {
+            model.as_str()
+        }
+        _ => return false,
+    };
+    let mut guard = cfg.write();
+    if guard.ai_provider != crate::config::P100_PROVIDER || guard.ai_p100_model == new_model {
+        return false;
+    }
+    let mut next = guard.clone();
+    next.ai_p100_model = new_model.to_string();
+    *guard = next.clone();
+    drop(guard);
+    if let Err(err) = crate::config::save(&next) {
+        log::warn!("p100 live model config sync save failed: {err:#}");
+    }
+    true
 }
 
 /// Current P100 capacity for the supplied identity.

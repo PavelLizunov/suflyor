@@ -142,7 +142,7 @@ Column {
     C.SettingsCaption { text: root.p("now-detail", "") }
     Rectangle {
       id: nowPill
-      visible: root.provider === 1
+      visible: root.provider === 1 || root.provider === 5
       readonly property int nowState: root.strataBusy || (root.builtinBusy && !root.p("model-speed-running", false)) ? 2 : root.p("now-state", 4)
       readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 ? Commons.Color.urgent : Commons.Color.muted
       width: parent.width
@@ -158,8 +158,8 @@ Column {
         color: nowPill.tone
       }
     }
-    C.SettingsButton { visible: root.provider === 1; text: root.tr("Check"); enabled: root.idle; onClicked: root.call("ai-local-test-clicked") }
-    C.StatusLine { visible: root.provider === 1 && text !== ""; text: root.p("ai-local-test-result", "") }
+    C.SettingsButton { visible: root.provider === 1 || root.provider === 5; text: root.tr("Check"); enabled: root.idle; onClicked: root.call("ai-local-test-clicked") }
+    C.StatusLine { visible: (root.provider === 1 || root.provider === 5) && text !== ""; text: root.p("ai-local-test-result", "") }
     C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
   }
 

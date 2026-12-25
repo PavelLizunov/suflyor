@@ -2523,12 +2523,110 @@ pub(crate) fn now_endpoint_authority(base: &str) -> String {
     }
 }
 
+/// Pure helper for the "Now answering" card when `ai_provider == "p100"`.
+/// Never echoes a stale deleted `config.json` model name when unchecked or offline.
+#[cfg(any(windows, target_os = "linux"))]
+pub(crate) fn p100_now_card(
+    live: &overlay_backend::guided_setup::p100::LiveState,
+    configured: bool,
+    ru: bool,
+) -> (String, i32, String) {
+    use overlay_backend::guided_setup::p100::LiveState;
+    if !configured {
+        return (
+            if ru {
+                "Модель ещё не выбрана"
+            } else {
+                "No model yet"
+            }
+            .to_string(),
+            4,
+            String::new(),
+        );
+    }
+    match live {
+        LiveState::Available { model } if !model.trim().is_empty() => {
+            (model.trim().to_string(), 1, String::new())
+        }
+        LiveState::Busy { model } => (
+            if model.trim().is_empty() {
+                "Ninitux AI".to_string()
+            } else {
+                model.trim().to_string()
+            },
+            2,
+            if ru {
+                "Сервер Ninitux AI занят другой задачей."
+            } else {
+                "The Ninitux AI server is busy with another task."
+            }
+            .to_string(),
+        ),
+        LiveState::Unavailable | LiveState::Available { .. } => (
+            "Ninitux AI".to_string(),
+            3,
+            if ru {
+                "Модель Ninitux AI сейчас недоступна на сервере."
+            } else {
+                "The Ninitux AI model is currently unavailable on the server."
+            }
+            .to_string(),
+        ),
+        LiveState::Unchecked => ("Ninitux AI".to_string(), 0, String::new()),
+    }
+}
+
 /// Seed the saved choice immediately, then check its models endpoint off-thread.
 #[cfg(any(windows, target_os = "linux"))]
 pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend::config::Config) {
     // Asset-only refreshes (including builtin-busy changes) must not probe or
     // imply readiness of a server that downloading deliberately did not start.
     let ru = cfg.ui_is_ru();
+    if cfg.ai_provider == overlay_backend::config::P100_PROVIDER {
+        let ep = cfg.ai_endpoint(false);
+        let configured = !ep.base_url.trim().is_empty() && !ep.bearer.trim().is_empty();
+        let provider = super::settings_controller::provider_name(&cfg.ai_provider, ru);
+        let kind = if ru {
+            "Удалённый сервер"
+        } else {
+            "Remote server"
+        };
+        win.set_now_detail(format!("{kind} · {provider}").into());
+        let initial_live = overlay_backend::guided_setup::p100::live_state();
+        let (title, state, notice) = p100_now_card(&initial_live, configured, ru);
+        win.set_now_title(SharedString::from(title));
+        win.set_now_state(state);
+        win.set_now_notice(SharedString::from(notice));
+        if !configured {
+            NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+        let generation = begin_now_check(win);
+        let weak = win.as_weak();
+        let snap = cfg.clone();
+        std::thread::spawn(move || {
+            let live = match overlay_backend::guided_setup::p100::status("") {
+                Ok(status) => overlay_backend::guided_setup::p100::record_status(&status),
+                Err(_) => {
+                    overlay_backend::guided_setup::p100::record_unavailable();
+                    overlay_backend::guided_setup::p100::LiveState::Unavailable
+                }
+            };
+            let (title, state, notice) = p100_now_card(&live, true, ru);
+            let rows = super::settings_controller::active_rows(&snap);
+            let _ = slint::invoke_from_event_loop(move || {
+                if now_check_is_current(generation) {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_now_title(SharedString::from(title));
+                        w.set_now_state(state);
+                        w.set_now_notice(SharedString::from(notice));
+                        w.set_active_rows(ModelRc::new(VecModel::from(rows)));
+                    }
+                }
+            });
+        });
+        return;
+    }
     if cfg.ai_provider != "local" {
         NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let ep = cfg.ai_endpoint(false);
@@ -2549,13 +2647,7 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
         };
         win.set_now_title(name.into());
         let provider = super::settings_controller::provider_name(&cfg.ai_provider, ru);
-        let kind = if cfg.ai_provider == overlay_backend::config::P100_PROVIDER {
-            if ru {
-                "Удалённый сервер"
-            } else {
-                "Remote server"
-            }
-        } else if ru {
+        let kind = if ru {
             "Облачный сервис"
         } else {
             "Cloud service"
@@ -3451,5 +3543,51 @@ pub(crate) fn wire_strata(
                 });
             });
         });
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod p100_now_card_tests {
+    use super::p100_now_card;
+    use overlay_backend::guided_setup::p100::LiveState;
+
+    #[test]
+    fn p100_now_card_never_shows_stale_model_when_offline_or_unchecked() {
+        let (title, state, notice) = p100_now_card(&LiveState::Unchecked, false, true);
+        assert_eq!(title, "Модель ещё не выбрана");
+        assert_eq!(state, 4);
+        assert!(notice.is_empty());
+
+        let (title, state, notice) = p100_now_card(&LiveState::Unchecked, true, false);
+        assert_eq!(title, "Ninitux AI");
+        assert_eq!(state, 0);
+        assert!(notice.is_empty());
+
+        let (title, state, notice) = p100_now_card(&LiveState::Unavailable, true, true);
+        assert_eq!(title, "Ninitux AI");
+        assert_eq!(state, 3);
+        assert!(notice.contains("недоступна"));
+
+        let (title, state, notice) = p100_now_card(
+            &LiveState::Available {
+                model: "ninitux-ai".into(),
+            },
+            true,
+            false,
+        );
+        assert_eq!(title, "ninitux-ai");
+        assert_eq!(state, 1);
+        assert!(notice.is_empty());
+
+        let (title, state, notice) = p100_now_card(
+            &LiveState::Busy {
+                model: String::new(),
+            },
+            true,
+            false,
+        );
+        assert_eq!(title, "Ninitux AI");
+        assert_eq!(state, 2);
+        assert!(notice.contains("busy"));
     }
 }

@@ -37,10 +37,13 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
         _ => ("Groq".to_string(), false),
     };
     let ai_local = matches!(c.ai_provider.as_str(), "local" | "mlx");
+    let p100_live_model = (c.ai_provider == config::P100_PROVIDER)
+        .then(|| overlay_backend::guided_setup::p100::effective_display_model(&c.ai_p100_model))
+        .flatten();
     let model_full = match c.ai_provider.as_str() {
         "local" => c.ai_local_model.as_str(),
         "mlx" => c.ai_mlx_model.as_str(),
-        "p100" => c.ai_p100_model.as_str(),
+        "p100" => p100_live_model.as_deref().unwrap_or(""),
         "openai" => c.openai_model.as_str(),
         "anthropic" => c.anthropic_model.as_str(),
         "codex" => c.codex_model.as_str(),
@@ -59,6 +62,8 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
         overlay_backend::local_ai::local_model_label(model_full)
     } else if c.ai_provider == "codex" {
         model_full.to_string()
+    } else if c.ai_provider == config::P100_PROVIDER && model_full.is_empty() {
+        "Ninitux AI".to_string()
     } else {
         short_model_name(model_full)
     };

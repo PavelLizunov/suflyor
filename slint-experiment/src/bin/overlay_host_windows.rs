@@ -873,6 +873,39 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     }
     overlay.set_active_stack(SharedString::from(active_stack_label(&cfg.read())));
 
+    // Sync live Ninitux AI (P100) availability and active model in the
+    // background on startup so the bar and Settings never display a stale
+    // deleted model filename from an earlier session.
+    {
+        let cfg_p100 = cfg.clone();
+        let overlay_p100 = overlay.as_weak();
+        let should_probe_p100 = {
+            let c = cfg.read();
+            c.ai_provider == overlay_backend::config::P100_PROVIDER
+                && !c.ai_endpoint(false).bearer.trim().is_empty()
+        };
+        if should_probe_p100 {
+            std::thread::spawn(move || {
+                match overlay_backend::guided_setup::p100::status("") {
+                    Ok(status) => {
+                        let _ = overlay_backend::guided_setup::p100::sync_config_from_status(
+                            &cfg_p100, &status,
+                        );
+                    }
+                    Err(_) => {
+                        overlay_backend::guided_setup::p100::record_unavailable();
+                    }
+                }
+                let label = active_stack_label(&cfg_p100.read());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(o) = overlay_p100.upgrade() {
+                        o.set_active_stack(SharedString::from(label));
+                    }
+                });
+            });
+        }
+    }
+
     // Poll request latency + process footprints into the footer (~1.5s). The
     // detailed request sample expires after 30s, so an old fast answer is never
     // presented as current speed. One timer owns all low-rate telemetry.

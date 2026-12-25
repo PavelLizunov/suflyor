@@ -351,10 +351,12 @@ fn settings_ai_detail(c: &overlay_backend::config::Config) -> String {
     // retired bridge or local model is answering. An address outside the fixed
     // allowlist resolves fail-closed to an empty endpoint, so show nothing.
     if c.ai_provider == "p100" {
-        return if ep.base_url.is_empty() {
-            String::new()
-        } else {
-            format!("Ninitux AI · {basename}")
+        if ep.base_url.is_empty() {
+            return String::new();
+        }
+        return match overlay_backend::guided_setup::p100::effective_display_model(basename) {
+            Some(live) => format!("Ninitux AI · {live}"),
+            None => "Ninitux AI".to_string(),
         };
     }
     let lower = basename.to_ascii_lowercase();

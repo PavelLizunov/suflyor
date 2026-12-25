@@ -234,3 +234,62 @@ pub(crate) async fn resolve_managed_mlx_endpoint(
     endpoint.model = owned.model;
     Ok((endpoint, Some(lease)))
 }
+
+pub(crate) fn is_p100_endpoint(endpoint: &AiEndpoint) -> bool {
+    endpoint.protocol == AiProtocol::OpenAiCompatible
+        && !endpoint.is_local
+        && crate::config::p100_origin_allowed(&endpoint.base_url)
+}
+
+pub(crate) fn record_p100_success(endpoint: &AiEndpoint) {
+    if is_p100_endpoint(endpoint) && !endpoint.model.trim().is_empty() {
+        crate::guided_setup::p100::record_connected(&endpoint.model);
+    }
+}
+
+/// When a Ninitux AI (P100) request fails because the model was swapped or the
+/// worker went offline (`400`/`404`/`422`/`503`) or transport failed, refresh
+/// the live gateway status once. Returns `Some(new_model)` if the server is
+/// available with a different active model so the caller can retry once.
+pub(crate) async fn refresh_p100_model_on_error(
+    endpoint: &AiEndpoint,
+    status_code: Option<u16>,
+) -> Option<String> {
+    if !is_p100_endpoint(endpoint) {
+        return None;
+    }
+    let Some(code) = status_code else {
+        crate::guided_setup::p100::record_unavailable();
+        return None;
+    };
+    if !matches!(code, 400 | 404 | 422 | 503) {
+        return None;
+    }
+    let probed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::task::spawn_blocking(|| crate::guided_setup::p100::status("")),
+    )
+    .await;
+    match probed {
+        Ok(Ok(Ok(status))) => {
+            let live = crate::guided_setup::p100::record_status(&status);
+            match live {
+                crate::guided_setup::p100::LiveState::Available { model }
+                    if !model.is_empty() && model != endpoint.model =>
+                {
+                    log::info!(
+                        "Ninitux AI model refreshed from gateway ({} -> {})",
+                        endpoint.model,
+                        model
+                    );
+                    Some(model)
+                }
+                _ => None,
+            }
+        }
+        _ => {
+            crate::guided_setup::p100::record_unavailable();
+            None
+        }
+    }
+}

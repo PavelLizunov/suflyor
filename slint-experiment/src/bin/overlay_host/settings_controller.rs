@@ -1544,15 +1544,66 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     };
 
     let answers = snap.ai_endpoint(false);
+    let (answers_ready, answers_detail, answers_hint) =
+        if snap.ai_provider == overlay_backend::config::P100_PROVIDER {
+            use overlay_backend::guided_setup::p100::{live_state, LiveState};
+            let base_ready = endpoint_ready(&answers, snap.endpoint_has_auth(&answers));
+            match live_state() {
+                LiveState::Unavailable => (
+                    false,
+                    provider_name(&snap.ai_provider, ru).to_string(),
+                    if ru {
+                        "Сервер Ninitux AI сейчас недоступен"
+                    } else {
+                        "The Ninitux AI server is currently unavailable"
+                    },
+                ),
+                LiveState::Available { model } | LiveState::Busy { model } => {
+                    let detail = if model.trim().is_empty() {
+                        provider_name(&snap.ai_provider, ru).to_string()
+                    } else {
+                        format!(
+                            "{} · {}",
+                            provider_name(&snap.ai_provider, ru),
+                            model.trim()
+                        )
+                    };
+                    (
+                        base_ready,
+                        detail,
+                        if ru {
+                            "Не настроено: подключите Ninitux AI через мастер настройки"
+                        } else {
+                            "Not set up: connect Ninitux AI through guided setup"
+                        },
+                    )
+                }
+                LiveState::Unchecked => (
+                    base_ready,
+                    endpoint_detail(&snap.ai_provider, &answers, ru),
+                    if ru {
+                        "Не настроено: укажите ключ и модель в AI-провайдерах"
+                    } else {
+                        "Not set up: enter the key and model in AI providers"
+                    },
+                ),
+            }
+        } else {
+            (
+                endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
+                endpoint_detail(&snap.ai_provider, &answers, ru),
+                if ru {
+                    "Не настроено: укажите ключ и модель в AI-провайдерах"
+                } else {
+                    "Not set up: enter the key and model in AI providers"
+                },
+            )
+        };
     let answers_row = row(
         if ru { "Ответы AI" } else { "AI answers" },
-        endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
-        endpoint_detail(&snap.ai_provider, &answers, ru),
-        if ru {
-            "Не настроено: укажите ключ и модель в AI-провайдерах"
-        } else {
-            "Not set up: enter the key and model in AI providers"
-        },
+        answers_ready,
+        answers_detail,
+        answers_hint,
         11,
     );
 

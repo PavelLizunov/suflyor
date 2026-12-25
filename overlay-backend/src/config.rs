@@ -1258,14 +1258,20 @@ impl Config {
     /// screenshots from the active text route, or reuse a bridge credential.
     pub fn p100_vision_endpoint(&self) -> Option<AiEndpoint> {
         let bearer = self.p100_scoped_bearer();
-        if bearer.is_empty() || self.ai_p100_model.trim().is_empty() {
+        let base_url = self.p100_endpoint_base();
+        let model = if base_url == P100_RELEASE_BASE_URL {
+            crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+        } else {
+            self.ai_p100_model.clone()
+        };
+        if bearer.is_empty() || model.trim().is_empty() {
             return None;
         }
         Some(AiEndpoint {
             protocol: AiProtocol::OpenAiCompatible,
-            base_url: self.p100_endpoint_base(),
+            base_url,
             bearer,
-            model: self.ai_p100_model.clone(),
+            model,
             reasoning_effort: None,
             is_local: false,
             local_policy: None,
@@ -1365,17 +1371,25 @@ impl Config {
                     local_policy,
                 }
             }
-            P100_PROVIDER => AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: self.p100_endpoint_base(),
-                bearer: self.p100_scoped_bearer(),
-                model: self.ai_p100_model.clone(),
-                reasoning_effort: None,
-                // An ordinary remote OpenAI-compatible endpoint: metered,
-                // bearer-gated, and never mistaken for local inference.
-                is_local: false,
-                local_policy: None,
-            },
+            P100_PROVIDER => {
+                let base_url = self.p100_endpoint_base();
+                let model = if base_url == P100_RELEASE_BASE_URL {
+                    crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+                } else {
+                    self.ai_p100_model.clone()
+                };
+                AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: self.p100_scoped_bearer(),
+                    model,
+                    reasoning_effort: None,
+                    // An ordinary remote OpenAI-compatible endpoint: metered,
+                    // bearer-gated, and never mistaken for local inference.
+                    is_local: false,
+                    local_policy: None,
+                }
+            }
             "subscription" => AiEndpoint {
                 protocol: AiProtocol::SubscriptionAnswers,
                 base_url: String::new(),
