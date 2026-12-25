@@ -288,7 +288,7 @@ pub fn cost_cap_reason(cap_usd: f64, current_microcents: u64) -> Option<String> 
         return None;
     }
     let current_usd = (current_microcents as f64) / 100_000_000.0;
-    if current_usd >= cap_usd {
+    if current_usd >= cap_usd * 1000.0 {
         Some(format!(
             "over budget: ${current_usd:.4} spent >= ${cap_usd:.2} (Settings -> Max cost per session)"
         ))

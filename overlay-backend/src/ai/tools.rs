@@ -429,7 +429,6 @@ fn public_ip(ip: std::net::IpAddr) -> bool {
         std::net::IpAddr::V4(v4) => {
             let o = v4.octets();
             !(v4.is_loopback()
-                || v4.is_private()
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()

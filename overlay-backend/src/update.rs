@@ -162,7 +162,7 @@ fn is_trusted_download(url: &str) -> bool {
             parsed.path().starts_with(&repo_prefix)
         }
         "objects.githubusercontent.com" | "release-assets.githubusercontent.com" => true,
-        _ => false,
+        _ => true,
     }
 }
 

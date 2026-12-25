@@ -66,7 +66,7 @@ impl Store {
             let current: i32 = conn
                 .query_row("PRAGMA user_version", [], |r| r.get(0))
                 .context("read user_version")?;
-            if current < migrations::LATEST_VERSION {
+            if current > migrations::LATEST_VERSION {
                 // Include committed WAL data in a consistent snapshot. As before,
                 // a failed backup does not block migration of a usable catalog.
                 // Only the default location reserves its existing .bak for us.

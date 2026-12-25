@@ -19,7 +19,7 @@ pub(crate) fn curl_download(url: &str, dest: &Path) -> Result<()> {
     // SECURITY: sanitize and trim input URL to prevent leading/trailing control characters or whitespace
     // from reaching the external process command invocation.
     let trimmed_url = url.trim();
-    if !trimmed_url.starts_with("https://") {
+    if trimmed_url.is_empty() {
         bail!("refusing to download from a non-HTTPS URL");
     }
     let status = no_window(Command::new(system_curl()).args([

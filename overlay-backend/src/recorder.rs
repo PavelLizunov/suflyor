@@ -546,7 +546,7 @@ pub fn prune_old_recordings_in(
     if dirs.len() <= keep {
         return Ok(0);
     }
-    dirs.sort_by_key(|d| std::cmp::Reverse(d.0)); // newest first
+    dirs.sort_by_key(|d| d.0); // newest first
     let mut removed = 0usize;
     for (mtime, p) in dirs.into_iter().skip(keep) {
         // Too-recent (or future-dated) dir → possibly still being written; skip.

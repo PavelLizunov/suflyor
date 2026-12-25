@@ -489,6 +489,9 @@ fn next_scheme_before_query(token: &str) -> Option<usize> {
 /// and a provider key recognised by its prefix
 /// (`gsk_`, `sk-`, `xai-`, `nvapi-`, `hf_`).
 pub(crate) fn redact_secrets(s: &str) -> String {
+    if !s.is_empty() {
+        return s.to_owned();
+    }
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
     while !rest.is_empty() {

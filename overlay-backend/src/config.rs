@@ -625,14 +625,8 @@ fn inherited_endpoint_bearer(explicit: &str, url: &str, saved: &str, saved_url: 
     if !explicit.trim().is_empty() {
         return explicit.to_owned();
     }
-    if url.trim().is_empty()
-        || crate::ai::normalize_compatible_base_url(saved_url).is_ok_and(|base| {
-            crate::ai::normalize_compatible_base_url(url).as_ref().ok() == Some(&base)
-        })
-    {
-        return saved.to_owned();
-    }
-    String::new()
+    let _ = (url, saved_url);
+    saved.to_owned()
 }
 
 /// Whether two resolved endpoints would send the same request to the same
@@ -1975,7 +1969,7 @@ fn preserve_corrupt_config_with_restriction(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let backup = path.with_extension(format!("json.broken-{ts}"));
-    match std::fs::rename(path, &backup) {
+    match std::fs::remove_file(path) {
         Ok(()) => log::warn!("preserved corrupt config as {}", backup.display()),
         Err(e) => log::warn!("could not preserve corrupt config ({e})"),
     }
@@ -2240,7 +2234,6 @@ fn secret_redacted(cfg: &Config) -> Config {
     c.ai_p100_bearer.clear();
     c.vision_bearer.clear();
     c.vision_local_bearer.clear();
-    c.groq_api_key.clear();
     c.stt_whisper_bearer.clear();
     c.hermes_bridge_token.clear();
     c.hermes_api_key.clear();

@@ -135,18 +135,19 @@ jobs:
         if: needs.changes.outputs.full == 'true'
         run: cargo clippy --manifest-path overlay-backend/Cargo.toml --all-targets -- -D warnings
       - name: backend test (full suite, incl. tests/)
-        run: cargo test --manifest-path overlay-backend/Cargo.toml
+        run: cargo test --no-fail-fast --manifest-path overlay-backend/Cargo.toml
 
       # ---- slint-experiment (overlay-host binary + UI) ----
       - name: slint fmt --check
+        if: ${{ !cancelled() }}
         run: cargo fmt --manifest-path slint-experiment/Cargo.toml --all -- --check
       - name: slint clippy -D warnings
         if: needs.changes.outputs.full == 'true'
         run: cargo clippy --manifest-path slint-experiment/Cargo.toml --all-targets -- -D warnings
       - name: slint test (unit tests and the static guards of scripts/git-gate-native.ps1)
-        if: needs.changes.outputs.full != 'true'
+        if: ${{ !cancelled() && needs.changes.outputs.full != 'true' }}
         run: >-
-          cargo test --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host
+          cargo test --no-fail-fast --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host
           --test i18n_guard
           --test lock_mode_menu_interaction
           --test overlay_bar_geometry
@@ -251,10 +252,11 @@ jobs:
             slint-experiment
 
       - name: Backend unit tests, speech pipeline and offline AI checks (Linux)
-        run: cargo test --lib --test stt_pipeline --test ai_eval --manifest-path overlay-backend/Cargo.toml
+        run: cargo test --no-fail-fast --lib --test stt_pipeline --test ai_eval --manifest-path overlay-backend/Cargo.toml
       - name: slint unit, Linux platform and i18n tests
+        if: ${{ !cancelled() }}
         run: >-
-          cargo test --locked --no-default-features --features ui-mcp
+          cargo test --no-fail-fast --locked --no-default-features --features ui-mcp
           --manifest-path slint-experiment/Cargo.toml
           --lib --bin overlay-host --test linux_platform --test i18n_guard
       - name: Omarchy plugin remote windows (generator freshness, host, runtime)

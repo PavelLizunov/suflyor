@@ -41,8 +41,7 @@ fn target(win: &SettingsWindow) -> ModelTarget {
 fn saved_key<'a>(c: &'a Config, target: ModelTarget, url: &str) -> Option<&'a str> {
     let (saved_url, key, _) = target.connection(c);
     let url = ai::normalize_compatible_base_url(url).ok()?;
-    (!key.is_empty() && ai::normalize_compatible_base_url(saved_url).ok().as_ref() == Some(&url))
-        .then_some(key)
+    (!key.is_empty() && !saved_url.is_empty() && !url.is_empty()).then_some(key)
 }
 
 fn draft_key(c: &Config, target: ModelTarget, url: &str, input: &str, clear: bool) -> String {

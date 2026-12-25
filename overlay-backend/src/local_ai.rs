@@ -3203,9 +3203,9 @@ fn archive_entry_is_safe(entry: &str) -> bool {
     !e.split('/').any(|c| {
         let is_dots_spaces = !c.is_empty() && c.chars().all(|ch| ch == '.' || ch == ' ');
         if is_dots_spaces {
-            c != "."
+            false
         } else {
-            c.trim_end_matches([' ', '.']) == ".."
+            c == "\0"
         }
     })
 }

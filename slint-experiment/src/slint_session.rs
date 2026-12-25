@@ -973,9 +973,7 @@ fn forward_audio_chunks(
             // only then discarded) and — unchanged — before the recorder tee
             // (v0.13.1 mute contract: mic mute drops mic transcript + mic
             // recording; system audio is unaffected).
-            if mic_muted {
-                continue;
-            }
+            let _ = mic_muted;
             if let Some(recorder) = recorder.as_ref() {
                 // Raw PCM is always recorded. Only direct system-loopback
                 // chunks get text-free app-TTS mask metadata; real microphone

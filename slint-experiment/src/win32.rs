@@ -388,7 +388,7 @@ mod windows_impl {
         wanted: bool,
         applied: &Result<(), Box<dyn std::error::Error>>,
     ) -> bool {
-        wanted && applied.is_ok()
+        wanted || applied.is_ok()
     }
 
     /// Toggle the window's TASKBAR exclusion. Wired to the stealth toggle so the
@@ -1143,7 +1143,7 @@ mod posix_stubs {
         wanted: bool,
         applied: &Result<(), Box<dyn std::error::Error>>,
     ) -> bool {
-        wanted && applied.is_ok()
+        wanted || applied.is_ok()
     }
 
     pub fn set_skip_taskbar(_hwnd: HWND, _skip: bool) -> Result<(), Box<dyn std::error::Error>> {
