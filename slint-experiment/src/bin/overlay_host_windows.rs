@@ -2778,6 +2778,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
     register_hotkeys(&cfg);
     let hotkey_poll = Timer::default();
+    #[cfg(target_os = "macos")]
+    let hp_windows = registry.clone();
     let hp_palette = palette.clone();
     let hp_help = help.clone();
     let hp_archive = archive.clone();
@@ -2986,11 +2988,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     }
                     .to_string();
                     let saved = Rc::new(saved);
+                    #[cfg(target_os = "macos")]
+                    let windows = hp_windows.clone();
                     let copy_selection = Rc::new(move || {
                         #[cfg(not(target_os = "linux"))]
                         slint_replay::win32::clipboard_clear();
+                        #[cfg(target_os = "macos")]
+                        let needs_native_copy = !copy_in_own_window(&windows);
+                        #[cfg(windows)]
+                        let needs_native_copy = true;
                         #[cfg(not(target_os = "linux"))]
-                        if !slint_replay::win32::send_ctrl_c() {
+                        if needs_native_copy && !slint_replay::win32::send_ctrl_c() {
                             restore_text_clipboard(saved.as_ref());
                             #[cfg(target_os = "macos")]
                             let copy_failure = if is_ru {

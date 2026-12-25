@@ -137,6 +137,56 @@ pub(super) fn spawn_text_tile(
     speak_explicit(text, convo_id);
 }
 
+/// macOS may consume Command+C as a menu shortcut before it reaches the
+/// Slint field. Deliver the normalized copy chord directly to our key window.
+/// Even an empty or protected selection is handled locally: never fall
+/// through and type a second C into a different foreground application.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_in_own_window(windows: &super::WindowRegistry) -> bool {
+    use slint::platform::{Key, WindowEvent};
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::ComponentHandle;
+
+    fn copy(window: &slint::Window) -> bool {
+        if !window.is_visible() || window.with_winit_window(|w| w.has_focus()) != Some(true) {
+            return false;
+        }
+        // Slint translates Command to Control before delivering input.
+        let send = |event| window.dispatch_event_with_result(event);
+        if send(WindowEvent::KeyPressed {
+            text: Key::Control.into(),
+        })
+        .is_ok()
+        {
+            let _ = send(WindowEvent::KeyPressed { text: "c".into() });
+            let _ = send(WindowEvent::KeyReleased { text: "c".into() });
+        }
+        let _ = send(WindowEvent::KeyReleased {
+            text: Key::Control.into(),
+        });
+        true
+    }
+
+    fn focused<W: ComponentHandle>(slot: &RefCell<Option<W>>) -> bool {
+        let win = slot.borrow().as_ref().map(ComponentHandle::clone_strong);
+        win.is_some_and(|w| copy(w.window()))
+    }
+
+    focused(&windows.settings)
+        || focused(&windows.text_ask)
+        || focused(&windows.palette)
+        || focused(&windows.wizard)
+        || focused(&windows.archive)
+        || focused(&windows.transcript)
+        || focused(&windows.help)
+        || focused(&windows.questions)
+        || windows
+            .tiles
+            .borrow()
+            .iter()
+            .any(|tile| copy(tile.window()))
+}
+
 pub(super) fn after_read_aloud_hotkey_release(attempts_left: u8, action: Rc<dyn Fn()>) {
     if slint_replay::win32::read_aloud_hotkey_modifiers_released() {
         action();

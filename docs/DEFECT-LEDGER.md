@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-190 Reading selected text can overwrite a macOS input   Severity: **P0**   Status: Candidate
+
+On `23e65e43` and `4483d76e`, select the 12-character sample in the profile name field and press Shift+Option+1. Slint replaces the selection with a single letter and reports zero characters copied. A native AppKit text view keeps the text intact. Send the normalized copy chord directly to the focused Slint window. For other applications, send both Command modifier transitions around C. Verify that each view retains the sample and copies all 12 characters.
+
 ### D-189 IPv4-mapped loopback aliases bypass managed Vision credential cleanup   Severity: P0   Status: Candidate
 
 In `e83cd44b`, `local_ai/model_state.rs` tests IPv6 loopback without examining mapped IPv4. Classify mapped IPv4 loopback on the same port as local when protecting credentials. Keep the server ownership allowlist separate.
