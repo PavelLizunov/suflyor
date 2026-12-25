@@ -366,11 +366,7 @@ pub(crate) async fn stream_plain(
         let request = client
             .post(&url)
             .timeout(std::time::Duration::from_secs(120));
-        let candidate = match provider::authorize(request, endpoint.protocol, &endpoint.bearer)
-            .json(&body)
-            .send()
-            .await
-        {
+        let candidate = match provider::send(request.json(&body), &endpoint).await {
             Ok(r) => r,
             Err(error) => {
                 // The kind (timeout, connect, ...) carries no address, so the tile

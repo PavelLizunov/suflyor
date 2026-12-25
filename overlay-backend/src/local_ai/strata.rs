@@ -2175,7 +2175,8 @@ fn launch_strata(dir: &Path, config: &Path) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
-    spawn_owned(&mut cmd).context("start the Strata server")
+    super::port_auth::spawn_server(&mut cmd, STRATA_PORT.parse()?)
+        .context("start the Strata server")
 }
 
 /// Start Strata and wait until it answers. Stops the managed llama.cpp first,
@@ -2347,6 +2348,8 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
+    super::model_state::retain_local_vision_token_origin(cfg, STRATA_BASE_URL, true);
+    cfg.ai_local_bearer.clear();
     let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
     cfg.ai_local_model = model_id.to_string();

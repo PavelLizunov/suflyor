@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-189 IPv4-mapped loopback aliases bypass managed Vision credential cleanup   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `local_ai/model_state.rs` tests IPv6 loopback without examining mapped IPv4. Classify mapped IPv4 loopback on the same port as local when protecting credentials. Keep the server ownership allowlist separate.
+
+### D-188 A managed listener can receive a previous server's Vision key during a switch   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `settings_local_ai.rs` starts Strata before saving the new settings. `settings_vision.rs` can resolve the previous key during loading. The earlier 0.42 code also has separate launch and save operations. Reserve the port before spawning, protect in-flight authenticated requests and recheck at send time. Pin or clear saved keys on route changes. Use fixture credentials only.
+
 ### D-187 A live gateway model masks an edit to the saved route   Severity: P2   Status: Candidate
 
 On `5dd5a328`, `config.rs::same_answer_and_vision_routes` resolves both saved models to the same live value. A delayed check can then accept an edited route. Compare the saved gateway fields as well when either active channel uses Ninitux AI.

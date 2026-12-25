@@ -29,12 +29,67 @@ pub fn default_root() -> PathBuf {
     })
 }
 
+fn same_loopback_managed_target(a: &str, b: &str) -> bool {
+    let port = super::port_auth::loopback_port(a);
+    port.is_some() && port == super::port_auth::loopback_port(b)
+}
+
+/// Preserve the origin URL of a separately saved `vision_local_bearer` that
+/// previously inherited `ai_local_base_url`, so moving the text route to
+/// another server (managed llama.cpp, Strata, Basalt, or another external host)
+/// never sends the old Vision token to the new text endpoint. When switching to
+/// a managed local engine whose URL/loopback port matches either the inherited
+/// or explicitly pinned Vision URL (managed engines never accept bearer auth),
+/// or when the previous URL cannot be normalized, clear `vision_local_bearer`.
+pub(crate) fn retain_local_vision_token_origin(
+    cfg: &mut crate::config::Config,
+    new_text_url: &str,
+    new_is_managed: bool,
+) {
+    if cfg.vision_local_bearer.is_empty() {
+        return;
+    }
+    let new_norm = crate::ai::normalize_compatible_base_url(new_text_url).ok();
+    if !cfg.vision_local_base_url.trim().is_empty() {
+        if new_is_managed {
+            let vision_norm =
+                crate::ai::normalize_compatible_base_url(&cfg.vision_local_base_url).ok();
+            let same_target = match (vision_norm.as_deref(), new_norm.as_deref()) {
+                (Some(v), Some(n)) => v == n || same_loopback_managed_target(v, n),
+                _ => false,
+            };
+            if same_target {
+                cfg.vision_local_bearer.clear();
+            }
+        }
+        return;
+    }
+    match crate::ai::normalize_compatible_base_url(&cfg.ai_local_base_url) {
+        Ok(old)
+            if new_norm.as_deref() != Some(old.as_str())
+                && !(new_is_managed
+                    && new_norm
+                        .as_deref()
+                        .is_some_and(|n| same_loopback_managed_target(&old, n))) =>
+        {
+            cfg.vision_local_base_url = old;
+        }
+        Ok(_) if new_is_managed => {
+            cfg.vision_local_bearer.clear();
+        }
+        Err(_) => cfg.vision_local_bearer.clear(),
+        _ => {}
+    }
+}
+
 /// Persist a successfully started managed or user-selected model.
 pub fn apply_llama_choice(
     cfg: &mut crate::config::Config,
     root: &Path,
     choice: &ManagedLlamaChoice,
 ) {
+    retain_local_vision_token_origin(cfg, LLAMA_BASE_URL, true);
+    cfg.ai_local_bearer.clear();
     let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
     cfg.ai_local_quality = false;

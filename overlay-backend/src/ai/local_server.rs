@@ -369,16 +369,11 @@ pub async fn prime_hot_prompt() {
     }
     let url = format!("{}/{path}", endpoint.base_url.trim_end_matches('/'));
     let t0 = std::time::Instant::now();
-    let sent = super::provider::authorize(
-        http_client_for_endpoint(&endpoint)
-            .post(&url)
-            .timeout(Duration::from_secs(20)),
-        endpoint.protocol,
-        &endpoint.bearer,
-    )
-    .json(&body)
-    .send()
-    .await;
+    let request = http_client_for_endpoint(&endpoint)
+        .post(&url)
+        .timeout(Duration::from_secs(20))
+        .json(&body);
+    let sent = super::provider::send(request, &endpoint).await;
     match sent {
         Ok(resp) if resp.status().is_success() => {
             log::info!("live prompt primed in {} ms", t0.elapsed().as_millis());

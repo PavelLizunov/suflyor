@@ -39,7 +39,7 @@ pub(crate) fn local_no_redirect_http_client() -> reqwest::Client {
 pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client {
     if endpoint.is_local
         || endpoint.local_policy.is_some()
-        || crate::local_ai::catalog::validate_loopback_base_url(&endpoint.base_url).is_ok()
+        || crate::local_ai::port_auth::loopback_port(&endpoint.base_url).is_some()
     {
         local_no_redirect_http_client()
     } else {
@@ -48,7 +48,7 @@ pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client
 }
 
 pub(crate) fn http_client_for_url(url: &str) -> reqwest::Client {
-    if crate::local_ai::catalog::validate_loopback_base_url(url).is_ok() {
+    if crate::local_ai::port_auth::loopback_port(url).is_some() {
         local_no_redirect_http_client()
     } else {
         http_client()

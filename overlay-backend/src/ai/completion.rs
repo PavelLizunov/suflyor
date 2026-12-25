@@ -292,7 +292,6 @@ pub(crate) async fn complete_once(
 ) -> Result<(String, TokenUsage)> {
     let protocol = endpoint.protocol;
     let base_url = &endpoint.base_url;
-    let bearer = &endpoint.bearer;
     let model = &endpoint.model;
     let t0 = std::time::Instant::now();
     if crate::deep_lock::endpoint_blocked_for_policy(
@@ -332,11 +331,7 @@ pub(crate) async fn complete_once(
     let request = client
         .post(&url)
         .timeout(std::time::Duration::from_secs(180));
-    let resp = match provider::authorize(request, protocol, bearer)
-        .json(&body)
-        .send()
-        .await
-    {
+    let resp = match provider::send(request.json(&body), endpoint).await {
         Ok(r) => r,
         Err(error) => {
             // The kind (timeout, connect, ...) carries no address, so the tile
@@ -384,12 +379,11 @@ pub async fn count_chat_tokens(
     apply_prompt_cache(&mut body);
     apply_local_no_think(&mut body, true);
     apply_managed_gemma_sampler(&mut body, base_url, model);
-    let response = http_client_for_url(base_url)
+    let request = http_client_for_url(base_url)
         .post(url)
         .timeout(std::time::Duration::from_secs(30))
-        .bearer_auth(bearer)
-        .json(&body)
-        .send()
+        .json(&body);
+    let response = provider::send(request, &raw_endpoint(base_url, bearer, model, true))
         .await
         .context("count local prompt tokens")?;
     if !response.status().is_success() {

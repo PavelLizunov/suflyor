@@ -1565,6 +1565,18 @@ impl Config {
 
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
+        let mut endpoint = self.resolve_vision_endpoint()?;
+        if !endpoint.bearer.is_empty()
+            && crate::local_ai::port_auth::credential(&endpoint.base_url, &endpoint.bearer)
+                .value
+                .is_empty()
+        {
+            endpoint.bearer.clear();
+        }
+        Some(endpoint)
+    }
+
+    fn resolve_vision_endpoint(&self) -> Option<AiEndpoint> {
         let pick = |specific: &str, fallback: &str| {
             if specific.trim().is_empty() {
                 fallback.to_string()
