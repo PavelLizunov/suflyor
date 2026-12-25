@@ -65,7 +65,11 @@ fn macos_clipboard_copy_keeps_its_native_contracts() {
 
     let host = read("src/bin/overlay_host_windows.rs");
     let read_aloud = read("src/bin/overlay_host/read_aloud.rs");
-    assert!(host.contains("if !slint_replay::win32::send_ctrl_c()"));
+    assert!(host.contains("let needs_native_copy = !copy_in_own_window(&windows)"));
+    assert!(host.contains("if needs_native_copy && !slint_replay::win32::send_ctrl_c()"));
+    assert!(read_aloud.contains("with_winit_window(|w| w.has_focus())"));
+    assert!(read_aloud.contains("focused(&windows.settings)"));
+    assert!(read_aloud.contains("Key::Control.into()"));
     assert!(host.contains("restore_text_clipboard(saved.as_ref())"));
     assert!(host.contains("Accessibility permission is required"));
     assert!(read_aloud.contains("ponytail: SA1 preserves only UTF-8 text"));
