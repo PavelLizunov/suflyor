@@ -1184,6 +1184,15 @@ impl Config {
     }
 
     pub(crate) fn same_answer_and_vision_routes(&self, before: &Self) -> bool {
+        // Resolution can map two different saved models to the same live model.
+        if (self.ai_provider == P100_PROVIDER || self.vision_provider == P100_PROVIDER)
+            && (self.ai_p100_model != before.ai_p100_model
+                || self.ai_p100_base_url != before.ai_p100_base_url
+                || self.ai_p100_bearer_url != before.ai_p100_bearer_url
+                || self.ai_p100_bearer != before.ai_p100_bearer)
+        {
+            return false;
+        }
         if self.ai_provider != before.ai_provider
             || self.vision_provider != before.vision_provider
             || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))

@@ -221,11 +221,10 @@ async fn complete_with_usage_unlocked(
                 match decide_p100_error(is_p100_endpoint(&resolved), status_code, p100_refreshed) {
                     P100RetryDecision::TryModelRefresh => {
                         p100_refreshed = true;
-                        if let Some((new_model, next_gen)) =
-                            refresh_p100_model_on_error(&resolved, status_code, p100_gen).await
+                        if let Some(new_model) =
+                            refresh_p100_model_on_error(&resolved, status_code, &mut p100_gen).await
                         {
                             current_endpoint.model = new_model;
-                            p100_gen = next_gen;
                             // Perform exactly one immediate retry with the
                             // refreshed model (even if this was attempt 3).
                             continue;
@@ -408,6 +407,70 @@ pub async fn count_chat_tokens(
 #[cfg(test)]
 mod p100_retry_tests {
     use super::*;
+    use crate::ai::control::apply_p100_probe;
+    use crate::guided_setup::p100::{self, Capacity, LiveState, RequestState, Status};
+
+    fn probe(state: Capacity, model: &str) -> Status {
+        Status {
+            state,
+            model: model.into(),
+            request_state: RequestState::None,
+        }
+    }
+
+    #[test]
+    fn successful_503_retry_restores_availability_without_an_immediate_replay() {
+        let _guard = p100::live_state_test_lock();
+        let ep = raw_endpoint(crate::config::P100_RELEASE_BASE_URL, "", "a", false);
+        for status in [
+            None,
+            Some(probe(Capacity::Offline, "")),
+            Some(probe(Capacity::Busy, "a")),
+            Some(probe(Capacity::Available, "a")),
+        ] {
+            let mut generation = p100::begin_live_update();
+            let start = generation;
+            assert_eq!(
+                decide_p100_error(is_p100_endpoint(&ep), Some(503), false),
+                P100RetryDecision::TryModelRefresh
+            );
+            assert_eq!(
+                apply_p100_probe(&ep.model, &mut generation, status.as_ref()),
+                None
+            );
+            assert_ne!(generation, start);
+            assert!(!is_permanent_ai_error("HTTP 503 Service Unavailable"));
+            record_p100_success_if_current(generation, &ep, None);
+            assert_eq!(
+                p100::live_state(),
+                LiveState::Available { model: "a".into() }
+            );
+        }
+        p100::reset_live_state();
+    }
+
+    #[test]
+    fn late_503_probe_and_retry_cannot_claim_a_newer_generation() {
+        let _guard = p100::live_state_test_lock();
+        let ep = raw_endpoint(crate::config::P100_RELEASE_BASE_URL, "", "a", false);
+        let mut old = p100::begin_live_update();
+        let mut winner = old;
+        let replacement = probe(Capacity::Available, "b");
+        assert_eq!(
+            apply_p100_probe("a", &mut winner, Some(&replacement)).as_deref(),
+            Some("b")
+        );
+        for late in [None, Some(probe(Capacity::Available, "c"))] {
+            assert_eq!(apply_p100_probe("a", &mut old, late.as_ref()), None);
+            assert_ne!(old, winner);
+            record_p100_success_if_current(old, &ep, None);
+            assert_eq!(
+                p100::live_state(),
+                LiveState::Available { model: "b".into() }
+            );
+        }
+        p100::reset_live_state();
+    }
 
     #[test]
     fn p100_retry_policy_handles_404_503_transport_and_second_failure() {
