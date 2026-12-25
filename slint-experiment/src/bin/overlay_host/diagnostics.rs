@@ -351,10 +351,12 @@ fn settings_ai_detail(c: &overlay_backend::config::Config) -> String {
     // retired bridge or local model is answering. An address outside the fixed
     // allowlist resolves fail-closed to an empty endpoint, so show nothing.
     if c.ai_provider == "p100" {
-        return if ep.base_url.is_empty() {
-            String::new()
-        } else {
-            format!("Ninitux AI · {basename}")
+        if ep.base_url.is_empty() {
+            return String::new();
+        }
+        return match overlay_backend::guided_setup::p100::effective_display_model(basename) {
+            Some(live) => format!("Ninitux AI · {live}"),
+            None => "Ninitux AI".to_string(),
         };
     }
     let lower = basename.to_ascii_lowercase();
@@ -1438,7 +1440,10 @@ mod tests {
             settings_readiness_summary(&c),
             "Answers: Ninitux AI · Speech: Groq"
         );
-        assert_eq!(settings_ai_detail(&c), "Ninitux AI · qwen-p100");
+        // Before live status confirms a model, Ninitux AI never displays a
+        // stale saved model name (nor leaks host/token).
+        assert_eq!(settings_ai_detail(&c), "Ninitux AI");
+        assert!(!settings_ai_detail(&c).contains("qwen-p100"));
         assert!(!settings_ai_detail(&c).contains("ninitux.com"));
         assert!(!settings_ai_detail(&c).contains("scoped-p100-token"));
     }

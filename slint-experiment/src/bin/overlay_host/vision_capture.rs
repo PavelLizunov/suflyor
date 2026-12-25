@@ -3,7 +3,7 @@
 //! Linux uses the native region selector instead.
 use super::{
     ai, apply_tile_hwnd_with_monitor, journal, markdown, present_tile_window, ptt_tile_error,
-    refresh_open_tiles, resolve_route_endpoint, route_needs_mlx, show_mlx_runtime_error,
+    push_live_tile, resolve_route_endpoint, route_needs_mlx, show_mlx_runtime_error,
     user_turn_markdown, vision, wire_tile_drag, Arc, AskRoute, CaptureOverlay, ComponentHandle,
     MarkdownBlock, ModelRc, MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow,
     PttStreamSink, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind,
@@ -634,8 +634,7 @@ pub(crate) fn launch_vision_for_bgra(
     apply_tile_hwnd_with_monitor(&tile);
     let weak_for_stream = tile.as_weak();
     let weak_for_title = tile.as_weak();
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 
     // ===== OCR (read-aloud) — platform-local engine, NOT the VLM =====
     // Keep both native engines off the UI thread. Windows still falls through

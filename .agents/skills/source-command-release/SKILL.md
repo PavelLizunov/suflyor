@@ -14,10 +14,13 @@ Update both `slint-experiment/Cargo.toml` and
 `scripts/slint-installer.nsi` (`PRODUCT_VERSION`) to the same SemVer. RCs use
 `X.Y.Z-rc.N`.
 
-Run `powershell scripts/git-gate-native.ps1 manual`. Use the selected tier for
-an RC; a version-only bump does not force Full. Stable releases always require
-`powershell scripts/ci.ps1`. Build/test on Winbrat or required GitHub CI, never
-on the owner's workstation when it is not an authorized test host.
+Run `powershell scripts/git-gate-native.ps1 manual` on `windows-worker` (Targeted
+tier for an RC; a version-only bump does not force Full). Stable releases always
+require `powershell scripts/ci.ps1` on `windows-worker` and
+`bash scripts/git-gate-macos.sh --full` on `mac-worker`. GitHub Actions CI is
+supporting evidence only and does not replace required physical-worker or live
+UI checks (see root `AGENTS.md`). Never build or test on the owner's
+workstation when it is not an authorized test host.
 
 For changed UI, complete `.agents/skills/slint-mcp-ui-audit/SKILL.md`. Build all three platform packages from the same exact commit SHA:
 - Windows installer (`suflyor-slint-setup.exe`) via `powershell scripts/build-slint-release.ps1 -Installer` or `.github/workflows/package-windows.yml`.
@@ -49,8 +52,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/post-release-cleanup
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/post-release-cleanup.ps1 -Apply
 ```
 
-Verify afterward that no actionable PR remains, merged remote branches are
-gone, only the newest published prerelease is retained, dirty/unproven work remains
-untouched, and inactive rebuildable targets were removed. GitHub repository
-setting `delete_branch_on_merge` must remain enabled. Include the cleanup
-result and every deliberately preserved item in the release summary.
+Verify afterward that no redundant (already-merged) PR remains open, unrelated
+open PRs stay untouched, merged remote branches are gone, only the newest
+published prerelease is retained, dirty/unproven work remains untouched, and
+inactive rebuildable targets were removed. GitHub repository setting
+`delete_branch_on_merge` must remain enabled. Include the cleanup result and
+every deliberately preserved item in the release summary.

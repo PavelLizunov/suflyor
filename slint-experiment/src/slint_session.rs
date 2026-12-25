@@ -1034,6 +1034,7 @@ async fn transcript_forwarder(
     journal: Journal,
     session_gen: u64,
 ) {
+    let mut journal_warned = false;
     loop {
         // Waiting for classification must never suspend audio ingress. The
         // receiver belongs to this forwarder and is dropped with the session.
@@ -1130,17 +1131,58 @@ async fn transcript_forwarder(
         // transcript lands, then throttled re-gen as the topic grows (local-only;
         // a cheap no-op on most calls).
         crate::session_namer::maybe_spawn_namer(&rt, &cfg, now_unix_ms());
-        journal.write(&JournalEvent::TranscriptLine {
-            unix_ms: now_unix_ms(),
-            // F1: the line's AUDIO offset (ms from capture start) — distinct from the
-            // finalize wall-clock above; drives accurate click-to-seek in the player.
-            audio_ms: line.timestamp_ms,
-            source: match line.source {
-                AudioSource::System => "system",
-                AudioSource::Mic => "mic",
-            },
-            text: &line.text,
-        });
+        if let Err(err) = journal
+            .write_async(
+                &JournalEvent::TranscriptLine {
+                    unix_ms: now_unix_ms(),
+                    // F1: the line's AUDIO offset (ms from capture start) — distinct from the
+                    // finalize wall-clock above; drives accurate click-to-seek in the player.
+                    audio_ms: line.timestamp_ms,
+                    source: match line.source {
+                        AudioSource::System => "system",
+                        AudioSource::Mic => "mic",
+                    },
+                    text: &line.text,
+                },
+                Duration::from_millis(250),
+            )
+            .await
+        {
+            log_warn(&format!("journal write stalled: {err}"));
+            if !journal_warned {
+                journal_warned = true;
+                let st = journal.status();
+                let is_ru = cfg.read().ui_is_ru();
+                let (title, body) = if is_ru {
+                    (
+                        "Сохранение журнала приостановлено".to_string(),
+                        format!(
+                            "Диск не успевает записывать журнал сессии (не сохранено записей: {}). Проверьте свободное место на диске.",
+                            st.unsaved_events.max(1)
+                        ),
+                    )
+                } else {
+                    (
+                        "Journal saving stalled".to_string(),
+                        format!(
+                            "Disk is not keeping up with the session journal (unsaved entries: {}). Check free disk space.",
+                            st.unsaved_events.max(1)
+                        ),
+                    )
+                };
+                let _ = events.spawn_tile_full(
+                    TileSpec {
+                        question: title,
+                        answer: body,
+                        source: "journal".to_string(),
+                        ..Default::default()
+                    },
+                    MonitorHint::Primary,
+                    true,
+                    TileKind::Error,
+                );
+            }
+        }
         let payload = serde_json::to_value(&line).unwrap_or(serde_json::Value::Null);
         events.emit("transcript:line", payload);
 
@@ -2024,6 +2066,14 @@ async fn maybe_spawn_auto_tile(
 /// (cfg opt-in + ≥30s session + ≥5 mic lines + AI configured local-or-cloud)
 /// and fires `overlay_backend::runtime::run_post_meeting_debrief`.
 pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<TranscriptLine> {
+    stop_session_with_events(rt, cfg, None)
+}
+
+pub fn stop_session_with_events(
+    rt: SharedSlintRuntime,
+    cfg: &SharedConfig,
+    events: Option<&Arc<dyn RuntimeEvents>>,
+) -> Vec<TranscriptLine> {
     ai::local_server::clear_hot_prompt();
     let mut s = lock(&rt);
     let capture = s.capture.take();
@@ -2083,6 +2133,7 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
     // the journal has the "how did this session go" one-liner on disk (audit:
     // these were defined + counted but never emitted on the shipping stack).
     if let Some(j) = journal {
+        let _ = j.flush(Duration::from_millis(500));
         if let Some(c) = j.snapshot_counters() {
             let now = overlay_backend::journal::now_unix_ms();
             j.write(&overlay_backend::journal::JournalEvent::SessionSummary {
@@ -2102,10 +2153,45 @@ pub fn stop_session(rt: SharedSlintRuntime, cfg: &SharedConfig) -> Vec<Transcrip
             });
             j.write(&overlay_backend::journal::JournalEvent::SessionStop { unix_ms: now });
         }
-        if let Err(e) = j.shutdown(Duration::from_secs(3)) {
+        let shutdown_result = j.shutdown(Duration::from_secs(3));
+        let status = j.status();
+        if let Err(e) = &shutdown_result {
             log_warn(&format!(
                 "journal shutdown on stop did not confirm durability: {e:#}"
             ));
+        }
+        if shutdown_result.is_err() || status.has_unsaved() {
+            if let Some(ev) = events {
+                let is_ru = cfg.read().ui_is_ru();
+                let (title, body) = if is_ru {
+                    (
+                        "Журнал сессии не сохранён полностью".to_string(),
+                        format!(
+                            "Не удалось подтвердить запись журнала сессии на диск (не сохранено записей: {}). Проверьте свободное место на диске.",
+                            status.unsaved_events.max(1)
+                        ),
+                    )
+                } else {
+                    (
+                        "Session journal not fully saved".to_string(),
+                        format!(
+                            "Could not confirm the session journal was written to disk (unsaved entries: {}). Check free disk space.",
+                            status.unsaved_events.max(1)
+                        ),
+                    )
+                };
+                let _ = ev.spawn_tile_full(
+                    TileSpec {
+                        question: title,
+                        answer: body,
+                        source: "journal".to_string(),
+                        ..Default::default()
+                    },
+                    MonitorHint::Primary,
+                    true,
+                    TileKind::Error,
+                );
+            }
         }
         let journal_path = j.current_path();
         drop(j);

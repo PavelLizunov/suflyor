@@ -245,14 +245,15 @@ async fn inspect_completion(
             } else {
                 10
             }));
-    let request = provider::authorize(request, endpoint.protocol, &endpoint.bearer);
-    let resp = request.json(&body).send().await.map_err(|error| {
-        log::warn!(
-            "AI provider test transport error ({})",
-            transport_failure_kind(&error)
-        );
-        anyhow!("connection failed")
-    })?;
+    let resp = provider::send(request.json(&body), &endpoint)
+        .await
+        .map_err(|error| {
+            log::warn!(
+                "AI provider test transport error ({})",
+                transport_failure_kind(&error)
+            );
+            anyhow!("connection failed")
+        })?;
     let status = resp.status();
     if !status.is_success() {
         return Err(CompatibleHttpStatus(status.as_u16()).into());
@@ -298,11 +299,8 @@ pub async fn list_models_endpoint(endpoint: &AiEndpoint) -> Result<Vec<String>> 
     }
     let client = http_client_for_endpoint(&endpoint);
     let url = format!("{}/models", endpoint.base_url.trim_end_matches('/'));
-    let mut req = client.get(&url).timeout(std::time::Duration::from_secs(8));
-    if !endpoint.bearer.is_empty() {
-        req = provider::authorize(req, endpoint.protocol, &endpoint.bearer);
-    }
-    let resp = match req.send().await {
+    let req = client.get(&url).timeout(std::time::Duration::from_secs(8));
+    let resp = match provider::send(req, &endpoint).await {
         Ok(response) => response,
         Err(error) => {
             log::warn!(

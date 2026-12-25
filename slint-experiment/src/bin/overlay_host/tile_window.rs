@@ -71,6 +71,10 @@ pub(crate) fn next_tile_id() -> i32 {
     TILE_ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Maximum number of live tiles open simultaneously across all creation and
+/// restore paths. Opening another tile evicts the oldest open tile first.
+pub(crate) const MAX_LIVE_TILES: usize = 16;
+
 thread_local! {
     /// Per-tile AI-task abort handles, keyed by the synchronous `tile-id` (NOT
     /// the HWND — that isn't realized yet at spawn time). A tile close / "close
@@ -85,6 +89,49 @@ thread_local! {
     static TILE_STREAMS: std::cell::RefCell<
         std::collections::HashMap<i32, Option<tokio::task::AbortHandle>>,
     > = std::cell::RefCell::new(std::collections::HashMap::new());
+
+    /// Per-tile term-definition lookup abort handles, keyed by `tile-id`.
+    /// Separate from the primary answer stream so clicking or closing a term
+    /// aborts only the term request while tile close/eviction/close-all aborts both.
+    static TILE_TERM_STREAMS: std::cell::RefCell<
+        std::collections::HashMap<i32, tokio::task::AbortHandle>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+
+    /// Shared bridge owner used when a live-tile cap eviction cancels an older tile.
+    static TILE_EVICT_BRIDGE: std::cell::RefCell<std::sync::Weak<super::OverlayBarBridge>> =
+        const { std::cell::RefCell::new(std::sync::Weak::new()) };
+}
+
+pub(crate) fn register_tile_evict_bridge(bridge: &std::sync::Arc<super::OverlayBarBridge>) {
+    TILE_EVICT_BRIDGE.with(|slot| {
+        *slot.borrow_mut() = std::sync::Arc::downgrade(bridge);
+    });
+}
+
+/// Register a tile's in-flight term-definition task. Rejects (and aborts) tasks
+/// for closed tiles and supersedes any earlier term lookup on the same tile.
+pub(crate) fn register_tile_term_stream(tile_id: i32, handle: tokio::task::AbortHandle) {
+    if tile_id < 0 || !tile_request_open(tile_id) {
+        handle.abort();
+        return;
+    }
+    TILE_TERM_STREAMS.with(|m| {
+        if let Some(old) = m.borrow_mut().insert(tile_id, handle) {
+            old.abort();
+        }
+    });
+}
+
+/// Abort + forget any in-flight term-definition lookup for `tile_id`.
+pub(crate) fn abort_tile_term_stream(tile_id: i32) {
+    if tile_id < 0 {
+        return;
+    }
+    TILE_TERM_STREAMS.with(|m| {
+        if let Some(h) = m.borrow_mut().remove(&tile_id) {
+            h.abort();
+        }
+    });
 }
 
 /// Register a tile's in-flight AI task so closing the tile can abort it. Keyed
@@ -119,6 +166,7 @@ pub(crate) fn abort_tile_stream(tile_id: i32) {
     if tile_id < 0 {
         return;
     }
+    abort_tile_term_stream(tile_id);
     TILE_STREAMS.with(|m| {
         if let Some(Some(h)) = m.borrow_mut().remove(&tile_id) {
             h.abort();
@@ -130,6 +178,11 @@ pub(crate) fn abort_tile_stream(tile_id: i32) {
 /// the GPU the moment the screen is cleared instead of letting orphaned
 /// requests drain to completion.
 pub(crate) fn abort_all_tile_streams() {
+    TILE_TERM_STREAMS.with(|m| {
+        for (_, h) in m.borrow_mut().drain() {
+            h.abort();
+        }
+    });
     TILE_STREAMS.with(|m| {
         for (_, h) in m.borrow_mut().drain() {
             if let Some(h) = h {
@@ -137,6 +190,51 @@ pub(crate) fn abort_all_tile_streams() {
             }
         }
     });
+}
+
+fn evict_one_tile(dropped: TileWindow) {
+    let bridge = TILE_EVICT_BRIDGE.with(|slot| slot.borrow().upgrade());
+    if let Some(bridge) = bridge {
+        bridge.cancel_tile_request(&dropped);
+        bridge.drop_conversation(dropped.get_convo_id());
+    } else {
+        abort_tile_stream(dropped.get_tile_id());
+        super::stop_if_speaking(&dropped);
+    }
+    let _ = dropped.hide();
+    slint_replay::win32::force_hide(dropped.window());
+}
+
+/// Evict oldest open tiles until fewer than `MAX_LIVE_TILES` remain, cancelling
+/// any in-flight AI/term/speech work and dropping conversations for each evicted tile.
+pub(crate) fn evict_live_tiles_for_capacity(
+    tiles: &super::TileWindows,
+    overlay: &slint::Weak<super::OverlayBarWindow>,
+) {
+    let mut evicted = false;
+    while tiles.borrow().len() >= MAX_LIVE_TILES {
+        let dropped = tiles.borrow_mut().remove(0);
+        evict_one_tile(dropped);
+        evicted = true;
+        eprintln!(
+            "[overlay-host] live tile cap hit (>= {MAX_LIVE_TILES}) — dropping oldest"
+        );
+    }
+    if evicted {
+        super::refresh_open_tiles(overlay, tiles);
+    }
+}
+
+/// Unified live-tile registration path: enforces `MAX_LIVE_TILES` across every
+/// spawn and restore entrypoint before adding `tile`, then refreshes the bar chip.
+pub(crate) fn push_live_tile(
+    tiles: &super::TileWindows,
+    tile: TileWindow,
+    overlay: &slint::Weak<super::OverlayBarWindow>,
+) {
+    evict_live_tiles_for_capacity(tiles, overlay);
+    tiles.borrow_mut().push(tile);
+    super::refresh_open_tiles(overlay, tiles);
 }
 
 pub(crate) fn tile_request_open(tile_id: i32) -> bool {
@@ -606,6 +704,83 @@ mod cascade_tests {
         abort_all_tile_streams();
         assert!(b.await.unwrap_err().is_cancelled());
         assert!(!tile_request_open(second));
+    }
+
+    #[tokio::test]
+    async fn term_stream_aborts_on_tile_close_close_all_and_rejects_late_registration() {
+        let first = next_tile_id();
+        let second = next_tile_id();
+        open_tile_request(first);
+        open_tile_request(second);
+
+        let term_a = tokio::spawn(std::future::pending::<()>());
+        let term_b = tokio::spawn(std::future::pending::<()>());
+        register_tile_term_stream(first, term_a.abort_handle());
+        register_tile_term_stream(second, term_b.abort_handle());
+
+        // Superseding a term lookup on the same tile cancels the previous one.
+        let term_a2 = tokio::spawn(std::future::pending::<()>());
+        register_tile_term_stream(first, term_a2.abort_handle());
+        assert!(term_a.await.unwrap_err().is_cancelled());
+
+        // Closing the tile aborts its active term task without touching other tiles.
+        abort_tile_stream(first);
+        assert!(term_a2.await.unwrap_err().is_cancelled());
+        assert!(!term_b.is_finished());
+
+        // A late term registration for a closed tile is immediately cancelled.
+        let late = tokio::spawn(std::future::pending::<()>());
+        register_tile_term_stream(first, late.abort_handle());
+        assert!(late.await.unwrap_err().is_cancelled());
+
+        // Close-all cancels remaining term tasks too.
+        abort_all_tile_streams();
+        assert!(term_b.await.unwrap_err().is_cancelled());
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[tokio::test]
+    async fn push_live_tile_enforces_cap_and_cancels_evicted_tile_work() {
+        use std::{cell::RefCell, rc::Rc};
+        i_slint_backend_testing::init_no_event_loop();
+        let bar = crate::OverlayBarWindow::new().unwrap();
+        let tiles: super::super::TileWindows = Rc::new(RefCell::new(Vec::new()));
+        let mut main_tasks = Vec::new();
+        let mut term_tasks = Vec::new();
+
+        for i in 0..(MAX_LIVE_TILES + 2) {
+            let tile = TileWindow::new().unwrap();
+            let id = next_tile_id();
+            tile.set_sequence((i + 1) as i32);
+            tile.set_tile_id(id);
+            open_tile_request(id);
+            let main_task = tokio::spawn(std::future::pending::<()>());
+            let term_task = tokio::spawn(std::future::pending::<()>());
+            register_tile_stream(id, main_task.abort_handle());
+            register_tile_term_stream(id, term_task.abort_handle());
+            main_tasks.push(main_task);
+            term_tasks.push(term_task);
+            push_live_tile(&tiles, tile, &bar.as_weak());
+        }
+
+        assert_eq!(tiles.borrow().len(), MAX_LIVE_TILES);
+        assert_eq!(bar.get_open_tiles(), MAX_LIVE_TILES as i32);
+        assert_eq!(tiles.borrow()[0].get_sequence(), 3);
+
+        // The two oldest evicted tiles had both main and term tasks aborted.
+        let evicted_main: Vec<_> = main_tasks.drain(..2).collect();
+        let evicted_term: Vec<_> = term_tasks.drain(..2).collect();
+        for task in evicted_main.into_iter().chain(evicted_term) {
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        // Surviving tiles keep their tasks live until cleaned up.
+        for task in main_tasks.iter().chain(term_tasks.iter()) {
+            assert!(!task.is_finished());
+        }
+        abort_all_tile_streams();
+        for task in main_tasks.into_iter().chain(term_tasks) {
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
     }
 
     #[test]

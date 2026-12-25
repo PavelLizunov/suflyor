@@ -330,7 +330,10 @@ fn validates_status_and_model_bearer_fields() {
         };
         assert_eq!(
             validate_status(status, &identity).is_ok(),
-            matches!(state, Capacity::Offline | Capacity::Unknown)
+            matches!(
+                state,
+                Capacity::Offline | Capacity::Unknown | Capacity::Busy
+            )
         );
     }
     for model in [&identity.token, &identity.link, &MODEL_TOKEN.to_owned()] {
@@ -379,4 +382,224 @@ fn accepts_only_a_single_telegram_start_pair_without_credential_echoes() {
     ] {
         assert!(!valid_telegram_url(&url, &identity), "{url}");
     }
+}
+
+#[test]
+fn live_state_hides_deleted_saved_model_when_offline_and_prefers_live_model() {
+    let stale_saved = "Deleted-Qwen4-Old";
+    let live_available = live_state_from_status(&Status {
+        state: Capacity::Available,
+        model: "Muse-Glimmer-1.5-30B-INT4-Projection".into(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(
+        live_available,
+        LiveState::Available {
+            model: "Muse-Glimmer-1.5-30B-INT4-Projection".into()
+        }
+    );
+    assert_eq!(
+        resolve_display_model(&live_available, stale_saved).as_deref(),
+        Some("Muse-Glimmer-1.5-30B-INT4-Projection")
+    );
+    assert_eq!(
+        resolve_request_model(&live_available, stale_saved),
+        "Muse-Glimmer-1.5-30B-INT4-Projection"
+    );
+
+    let live_offline = live_state_from_status(&Status {
+        state: Capacity::Offline,
+        model: String::new(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(live_offline, LiveState::Unavailable);
+    assert_eq!(
+        resolve_display_model(&live_offline, stale_saved),
+        None,
+        "offline server must never display a stale deleted model name"
+    );
+    assert_eq!(
+        resolve_request_model(&live_offline, stale_saved),
+        stale_saved
+    );
+
+    let live_busy_nameless = live_state_from_status(&Status {
+        state: Capacity::Busy,
+        model: String::new(),
+        request_state: RequestState::None,
+    });
+    assert_eq!(
+        resolve_display_model(&live_busy_nameless, stale_saved),
+        None
+    );
+
+    assert_eq!(
+        resolve_display_model(&LiveState::Unchecked, stale_saved),
+        None,
+        "unchecked server must never display a stale saved model before live confirmation"
+    );
+    assert_eq!(
+        resolve_request_model(&LiveState::Unchecked, stale_saved),
+        stale_saved
+    );
+}
+
+#[test]
+fn validate_status_accepts_busy_with_empty_model() {
+    let store = Store {
+        saved: Some(LINK.into()),
+        ..Default::default()
+    };
+    let identity = setup::resolve_answer_identity(&store, "").unwrap();
+    let status = Status {
+        state: Capacity::Busy,
+        model: String::new(),
+        request_state: RequestState::None,
+    };
+    assert_eq!(validate_status(status.clone(), &identity), Ok(status));
+}
+
+#[test]
+fn stale_p100_generation_cannot_overwrite_newer_live_state() {
+    let _guard = live_state_test_lock();
+    let g1 = begin_live_update();
+    let g2 = begin_live_update();
+    let newer = Status {
+        state: Capacity::Available,
+        model: "model-b".into(),
+        request_state: RequestState::None,
+    };
+    let older = Status {
+        state: Capacity::Available,
+        model: "model-a".into(),
+        request_state: RequestState::None,
+    };
+    let (live, g3) = record_status_if_current(g2, &newer).expect("current gen accepted");
+    assert_eq!(
+        live,
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    assert!(g3 > g2);
+    assert_eq!(record_status_if_current(g1, &older), None);
+    assert_eq!(record_unavailable_if_current(g1), None);
+    assert!(!record_connected_if_current(g1, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    reset_live_state();
+}
+
+#[test]
+fn concurrent_request_cannot_roll_back_model_refreshed_by_peer() {
+    let _guard = live_state_test_lock();
+    let shared_start_gen = begin_live_update();
+    assert!(record_connected_if_current(shared_start_gen, "model-a"));
+    // Both parallel requests observe the same starting generation.
+    let req1_gen = current_live_generation();
+    let req2_gen = current_live_generation();
+    assert_eq!(req1_gen, req2_gen);
+
+    // Request 2 hits 404 and discovers the newly swapped model-b.
+    let status_b = Status {
+        state: Capacity::Available,
+        model: "model-b".into(),
+        request_state: RequestState::None,
+    };
+    let (live, req2_next_gen) =
+        record_status_if_current(req2_gen, &status_b).expect("refresh succeeds");
+    assert_eq!(
+        live,
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    assert!(req2_next_gen > req2_gen);
+
+    // Late HTTP 200 from Request 1 on old model-a MUST NOT roll back model-b.
+    assert!(!record_connected_if_current(req1_gen, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    // Request 2's own retry with req2_next_gen succeeds cleanly.
+    assert!(record_connected_if_current(req2_next_gen, "model-b"));
+    reset_live_state();
+}
+
+#[test]
+fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() {
+    let _guard = live_state_test_lock();
+    let cfg: crate::config::SharedConfig =
+        std::sync::Arc::new(parking_lot::RwLock::new(crate::config::Config {
+            ai_provider: crate::config::P100_PROVIDER.into(),
+            ai_p100_base_url: "https://p100-new.example/v1".into(),
+            ai_p100_bearer: "new-key".into(),
+            ai_p100_model: "model-new".into(),
+            ..Default::default()
+        }));
+    let g = begin_live_update();
+    let _ = record_connected_if_current(g, "model-new");
+    let stale_status = Status {
+        state: Capacity::Available,
+        model: "model-old".into(),
+        request_state: RequestState::None,
+    };
+    assert_eq!(
+        sync_config_from_status_if_current(
+            &cfg,
+            g,
+            "https://p100-old.example/v1",
+            "new-key",
+            &stale_status,
+        ),
+        None
+    );
+    assert_eq!(
+        sync_config_from_status_if_current(
+            &cfg,
+            g,
+            "https://p100-new.example/v1",
+            "old-key",
+            &stale_status,
+        ),
+        None
+    );
+    assert_eq!(
+        record_unavailable_for_route_if_current(&cfg, g, "https://p100-old.example/v1", "new-key"),
+        None
+    );
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-new".into()
+        }
+    );
+    reset_live_state();
+}
+
+#[test]
+fn transport_retry_uses_returned_generation_to_restore_availability() {
+    let _guard = live_state_test_lock();
+    let g0 = begin_live_update();
+    assert!(record_connected_if_current(g0, "model-a"));
+    // Transport failure marks Unavailable and hands the caller the next generation.
+    let g1 = record_unavailable_if_current(g0).expect("current gen advances");
+    assert_eq!(live_state(), LiveState::Unavailable);
+    assert!(!record_connected_if_current(g0, "model-a"));
+    // Succeeding on retry with `g1` restores Available.
+    assert!(record_connected_if_current(g1, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-a".into()
+        }
+    );
+    reset_live_state();
 }

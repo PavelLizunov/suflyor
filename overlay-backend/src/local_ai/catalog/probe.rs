@@ -244,10 +244,12 @@ pub fn resolve_gateway_auto_model(
     block_on_probe(async move {
         let client = loopback_no_redirect_client(timeout_secs)?;
         let mut req = client.get(format!("{base}/models"));
-        if let Some(tok) = bearer_owned.as_deref() {
-            if !tok.is_empty() {
-                req = req.bearer_auth(tok);
-            }
+        let credential = crate::local_ai::port_auth::credential(
+            &base,
+            bearer_owned.as_deref().unwrap_or_default(),
+        );
+        if !credential.value.is_empty() {
+            req = req.bearer_auth(credential.value);
         }
         let resp = req.send().await.context("query gateway /models")?;
         if resp.status().is_redirection() {
@@ -447,10 +449,12 @@ pub fn probe_openai_compatible_server(ctx: &ProbeContext) -> Result<ProbeResult>
 
                 // 1. Check /models exact match.
                 let mut models_req = client.get(format!("{base}/models"));
-                if let Some(ref tok) = bearer {
-                    if !tok.is_empty() {
-                        models_req = models_req.bearer_auth(tok);
-                    }
+                let credential = crate::local_ai::port_auth::credential(
+                    &base,
+                    bearer.as_deref().unwrap_or_default(),
+                );
+                if !credential.value.is_empty() {
+                    models_req = models_req.bearer_auth(credential.value);
                 }
                 let models_resp = match models_req.send().await {
                     Ok(r) => r,
@@ -595,10 +599,9 @@ async fn send_completion_probe(
     expected_model: &str,
 ) -> CompletionProbeOutcome {
     let mut req = client.post(format!("{base}/chat/completions")).json(body);
-    if let Some(tok) = bearer {
-        if !tok.is_empty() {
-            req = req.bearer_auth(tok);
-        }
+    let credential = crate::local_ai::port_auth::credential(base, bearer.unwrap_or_default());
+    if !credential.value.is_empty() {
+        req = req.bearer_auth(credential.value);
     }
     let Ok(resp) = req.send().await else {
         return CompletionProbeOutcome::RetryableLoading;

@@ -8,7 +8,7 @@
 //! NOTE (§7): the crate-root symbols this module uses are imported below.
 use super::{
     ai, apply_tile_hwnd_with_monitor, audio, classify_ai_error, journal, markdown,
-    present_tile_window, refresh_open_tiles, resolve_route_endpoint, route_needs_mlx,
+    present_tile_window, push_live_tile, resolve_route_endpoint, route_needs_mlx,
     select_recent_labeled, show_mlx_runtime_error, stt, user_turn_markdown, warn_if_over_cost_cap,
     wire_tile_drag, Arc, AskRoute, ComponentHandle, MarkdownBlock, ModelRc, Ordering,
     OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
@@ -153,8 +153,7 @@ pub(crate) fn fire_ptt_ask(
     let weak_for_stream = tile.as_weak();
     let weak_for_title = tile.as_weak();
     let tile_id = tile.get_tile_id();
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 
     // ===== 2. Independent per-tile streaming (NOT the shared F9 slot) =====
     // Each PTT is a distinct question whose answer must survive a second rapid

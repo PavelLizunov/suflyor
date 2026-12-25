@@ -114,8 +114,9 @@ if ($deleteBranchOnMerge -ne 'true') {
     }
 }
 
-# Merge only ready, non-draft PRs whose required gate is already green and whose
-# head SHA has not moved. Close only a PR whose exact head is already in master.
+# Close only a PR whose exact head SHA is already contained in origin/master.
+# Never auto-merge open PRs during post-release cleanup: unrelated green PRs
+# (such as Dependabot or parallel feature work) must stay open for explicit review.
 $openPrs = @((& gh.exe pr list --repo $repo --state open --limit 200 --json number,isDraft,headRefOid,headRefName | ConvertFrom-Json) |
     Where-Object { $_ -and $_.headRefOid })
 foreach ($pr in $openPrs) {
@@ -127,20 +128,7 @@ foreach ($pr in $openPrs) {
         }
         continue
     }
-    $view = & gh.exe pr view $pr.number --repo $repo --json isDraft,mergeable,mergeStateStatus,headRefOid,statusCheckRollup | ConvertFrom-Json
-    $gate = @($view.statusCheckRollup | Where-Object {
-        $_.name -eq 'gate' -and $_.status -eq 'COMPLETED' -and $_.conclusion -eq 'SUCCESS'
-    })
-    if (-not $view.isDraft -and $view.mergeable -eq 'MERGEABLE' -and $view.mergeStateStatus -eq 'CLEAN' -and $gate.Count -gt 0) {
-        Say 'MERGE green PR' "#$($pr.number) $($pr.headRefName)"
-        if ($Apply) {
-            & gh.exe pr merge $pr.number --repo $repo --merge --match-head-commit $view.headRefOid
-            Assert-LastExit "merging PR #$($pr.number)"
-        }
-    }
-    else {
-        Say 'KEEP PR (draft, pending, failing, or conflicted)' "#$($pr.number) $($pr.headRefName)"
-    }
+    Say 'KEEP open PR (not contained in master; cleanup never auto-merges)' "#$($pr.number) $($pr.headRefName)"
 }
 
 if ($Apply) {

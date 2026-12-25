@@ -104,6 +104,7 @@
  "Bridge is reachable off this machine — use a trusted network (Tailscale) only; a token is required.": "Мост доступен с других устройств — используйте только доверенную сеть (Tailscale); токен обязателен.",
  "Bridge: {}. API: {}": "Мост: {}. API: {}",
  "Built-in engine + Gemma 4 12B": "Встроенный движок + Gemma 4 12B",
+ "Busy": "Занят",
  "By role": "По ролям",
  "By voice": "По голосам",
  "CPU only": "Только CPU",

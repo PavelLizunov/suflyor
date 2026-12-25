@@ -5,11 +5,10 @@
 # This workflow recomputes the checks on GitHub regardless of how the commit
 # was made, so a broken fmt/clippy/test can't reach a release unnoticed.
 #
-# Windows remains the required product gate. An independent advisory Apple
-# Silicon job compiles only the macOS surfaces that are already honest: the
-# backend, portable Slint/UI core, and TTS sidecar with unsupported playback.
-# It is visible on code changes but is intentionally not a dependency of the
-# stable required `gate` context yet.
+# The required `gate` context waits for `changes`, `validate`, and — on code
+# changes — Windows (`rust`, covering all five crates), `linux`, and `macos`.
+# Docs-only PRs skip the platform Rust jobs while still requiring `changes`
+# and `validate` to succeed; unexpected failures or cancellations fail closed.
 #
 # Selected-path contract (docs-only fast path):
 #   Classification lives in .github/scripts/is-docs-only.sh (single source of
@@ -203,6 +202,24 @@ jobs:
       - name: tts test
         run: cargo test --manifest-path suflyor-tts/Cargo.toml
 
+      # ---- suflyor-wsola (pitch-preserving time-stretch helper) ----
+      - name: wsola fmt --check
+        run: cargo fmt --manifest-path suflyor-wsola/Cargo.toml --all -- --check
+      - name: wsola clippy -D warnings
+        if: needs.changes.outputs.full == 'true'
+        run: cargo clippy --manifest-path suflyor-wsola/Cargo.toml --all-targets -- -D warnings
+      - name: wsola test
+        run: cargo test --locked --manifest-path suflyor-wsola/Cargo.toml
+
+      # ---- suflyor-teratts (TeraTTSv2 sidecar — SHIPPED in the installer) ----
+      - name: teratts fmt --check
+        run: cargo fmt --manifest-path suflyor-teratts/Cargo.toml --all -- --check
+      - name: teratts clippy -D warnings
+        if: needs.changes.outputs.full == 'true'
+        run: cargo clippy --manifest-path suflyor-teratts/Cargo.toml --all-targets -- -D warnings
+      - name: teratts test
+        run: cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
+
   macos:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
@@ -231,7 +248,14 @@ jobs:
             slint-experiment
 
       - name: macOS compile-seam gate
-        run: bash scripts/git-gate-macos.sh
+        env:
+          FULL_GATE: ${{ needs.changes.outputs.full }}
+        run: |
+          if [ "$FULL_GATE" = "true" ]; then
+            bash scripts/git-gate-macos.sh --full
+          else
+            bash scripts/git-gate-macos.sh
+          fi
 
       - name: Package and verify the macOS release
         if: github.event_name == 'workflow_dispatch' && inputs.package_macos
@@ -330,31 +354,45 @@ jobs:
           grep -Fq 'test result: ok. 1 passed; 0 failed' "$RUNNER_TEMP/asset-tests.log"
 
   # Stable required context: "gate".  `if: always()` is load-bearing:
-  # docs-only PRs skip the rust job, and without always() GitHub would skip
-  # gate too (a needed job was skipped), leaving the required context missing.
-  # With always(), gate runs, validates the selector, and concludes.
+  # docs-only PRs skip the platform jobs, and without always() GitHub would
+  # skip gate too (a needed job was skipped), leaving the required context
+  # missing.  With always(), gate runs, validates the selector + validate job,
+  # and concludes across Windows (`rust`), Linux, and macOS.
   gate:
     if: always()
-    needs: [changes, rust]
+    needs: [changes, validate, rust, linux, macos]
     runs-on: ubuntu-latest
     steps:
       - env:
           CHANGES_RESULT: ${{ needs.changes.result }}
+          VALIDATE_RESULT: ${{ needs.validate.result }}
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
           RUST_RESULT: ${{ needs.rust.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
         run: |
-          # The path selector must have completed — without its output we
-          # cannot distinguish "docs-only, rust legitimately skipped" from
-          # "changes job crashed, rust never scheduled".  Fail closed.
+          # The path selector and workflow validation must have completed —
+          # without them we cannot distinguish legitimate docs-only skips from
+          # broken classifier/workflow logic.  Fail closed.
           test "$CHANGES_RESULT" = "success" || exit 1
+          test "$VALIDATE_RESULT" = "success" || exit 1
           case "$RUST_NEEDED" in
             true|false) ;;
             *) echo "invalid rust value: '$RUST_NEEDED'" >&2; exit 1 ;;
           esac
-          # Docs-only (rust != true): gate passes regardless of rust result
-          # (rust is expected to be "skipped").
-          # Code/mixed (rust == true): rust must have succeeded.
-          test "$RUST_NEEDED" != "true" || test "$RUST_RESULT" = "success"
+          # Docs-only (rust != true): platform jobs are expected to be
+          # "skipped" (or "success" if forced). Reject unexpected failures or
+          # cancellations.
+          if [ "$RUST_NEEDED" != "true" ]; then
+            for r in "$RUST_RESULT" "$LINUX_RESULT" "$MACOS_RESULT"; do
+              test "$r" = "skipped" || test "$r" = "success" || exit 1
+            done
+            exit 0
+          fi
+          # Code/mixed (rust == true): Windows, Linux, and macOS must all succeed.
+          test "$RUST_RESULT" = "success" || exit 1
+          test "$LINUX_RESULT" = "success" || exit 1
+          test "$MACOS_RESULT" = "success" || exit 1
 
   # Advisory regression tests for the path selector and gate logic.
   # Uses only bash + git already on the runner — no downloads.

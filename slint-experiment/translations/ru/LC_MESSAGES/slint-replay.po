@@ -353,6 +353,9 @@ msgstr "Проверить обновления"
 msgid "Checking…"
 msgstr "Проверка…"
 
+msgid "Busy"
+msgstr "Занят"
+
 msgid "Update now"
 msgstr "Обновить сейчас"
 

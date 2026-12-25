@@ -1184,6 +1184,15 @@ impl Config {
     }
 
     pub(crate) fn same_answer_and_vision_routes(&self, before: &Self) -> bool {
+        // Resolution can map two different saved models to the same live model.
+        if (self.ai_provider == P100_PROVIDER || self.vision_provider == P100_PROVIDER)
+            && (self.ai_p100_model != before.ai_p100_model
+                || self.ai_p100_base_url != before.ai_p100_base_url
+                || self.ai_p100_bearer_url != before.ai_p100_bearer_url
+                || self.ai_p100_bearer != before.ai_p100_bearer)
+        {
+            return false;
+        }
         if self.ai_provider != before.ai_provider
             || self.vision_provider != before.vision_provider
             || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))
@@ -1258,14 +1267,20 @@ impl Config {
     /// screenshots from the active text route, or reuse a bridge credential.
     pub fn p100_vision_endpoint(&self) -> Option<AiEndpoint> {
         let bearer = self.p100_scoped_bearer();
-        if bearer.is_empty() || self.ai_p100_model.trim().is_empty() {
+        let base_url = self.p100_endpoint_base();
+        let model = if base_url == P100_RELEASE_BASE_URL {
+            crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+        } else {
+            self.ai_p100_model.clone()
+        };
+        if bearer.is_empty() || model.trim().is_empty() {
             return None;
         }
         Some(AiEndpoint {
             protocol: AiProtocol::OpenAiCompatible,
-            base_url: self.p100_endpoint_base(),
+            base_url,
             bearer,
-            model: self.ai_p100_model.clone(),
+            model,
             reasoning_effort: None,
             is_local: false,
             local_policy: None,
@@ -1365,17 +1380,25 @@ impl Config {
                     local_policy,
                 }
             }
-            P100_PROVIDER => AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: self.p100_endpoint_base(),
-                bearer: self.p100_scoped_bearer(),
-                model: self.ai_p100_model.clone(),
-                reasoning_effort: None,
-                // An ordinary remote OpenAI-compatible endpoint: metered,
-                // bearer-gated, and never mistaken for local inference.
-                is_local: false,
-                local_policy: None,
-            },
+            P100_PROVIDER => {
+                let base_url = self.p100_endpoint_base();
+                let model = if base_url == P100_RELEASE_BASE_URL {
+                    crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+                } else {
+                    self.ai_p100_model.clone()
+                };
+                AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: self.p100_scoped_bearer(),
+                    model,
+                    reasoning_effort: None,
+                    // An ordinary remote OpenAI-compatible endpoint: metered,
+                    // bearer-gated, and never mistaken for local inference.
+                    is_local: false,
+                    local_policy: None,
+                }
+            }
             "subscription" => AiEndpoint {
                 protocol: AiProtocol::SubscriptionAnswers,
                 base_url: String::new(),
@@ -1542,6 +1565,18 @@ impl Config {
 
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
+        let mut endpoint = self.resolve_vision_endpoint()?;
+        if !endpoint.bearer.is_empty()
+            && crate::local_ai::port_auth::credential(&endpoint.base_url, &endpoint.bearer)
+                .value
+                .is_empty()
+        {
+            endpoint.bearer.clear();
+        }
+        Some(endpoint)
+    }
+
+    fn resolve_vision_endpoint(&self) -> Option<AiEndpoint> {
         let pick = |specific: &str, fallback: &str| {
             if specific.trim().is_empty() {
                 fallback.to_string()
@@ -2384,17 +2419,27 @@ fn migrate_macos_gigaam_default(cfg: &mut Config, managed_ready: bool) -> bool {
     }
 }
 
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CONFIG_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
+    let _save_guard = CONFIG_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let bytes = serde_json::to_vec_pretty(cfg)?;
-    // Atomic write: stream into a sibling temp file, then rename over the
+    // Atomic write: stream into a unique sibling temp file, then rename over the
     // target. A rename within the same directory is atomic on NTFS, so a crash
     // / power loss / full disk mid-write leaves either the OLD complete config
     // or the NEW complete one on disk — never a truncated file that the next
     // load() would fail to parse and silently replace with Config::defaults()
     // (wiping the user's live keys / profiles / devices / hotkeys). On Windows
     // std::fs::rename overwrites the destination (MoveFileEx replace-existing).
-    let tmp = path.with_extension("json.tmp");
-    crate::paths::write_private(&tmp, &bytes).context("write config (tmp)")?;
+    let seq = CONFIG_SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+    if let Err(err) = crate::paths::write_private(&tmp, &bytes).context("write config (tmp)") {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
 
     // Keep ONE generation of the previous on-disk config as config.json.bak
     // before we replace it. Atomic-save already guarantees we never see a torn
@@ -2425,7 +2470,10 @@ pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
             None => log::debug!("config .bak snapshot skipped (unreadable/unparseable)"),
         }
     }
-    std::fs::rename(&tmp, path).context("replace config")?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).context("replace config");
+    }
     Ok(())
 }
 
@@ -3024,6 +3072,30 @@ mod subscription_stt_tests {
         assert!(!exported.has_subscription_stt_consent());
         assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
         assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
+    }
+
+    #[test]
+    fn save_to_path_removes_temp_file_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // Make the destination a directory so `std::fs::rename(&tmp, &target)`
+        // fails reliably on every OS, and verify the unique `.tmp` file with
+        // full config secrets is deleted rather than left behind.
+        let target = dir.path().join("config.json");
+        std::fs::create_dir(&target).unwrap();
+        let cfg = Config {
+            ai_bearer: "secret-should-not-remain".into(),
+            ..Config::default()
+        };
+        assert!(save_to_path(&target, &cfg).is_err());
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "rename failure must not leave temp config files behind: {leftover:?}"
+        );
     }
 }
 

@@ -1,6 +1,7 @@
 use super::control::{
     apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
-    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url,
+    apply_reasoning_effort, http_client_for_endpoint, http_client_for_url, is_p100_endpoint,
+    record_p100_success_if_current, record_p100_transport_unavailable, refresh_p100_model_on_error,
     resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
@@ -159,6 +160,30 @@ fn check_deep_lock_endpoint(endpoint: &AiEndpoint) -> Result<()> {
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum P100RetryDecision {
+    TryModelRefresh,
+    MarkUnavailableKeepBudget,
+    FailAfterRefresh,
+    NormalLoop,
+}
+
+fn decide_p100_error(
+    is_p100: bool,
+    status_code: Option<u16>,
+    already_refreshed: bool,
+) -> P100RetryDecision {
+    if !is_p100 {
+        return P100RetryDecision::NormalLoop;
+    }
+    match status_code {
+        Some(400 | 404 | 422 | 503) if !already_refreshed => P100RetryDecision::TryModelRefresh,
+        Some(400 | 404 | 422 | 503) => P100RetryDecision::FailAfterRefresh,
+        None => P100RetryDecision::MarkUnavailableKeepBudget,
+        Some(_) => P100RetryDecision::NormalLoop,
+    }
+}
+
 async fn complete_with_usage_unlocked(
     endpoint: &AiEndpoint,
     messages: Vec<ChatMessage>,
@@ -166,25 +191,68 @@ async fn complete_with_usage_unlocked(
     mode: RequestMode,
 ) -> Result<(String, TokenUsage)> {
     const MAX_ATTEMPTS: usize = 3;
-    let mut last_err = None;
+    let mut current_endpoint = endpoint.clone();
+    let mut p100_refreshed = false;
+    let mut p100_gen = crate::guided_setup::p100::current_live_generation();
+    let mut attempt: usize = 1;
 
-    for attempt in 1..=MAX_ATTEMPTS {
-        check_deep_lock_endpoint(endpoint)?;
-        let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(endpoint.clone()).await?;
+    loop {
+        check_deep_lock_endpoint(&current_endpoint)?;
+        let (resolved, _mlx_lease) = resolve_managed_mlx_endpoint(current_endpoint.clone()).await?;
 
         check_deep_lock_endpoint(&resolved)?;
         match complete_once(&resolved, messages.clone(), max_tokens, mode).await {
-            Ok(result) => return Ok(result),
+            Ok(result) => {
+                if !result.0.trim().is_empty() {
+                    record_p100_success_if_current(p100_gen, &resolved, None);
+                }
+                return Ok(result);
+            }
             Err(e) => {
+                // Always handle explicit RateLimit (HTTP 429) before P100 error
+                // classification so 429 never falls into the transport/None branch
+                // and wrongly marks P100 unavailable.
+                if e.is::<crate::RateLimit>() {
+                    log::warn!("AI complete rate-limited (no retry)");
+                    return Err(e);
+                }
                 let msg = format!("{e:#}");
-                if e.is::<crate::RateLimit>() || is_permanent_ai_error(&msg) {
+                let status_code = parse_http_status_code(&msg);
+                match decide_p100_error(is_p100_endpoint(&resolved), status_code, p100_refreshed) {
+                    P100RetryDecision::TryModelRefresh => {
+                        p100_refreshed = true;
+                        if let Some(new_model) =
+                            refresh_p100_model_on_error(&resolved, status_code, &mut p100_gen).await
+                        {
+                            current_endpoint.model = new_model;
+                            // Perform exactly one immediate retry with the
+                            // refreshed model (even if this was attempt 3).
+                            continue;
+                        }
+                    }
+                    P100RetryDecision::FailAfterRefresh => {
+                        log::warn!(
+                            "AI complete P100 failure after model refresh (no further retry): {msg}"
+                        );
+                        return Err(e);
+                    }
+                    P100RetryDecision::MarkUnavailableKeepBudget => {
+                        if let Some(next_gen) =
+                            record_p100_transport_unavailable(&resolved, p100_gen)
+                        {
+                            p100_gen = next_gen;
+                        }
+                    }
+                    P100RetryDecision::NormalLoop => {}
+                }
+
+                if is_permanent_ai_error(&msg) {
                     log::warn!("AI complete permanent failure (no retry): {msg}");
                     return Err(e);
                 }
-                if attempt == MAX_ATTEMPTS {
+                if attempt >= MAX_ATTEMPTS {
                     log::warn!("AI complete final attempt {} failed: {msg}", attempt);
-                    last_err = Some(e);
-                    break;
+                    return Err(e);
                 }
                 let delay_ms = 1000u64 * (1u64 << (attempt - 1)); // 1s, 2s, 4s
                 log::warn!(
@@ -193,24 +261,24 @@ async fn complete_with_usage_unlocked(
                     MAX_ATTEMPTS,
                     delay_ms
                 );
+                attempt += 1;
                 tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| anyhow!("AI complete failed without specific error")))
+}
+
+fn parse_http_status_code(msg: &str) -> Option<u16> {
+    let rest = msg.split("HTTP ").nth(1)?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
 }
 
 pub fn is_permanent_ai_error(msg: &str) -> bool {
     if crate::deep_lock::is_blocked_error(msg) {
         return true;
     }
-    if let Some(rest) = msg.split("HTTP ").nth(1) {
-        let code: u16 = rest
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect::<String>()
-            .parse()
-            .unwrap_or(0);
+    if let Some(code) = parse_http_status_code(msg) {
         return (400..500).contains(&code) && code != 429;
     }
     false
@@ -224,7 +292,6 @@ pub(crate) async fn complete_once(
 ) -> Result<(String, TokenUsage)> {
     let protocol = endpoint.protocol;
     let base_url = &endpoint.base_url;
-    let bearer = &endpoint.bearer;
     let model = &endpoint.model;
     let t0 = std::time::Instant::now();
     if crate::deep_lock::endpoint_blocked_for_policy(
@@ -256,20 +323,15 @@ pub(crate) async fn complete_once(
     let _done = super::local_server::request_started(base_url, &messages);
 
     log::info!(
-        "AI complete → provider (protocol={}, model={}, msgs={})",
+        "AI complete → provider (protocol={}, msgs={})",
         protocol.label(),
-        model,
         messages.len()
     );
 
     let request = client
         .post(&url)
         .timeout(std::time::Duration::from_secs(180));
-    let resp = match provider::authorize(request, protocol, bearer)
-        .json(&body)
-        .send()
-        .await
-    {
+    let resp = match provider::send(request.json(&body), endpoint).await {
         Ok(r) => r,
         Err(error) => {
             // The kind (timeout, connect, ...) carries no address, so the tile
@@ -317,12 +379,11 @@ pub async fn count_chat_tokens(
     apply_prompt_cache(&mut body);
     apply_local_no_think(&mut body, true);
     apply_managed_gemma_sampler(&mut body, base_url, model);
-    let response = http_client_for_url(base_url)
+    let request = http_client_for_url(base_url)
         .post(url)
         .timeout(std::time::Duration::from_secs(30))
-        .bearer_auth(bearer)
-        .json(&body)
-        .send()
+        .json(&body);
+    let response = provider::send(request, &raw_endpoint(base_url, bearer, model, true))
         .await
         .context("count local prompt tokens")?;
     if !response.status().is_success() {
@@ -335,4 +396,101 @@ pub async fn count_chat_tokens(
         .get("input_tokens")
         .and_then(Value::as_u64)
         .ok_or_else(|| anyhow!("local prompt token count missing"))
+}
+
+#[cfg(test)]
+mod p100_retry_tests {
+    use super::*;
+    use crate::ai::control::apply_p100_probe;
+    use crate::guided_setup::p100::{self, Capacity, LiveState, RequestState, Status};
+
+    fn probe(state: Capacity, model: &str) -> Status {
+        Status {
+            state,
+            model: model.into(),
+            request_state: RequestState::None,
+        }
+    }
+
+    #[test]
+    fn successful_503_retry_restores_availability_without_an_immediate_replay() {
+        let _guard = p100::live_state_test_lock();
+        let ep = raw_endpoint(crate::config::P100_RELEASE_BASE_URL, "", "a", false);
+        for status in [
+            None,
+            Some(probe(Capacity::Offline, "")),
+            Some(probe(Capacity::Busy, "a")),
+            Some(probe(Capacity::Available, "a")),
+        ] {
+            let mut generation = p100::begin_live_update();
+            let start = generation;
+            assert_eq!(
+                decide_p100_error(is_p100_endpoint(&ep), Some(503), false),
+                P100RetryDecision::TryModelRefresh
+            );
+            assert_eq!(
+                apply_p100_probe(&ep.model, &mut generation, status.as_ref()),
+                None
+            );
+            assert_ne!(generation, start);
+            assert!(!is_permanent_ai_error("HTTP 503 Service Unavailable"));
+            record_p100_success_if_current(generation, &ep, None);
+            assert_eq!(
+                p100::live_state(),
+                LiveState::Available { model: "a".into() }
+            );
+        }
+        p100::reset_live_state();
+    }
+
+    #[test]
+    fn late_503_probe_and_retry_cannot_claim_a_newer_generation() {
+        let _guard = p100::live_state_test_lock();
+        let ep = raw_endpoint(crate::config::P100_RELEASE_BASE_URL, "", "a", false);
+        let mut old = p100::begin_live_update();
+        let mut winner = old;
+        let replacement = probe(Capacity::Available, "b");
+        assert_eq!(
+            apply_p100_probe("a", &mut winner, Some(&replacement)).as_deref(),
+            Some("b")
+        );
+        for late in [None, Some(probe(Capacity::Available, "c"))] {
+            assert_eq!(apply_p100_probe("a", &mut old, late.as_ref()), None);
+            assert_ne!(old, winner);
+            record_p100_success_if_current(old, &ep, None);
+            assert_eq!(
+                p100::live_state(),
+                LiveState::Available { model: "b".into() }
+            );
+        }
+        p100::reset_live_state();
+    }
+
+    #[test]
+    fn p100_retry_policy_handles_404_503_transport_and_second_failure() {
+        // First 404/503 triggers a single model refresh.
+        assert_eq!(
+            decide_p100_error(true, Some(404), false),
+            P100RetryDecision::TryModelRefresh
+        );
+        // After model refresh, a subsequent 503 fails immediately (no 3rd send).
+        assert_eq!(
+            decide_p100_error(true, Some(503), true),
+            P100RetryDecision::FailAfterRefresh
+        );
+        // Transport failure does not consume the HTTP-status refresh budget.
+        assert_eq!(
+            decide_p100_error(true, None, false),
+            P100RetryDecision::MarkUnavailableKeepBudget
+        );
+        // 500 stays in the normal transient retry loop; non-P100 always NormalLoop.
+        assert_eq!(
+            decide_p100_error(true, Some(500), false),
+            P100RetryDecision::NormalLoop
+        );
+        assert_eq!(
+            decide_p100_error(false, Some(404), false),
+            P100RetryDecision::NormalLoop
+        );
+    }
 }

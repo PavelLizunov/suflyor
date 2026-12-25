@@ -838,6 +838,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             std::time::Instant::now() - std::time::Duration::from_secs(20),
         ),
     });
+    register_tile_evict_bridge(&bridge);
     let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge.clone()));
 
     // Phase D1 — select bundled translation per config.ui_language.
@@ -871,6 +872,60 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         overlay.set_status_tone(crate::ui::StatusTone::Neutral);
     }
     overlay.set_active_stack(SharedString::from(active_stack_label(&cfg.read())));
+
+    // Sync live Ninitux AI (P100) availability and active model in the
+    // background on startup so the bar and Settings never display a stale
+    // deleted model filename from an earlier session.
+    {
+        let cfg_p100 = cfg.clone();
+        let overlay_p100 = overlay.as_weak();
+        let p100_startup = {
+            let c = cfg.read();
+            (c.ai_provider == overlay_backend::config::P100_PROVIDER
+                && !c.ai_endpoint(false).bearer.trim().is_empty())
+            .then(|| (c.ai_p100_base_url.clone(), c.ai_p100_bearer.clone()))
+        };
+        if let Some((expected_base, expected_bearer)) = p100_startup {
+            let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
+            std::thread::spawn(move || {
+                use overlay_backend::guided_setup::p100;
+                let probed = p100::status("");
+                if p100::current_live_generation() != live_gen {
+                    return;
+                }
+                let published_gen = match probed {
+                    Ok(status) => match p100::sync_config_from_status_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                        &status,
+                    ) {
+                        Some((_, next_gen)) => next_gen,
+                        None => return,
+                    },
+                    Err(_) => match p100::record_unavailable_for_route_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                    ) {
+                        Some(next_gen) => next_gen,
+                        None => return,
+                    },
+                };
+                let label = active_stack_label(&cfg_p100.read());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if p100::current_live_generation() != published_gen {
+                        return;
+                    }
+                    if let Some(o) = overlay_p100.upgrade() {
+                        o.set_active_stack(SharedString::from(label));
+                    }
+                });
+            });
+        }
+    }
 
     // Poll request latency + process footprints into the footer (~1.5s). The
     // detailed request sample expires after 30s, so an old fast answer is never
@@ -2169,7 +2224,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // tile before spawning a new one. Bounds Slint internal
         // event dispatch cost (was O(N) per UI event).
         const MAX_SPAWNS_PER_TICK: usize = 1;
-        const MAX_LIVE_TILES: usize = 16;
         let mut processed = 0;
         while processed < MAX_SPAWNS_PER_TICK {
             let Ok(req) = spawn_rx.try_recv() else {
@@ -2202,23 +2256,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             // Drop oldest tile if we're at the cap. Slint releases
             // the native window when the Strong refcount hits 0.
-            while reused.is_none() && tiles_for_poll.borrow().len() >= MAX_LIVE_TILES {
-                let dropped = tiles_for_poll.borrow_mut().remove(0);
-                // Abort the evicted tile's in-flight AI request (keyed by the
-                // synchronous tile-id; -1 for non-"+ tile" tiles is a no-op).
-                bridge_for_poll.cancel_tile_request(&dropped);
-                // FIX #8 — prune this tile's conversation too (no-op if it had
-                // none), so the map doesn't outlive the force-evicted tile.
-                bridge_for_poll.drop_conversation(dropped.get_convo_id());
-                let _ = dropped.hide();
-                slint_replay::win32::force_hide(dropped.window());
-                eprintln!(
-                    "[overlay-host] live tile cap hit (>= {MAX_LIVE_TILES}) — dropping oldest"
-                );
+            if reused.is_none() {
+                evict_live_tiles_for_capacity(&tiles_for_poll, &weak_overlay_poll);
             }
-            // Keep the bar's open-tile count honest even if the new() below
-            // fails after a cap eviction (review minor).
-            refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
             let tile = match reused
                 .as_ref()
                 .map_or_else(TileWindow::new, |t| Ok(t.clone_strong()))
@@ -2551,8 +2591,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // (monitor placement applied via apply_tile_hwnd_with_monitor.)
             present_tile_window(&tile);
             apply_tile_hwnd_with_monitor(&tile);
-            tiles_for_poll.borrow_mut().push(tile);
-            refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
+            push_live_tile(&tiles_for_poll, tile, &weak_overlay_poll);
         }
     });
 
@@ -2734,6 +2773,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     } = register_hotkeys();
 
     let hotkey_poll = Timer::default();
+    #[cfg(target_os = "macos")]
+    let hp_windows = registry.clone();
     let hp_palette = palette.clone();
     let hp_help = help.clone();
     let hp_archive = archive.clone();
@@ -2945,11 +2986,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     }
                     .to_string();
                     let saved = Rc::new(saved);
+                    #[cfg(target_os = "macos")]
+                    let windows = hp_windows.clone();
                     let copy_selection = Rc::new(move || {
                         #[cfg(not(target_os = "linux"))]
                         slint_replay::win32::clipboard_clear();
+                        #[cfg(target_os = "macos")]
+                        let needs_native_copy = !copy_in_own_window(&windows);
+                        #[cfg(windows)]
+                        let needs_native_copy = true;
                         #[cfg(not(target_os = "linux"))]
-                        if !slint_replay::win32::send_ctrl_c() {
+                        if needs_native_copy && !slint_replay::win32::send_ctrl_c() {
                             restore_text_clipboard(saved.as_ref());
                             #[cfg(target_os = "macos")]
                             let copy_failure = if is_ru {
@@ -3450,8 +3497,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 open_tile_request(tile.get_tile_id());
                 present_tile_window(&tile);
                 apply_tile_hwnd_with_monitor(&tile);
-                tiles_ref.borrow_mut().push(tile);
-                refresh_open_tiles(&weak, &tiles_ref);
+                push_live_tile(&tiles_ref, tile, &weak);
             }
             if let Some(o) = weak.upgrade() {
                 o.set_can_restore_tile(false);
@@ -3617,8 +3663,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // Capture a Weak handle the tokio task can post back to
             // the UI thread via slint::invoke_from_event_loop.
             let weak_for_ai = tile.as_weak();
-            t.borrow_mut().push(tile);
-            refresh_open_tiles(&weak, &t);
+            push_live_tile(&t, tile, &weak);
 
             // An explicit managed-local deep lock takes precedence over all
             // transcript/config preconditions; the placeholder already says
@@ -5488,7 +5533,7 @@ fn stop_session_and_maybe_debrief(
     session_secs: u64,
     runtime_handle: &tokio::runtime::Handle,
 ) {
-    let snapshot = slint_session::stop_session(runtime, &cfg);
+    let snapshot = slint_session::stop_session_with_events(runtime, &cfg, Some(&events));
     eprintln!(
         "[overlay-host] session stopped — {} transcript lines snapshotted",
         snapshot.len()

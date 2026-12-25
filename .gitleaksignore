@@ -1,0 +1,15 @@
+# Exact historical false positives: 64-hex DLL SHA-256 checksums recorded in
+# docs/agent-map/reconciliation/powershell-parser-provenance.json at commit
+# 0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95 (not credentials).
+# Keeping these 10 fingerprints narrow preserves the generic-api-key rule for
+# every other commit, file, and line.
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:43
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:75
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:85
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:90
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:262
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:334
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:369
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:506
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:513
+0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95:docs/agent-map/reconciliation/powershell-parser-provenance.json:generic-api-key:572

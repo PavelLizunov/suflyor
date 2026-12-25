@@ -632,20 +632,27 @@ pub(crate) fn open_settings(
     #[cfg(any(windows, target_os = "linux"))]
     wire_strata(&win, cfg, state, overlay_weak);
 
-    // Phase E6 v20 — tile opacity slider. Persists to config AND
-    // applies to all currently-visible tiles via tiles_ref.
+    // Phase E6 v20 — tile opacity slider. Save a cloned config first so a disk
+    // failure never leaves in-memory config and UI slider out of sync with tiles.
     {
         let cfg_c = cfg.clone();
         let tiles_c = tiles_ref.clone();
+        let weak_opacity = win.as_weak();
         win.on_tile_body_opacity_changed(move |new_value| {
             let clamped = new_value.clamp(0.5, 1.0);
             {
                 let mut c = cfg_c.write();
-                c.tile_body_opacity = clamped;
-                if let Err(e) = overlay_backend::config::save(&c) {
+                let prev = c.tile_body_opacity;
+                let mut next = c.clone();
+                next.tile_body_opacity = clamped;
+                if let Err(e) = overlay_backend::config::save(&next) {
                     eprintln!("[overlay-host] tile_body_opacity save failed: {e:#}");
+                    if let Some(w) = weak_opacity.upgrade() {
+                        w.set_tile_body_opacity(prev);
+                    }
                     return;
                 }
+                c.tile_body_opacity = clamped;
             }
             // Phase E6 v36 — update the process-global so EVERY future
             // tile (F9 / F3 / KB-palette / auto-spawn) spawns at this
@@ -1537,15 +1544,66 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     };
 
     let answers = snap.ai_endpoint(false);
+    let (answers_ready, answers_detail, answers_hint) =
+        if snap.ai_provider == overlay_backend::config::P100_PROVIDER {
+            use overlay_backend::guided_setup::p100::{live_state, LiveState};
+            let base_ready = endpoint_ready(&answers, snap.endpoint_has_auth(&answers));
+            match live_state() {
+                LiveState::Unavailable => (
+                    false,
+                    provider_name(&snap.ai_provider, ru).to_string(),
+                    if ru {
+                        "Сервер Ninitux AI сейчас недоступен"
+                    } else {
+                        "The Ninitux AI server is currently unavailable"
+                    },
+                ),
+                LiveState::Available { model } | LiveState::Busy { model } => {
+                    let detail = if model.trim().is_empty() {
+                        provider_name(&snap.ai_provider, ru).to_string()
+                    } else {
+                        format!(
+                            "{} · {}",
+                            provider_name(&snap.ai_provider, ru),
+                            model.trim()
+                        )
+                    };
+                    (
+                        base_ready,
+                        detail,
+                        if ru {
+                            "Не настроено: подключите Ninitux AI через мастер настройки"
+                        } else {
+                            "Not set up: connect Ninitux AI through guided setup"
+                        },
+                    )
+                }
+                LiveState::Unchecked => (
+                    base_ready,
+                    provider_name(&snap.ai_provider, ru).to_string(),
+                    if ru {
+                        "Не настроено: подключите Ninitux AI через мастер настройки"
+                    } else {
+                        "Not set up: connect Ninitux AI through guided setup"
+                    },
+                ),
+            }
+        } else {
+            (
+                endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
+                endpoint_detail(&snap.ai_provider, &answers, ru),
+                if ru {
+                    "Не настроено: укажите ключ и модель в AI-провайдерах"
+                } else {
+                    "Not set up: enter the key and model in AI providers"
+                },
+            )
+        };
     let answers_row = row(
         if ru { "Ответы AI" } else { "AI answers" },
-        endpoint_ready(&answers, snap.endpoint_has_auth(&answers)),
-        endpoint_detail(&snap.ai_provider, &answers, ru),
-        if ru {
-            "Не настроено: укажите ключ и модель в AI-провайдерах"
-        } else {
-            "Not set up: enter the key and model in AI providers"
-        },
+        answers_ready,
+        answers_detail,
+        answers_hint,
         11,
     );
 
@@ -1555,22 +1613,46 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     } else {
         snap.vision_provider.as_str()
     };
+    let (vision_ready, vision_detail) = if vision_provider == config::P100_PROVIDER {
+        let p100_live = overlay_backend::guided_setup::p100::live_state();
+        let base_ready = vision.as_ref().is_some_and(|ep| endpoint_ready(ep, false));
+        let ready = base_ready
+            && !matches!(
+                p100_live,
+                overlay_backend::guided_setup::p100::LiveState::Unavailable
+            );
+        let detail = match vision.as_ref() {
+            Some(ep) => match overlay_backend::guided_setup::p100::resolve_display_model(
+                &p100_live, &ep.model,
+            ) {
+                Some(model) => format!("{} · {}", provider_name(vision_provider, ru), model),
+                None => provider_name(vision_provider, ru).to_string(),
+            },
+            None => String::new(),
+        };
+        (ready, detail)
+    } else {
+        (
+            vision.as_ref().is_some_and(|ep| {
+                endpoint_ready(
+                    ep,
+                    snap.vision_provider == "cloud" && !snap.vision_base_url.trim().is_empty(),
+                )
+            }),
+            vision
+                .as_ref()
+                .map(|ep| endpoint_detail(vision_provider, ep, ru))
+                .unwrap_or_default(),
+        )
+    };
     let vision_row = row(
         if ru {
             "Скриншоты (F8)"
         } else {
             "Screenshots (F8)"
         },
-        vision.as_ref().is_some_and(|ep| {
-            endpoint_ready(
-                ep,
-                snap.vision_provider == "cloud" && !snap.vision_base_url.trim().is_empty(),
-            )
-        }),
-        vision
-            .as_ref()
-            .map(|ep| endpoint_detail(vision_provider, ep, ru))
-            .unwrap_or_default(),
+        vision_ready,
+        vision_detail,
         match (snap.vision_provider.as_str(), ru) {
             ("off", true) => "Выключено: выберите модель для скриншотов",
             ("off", false) => "Off: choose a model for screenshots",
@@ -1891,6 +1973,10 @@ pub(crate) fn populate_token_status(
     win.set_basalt_quarantine_pending(false);
     win.set_call_draft_status("".into());
     win.set_profile_trash_confirm(0);
+    {
+        let c = cfg.read();
+        settings_mlx::sync_model_indices(win, &c);
+    }
     settings_mlx::populate(win);
     super::settings_dialogs::populate_storage(win);
     win.set_hermes_more_open(false);
@@ -2439,7 +2525,11 @@ mod tests {
         let rows = active_rows(&c);
         assert!(rows[0].installed, "a verified P100 route is set up");
         assert!(rows[0].detail.contains("Ninitux AI"), "{}", rows[0].detail);
-        assert!(rows[0].detail.contains("qwen-p100"), "{}", rows[0].detail);
+        assert!(
+            !rows[0].detail.contains("qwen-p100"),
+            "unchecked P100 must not show stale saved model: {}",
+            rows[0].detail
+        );
         assert!(!rows[0].detail.contains("old-cloud-model"));
         assert!(!rows[0].detail.contains("scoped-p100-token"));
         assert!(!rows[0].detail.contains("ninitux.com"));

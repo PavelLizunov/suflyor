@@ -135,9 +135,7 @@ async fn measure(
                 endpoint.base_url.trim_end_matches('/')
             ))
             .timeout(Duration::from_secs(170));
-        let mut response = provider::authorize(request, endpoint.protocol, &endpoint.bearer)
-            .json(&body)
-            .send()
+        let mut response = provider::send(request.json(&body), &endpoint)
             .await
             .map_err(|_| anyhow::anyhow!("model did not answer"))?;
         if !response.status().is_success() {

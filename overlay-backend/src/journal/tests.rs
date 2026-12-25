@@ -7,7 +7,6 @@ use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
 
 #[test]
 fn unix_to_ymdhms_known_dates() {
@@ -117,13 +116,15 @@ fn open_journal_at(path: &Path) -> Journal {
         .append(true)
         .open(path)
         .unwrap();
-    let (tx, rx) = mpsc::unbounded_channel::<WriterCmd>();
-    let join = spawn_writer(rx, file).unwrap();
+    let counters = Arc::new(Mutex::new(SessionCounters::default()));
+    let queue = BoundedQueue::new(JOURNAL_MAX_QUEUE_EVENTS, JOURNAL_MAX_QUEUE_BYTES);
+    let join = spawn_writer(queue.clone(), file, counters.clone()).unwrap();
     Journal {
         path: Some(Arc::new(path.to_path_buf())),
-        counters: Some(Arc::new(Mutex::new(SessionCounters::default()))),
+        counters: Some(counters),
         writer: Some(Arc::new(Mutex::new(WriterState {
-            tx: Some(tx),
+            queue: Some(queue),
+            capture_tx: None,
             join: Some(join),
             shutdown: None,
         }))),
@@ -132,9 +133,8 @@ fn open_journal_at(path: &Path) -> Journal {
 
 #[test]
 fn shutdown_drains_burst_and_terminal_stop_durably() {
-    let tmp =
-        std::env::temp_dir().join(format!("overlay-journal-shutdown-{}.jsonl", now_unix_ms()));
-    let _ = std::fs::remove_file(&tmp);
+    let root = tempfile::tempdir().unwrap();
+    let tmp = root.path().join("shutdown.jsonl");
     let j = open_journal_at(&tmp);
 
     // Queue a burst INCLUDING the terminal SessionStop, then shut down.
@@ -161,13 +161,17 @@ fn shutdown_drains_burst_and_terminal_stop_durably() {
         lines[50].contains(r#""kind":"session_stop""#),
         "stop is last"
     );
-    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(
+        j.snapshot_counters().unwrap().transcript_mic,
+        50,
+        "durable counters reflect all 50 flushed lines"
+    );
 }
 
 #[test]
 fn shutdown_is_idempotent_and_rejects_later_writes() {
-    let tmp = std::env::temp_dir().join(format!("overlay-journal-idem-{}.jsonl", now_unix_ms()));
-    let _ = std::fs::remove_file(&tmp);
+    let root = tempfile::tempdir().unwrap();
+    let tmp = root.path().join("idem.jsonl");
     let j = open_journal_at(&tmp);
     j.write(&JournalEvent::TranscriptLine {
         unix_ms: 1,
@@ -184,21 +188,23 @@ fn shutdown_is_idempotent_and_rejects_later_writes() {
     j.shutdown(Duration::from_secs(5))
         .expect("repeat shutdown after success is a no-op Ok");
 
-    // A write after shutdown is rejected: the sender is gone and the writer
-    // is joined, so it must NOT reach the file.
-    j.write(&JournalEvent::TranscriptLine {
-        unix_ms: 2,
-        source: "mic",
-        text: "after",
-        audio_ms: 2,
-    });
+    // A write after shutdown is rejected: the writer is closed and joined,
+    // so it must NOT reach the file.
+    assert_eq!(
+        j.try_write(&JournalEvent::TranscriptLine {
+            unix_ms: 2,
+            source: "mic",
+            text: "after",
+            audio_ms: 2,
+        }),
+        Err(JournalWriteError::Closed)
+    );
     let after = std::fs::read_to_string(&tmp).unwrap();
     assert_eq!(
         after, durable,
         "writes after shutdown must not mutate the journal"
     );
     assert!(!after.contains("after"));
-    let _ = std::fs::remove_file(&tmp);
 }
 
 #[tokio::test]
@@ -222,10 +228,16 @@ fn make_jsonl_file(dir: &Path, name: &str) -> PathBuf {
     p
 }
 
+fn isolated_sessions_dir() -> (tempfile::TempDir, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let sessions = root.path().join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    (root, sessions)
+}
+
 #[test]
 fn prune_keeps_newest_n_files() {
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
 
     // Create 10 .jsonl files with strictly increasing mtimes.
     for i in 0..10 {
@@ -243,26 +255,21 @@ fn prune_keeps_newest_n_files() {
         .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("jsonl"))
         .collect();
     assert_eq!(remaining.len(), 3, "exactly `keep` files left");
-
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn prune_keep_larger_than_count_is_noop() {
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-noop-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     for i in 0..3 {
         make_jsonl_file(&tmp, &format!("s_{i}.jsonl"));
     }
     let deleted = prune_old_sessions(&tmp, 100).unwrap();
     assert_eq!(deleted, 0, "nothing to prune when keep > count");
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn prune_ignores_non_jsonl_files() {
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-ext-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     // 2 jsonl + 3 other extensions
     make_jsonl_file(&tmp, "s_1.jsonl");
     std::thread::sleep(std::time::Duration::from_millis(15));
@@ -277,29 +284,23 @@ fn prune_ignores_non_jsonl_files() {
     assert!(tmp.join("notes.txt").exists());
     assert!(tmp.join("config.json").exists());
     assert!(tmp.join("backup.jsonl.bak").exists());
-
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn prune_keep_zero_deletes_all_jsonl() {
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-zero-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     for i in 0..4 {
         make_jsonl_file(&tmp, &format!("s_{i}.jsonl"));
     }
     let deleted = prune_old_sessions(&tmp, 0).unwrap();
     assert_eq!(deleted, 4);
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn prune_empty_dir_returns_zero() {
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-empty-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     let deleted = prune_old_sessions(&tmp, 10).unwrap();
     assert_eq!(deleted, 0);
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
@@ -307,15 +308,13 @@ fn v015_unlimited_spelling_deletes_nothing() {
     // `open_new_session_with_limits(0, 0)` translates "keep all" to exactly
     // this call — it must NEVER delete (the raw prune's keep==0 means the
     // OPPOSITE, "delete all", so the translation is load-bearing).
-    let tmp = std::env::temp_dir().join(format!("overlay-prune-unlim-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     for i in 0..5 {
         make_jsonl_file(&tmp, &format!("s_{i}.jsonl"));
     }
     let deleted = prune_old_sessions_with_size_cap(&tmp, usize::MAX, 0).unwrap();
     assert_eq!(deleted, 0, "unlimited count + disabled size cap = no-op");
     assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 5);
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 // ── prune_old_sessions_with_size_cap — v0.0.2 size-based prune ──
@@ -339,30 +338,25 @@ fn make_jsonl_files(dir: &Path, count: usize, size_bytes: usize) -> Vec<PathBuf>
 #[test]
 fn size_cap_zero_disables_size_based_prune() {
     // max_bytes=0 should skip the size check entirely.
-    let tmp = std::env::temp_dir().join(format!("overlay-sizecap-zero-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     make_jsonl_files(&tmp, 5, 10_000); // 5 files × 10 KB = 50 KB
                                        // keep=10 (no count prune), max_bytes=0 (disabled) → 0 deleted.
     let deleted = prune_old_sessions_with_size_cap(&tmp, 10, 0).unwrap();
     assert_eq!(deleted, 0, "max_bytes=0 should disable size cap");
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn size_cap_under_budget_no_op() {
-    let tmp = std::env::temp_dir().join(format!("overlay-sizecap-under-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     make_jsonl_files(&tmp, 3, 1000); // 3 KB total
                                      // 10 KB cap, 3 KB used → no prune.
     let deleted = prune_old_sessions_with_size_cap(&tmp, 100, 10_000).unwrap();
     assert_eq!(deleted, 0);
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn size_cap_evicts_oldest_first() {
-    let tmp = std::env::temp_dir().join(format!("overlay-sizecap-oldest-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     let files = make_jsonl_files(&tmp, 5, 10_000); // 50 KB total
                                                    // 25 KB cap → must delete 3 oldest (15 KB+ for total ≤ 25 KB after).
                                                    // After deleting 3 oldest, remaining = 2 × 10 KB = 20 KB ≤ 25 KB ✓.
@@ -377,13 +371,11 @@ fn size_cap_evicts_oldest_first() {
     assert_eq!(survivors.len(), 2);
     assert!(survivors.contains(&files[3]), "newest-second survives");
     assert!(survivors.contains(&files[4]), "newest survives");
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn size_cap_combines_with_count_prune() {
-    let tmp = std::env::temp_dir().join(format!("overlay-sizecap-combo-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     make_jsonl_files(&tmp, 6, 10_000); // 6 × 10 KB = 60 KB
                                        // keep=4 (count prune evicts 2), then 40 KB → cap 25 KB → evict 2 more.
                                        // Total deleted = 4 (2 by count, 2 by size).
@@ -391,19 +383,16 @@ fn size_cap_combines_with_count_prune() {
     assert_eq!(deleted, 4, "2 by count + 2 by size = 4 total");
     let remaining = std::fs::read_dir(&tmp).unwrap().count();
     assert_eq!(remaining, 2);
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 #[test]
 fn size_cap_exactly_at_budget_no_op() {
-    let tmp = std::env::temp_dir().join(format!("overlay-sizecap-exact-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
+    let (_root, tmp) = isolated_sessions_dir();
     make_jsonl_files(&tmp, 2, 10_000); // 20 KB total
                                        // 20 KB cap, 20 KB used — boundary case. Total > cap? `total > max_bytes`
                                        // check uses strict >. Equal → no prune.
     let deleted = prune_old_sessions_with_size_cap(&tmp, 100, 20_000).unwrap();
     assert_eq!(deleted, 0, "at-boundary total should NOT trigger prune");
-    std::fs::remove_dir_all(&tmp).ok();
 }
 
 // ── bump_counters: SessionSummary feeders ──
@@ -1087,4 +1076,314 @@ fn session_journal_and_its_directory_are_owner_only_on_unix() {
     let file_mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(dir_mode, 0o700, "other users must not list transcripts");
     assert_eq!(file_mode, 0o600, "a session journal holds the transcript");
+}
+
+struct GatedSink {
+    gate: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    written: Arc<parking_lot::Mutex<Vec<u8>>>,
+}
+
+impl std::io::Write for GatedSink {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.entered
+            .store(true, std::sync::atomic::Ordering::Release);
+        let mut released = self.gate.0.lock();
+        while !*released {
+            self.gate.1.wait(&mut released);
+        }
+        self.written.lock().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+struct GatedJournalHarness {
+    journal: Journal,
+    gate: Arc<(parking_lot::Mutex<bool>, parking_lot::Condvar)>,
+    entered: Arc<std::sync::atomic::AtomicBool>,
+    written: Arc<parking_lot::Mutex<Vec<u8>>>,
+}
+
+fn open_gated_journal(max_events: usize, max_bytes: usize) -> GatedJournalHarness {
+    let gate = Arc::new((parking_lot::Mutex::new(false), parking_lot::Condvar::new()));
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let written = Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let sink = GatedSink {
+        gate: gate.clone(),
+        entered: entered.clone(),
+        written: written.clone(),
+    };
+    let counters = Arc::new(Mutex::new(SessionCounters::default()));
+    let queue = BoundedQueue::new(max_events, max_bytes);
+    let join = spawn_writer(queue.clone(), sink, counters.clone()).unwrap();
+    let journal = Journal {
+        path: None,
+        counters: Some(counters),
+        writer: Some(Arc::new(Mutex::new(WriterState {
+            queue: Some(queue),
+            capture_tx: None,
+            join: Some(join),
+            shutdown: None,
+        }))),
+    };
+    GatedJournalHarness {
+        journal,
+        gate,
+        entered,
+        written,
+    }
+}
+
+#[test]
+fn bounded_queue_enforces_event_limit_honest_counters_and_dedicated_shutdown() {
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        written,
+    } = open_gated_journal(3, 1024 * 1024);
+
+    // First write enters the blocked sink (stalling the writer thread).
+    j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 1,
+        source: "mic",
+        text: "first",
+        audio_ms: 1,
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !entered.load(std::sync::atomic::Ordering::Acquire)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(entered.load(std::sync::atomic::Ordering::Acquire));
+
+    // Fill the bounded queue to capacity (3 events).
+    for i in 0..3u64 {
+        j.try_write(&JournalEvent::TranscriptLine {
+            unix_ms: u128::from(i + 2),
+            source: "mic",
+            text: "queued",
+            audio_ms: i,
+        })
+        .unwrap();
+    }
+    // Unflushed events must NOT yet advance durable counters.
+    assert_eq!(j.snapshot_counters().unwrap().transcript_mic, 0);
+
+    // 4th queued event hits the event cap and records an explicit unsaved entry.
+    let overflow = j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 99,
+        source: "mic",
+        text: "overflow",
+        audio_ms: 99,
+    });
+    assert!(matches!(overflow, Err(JournalWriteError::QueueFull { .. })));
+    let st = j.status();
+    assert_eq!(st.queued_events, 3);
+    assert_eq!(st.unsaved_events, 1);
+    assert!(st.has_unsaved());
+
+    // Dedicated shutdown wakes the writer even while the queue is 100% full.
+    let gate_release = gate.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        *gate_release.0.lock() = true;
+        gate_release.1.notify_all();
+    });
+
+    let err = j
+        .shutdown(Duration::from_secs(3))
+        .expect_err("shutdown must not claim success when an event was unsaved");
+    assert!(
+        err.to_string().contains("1 unsaved event"),
+        "unexpected shutdown error: {err}"
+    );
+    // The 4 accepted events (1 in-flight + 3 queued) reached disk & counters.
+    let text = String::from_utf8(written.lock().clone()).unwrap();
+    assert_eq!(text.lines().count(), 4);
+    assert_eq!(j.snapshot_counters().unwrap().transcript_mic, 4);
+}
+
+#[test]
+fn bounded_queue_enforces_byte_limit_and_rejects_oversized_event() {
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        ..
+    } = open_gated_journal(100, 200);
+    j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 1,
+        source: "mic",
+        text: "hold",
+        audio_ms: 1,
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !entered.load(std::sync::atomic::Ordering::Acquire)
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let huge = "x".repeat(300);
+    assert!(matches!(
+        j.try_write(&JournalEvent::TranscriptLine {
+            unix_ms: 2,
+            source: "mic",
+            text: &huge,
+            audio_ms: 2,
+        }),
+        Err(JournalWriteError::EventTooLarge { .. })
+    ));
+
+    let chunk = "a".repeat(80);
+    j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 3,
+        source: "mic",
+        text: &chunk,
+        audio_ms: 3,
+    })
+    .unwrap();
+    // Second 80-char JSON line exceeds the 200-byte queue cap.
+    assert!(matches!(
+        j.try_write(&JournalEvent::TranscriptLine {
+            unix_ms: 4,
+            source: "mic",
+            text: &chunk,
+            audio_ms: 4,
+        }),
+        Err(JournalWriteError::QueueFull { .. })
+    ));
+
+    *gate.0.lock() = true;
+    gate.1.notify_all();
+    assert!(j.shutdown(Duration::from_secs(3)).is_err());
+}
+
+#[tokio::test]
+async fn write_async_applies_backpressure_and_times_out_explicitly() {
+    let GatedJournalHarness {
+        journal: j,
+        gate,
+        entered,
+        written,
+    } = open_gated_journal(1, 1024 * 1024);
+    j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 1,
+        source: "mic",
+        text: "first",
+        audio_ms: 1,
+    })
+    .unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !entered.load(std::sync::atomic::Ordering::Acquire)
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    // Fill the 1-slot queue.
+    j.try_write(&JournalEvent::TranscriptLine {
+        unix_ms: 2,
+        source: "mic",
+        text: "second",
+        audio_ms: 2,
+    })
+    .unwrap();
+
+    // Timeout case while stalled.
+    let timed_out = j
+        .write_async(
+            &JournalEvent::TranscriptLine {
+                unix_ms: 3,
+                source: "mic",
+                text: "timed-out",
+                audio_ms: 3,
+            },
+            Duration::from_millis(30),
+        )
+        .await;
+    assert!(matches!(
+        timed_out,
+        Err(JournalWriteError::QueueFull { .. })
+    ));
+    assert_eq!(j.status().unsaved_events, 1);
+
+    // Backpressure success once disk catches up.
+    let gate_release = gate.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        *gate_release.0.lock() = true;
+        gate_release.1.notify_all();
+    });
+    j.write_async(
+        &JournalEvent::TranscriptLine {
+            unix_ms: 4,
+            source: "mic",
+            text: "recovered",
+            audio_ms: 4,
+        },
+        Duration::from_secs(2),
+    )
+    .await
+    .expect("write_async should succeed once space frees up");
+    j.flush(Duration::from_secs(2)).unwrap();
+    let text = String::from_utf8(written.lock().clone()).unwrap();
+    assert_eq!(text.lines().count(), 3);
+    assert!(text.contains("recovered"));
+    let _ = j.shutdown(Duration::from_secs(2));
+}
+
+#[test]
+fn recovery_streams_journals_larger_than_16_mib_both_unfinished_and_completed() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let big_unfinished = dir.path().join("big_unfinished.jsonl");
+    {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&big_unfinished).unwrap());
+        writeln!(f, "{}", start_line(30_000)).unwrap();
+        let pad = "a".repeat(2000);
+        // ~17 MiB (> old 16 MiB bailout).
+        for i in 0..8600 {
+            writeln!(
+                f,
+                r#"{{"kind":"transcript_line","unix_ms":{},"source":"system","text":"{} line {i}"}}"#,
+                i, pad
+            )
+            .unwrap();
+        }
+        writeln!(f, "{}", ai_request_line("final question")).unwrap();
+        writeln!(f, "{}", ai_response_line("final answer")).unwrap();
+        f.flush().unwrap();
+    }
+    assert!(std::fs::metadata(&big_unfinished).unwrap().len() > 16 * 1024 * 1024);
+
+    let got = parse_unfinished(&big_unfinished)
+        .expect("unfinished journal > 16 MiB must still be recovered");
+    assert_eq!(got.session_id, "big_unfinished");
+    assert_eq!(got.last_lines.len(), RECOVERY_LAST_LINES);
+    assert!(got.last_lines.last().unwrap().ends_with("line 8599"));
+    assert_eq!(
+        got.last_qa,
+        Some(("final question".to_string(), "final answer".to_string()))
+    );
+
+    // Appending SessionStop marks the > 16 MiB journal completed → None.
+    {
+        let mut f = OpenOptions::new()
+            .append(true)
+            .open(&big_unfinished)
+            .unwrap();
+        writeln!(f, r#"{{"kind":"session_stop","unix_ms":1}}"#).unwrap();
+    }
+    assert!(
+        parse_unfinished(&big_unfinished).is_none(),
+        "completed journal > 16 MiB must NOT trigger recovery"
+    );
 }

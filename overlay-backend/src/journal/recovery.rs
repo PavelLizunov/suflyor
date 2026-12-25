@@ -1,11 +1,15 @@
 use super::time::now_unix_ms;
 use super::writer::sessions_dir;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 pub(crate) const RECOVERY_LAST_LINES: usize = 8;
 pub(crate) const RECOVERY_MAX_AGE_MS: u64 = 12 * 60 * 60 * 1000; // 12h
-const RECOVERY_MAX_READ_BYTES: u64 = 16 * 1024 * 1024; // 16 MB
+/// Cap any single JSONL line buffered during streaming recovery so a malformed
+/// or giant line cannot exhaust memory even on journals larger than 16 MiB.
+const RECOVERY_MAX_LINE_BYTES: usize = 2 * 1024 * 1024; // 2 MiB per line
+const RECOVERY_BUF_CAPACITY: usize = 64 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UnfinishedSession {
@@ -47,13 +51,48 @@ pub(crate) fn newest_jsonl(dir: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
-pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
-    if let Ok(meta) = std::fs::metadata(path) {
-        if meta.len() > RECOVERY_MAX_READ_BYTES {
-            return None;
+/// Stream the next newline-delimited record into `buf`, bounding memory to
+/// `max_bytes`. Returns `Ok(Some(true))` for a complete line within the cap,
+/// `Ok(Some(false))` if an oversized line was skipped to its next newline, and
+/// `Ok(None)` at EOF.
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut oversized = false;
+    let mut read_any = false;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(read_any.then_some(!oversized));
+        }
+        read_any = true;
+        let (consume, found_nl) = match available.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (available.len(), false),
+        };
+        if !oversized {
+            let chunk = &available[..consume];
+            if buf.len().saturating_add(chunk.len()) <= max_bytes {
+                buf.extend_from_slice(chunk);
+            } else {
+                buf.clear();
+                oversized = true;
+            }
+        }
+        reader.consume(consume);
+        if found_nl {
+            return Ok(Some(!oversized));
         }
     }
-    let content = std::fs::read_to_string(path).ok()?;
+}
+
+pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut reader = BufReader::with_capacity(RECOVERY_BUF_CAPACITY, file);
+    let mut line_buf = Vec::with_capacity(4096);
 
     let mut started_unix_ms: Option<u64> = None;
     let mut has_start = false;
@@ -64,7 +103,15 @@ pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
     let mut pending_question: Option<String> = None;
     let mut last_qa: Option<(String, String)> = None;
 
-    for line in content.lines() {
+    while let Ok(Some(within_cap)) =
+        read_bounded_line(&mut reader, &mut line_buf, RECOVERY_MAX_LINE_BYTES)
+    {
+        if !within_cap {
+            continue;
+        }
+        let Ok(line) = std::str::from_utf8(&line_buf) else {
+            continue;
+        };
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;

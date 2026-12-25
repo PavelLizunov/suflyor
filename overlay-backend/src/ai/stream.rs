@@ -1,6 +1,8 @@
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client_for_endpoint, resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    http_client_for_endpoint, record_p100_success_if_current, record_p100_transport_unavailable,
+    refresh_p100_model_on_error, resolve_managed_mlx_endpoint, transport_failure_kind,
+    PROMPT_CACHE,
 };
 use super::provider;
 use super::tps::{begin_request, record_stream_tps};
@@ -314,7 +316,7 @@ pub(crate) async fn stream_inner(
 
 /// One streamed request without tools.
 pub(crate) async fn stream_plain(
-    endpoint: AiEndpoint,
+    mut endpoint: AiEndpoint,
     messages: Vec<ChatMessage>,
     max_tokens: u32,
     mode: RequestMode,
@@ -331,60 +333,79 @@ pub(crate) async fn stream_plain(
     );
     let prompt_cache = PROMPT_CACHE.load(std::sync::atomic::Ordering::Relaxed)
         && endpoint.protocol.supports_prompt_cache_control();
-    let mut body = provider::request_body(
-        endpoint.protocol,
-        &endpoint.model,
-        &messages,
-        max_tokens,
-        true,
-        prompt_cache,
-    )?;
-    apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
-    if endpoint.protocol == AiProtocol::OpenAiCompatible {
-        apply_prompt_cache(&mut body);
-        apply_local_policy(&mut body, &endpoint, mode);
-        apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
-        super::local_server::apply_server_hints(&mut body, &endpoint).await;
-    }
+
+    // Keep the local-server in-flight guard alive across the entire HTTP +
+    // SSE stream lifetime, not just until response headers arrive.
     let _done = super::local_server::request_started(&endpoint.base_url, &messages);
+    let mut p100_gen = crate::guided_setup::p100::current_live_generation();
 
-    log::info!(
-        "AI stream → provider (protocol={}, model={}, msgs={})",
-        endpoint.protocol.label(),
-        endpoint.model,
-        messages.len()
-    );
-
-    let request = client
-        .post(&url)
-        .timeout(std::time::Duration::from_secs(120));
-    let mut resp = match provider::authorize(request, endpoint.protocol, &endpoint.bearer)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(error) => {
-            // The kind (timeout, connect, ...) carries no address, so the tile
-            // can tell "did not answer in time" from "could not connect".
-            let kind = transport_failure_kind(&error);
-            log::warn!("AI stream transport error ({kind})");
-            return Err(anyhow!("AI connection error ({kind})"));
+    let mut resp = None;
+    for attempt in 0..2 {
+        let mut body = provider::request_body(
+            endpoint.protocol,
+            &endpoint.model,
+            &messages,
+            max_tokens,
+            true,
+            prompt_cache,
+        )?;
+        apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
+        if endpoint.protocol == AiProtocol::OpenAiCompatible {
+            apply_prompt_cache(&mut body);
+            apply_local_policy(&mut body, &endpoint, mode);
+            apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
+            super::local_server::apply_server_hints(&mut body, &endpoint).await;
         }
-    };
 
-    if !resp.status().is_success() {
-        if let Some(rate_limit) = crate::RateLimit::from_response(&resp) {
+        log::info!(
+            "AI stream → provider (protocol={}, msgs={})",
+            endpoint.protocol.label(),
+            messages.len()
+        );
+
+        let request = client
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(120));
+        let candidate = match provider::send(request.json(&body), &endpoint).await {
+            Ok(r) => r,
+            Err(error) => {
+                // The kind (timeout, connect, ...) carries no address, so the tile
+                // can tell "did not answer in time" from "could not connect".
+                let kind = transport_failure_kind(&error);
+                log::warn!("AI stream transport error ({kind})");
+                let _ = record_p100_transport_unavailable(&endpoint, p100_gen);
+                return Err(anyhow!("AI connection error ({kind})"));
+            }
+        };
+
+        if candidate.status().is_success() {
+            resp = Some(candidate);
+            break;
+        }
+
+        if let Some(rate_limit) = crate::RateLimit::from_response(&candidate) {
             return Err(rate_limit.into());
         }
-        let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let status = candidate.status();
+        let err_body = candidate.text().await.unwrap_or_default();
         log::warn!(
             "{}",
-            crate::http_log::http_error_line("AI stream", status.as_u16(), body.len())
+            crate::http_log::http_error_line("AI stream", status.as_u16(), err_body.len())
         );
+        if attempt == 0 {
+            if let Some(new_model) =
+                refresh_p100_model_on_error(&endpoint, Some(status.as_u16()), &mut p100_gen).await
+            {
+                endpoint.model = new_model;
+                continue;
+            }
+        }
         return Err(anyhow!("HTTP {status}"));
     }
+
+    let Some(mut resp) = resp else {
+        return Err(anyhow!("AI stream failed without response"));
+    };
 
     let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut buf = String::new();
@@ -393,6 +414,8 @@ pub(crate) async fn stream_plain(
     let mut server_tps: Option<f64> = None;
     let mut completion_tokens: Option<u64> = None;
     let mut first_delta_at: Option<std::time::Instant> = None;
+    let mut response_model: Option<String> = None;
+    let mut p100_confirmed = false;
 
     while let Some(chunk) = resp.chunk().await.context("read sse chunk")? {
         byte_buf.extend_from_slice(&chunk);
@@ -410,6 +433,13 @@ pub(crate) async fn stream_plain(
                 }
                 let payload = line["data:".len()..].trim();
                 if endpoint.protocol == AiProtocol::OpenAiCompatible && payload == "[DONE]" {
+                    if delta_count > 0 && !p100_confirmed {
+                        record_p100_success_if_current(
+                            p100_gen,
+                            &endpoint,
+                            response_model.as_deref(),
+                        );
+                    }
                     log::info!("AI stream got [DONE]: deltas={}", delta_count);
                     record_stream_tps(
                         request_id,
@@ -431,6 +461,16 @@ pub(crate) async fn stream_plain(
                     Ok(v) => v,
                     Err(_) => continue,
                 };
+                if response_model.is_none() {
+                    if let Some(m) = v
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|m| !m.is_empty())
+                    {
+                        response_model = Some(m.to_string());
+                    }
+                }
 
                 let mut parsed = provider::parse_stream(endpoint.protocol, &v);
                 if parsed.failed {
@@ -463,6 +503,14 @@ pub(crate) async fn stream_plain(
                 }
 
                 if let Some(content) = parsed.delta {
+                    if !content.is_empty() && !p100_confirmed {
+                        record_p100_success_if_current(
+                            p100_gen,
+                            &endpoint,
+                            response_model.as_deref(),
+                        );
+                        p100_confirmed = true;
+                    }
                     if first_delta_at.is_none() {
                         first_delta_at = Some(std::time::Instant::now());
                     }

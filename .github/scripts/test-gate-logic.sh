@@ -6,10 +6,20 @@ set -euo pipefail
 
 # ci.yml → gate job
 gate() {
-  local CHANGES_RESULT="$1" RUST_NEEDED="$2" RUST_RESULT="$3"
+  local CHANGES_RESULT="$1" VALIDATE_RESULT="$2" RUST_NEEDED="$3" RUST_RESULT="$4" LINUX_RESULT="$5" MACOS_RESULT="$6"
   test "$CHANGES_RESULT" = "success" || return 1
+  test "$VALIDATE_RESULT" = "success" || return 1
   case "$RUST_NEEDED" in true|false) ;; *) return 1 ;; esac
-  test "$RUST_NEEDED" != "true" || test "$RUST_RESULT" = "success"
+  if [ "$RUST_NEEDED" != "true" ]; then
+    local r
+    for r in "$RUST_RESULT" "$LINUX_RESULT" "$MACOS_RESULT"; do
+      test "$r" = "skipped" || test "$r" = "success" || return 1
+    done
+    return 0
+  fi
+  test "$RUST_RESULT" = "success" || return 1
+  test "$LINUX_RESULT" = "success" || return 1
+  test "$MACOS_RESULT" = "success" || return 1
 }
 
 # security.yml → cargo-deny "Validate path selector" step
@@ -33,15 +43,21 @@ t() {
 }
 
 # ---- ci.yml gate ----
-t 'gate: docs-only, rust skipped'      pass  gate success false skipped
-t 'gate: code, rust success'           pass  gate success true  success
-t 'gate: code, rust failure'           fail  gate success true  failure
-t 'gate: code, rust cancelled'         fail  gate success true  cancelled
-t 'gate: changes crashed'             fail  gate failure ''    skipped
-t 'gate: changes cancelled'           fail  gate cancelled ''  ''
-t 'gate: code, rust skipped (bug)'    fail  gate success true  skipped
-t 'gate: invalid rust value (empty)'  fail  gate success ''    skipped
-t 'gate: invalid rust value (junk)'   fail  gate success maybe success
+t 'gate: docs-only, platforms skipped'     pass  gate success success false skipped   skipped   skipped
+t 'gate: docs-only, validate failed'       fail  gate success failure false skipped   skipped   skipped
+t 'gate: docs-only, stray failure'         fail  gate success success false failure   skipped   skipped
+t 'gate: code, all platforms success'      pass  gate success success true  success   success   success
+t 'gate: code, rust failure'               fail  gate success success true  failure   success   success
+t 'gate: code, rust cancelled'             fail  gate success success true  cancelled success   success
+t 'gate: code, linux failure'              fail  gate success success true  success   failure   success
+t 'gate: code, macos failure'              fail  gate success success true  success   success   failure
+t 'gate: code, macos cancelled'            fail  gate success success true  success   success   cancelled
+t 'gate: code, validate failure'           fail  gate success failure true  success   success   success
+t 'gate: changes crashed'                  fail  gate failure success ''    skipped   skipped   skipped
+t 'gate: changes cancelled'                fail  gate cancelled success ''  ''        ''        ''
+t 'gate: code, rust skipped (bug)'         fail  gate success success true  skipped   success   success
+t 'gate: invalid rust value (empty)'       fail  gate success success ''    skipped   skipped   skipped
+t 'gate: invalid rust value (junk)'        fail  gate success success maybe success   success   success
 
 # ---- security.yml cargo-deny validate ----
 t 'deny: docs-only'                   pass  cargo_deny_validate success true
@@ -87,12 +103,14 @@ t 'targeted: overlay compile' pass grep -Fq 'check --locked --manifest-path $man
 t 'targeted: unit tests only' pass grep -Fq 'test --locked --manifest-path $manifest --lib --bin overlay-host' <<< "$targeted"
 t 'targeted: one shared guard list' pass test "$(grep -Fc 'codex_copy_guard' "$native")" -eq 1
 t 'targeted: other crates run their tests' pass grep -Eq '^[[:space:]]*& \$cargo test --manifest-path \$manifest[[:space:]]*$' <<< "$targeted"
-t 'CI: three full-only clippy steps' pass test "$(awk '/- name: .* clippy -D warnings/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 3
+t 'CI: five full-only clippy steps' pass test "$(awk '/- name: .* clippy -D warnings/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 5
+t 'CI: Windows tests cover wsola and teratts' pass bash -c "grep -Fq 'suflyor-wsola/Cargo.toml' '$CI' && grep -Fq 'suflyor-teratts/Cargo.toml' '$CI'"
+t 'CI: macOS job forwards --full flag' pass grep -Fq 'bash scripts/git-gate-macos.sh --full' "$CI"
 t 'CI: fast Slint unit tests' pass grep -Fq 'cargo test --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host' "$CI"
 t 'CI: full Slint tests guarded' pass test "$(awk '/- name: slint test \(full suite/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 1
 t 'CI: stable tag trigger' pass grep -Fq "tags: ['v[0-9]+.[0-9]+.[0-9]+']" "$CI"
 # Assert load-bearing gate wiring, not merely its presence.
-t 'CI: gate needs unchanged' pass grep -Fq '    needs: [changes, rust]' "$CI"
+t 'CI: gate needs all platforms and validate' pass grep -Fq '    needs: [changes, validate, rust, linux, macos]' "$CI"
 t 'CI: always condition unchanged' pass grep -Fq '    if: always()' "$CI"
 macos="$ROOT/scripts/git-gate-macos.sh"
 t 'macOS: full flag' pass grep -Fq -- '--full) full=true' "$macos"

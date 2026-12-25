@@ -981,8 +981,7 @@ pub(super) fn spawn_content_tile(
     });
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 }
 
 /// Bounds-checked row lookup into the archive results model (mirror of the
