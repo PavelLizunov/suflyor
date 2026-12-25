@@ -490,15 +490,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         let downloader = |_url: &str, dest: &Path| -> Result<()> {
-            std::fs::write(dest, b"WRONG")?;
+            std::fs::write(dest, b"BAD")?;
             Ok(())
         };
         let err = install_with(&manifest, root.path(), &cancel, &|_| {}, &downloader).unwrap_err();
         let chain = format!("{err:#}");
-        assert!(
-            chain.contains("SHA-256 mismatch") || chain.contains("size"),
-            "{chain}"
-        );
+        assert!(chain.contains("SHA-256 mismatch"), "{chain}");
         assert!(!root
             .path()
             .join(format!("teratts-v2-{}.staging", manifest.revision))
