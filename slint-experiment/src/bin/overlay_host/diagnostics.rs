@@ -317,7 +317,7 @@ pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) ->
                 "local model"
             }
         }
-        "p100" => "Ninitux P100",
+        "p100" => "Ninitux AI",
         "openai" => "OpenAI",
         "anthropic" => "Anthropic",
         "codex" => "ChatGPT",
@@ -354,7 +354,7 @@ fn settings_ai_detail(c: &overlay_backend::config::Config) -> String {
         return if ep.base_url.is_empty() {
             String::new()
         } else {
-            format!("Ninitux P100 · {basename}")
+            format!("Ninitux AI · {basename}")
         };
     }
     let lower = basename.to_ascii_lowercase();
@@ -1436,9 +1436,9 @@ mod tests {
         );
         assert_eq!(
             settings_readiness_summary(&c),
-            "Answers: Ninitux P100 · Speech: Groq"
+            "Answers: Ninitux AI · Speech: Groq"
         );
-        assert_eq!(settings_ai_detail(&c), "Ninitux P100 · qwen-p100");
+        assert_eq!(settings_ai_detail(&c), "Ninitux AI · qwen-p100");
         assert!(!settings_ai_detail(&c).contains("ninitux.com"));
         assert!(!settings_ai_detail(&c).contains("scoped-p100-token"));
     }

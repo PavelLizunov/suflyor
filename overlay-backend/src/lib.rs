@@ -75,3 +75,4 @@ pub mod tts_install;
 pub mod tts_normalize;
 pub mod update;
 pub mod vision;
+pub mod zonos;

@@ -36,7 +36,7 @@ C.SettingsCard {
     }
     C.SettingsButton {
       enabled: root.view.idle && !root.busy
-      text: root.tr("Ninitux P100")
+      text: root.tr("Ninitux AI")
       onClicked: root.view.openP100()
     }
   }

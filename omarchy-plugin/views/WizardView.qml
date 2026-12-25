@@ -128,6 +128,18 @@ Item {
               }
             }
           }
+          Small.Action {
+            Layout.fillWidth: true
+            text: root.tr("Reading aloud")
+            enabled: !root.p("setup-busy", false) && !root.p("p100-busy", false) && !root.p("subscription-voice-busy", false)
+            onClicked: root.openSettings(5)
+          }
+          Tile.Label {
+            Layout.fillWidth: true
+            text: root.tr("Piper, TeraTTS, nini-work")
+            font.pixelSize: Commons.Style.font.caption
+            wrapMode: Text.WordWrap
+          }
         }
       }
       Rectangle { Layout.fillHeight: true; Layout.preferredWidth: Commons.Style.space(1); color: Commons.Style.normalBorderColor }

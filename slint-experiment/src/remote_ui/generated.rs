@@ -4999,6 +4999,12 @@ struct SettingsWindowProps {
     vision_test_result: slint::SharedString,
     vision12b_downloading: bool,
     vision12b_status: slint::SharedString,
+    zonos_engine_active: bool,
+    zonos_install_label: slint::SharedString,
+    zonos_install_phase: i32,
+    zonos_installed: bool,
+    zonos_installing: bool,
+    zonos_model_status: slint::SharedString,
 }
 impl Default for SettingsWindowProps {
     fn default() -> Self {
@@ -5531,6 +5537,12 @@ impl Default for SettingsWindowProps {
             vision12b_downloading: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             vision12b_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            zonos_engine_active: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            zonos_install_label: Default::default(),
+            zonos_install_phase: <i32>::from_json(&serde_json::json!(0.0)).unwrap_or_default(),
+            zonos_installed: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            zonos_installing: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            zonos_model_status: Default::default(),
         }
     }
 }
@@ -5735,6 +5747,8 @@ struct SettingsWindowCallbacks {
     vision_provider_changed: Handler<dyn FnMut(i32) -> ()>,
     vision_test_clicked: Handler<dyn FnMut() -> ()>,
     vision_test_practice_changed: Handler<dyn FnMut(bool) -> ()>,
+    zonos_install_cancel_clicked: Handler<dyn FnMut() -> ()>,
+    zonos_install_clicked: Handler<dyn FnMut() -> ()>,
 }
 pub struct SettingsWindowInner {
     base: RemoteBase,
@@ -8596,6 +8610,54 @@ impl SettingsWindow {
     pub fn get_vision12b_status(&self) -> slint::SharedString {
         self.0.props.borrow().vision12b_status.clone()
     }
+    pub fn set_zonos_engine_active(&self, value: bool) {
+        self.0
+            .base
+            .send_prop("zonos-engine-active", value.to_json());
+        self.0.props.borrow_mut().zonos_engine_active = value;
+    }
+    pub fn get_zonos_engine_active(&self) -> bool {
+        self.0.props.borrow().zonos_engine_active.clone()
+    }
+    pub fn set_zonos_install_label(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("zonos-install-label", value.to_json());
+        self.0.props.borrow_mut().zonos_install_label = value;
+    }
+    pub fn get_zonos_install_label(&self) -> slint::SharedString {
+        self.0.props.borrow().zonos_install_label.clone()
+    }
+    pub fn set_zonos_install_phase(&self, value: i32) {
+        self.0
+            .base
+            .send_prop("zonos-install-phase", value.to_json());
+        self.0.props.borrow_mut().zonos_install_phase = value;
+    }
+    pub fn get_zonos_install_phase(&self) -> i32 {
+        self.0.props.borrow().zonos_install_phase.clone()
+    }
+    pub fn set_zonos_installed(&self, value: bool) {
+        self.0.base.send_prop("zonos-installed", value.to_json());
+        self.0.props.borrow_mut().zonos_installed = value;
+    }
+    pub fn get_zonos_installed(&self) -> bool {
+        self.0.props.borrow().zonos_installed.clone()
+    }
+    pub fn set_zonos_installing(&self, value: bool) {
+        self.0.base.send_prop("zonos-installing", value.to_json());
+        self.0.props.borrow_mut().zonos_installing = value;
+    }
+    pub fn get_zonos_installing(&self) -> bool {
+        self.0.props.borrow().zonos_installing.clone()
+    }
+    pub fn set_zonos_model_status(&self, value: slint::SharedString) {
+        self.0.base.send_prop("zonos-model-status", value.to_json());
+        self.0.props.borrow_mut().zonos_model_status = value;
+    }
+    pub fn get_zonos_model_status(&self) -> slint::SharedString {
+        self.0.props.borrow().zonos_model_status.clone()
+    }
     pub fn on_ai_agent_tools_changed(&self, f: impl FnMut(bool) -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut(bool) -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().ai_agent_tools_changed = Handler(Some(f));
@@ -11281,6 +11343,37 @@ impl SettingsWindow {
             .send_invoke("vision-test-practice-changed", vec![arg0.to_json()]);
         Default::default()
     }
+    pub fn on_zonos_install_cancel_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().zonos_install_cancel_clicked = Handler(Some(f));
+    }
+    pub fn invoke_zonos_install_cancel_clicked(&self) -> () {
+        let handler = self
+            .0
+            .callbacks
+            .borrow()
+            .zonos_install_cancel_clicked
+            .clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("zonos-install-cancel-clicked", vec![]);
+        Default::default()
+    }
+    pub fn on_zonos_install_clicked(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().zonos_install_clicked = Handler(Some(f));
+    }
+    pub fn invoke_zonos_install_clicked(&self) -> () {
+        let handler = self.0.callbacks.borrow().zonos_install_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("zonos-install-clicked", vec![]);
+        Default::default()
+    }
 }
 
 impl RemoteObject for SettingsWindowInner {
@@ -12118,6 +12211,21 @@ impl RemoteObject for SettingsWindowInner {
             p.vision12b_downloading.to_json(),
         );
         m.insert("vision12b-status".into(), p.vision12b_status.to_json());
+        m.insert(
+            "zonos-engine-active".into(),
+            p.zonos_engine_active.to_json(),
+        );
+        m.insert(
+            "zonos-install-label".into(),
+            p.zonos_install_label.to_json(),
+        );
+        m.insert(
+            "zonos-install-phase".into(),
+            p.zonos_install_phase.to_json(),
+        );
+        m.insert("zonos-installed".into(), p.zonos_installed.to_json());
+        m.insert("zonos-installing".into(), p.zonos_installing.to_json());
+        m.insert("zonos-model-status".into(), p.zonos_model_status.to_json());
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -13156,6 +13264,23 @@ impl RemoteObject for SettingsWindowInner {
             }
             "vision12b-status" => {
                 p.vision12b_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "zonos-engine-active" => {
+                p.zonos_engine_active = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "zonos-install-label" => {
+                p.zonos_install_label =
+                    <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "zonos-install-phase" => {
+                p.zonos_install_phase = <i32>::from_json(value).ok_or("bad value")?
+            }
+            "zonos-installed" => p.zonos_installed = <bool>::from_json(value).ok_or("bad value")?,
+            "zonos-installing" => {
+                p.zonos_installing = <bool>::from_json(value).ok_or("bad value")?
+            }
+            "zonos-model-status" => {
+                p.zonos_model_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             _ => return Err(format!("not settable: {name}")),
         }
@@ -14878,6 +15003,20 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().vision_test_practice_changed.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "zonos-install-cancel-clicked" => {
+                let handler = self.callbacks.borrow().zonos_install_cancel_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "zonos-install-clicked" => {
+                let handler = self.callbacks.borrow().zonos_install_clicked.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

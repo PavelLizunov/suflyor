@@ -981,6 +981,36 @@ fn returning_to_local_read_aloud_restores_only_the_matching_engine() {
 }
 
 #[test]
+fn zonos_selection_survives_round_trip_and_local_voice_restore() {
+    let mut cfg = Config {
+        tts_engine: crate::zonos::ENGINE.into(),
+        tts_voice: crate::zonos::VOICE.into(),
+        ..Config::defaults()
+    };
+    assert!(cfg.uses_zonos_tts());
+    assert!(!cfg.uses_subscription_tts());
+
+    let mut exported = parse_config_bytes(&portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert_eq!(exported.tts_engine, crate::zonos::ENGINE);
+    assert_eq!(exported.tts_voice, crate::zonos::VOICE);
+    assert!(!migrate_legacy_tts_default(&mut exported));
+    assert_eq!(exported.tts_engine, crate::zonos::ENGINE);
+
+    cfg.tts_previous_local_voice = "piper:local-test".into();
+    cfg.remember_local_voice();
+    cfg.tts_engine = SUBSCRIPTION_TTS_ENGINE.into();
+    cfg.tts_voice = "voice/sample".into();
+    cfg.remember_local_voice();
+    assert_eq!(cfg.tts_previous_local_voice, "piper:local-test");
+    cfg.restore_local_voice("piper");
+    assert_eq!(cfg.tts_voice, "piper:local-test");
+    cfg.restore_local_voice("tera");
+    assert!(cfg.tts_voice.is_empty());
+    cfg.restore_local_voice(crate::zonos::ENGINE);
+    assert_eq!(cfg.tts_voice, crate::zonos::VOICE);
+}
+
+#[test]
 fn p100_route_is_ordinary_openai_compatible_remote() {
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
@@ -1001,7 +1031,7 @@ fn p100_route_is_ordinary_openai_compatible_remote() {
 
     let readiness = cfg.readiness();
     assert!(readiness.ai.configured);
-    assert!(readiness.ai.detail.contains("Ninitux P100"));
+    assert!(readiness.ai.detail.contains("Ninitux AI"));
     assert!(readiness.ai.detail.contains("qwen-p100"));
     assert!(!readiness.ai.detail.contains("scoped-p100-token"));
 }

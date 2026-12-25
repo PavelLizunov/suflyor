@@ -4480,6 +4480,18 @@
           "ret": {
             "prim": "void"
           }
+        },
+        "zonos-install-cancel-clicked": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "zonos-install-clicked": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
         }
       },
       "functions": {},
@@ -6994,6 +7006,46 @@
         },
         "vision12b-status": {
           "default": "",
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "zonos-engine-active": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "zonos-install-label": {
+          "dir": "in-out",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "zonos-install-phase": {
+          "default": 0.0,
+          "dir": "in-out",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "zonos-installed": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "zonos-installing": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "zonos-model-status": {
           "dir": "in-out",
           "type": {
             "prim": "string"

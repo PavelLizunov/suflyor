@@ -42,7 +42,7 @@ ColumnLayout {
       enabled: !root.busy
       Small.Action {
         visible: root.p("p100-available", false)
-        text: root.tr("Set up with my subscription") + " · P100"
+        text: root.tr("Set up with my subscription") + " · Ninitux AI"
         onClicked: root.call("p100-open")
       }
       Note { text: root.tr("Prepare the model, speech recognition and sound for a call.") }
@@ -108,10 +108,10 @@ ColumnLayout {
       }
     }
     Note { text: root.p("p100-detail", "") }
-    Note { text: root.p("p100-model", "") ? root.tr("P100 model: {}", [root.p("p100-model", "")]) : "" }
+    Note { text: root.p("p100-model", "") ? root.tr("Ninitux AI model: {}", [root.p("p100-model", "")]) : "" }
     Note { text: root.p("p100-speech-detail", "") }
     Note { text: root.p("p100-probe-answer", "") }
-    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 ? "Use P100 for answers" : "Check again"); onClicked: root.call("p100-check") }
+    Small.Action { visible: !root.checking; text: root.tr(root.step === 10 ? "Use Ninitux AI for answers" : "Check again"); onClicked: root.call("p100-check") }
     Small.Action { visible: root.p("p100-can-request", false); text: root.tr(root.p("p100-request-again", false) ? "Request again" : "Request access in Telegram"); onClicked: root.call("p100-request") }
     Small.Action { visible: root.p("p100-can-open-telegram", false); text: root.tr("Open Telegram"); onClicked: root.call("p100-open-telegram") }
     Small.Action { visible: root.p("p100-can-record", false); text: root.tr("Record the verification phrase"); onClicked: root.call("p100-record") }
@@ -144,11 +144,11 @@ ColumnLayout {
       id: question
       visible: root.step === 8
       Layout.fillWidth: true
-      placeholderText: root.tr("Ask P100 a question (optional)")
+      placeholderText: root.tr("Ask Ninitux AI a question (optional)")
       enabled: !root.p("p100-ask-busy", false)
       onAccepted: if (text.trim()) root.call("p100-ask", [text])
     }
-    Small.Action { visible: root.step === 8; text: root.tr(question.enabled ? "Ask P100" : "P100 is answering…"); enabled: question.enabled && question.text.trim() !== ""; onClicked: root.call("p100-ask", [question.text]) }
+    Small.Action { visible: root.step === 8; text: root.tr(question.enabled ? "Ask Ninitux AI" : "Ninitux AI is answering…"); enabled: question.enabled && question.text.trim() !== ""; onClicked: root.call("p100-ask", [question.text]) }
     Note { text: root.p("p100-answer", "") }
     Small.Action { visible: [8, 9, 11].includes(root.step); text: root.tr("Start working"); onClicked: root.call("finished") }
     Small.Action { text: root.tr("Use my own speech recognition"); enabled: !root.checking; onClicked: root.view.openSettings(12) }

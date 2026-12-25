@@ -16,6 +16,7 @@ const SPAWN_FILES: &[&str] = &[
     "src/local_ai/catalog/engines/basalt.rs",
     "src/local_ai/catalog/runtime.rs",
     "src/tts.rs",
+    "src/zonos.rs",
     "src/ocr.rs",
     "src/diarize.rs",
     "src/update.rs",

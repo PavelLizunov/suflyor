@@ -295,6 +295,18 @@ export component WizardWindow inherits Window {
                     RailStep { num: "6"; label: @tr("Stealth"); state: root.step == 5 ? 1 : (root.step > 5 ? 2 : 0); }
                     RailStep { num: "7"; label: @tr("Done"); state: root.step == 6 ? 1 : 0; }
                     Rectangle { vertical-stretch: 1; }
+                    Button {
+                        text: @tr("Reading aloud");
+                        enabled: !root.setup-busy;
+                        clicked => { root.open-setup-settings(5); }
+                    }
+                    Text {
+                        text: @tr("Piper, TeraTTS, nini-work");
+                        color: Theme.text-secondary;
+                        font-size: Metrics.font-caption;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
                 }
             }
 
@@ -402,12 +414,12 @@ export component WizardWindow inherits Window {
                                         TouchArea { mouse-cursor: pointer; clicked => { root.p100-open-boosty(); } }
                                     }
                                     if root.p100-detail != "": Text { text: root.p100-detail; wrap: word-wrap; color: Theme.text-primary; }
-                                    if root.p100-model != "": Text { text: @tr("P100 model: {}", root.p100-model); wrap: word-wrap; color: Theme.text-secondary; }
+                                    if root.p100-model != "": Text { text: @tr("Ninitux AI model: {}", root.p100-model); wrap: word-wrap; color: Theme.text-secondary; }
                                     if root.p100-speech-detail != "": Text { text: root.p100-speech-detail; wrap: word-wrap; color: Theme.text-secondary; }
                                     if root.p100-probe-answer != "": Text { text: root.p100-probe-answer; wrap: word-wrap; color: Theme.text-secondary; }
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
-                                        if !root.p100-busy: Button { text: root.p100-phase == 10 ? @tr("Use P100 for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
+                                        if !root.p100-busy: Button { text: root.p100-phase == 10 ? @tr("Use Ninitux AI for answers") : @tr("Check again"); clicked => { root.p100-check(); } }
                                         if root.p100-can-request: Button { text: root.p100-request-again ? @tr("Request again") : @tr("Request access in Telegram"); primary: true; clicked => { root.p100-request(); } }
                                         if root.p100-can-open-telegram: Button { text: @tr("Open Telegram"); clicked => { root.p100-open-telegram(); } }
                                         if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }
@@ -431,12 +443,12 @@ export component WizardWindow inherits Window {
                                         spacing: Metrics.space-sm;
                                         question := LineEdit {
                                             text <=> root.p100-question;
-                                            placeholder-text: @tr("Ask P100 a question (optional)");
+                                            placeholder-text: @tr("Ask Ninitux AI a question (optional)");
                                             enabled: !root.p100-ask-busy;
                                             accepted => { root.p100-ask(question.text); }
                                         }
                                         Button {
-                                            text: root.p100-ask-busy ? @tr("P100 is answering…") : @tr("Ask P100");
+                                            text: root.p100-ask-busy ? @tr("Ninitux AI is answering…") : @tr("Ask Ninitux AI");
                                             primary: true;
                                             enabled: !root.p100-ask-busy && root.p100-question != "";
                                             clicked => { root.p100-ask(question.text); }

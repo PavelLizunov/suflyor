@@ -669,14 +669,23 @@ fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
 
 impl Config {
     pub fn remember_local_voice(&mut self) {
+        // ZONOS has one fixed voice. Preserve the last configurable voice
+        // across a switch from ZONOS to an online provider and back.
         if matches!(self.tts_engine.as_str(), "piper" | "tera") && !self.tts_voice.is_empty() {
             self.tts_previous_local_voice.clone_from(&self.tts_voice);
         }
     }
 
     pub fn restore_local_voice(&mut self, engine: &str) {
+        if engine.trim().eq_ignore_ascii_case(crate::zonos::ENGINE) {
+            self.tts_voice = crate::zonos::VOICE.into();
+            return;
+        }
         let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
-        if !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine) {
+        if !self.tts_previous_local_voice.starts_with("zonos:")
+            && !previous.id.is_empty()
+            && previous.engine == crate::tts::parse_engine(engine)
+        {
             self.tts_voice.clone_from(&self.tts_previous_local_voice);
         } else {
             self.tts_voice.clear();
@@ -686,6 +695,11 @@ impl Config {
     #[must_use]
     pub fn uses_subscription_tts(&self) -> bool {
         self.tts_engine == SUBSCRIPTION_TTS_ENGINE
+    }
+
+    #[must_use]
+    pub fn uses_zonos_tts(&self) -> bool {
+        self.tts_engine == crate::zonos::ENGINE
     }
 
     /// Whether deterministic application chrome and notices should use Russian.
@@ -1659,7 +1673,7 @@ impl Config {
         let ai_detail = if ai_configured {
             let provider = match ep.protocol {
                 AiProtocol::OpenAiCompatible if ep.is_local => "local",
-                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux P100",
+                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux AI",
                 AiProtocol::OpenAiCompatible => "cloud",
                 AiProtocol::OpenAiResponses => "openai",
                 AiProtocol::AnthropicMessages => "anthropic",

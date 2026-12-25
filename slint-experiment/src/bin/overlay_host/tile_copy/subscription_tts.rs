@@ -15,10 +15,19 @@ use tokio::task::AbortHandle;
 use super::super::transcript_player::TranscriptPlayer;
 
 pub(super) const SAMPLE: &str = "This is a voice test.";
-pub(crate) const SUBSCRIPTION_VOICE_SUPPORTED: bool = cfg!(any(windows, target_os = "macos"));
+// Omarchy's guided setup offers the same catalogue and uses the host WAV player.
+pub(crate) const SUBSCRIPTION_VOICE_SUPPORTED: bool = cfg!(any(
+    windows,
+    target_os = "macos",
+    all(target_os = "linux", feature = "remote-ui")
+));
 const MAX_TEXT_BYTES: usize = 4 * 1024;
 const CHUNK_CHARS: usize = 240;
 const CHUNK_WORDS: usize = 30;
+const ZONOS_FIRST_CHUNK_CHARS: usize = 80;
+const ZONOS_FIRST_CHUNK_WORDS: usize = 12;
+const ZONOS_CHUNK_CHARS: usize = 160;
+const ZONOS_CHUNK_WORDS: usize = 24;
 
 pub(crate) fn changes_locked(config: &Config) -> bool {
     config.deep_lock || deep_lock::deep_lock_active()
@@ -143,6 +152,7 @@ impl Voice {
 enum Route {
     Subscription(Voice),
     OpenAi,
+    Zonos,
 }
 
 impl Route {
@@ -151,6 +161,10 @@ impl Route {
             Voice::confirmed(config).map(Self::Subscription)
         } else if config.tts_engine == OPENAI_ENGINE && config.tts_voice == byo::VOICE {
             Some(Self::OpenAi)
+        } else if config.tts_engine == overlay_backend::zonos::ENGINE
+            && config.tts_voice == overlay_backend::zonos::VOICE
+        {
+            Some(Self::Zonos)
         } else {
             None
         }
@@ -160,6 +174,7 @@ impl Route {
         match self {
             Self::Subscription(_) => SUBSCRIPTION_TTS_ENGINE,
             Self::OpenAi => OPENAI_ENGINE,
+            Self::Zonos => overlay_backend::zonos::ENGINE,
         }
     }
 
@@ -167,7 +182,28 @@ impl Route {
         match self {
             Self::Subscription(_) => SUBSCRIPTION_VOICE_SUPPORTED,
             Self::OpenAi => byo::has_key(),
+            Self::Zonos => overlay_backend::zonos::installed(),
         }
+    }
+
+    fn requires_unlocked(&self) -> bool {
+        !matches!(self, Self::Zonos)
+    }
+
+    fn chunk_limits(&self) -> ((usize, usize), (usize, usize)) {
+        match self {
+            Self::Zonos => (
+                (ZONOS_FIRST_CHUNK_CHARS, ZONOS_FIRST_CHUNK_WORDS),
+                (ZONOS_CHUNK_CHARS, ZONOS_CHUNK_WORDS),
+            ),
+            _ => ((CHUNK_CHARS, CHUNK_WORDS), (CHUNK_CHARS, CHUNK_WORDS)),
+        }
+    }
+
+    fn prefetch_enabled(&self) -> bool {
+        // Local synthesis is free; online prefetch could spend/send a chunk
+        // the user stops before hearing.
+        matches!(self, Self::Zonos)
     }
 
     fn is_current(&self, config: &Config) -> bool {
@@ -178,6 +214,11 @@ impl Route {
                     && config.tts_engine == OPENAI_ENGINE
                     && config.tts_voice == byo::VOICE
                     && byo::is_available()
+            }
+            Self::Zonos => {
+                config.tts_engine == overlay_backend::zonos::ENGINE
+                    && config.tts_voice == overlay_backend::zonos::VOICE
+                    && overlay_backend::zonos::installed()
             }
         }
     }
@@ -190,6 +231,15 @@ impl Route {
                     return None;
                 }
                 byo::synthesize_if(text, still_requested).await.ok()
+            }
+            Self::Zonos => {
+                if !valid_text(text) || !still_requested() || !overlay_backend::zonos::installed() {
+                    return None;
+                }
+                overlay_backend::zonos::synthesize(text)
+                    .await
+                    .ok()
+                    .filter(|_| still_requested())
             }
         }
     }
@@ -211,11 +261,29 @@ fn valid_read_aloud_text(text: &str) -> bool {
 struct SpeechChunks {
     text: String,
     offset: usize,
+    first_limits: (usize, usize),
+    limits: (usize, usize),
+    emitted: usize,
 }
 
 impl SpeechChunks {
+    #[cfg(test)]
     fn new(text: String) -> Option<Self> {
-        valid_read_aloud_text(&text).then_some(Self { text, offset: 0 })
+        Self::with_limits(text, (CHUNK_CHARS, CHUNK_WORDS), (CHUNK_CHARS, CHUNK_WORDS))
+    }
+
+    fn with_limits(
+        text: String,
+        first_limits: (usize, usize),
+        limits: (usize, usize),
+    ) -> Option<Self> {
+        valid_read_aloud_text(&text).then_some(Self {
+            text,
+            offset: 0,
+            first_limits,
+            limits,
+            emitted: 0,
+        })
     }
 
     fn is_empty(&self) -> bool {
@@ -227,14 +295,20 @@ impl SpeechChunks {
         if text.is_empty() {
             return None;
         }
-        let end = chunk_end(text);
+        let (max_chars, max_words) = if self.emitted == 0 {
+            self.first_limits
+        } else {
+            self.limits
+        };
+        let end = chunk_end(text, max_chars, max_words);
         let chunk = text[..end].trim_end().to_owned();
         self.offset = self.text.len() - text[end..].trim_start().len();
+        self.emitted += 1;
         Some(chunk)
     }
 }
 
-fn chunk_end(text: &str) -> usize {
+fn chunk_end(text: &str, max_chars: usize, max_words: usize) -> usize {
     let mut word_start = None;
     let mut words = 0;
     let mut last_word_end = None;
@@ -253,13 +327,13 @@ fn chunk_end(text: &str) -> usize {
                 last_sentence_end = last_word_end;
             }
         } else if word_start.is_none() {
-            if words == CHUNK_WORDS {
+            if words == max_words {
                 return last_sentence_end.or(last_word_end).unwrap_or(offset);
             }
             word_start = Some(offset);
             words += 1;
         }
-        if count == CHUNK_CHARS {
+        if count == max_chars {
             return last_sentence_end.or(last_word_end).unwrap_or(offset);
         }
         if matches!(character, '。' | '！' | '？') {
@@ -272,18 +346,23 @@ fn chunk_end(text: &str) -> usize {
 static CONTEXT: OnceLock<(SharedConfig, Handle)> = OnceLock::new();
 static NEXT_REQUEST: AtomicU64 = AtomicU64::new(1);
 
+enum ChunkLoad {
+    Loading { request: u64, abort: AbortHandle },
+    Ready(Option<(Vec<i16>, u32)>),
+}
+
 enum Phase {
     BetweenChunks,
-    Loading(AbortHandle),
+    Loading { request: u64, abort: AbortHandle },
     Playing(TranscriptPlayer),
 }
 
 struct Reading {
-    request: u64,
     route: Route,
     chunks: SpeechChunks,
     cancelled: Arc<AtomicBool>,
     phase: Phase,
+    prefetch: Option<ChunkLoad>,
     on_complete: Box<dyn FnOnce(bool) + Send>,
 }
 
@@ -299,13 +378,19 @@ pub(crate) fn context() -> Option<&'static (SharedConfig, Handle)> {
     CONTEXT.get()
 }
 
-/// A saved online route blocks local fallback, even when unavailable.
+/// A saved host-side route blocks local fallback, even when unavailable.
 pub(super) fn selected() -> bool {
-    context().is_some_and(|(config, _)| online_selected(&config.read()))
+    context().is_some_and(|(config, _)| host_selected(&config.read()))
 }
 
-fn online_selected(config: &Config) -> bool {
-    config.uses_subscription_tts() || config.tts_engine == OPENAI_ENGINE
+fn host_selected(config: &Config) -> bool {
+    config.uses_subscription_tts()
+        || config.tts_engine == OPENAI_ENGINE
+        || config.tts_engine == overlay_backend::zonos::ENGINE
+}
+
+pub(super) fn zonos_selected() -> bool {
+    context().is_some_and(|(config, _)| config.read().tts_engine == overlay_backend::zonos::ENGINE)
 }
 
 pub(super) fn available() -> bool {
@@ -331,13 +416,33 @@ fn playback_speed(rate: i32, multiplier: f32) -> f32 {
     2.0_f32.powf(rate.clamp(-10, 10) as f32 / 10.0) * multiplier
 }
 
+fn spawn_chunk(
+    route: Route,
+    text: String,
+    cancelled: Arc<AtomicBool>,
+) -> Option<(u64, AbortHandle)> {
+    let (config, runtime) = context()?;
+    let request = NEXT_REQUEST.fetch_add(1, Ordering::Relaxed);
+    let task = runtime.spawn(async move {
+        let pcm = route
+            .synthesize(&text, || {
+                !cancelled.load(Ordering::Acquire) && route.is_current(&config.read())
+            })
+            .await
+            .as_deref()
+            .and_then(decode_wav);
+        let _ = slint::invoke_from_event_loop(move || chunk_ready(request, pcm));
+    });
+    Some((request, task.abort_handle()))
+}
+
 impl Reading {
     fn is_current(&self, cfg: &Config) -> bool {
         !self.cancelled.load(Ordering::Acquire) && self.route.is_current(cfg)
     }
 
     fn queue_next(&mut self) -> bool {
-        let Some((config, runtime)) = context() else {
+        let Some((config, _)) = context() else {
             return false;
         };
         if !self.is_current(&config.read()) {
@@ -346,33 +451,48 @@ impl Reading {
         let Some(text) = self.chunks.next() else {
             return false;
         };
-        let request = self.request;
-        let route = self.route.clone();
-        let cancelled = self.cancelled.clone();
-        let task = runtime.spawn(async move {
-            let pcm = route
-                .synthesize(&text, || {
-                    !cancelled.load(Ordering::Acquire) && route.is_current(&config.read())
-                })
-                .await
-                .as_deref()
-                .and_then(decode_wav);
-            let _ = slint::invoke_from_event_loop(move || chunk_ready(request, pcm));
-        });
-        self.phase = Phase::Loading(task.abort_handle());
+        let Some((request, abort)) = spawn_chunk(self.route.clone(), text, self.cancelled.clone())
+        else {
+            return false;
+        };
+        self.phase = Phase::Loading { request, abort };
         true
+    }
+
+    fn start_prefetch(&mut self) {
+        if self.prefetch.is_some() || !self.route.prefetch_enabled() {
+            return;
+        }
+        let Some((config, _)) = context() else {
+            return;
+        };
+        if !self.is_current(&config.read()) {
+            return;
+        }
+        let Some(text) = self.chunks.next() else {
+            return;
+        };
+        if let Some((request, abort)) =
+            spawn_chunk(self.route.clone(), text, self.cancelled.clone())
+        {
+            self.prefetch = Some(ChunkLoad::Loading { request, abort });
+        }
     }
 
     fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);
-        if let Phase::Loading(task) = &self.phase {
-            task.abort();
+        if let Phase::Loading { abort, .. } = &self.phase {
+            abort.abort();
+        }
+        if let Some(ChunkLoad::Loading { abort, .. }) = &self.prefetch {
+            abort.abort();
         }
     }
 
     fn finish(self, success: bool) {
         self.cancel();
         drop(self.phase);
+        drop(self.prefetch);
         overlay_backend::tts::set_host_playback_active(false);
         (self.on_complete)(success);
     }
@@ -388,12 +508,12 @@ pub(super) fn start(
     };
     let route = {
         let config = config.read();
-        if changes_locked(&config) {
-            return false;
-        }
         let Some(route) = Route::confirmed(&config) else {
             return false;
         };
+        if route.requires_unlocked() && changes_locked(&config) {
+            return false;
+        }
         if expected_engine.is_some_and(|engine| route.engine() != engine) {
             return false;
         }
@@ -402,18 +522,23 @@ pub(super) fn start(
     if !route.available() {
         return false;
     }
-    let Some(chunks) = SpeechChunks::new(overlay_backend::tts::prepare_text(text)) else {
+    let (first_limits, limits) = route.chunk_limits();
+    let Some(chunks) = SpeechChunks::with_limits(
+        overlay_backend::tts::prepare_text(text),
+        first_limits,
+        limits,
+    ) else {
         return false;
     };
 
     stop();
     overlay_backend::tts::stop();
     let mut reading = Reading {
-        request: NEXT_REQUEST.fetch_add(1, Ordering::Relaxed),
         route,
         chunks,
         cancelled: Arc::new(AtomicBool::new(false)),
         phase: Phase::BetweenChunks,
+        prefetch: None,
         on_complete: Box::new(on_complete),
     };
     if !reading.queue_next() {
@@ -425,28 +550,43 @@ pub(super) fn start(
 
 fn chunk_ready(request: u64, pcm: Option<(Vec<i16>, u32)>) {
     let failed = PLAYBACK.with_borrow_mut(|slot| {
-        let reading = slot.as_mut().filter(|reading| {
-            reading.request == request && matches!(reading.phase, Phase::Loading(_))
-        })?;
+        let reading = slot.as_mut()?;
+        let current_loading = matches!(
+            &reading.phase,
+            Phase::Loading { request: current, .. } if *current == request
+        );
+        if !current_loading {
+            if matches!(
+                &reading.prefetch,
+                Some(ChunkLoad::Loading { request: current, .. }) if *current == request
+            ) {
+                reading.prefetch = Some(ChunkLoad::Ready(pcm));
+            }
+            return None;
+        }
         let Some((config, _)) = context() else {
+            return slot.take();
+        };
+        let rate = {
+            let cfg = config.read();
+            if !reading.is_current(&cfg) {
+                return slot.take();
+            }
+            cfg.tts_rate
+        };
+        let Some(mut player) = pcm.and_then(|(pcm, rate)| TranscriptPlayer::new(pcm, rate).ok())
+        else {
             return slot.take();
         };
         if !reading.is_current(&config.read()) {
             return slot.take();
         }
-        let Some(mut player) = pcm.and_then(|(pcm, rate)| TranscriptPlayer::new(pcm, rate).ok())
-        else {
-            return slot.take();
-        };
-        let cfg = config.read();
-        if !reading.is_current(&cfg) {
-            return slot.take();
-        }
         let speed = super::SPEAK_SPEED_PERCENT.load(Ordering::Acquire);
-        player.set_speed(playback_speed(cfg.tts_rate, f32::from(speed) / 100.0));
+        player.set_speed(playback_speed(rate, f32::from(speed) / 100.0));
         overlay_backend::tts::set_host_playback_active(true);
         player.play();
         reading.phase = Phase::Playing(player);
+        reading.start_prefetch();
         None
     });
     if let Some(reading) = failed {
@@ -460,24 +600,61 @@ pub(super) fn advance() {
         if !context().is_some_and(|(config, _)| reading.is_current(&config.read())) {
             return slot.take().map(|reading| (reading, false));
         }
-        if super::SPEAK_PAUSED.load(Ordering::Acquire)
-            || match &reading.phase {
-                Phase::Loading(_) => true,
-                Phase::Playing(player) => player.has_queued_audio(),
-                Phase::BetweenChunks => false,
-            }
-        {
+        if super::SPEAK_PAUSED.load(Ordering::Acquire) {
+            return None;
+        }
+        let waiting_for_audio =
+            matches!(&reading.phase, Phase::Playing(player) if player.has_queued_audio());
+        if waiting_for_audio {
+            reading.start_prefetch();
+            return None;
+        }
+        if matches!(&reading.phase, Phase::Loading { .. }) {
             return None;
         }
         reading.phase = Phase::BetweenChunks;
         overlay_backend::tts::set_host_playback_active(false);
-        if reading.chunks.is_empty() {
-            return slot.take().map(|reading| (reading, true));
+        match reading.prefetch.take() {
+            Some(ChunkLoad::Ready(Some((pcm, rate)))) => {
+                let Some((config, _)) = context() else {
+                    return slot.take().map(|reading| (reading, false));
+                };
+                let cfg_rate = {
+                    let cfg = config.read();
+                    if !reading.is_current(&cfg) {
+                        return slot.take().map(|reading| (reading, false));
+                    }
+                    cfg.tts_rate
+                };
+                let Some(mut player) = TranscriptPlayer::new(pcm, rate).ok() else {
+                    return slot.take().map(|reading| (reading, false));
+                };
+                if !reading.is_current(&config.read()) {
+                    return slot.take().map(|reading| (reading, false));
+                }
+                let speed = super::SPEAK_SPEED_PERCENT.load(Ordering::Acquire);
+                player.set_speed(playback_speed(cfg_rate, f32::from(speed) / 100.0));
+                overlay_backend::tts::set_host_playback_active(true);
+                player.play();
+                reading.phase = Phase::Playing(player);
+                reading.start_prefetch();
+                None
+            }
+            Some(ChunkLoad::Ready(None)) => slot.take().map(|reading| (reading, false)),
+            Some(ChunkLoad::Loading { request, abort }) => {
+                reading.phase = Phase::Loading { request, abort };
+                None
+            }
+            None => {
+                if reading.chunks.is_empty() {
+                    return slot.take().map(|reading| (reading, true));
+                }
+                if !reading.queue_next() {
+                    return slot.take().map(|reading| (reading, false));
+                }
+                None
+            }
         }
-        if !reading.queue_next() {
-            return slot.take().map(|reading| (reading, false));
-        }
-        None
     });
     if let Some((reading, success)) = finished {
         reading.finish(success);
@@ -494,7 +671,7 @@ pub(super) fn stop() {
 pub(super) fn is_loading() -> bool {
     PLAYBACK.with_borrow(|slot| {
         slot.as_ref()
-            .is_some_and(|reading| matches!(reading.phase, Phase::Loading(_)))
+            .is_some_and(|reading| matches!(reading.phase, Phase::Loading { .. }))
     })
 }
 
@@ -622,31 +799,103 @@ mod tests {
             ..Config::defaults()
         };
         let subscription = Route::confirmed(&config).expect("confirmed subscription");
-        assert!(online_selected(&config));
-        assert_eq!(
-            subscription.available(),
-            cfg!(any(windows, target_os = "macos"))
-        );
+        assert!(host_selected(&config));
+        let supported = cfg!(any(
+            windows,
+            target_os = "macos",
+            all(target_os = "linux", feature = "remote-ui")
+        ));
+        assert_eq!(subscription.available(), supported);
+        config.deep_lock = true;
+        assert!(!subscription.is_current(&config));
+        config.deep_lock = false;
         config.subscription_tts_processor.clear();
-        assert!(online_selected(&config));
+        assert!(host_selected(&config));
         assert!(Route::confirmed(&config).is_none());
         assert!(!subscription.is_current(&config));
 
         config.tts_engine = OPENAI_ENGINE.into();
         config.tts_voice = byo::VOICE.into();
-        assert!(online_selected(&config));
+        assert!(host_selected(&config));
         assert_eq!(Route::confirmed(&config), Some(Route::OpenAi));
         assert!(!subscription.is_current(&config));
         config.deep_lock = true;
         assert!(!Route::OpenAi.is_current(&config));
         config.deep_lock = false;
         config.tts_voice = "Coral".into();
-        assert!(online_selected(&config));
+        assert!(host_selected(&config));
         assert!(Route::confirmed(&config).is_none());
         assert!(!Route::OpenAi.is_current(&config));
         config.tts_engine = "piper".into();
-        assert!(!online_selected(&config));
+        assert!(!host_selected(&config));
         assert!(!Route::OpenAi.is_current(&config));
+    }
+
+    #[test]
+    fn zonos_selection_confirms_exact_voice_and_ignores_deep_lock() {
+        let mut config = Config {
+            tts_engine: overlay_backend::zonos::ENGINE.into(),
+            tts_voice: overlay_backend::zonos::VOICE.into(),
+            deep_lock: true,
+            ..Config::defaults()
+        };
+        assert!(host_selected(&config));
+        let route = Route::confirmed(&config).expect("confirmed zonos");
+        assert_eq!(route, Route::Zonos);
+        assert_eq!(route.engine(), overlay_backend::zonos::ENGINE);
+        assert!(!route.requires_unlocked());
+        assert!(route.prefetch_enabled());
+        assert!(!Route::OpenAi.prefetch_enabled());
+        assert_eq!(
+            route.is_current(&config),
+            overlay_backend::zonos::installed()
+        );
+
+        config.tts_voice = "zonos:other".into();
+        assert!(host_selected(&config));
+        assert!(Route::confirmed(&config).is_none());
+        assert!(!route.is_current(&config));
+
+        config.tts_voice = overlay_backend::zonos::VOICE.into();
+        config.tts_engine = "piper".into();
+        assert!(!host_selected(&config));
+        assert!(Route::confirmed(&config).is_none());
+    }
+
+    #[test]
+    fn zonos_chunks_keep_first_short_and_rest_bounded() {
+        let (first, rest) = Route::Zonos.chunk_limits();
+        let text = "один два три четыре пять шесть семь восемь девять десять \
+                    одиннадцать двенадцать тринадцать четырнадцать пятнадцать \
+                    шестнадцать семнадцать восемнадцать девятнадцать двадцать "
+            .repeat(3);
+        let mut chunks = SpeechChunks::with_limits(text.clone(), first, rest).expect("valid text");
+        let first_chunk = chunks.next().expect("first chunk");
+        assert!(first_chunk.chars().count() <= ZONOS_FIRST_CHUNK_CHARS);
+        assert!(first_chunk.split_whitespace().count() <= ZONOS_FIRST_CHUNK_WORDS);
+        let second = chunks.next().expect("second chunk");
+        assert!(second.chars().count() <= ZONOS_CHUNK_CHARS);
+        assert!(second.split_whitespace().count() <= ZONOS_CHUNK_WORDS);
+        let all: Vec<String> = std::iter::once(first_chunk)
+            .chain(std::iter::once(second))
+            .chain(std::iter::from_fn(|| chunks.next()))
+            .collect();
+        let spoken: Vec<_> = all
+            .iter()
+            .flat_map(|chunk| chunk.split_whitespace())
+            .collect();
+        assert_eq!(spoken, text.split_whitespace().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn decode_wav_reads_the_zonos_44_byte_header_and_mono_pcm16() {
+        let mut bytes = vec![0u8; 44];
+        bytes[24..28].copy_from_slice(&44_100u32.to_le_bytes());
+        bytes.extend_from_slice(&100i16.to_le_bytes());
+        bytes.extend_from_slice(&(-100i16).to_le_bytes());
+        let (pcm, rate) = decode_wav(&bytes).expect("wav");
+        assert_eq!(rate, 44_100);
+        assert_eq!(pcm, vec![100, -100]);
     }
 
     #[test]

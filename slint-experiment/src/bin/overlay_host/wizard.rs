@@ -37,12 +37,12 @@ use std::sync::{atomic::AtomicBool, Arc};
 #[path = "wizard/guided.rs"]
 mod guided;
 
-#[cfg(all(windows, not(feature = "remote-ui")))]
+#[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
 thread_local! {
     static RETURN_FROM_SETTINGS: RefCell<Option<slint::Weak<WizardWindow>>> = const { RefCell::new(None) };
 }
 
-#[cfg(all(windows, not(feature = "remote-ui")))]
+#[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
 pub(super) fn return_from_setup_settings() {
     if let Some(w) = RETURN_FROM_SETTINGS
         .with_borrow_mut(Option::take)
@@ -748,7 +748,7 @@ pub(crate) fn open_wizard(
         let settings = settings_ref.clone();
         win.on_open_setup_settings(move |tab| {
             let Some(w) = weak.upgrade() else { return };
-            #[cfg(not(all(windows, not(feature = "remote-ui"))))]
+            #[cfg(not(all(any(windows, target_os = "macos"), not(feature = "remote-ui"))))]
             w.invoke_cancelled();
             if let Some(o) = ow.upgrade() {
                 o.invoke_open_settings_clicked();
@@ -756,7 +756,7 @@ pub(crate) fn open_wizard(
             if let Some(panel) = settings.borrow().as_ref() {
                 panel.set_active_tab(tab);
                 panel.invoke_tab_selected(tab);
-                #[cfg(all(windows, not(feature = "remote-ui")))]
+                #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                 {
                     if w.get_p100_mode() {
                         w.invoke_p100_cancel();

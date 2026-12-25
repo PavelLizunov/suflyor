@@ -388,6 +388,15 @@ export component SettingsWindow inherits Window {
     in-out property <string> tera-install-label;
     callback tera-install-clicked();
     callback tera-install-cancel-clicked();
+    // Local ZONOS3-Mini nini-work voice — verified on-demand download + probe.
+    in-out property <bool> zonos-engine-active: false;
+    in-out property <bool> zonos-installed: false;
+    in-out property <string> zonos-model-status;
+    in-out property <bool> zonos-installing: false;
+    in-out property <int> zonos-install-phase: 0;
+    in-out property <string> zonos-install-label;
+    callback zonos-install-clicked();
+    callback zonos-install-cancel-clicked();
 
     // Text recognition (OCR) engine — local Tesseract for Shift+Alt+2 / Ctrl+F8,
     // installed on demand (not bundled).
@@ -1594,6 +1603,7 @@ export component SettingsWindow inherits Window {
                             label: @tr("Engine:");
                             SettingsComboBox {
                                 horizontal-stretch: 1;
+                                enabled: !root.zonos-installing;
                                 model: root.tts-engine-names;
                                 current-index: root.tts-engine-index;
                                 selected => { root.tts-engine-changed(self.current-index); }
@@ -1642,6 +1652,63 @@ export component SettingsWindow inherits Window {
                                 : root.tts-install-phase == 7 ? @tr("Installed partially; failed: {}", root.tts-install-label)
                                 : root.tts-install-phase == 9 ? @tr("{} — download failed (retry later)", root.tts-install-label)
                                 : @tr("Couldn't install the voices — check the connection and retry.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        }
+                        if root.zonos-engine-active : WrapBlock {
+                            spacing: 6px;
+                            vertical-stretch: 0;
+                            min-height: root.tts-available
+                                ? (root.zonos-install-phase != 0 ? 164px : 145px)
+                                : (root.zonos-install-phase != 0 ? 150px : 128px);
+                        Text {
+                            text: @tr("Local neural voice ZONOS3-Mini (nini-work, Russian). Text stays on this computer. Downloads about 1.15 GB on demand.");
+                            font-size: Metrics.font-label;
+                            color: Theme.text-muted;
+                            wrap: word-wrap;
+                        }
+                        if !root.zonos-installing : Text {
+                            text: root.zonos-model-status;
+                            font-size: Metrics.font-label;
+                            color: Theme.text-secondary;
+                            wrap: word-wrap;
+                        }
+                        if root.tts-available : SettingsRow {
+                            label: @tr("Voice:");
+                            SettingsComboBox {
+                                horizontal-stretch: 1;
+                                model: root.tts-voice-names;
+                                current-index: root.tts-voice-index;
+                                selected => { root.tts-voice-changed(self.current-index); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 32px;
+                            alignment: start;
+                            spacing: Metrics.space-sm;
+                            Button {
+                                text: root.zonos-installing ? @tr("Installing…")
+                                    : !root.zonos-installed ? @tr("Install voice")
+                                    : root.tts-available ? @tr("Verify and repair")
+                                    : @tr("Verify and select");
+                                enabled: !root.zonos-installing;
+                                clicked => { root.zonos-install-clicked(); }
+                            }
+                            Button {
+                                text: @tr("Cancel");
+                                visible: root.zonos-installing;
+                                clicked => { root.zonos-install-cancel-clicked(); }
+                            }
+                        }
+                        if root.zonos-install-phase != 0 : Text {
+                            text: root.zonos-install-phase == 1 ? @tr("Preparing…")
+                                : root.zonos-install-phase == 2 ? @tr("Downloading: {}…", root.zonos-install-label)
+                                : root.zonos-install-phase == 3 ? @tr("Checking local synthesis…")
+                                : root.zonos-install-phase == 6 ? @tr("Voice installed and selected")
+                                : root.zonos-install-phase == 8 ? @tr("Install cancelled")
+                                : @tr("Couldn't install the voice — check the connection and free space, then retry.");
                             font-size: Metrics.font-label;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -3025,7 +3092,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
-                                @tr("Ninitux P100"),
+                                @tr("Ninitux AI"),
                                 @tr("Ninitux subscription"),
                             ];
                             selected => {
@@ -3039,7 +3106,7 @@ export component SettingsWindow inherits Window {
                         if !Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 4 : SettingsCard {
                             WrapBlock {
                                 Text {
-                                    text: @tr("Ninitux P100 is connected through guided setup. Reconnect it there to change the model or the access link.");
+                                    text: @tr("Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link.");
                                     font-size: Metrics.font-label;
                                     color: Theme.text-secondary;
                                     wrap: word-wrap;
@@ -4121,7 +4188,7 @@ export component SettingsWindow inherits Window {
                                 @tr("OpenAI API (Responses)"),
                                 @tr("Anthropic API (Messages)"),
                                 @tr("ChatGPT via Codex (experimental)"),
-                                @tr("Ninitux P100"),
+                                @tr("Ninitux AI"),
                             ];
                             // Two-way: the controller may replace the choice (the
                             // direct API behind "same", a refused switch) and the
@@ -4133,7 +4200,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if !Platform.is-macos && root.vision-provider-index == 7 : Text {
-                            text: @tr("F8 sends the selected area to Ninitux P100. Text answers are configured separately.");
+                            text: @tr("F8 sends the selected area to Ninitux AI. Text answers are configured separately.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;

@@ -809,9 +809,13 @@ fn set_speak_error(convo_id: i32, failed: bool) {
 
 /// Start local read-aloud immediately. SA1/SA2 never upload captured content;
 /// with an online engine selected the user starts playback via the tile instead.
+/// The local ZONOS voice is on-device, so it auto-plays like Piper/Tera.
 pub(crate) fn speak_explicit(text: &str, convo_id: i32) -> bool {
     if subscription_tts::selected() {
-        return false;
+        if !subscription_tts::zonos_selected() {
+            return false;
+        }
+        return start_online_read(text, convo_id, Some(overlay_backend::zonos::ENGINE), |_| {});
     }
     subscription_tts::stop();
     if !overlay_backend::tts::speak(text) {
@@ -849,6 +853,20 @@ fn start_online_read(
 pub(crate) fn play_subscription_sample(on_complete: impl FnOnce(bool) + Send + 'static) -> bool {
     play_online_sample(
         overlay_backend::config::SUBSCRIPTION_TTS_ENGINE,
+        on_complete,
+    )
+}
+
+const ZONOS_SAMPLE: &str = "Привет! Это проверка озвучки: раз, два, три.";
+
+/// Settings test-play hook for the local ZONOS voice: plays the sample through
+/// the host WAV player and reports acceptance through `on_complete`.
+pub(crate) fn play_zonos_sample(on_complete: impl FnOnce(bool) + Send + 'static) -> bool {
+    let convo_id = super::CONVO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as i32;
+    start_online_read(
+        ZONOS_SAMPLE,
+        convo_id,
+        Some(overlay_backend::zonos::ENGINE),
         on_complete,
     )
 }

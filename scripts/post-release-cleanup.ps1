@@ -80,7 +80,8 @@ function Remove-OldPrereleases([string]$Prefix = '') {
         Where-Object { $_ -and $_.tagName })
     Assert-LastExit 'GitHub release list'
     $prereleases = @($releases | Where-Object {
-        $_.isPrerelease -and -not $_.isDraft -and
+        # Installed releases fetch pinned voice assets long after a new RC ships.
+        $_.isPrerelease -and -not $_.isDraft -and $_.tagName -notlike 'tts-nini-work-v*' -and
         (-not $Prefix -or ([string]$_.tagName).StartsWith($Prefix, [StringComparison]::Ordinal))
     } | Sort-Object { [DateTime]$_.publishedAt } -Descending)
     for ($i = $KeepPrerelease; $i -lt $prereleases.Count; $i++) {

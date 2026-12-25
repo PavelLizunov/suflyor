@@ -47,6 +47,7 @@ pub(crate) fn populate_engines(win: &SettingsWindow, cfg: &Config) -> bool {
         let choices = vec![
             SharedString::from("Piper"),
             SharedString::from(super::tera_engine_label(ru)),
+            SharedString::from(super::zonos_engine_label()),
             message(
                 ru,
                 "Подписка недоступна на этой платформе",
@@ -55,7 +56,7 @@ pub(crate) fn populate_engines(win: &SettingsWindow, cfg: &Config) -> bool {
         ];
         win.set_tts_engine_index(-1);
         win.set_tts_engine_names(ModelRc::new(VecModel::from(choices)));
-        win.set_tts_engine_index(2);
+        win.set_tts_engine_index(3);
         win.set_tts_available(false);
         win.set_tts_voice_names(ModelRc::new(VecModel::<SharedString>::default()));
         win.set_tts_voice_index(-1);
@@ -72,13 +73,14 @@ pub(crate) fn populate_engines(win: &SettingsWindow, cfg: &Config) -> bool {
 fn render_engines(win: &SettingsWindow, ru: bool, subscription_visible: bool) {
     let piper = SharedString::from("Piper");
     let tera = SharedString::from(super::tera_engine_label(ru));
+    let zonos = SharedString::from(super::zonos_engine_label());
     let subscription = message(ru, "По подписке (онлайн)", "Subscription (online)");
     let choices = if !SUBSCRIPTION_VOICE_SUPPORTED {
-        vec![piper, tera]
+        vec![piper, tera, zonos]
     } else if subscription_visible {
-        vec![subscription, tera, piper]
+        vec![subscription, tera, piper, zonos]
     } else {
-        vec![piper, tera, subscription]
+        vec![piper, tera, zonos, subscription]
     };
     win.set_tts_engine_index(-1);
     win.set_tts_engine_names(ModelRc::new(VecModel::from(choices)));
@@ -133,20 +135,31 @@ pub(super) fn engine_for_index(
     cfg: &Config,
     index: i32,
 ) -> Option<&'static str> {
-    let subscription_visible =
-        SUBSCRIPTION_VOICE_SUPPORTED && (cfg.uses_subscription_tts() || is_open());
-    match index {
-        0 if subscription_visible => {
+    let zonos = overlay_backend::zonos::ENGINE;
+    if !SUBSCRIPTION_VOICE_SUPPORTED {
+        return match index {
+            0 => Some("piper"),
+            1 => Some("tera"),
+            2 => Some(zonos),
+            _ => None,
+        };
+    }
+    let subscription_visible = cfg.uses_subscription_tts() || is_open();
+    match (subscription_visible, index) {
+        (true, 0) => {
             browse(win, cfg);
             None
         }
-        2 if SUBSCRIPTION_VOICE_SUPPORTED && !subscription_visible => {
+        (true, 1) => Some("tera"),
+        (true, 2) => Some("piper"),
+        (true, 3) => Some(zonos),
+        (false, 0) => Some("piper"),
+        (false, 1) => Some("tera"),
+        (false, 2) => Some(zonos),
+        (false, 3) => {
             browse(win, cfg);
             None
         }
-        0 => Some("piper"),
-        2 if subscription_visible => Some("piper"),
-        1 => Some("tera"),
         _ => None,
     }
 }
