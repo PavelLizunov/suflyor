@@ -365,9 +365,34 @@ pub async fn count_chat_tokens(
     model: &str,
     messages: &[ChatMessage],
 ) -> Result<u64> {
-    if crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), base_url) {
+    count_chat_tokens_endpoint(
+        &AiEndpoint {
+            protocol: AiProtocol::OpenAiCompatible,
+            base_url: base_url.to_string(),
+            bearer: bearer.to_string(),
+            model: model.to_string(),
+            reasoning_effort: None,
+            is_local: true,
+            local_policy: None,
+        },
+        messages,
+    )
+    .await
+}
+
+pub async fn count_chat_tokens_endpoint(
+    endpoint: &AiEndpoint,
+    messages: &[ChatMessage],
+) -> Result<u64> {
+    if crate::deep_lock::endpoint_blocked_for_policy(
+        crate::deep_lock::deep_lock_active(),
+        &endpoint.base_url,
+        endpoint.local_policy.as_ref(),
+    ) {
         return Err(anyhow!(crate::deep_lock::BLOCKED_ERROR));
     }
+    let base_url = endpoint.base_url.as_str();
+    let model = endpoint.model.as_str();
     let url = format!(
         "{}/chat/completions/input_tokens",
         base_url.trim_end_matches('/')
@@ -383,7 +408,7 @@ pub async fn count_chat_tokens(
         .post(url)
         .timeout(std::time::Duration::from_secs(30))
         .json(&body);
-    let response = provider::send(request, &raw_endpoint(base_url, bearer, model, true))
+    let response = provider::send(request, endpoint)
         .await
         .context("count local prompt tokens")?;
     if !response.status().is_success() {

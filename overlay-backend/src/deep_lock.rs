@@ -58,9 +58,10 @@ pub fn endpoint_blocked(deep_lock: bool, base_url: &str) -> bool {
             || crate::mlx_runtime::is_owned_endpoint(base_url))
 }
 
-/// Policy-aware deep-lock guard: external-only catalog engines (such as Project
-/// Maya attached on :8080 or Plinth Gateway on :17870) are NEVER treated as
-/// Suflyor's managed server even when they share a loopback port.
+/// Policy-aware deep-lock guard: explicitly attached `External` endpoints and
+/// external-only catalog engines (such as Project Maya attached on :8080 or
+/// Plinth Gateway on :17870) are NEVER treated as Suflyor's managed server
+/// even when they share a loopback port.
 #[must_use]
 pub fn endpoint_blocked_for_policy(
     deep_lock: bool,
@@ -68,6 +69,9 @@ pub fn endpoint_blocked_for_policy(
     local_policy: Option<&crate::local_ai::catalog::LocalRequestPolicy>,
 ) -> bool {
     if !deep_lock {
+        return false;
+    }
+    if local_policy.is_some_and(|p| p.is_external) {
         return false;
     }
     if let Some(engine) = local_policy.and_then(|p| p.engine) {
@@ -96,13 +100,16 @@ pub fn cfg_is_managed_local(cfg: &crate::config::Config) -> bool {
     if cfg.ai_provider == "mlx" {
         return cfg!(target_os = "macos");
     }
-    if cfg.ai_provider != "local" || crate::local_ai::is_external_catalog_config(cfg) {
+    if cfg.ai_provider != "local"
+        || cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || crate::local_ai::is_external_catalog_config(cfg)
+    {
         return false;
     }
     crate::local_ai::is_managed_llama_config(cfg)
-        || crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
-        || crate::local_ai::is_managed_basalt_endpoint(&cfg.ai_local_base_url)
-        || crate::local_ai::is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
+        || crate::local_ai::is_managed_strata_config(cfg)
+        || crate::local_ai::is_managed_basalt_config(cfg)
+        || crate::local_ai::is_managed_polystrata_config(cfg)
 }
 
 /// What a lock-chip click does next. Pure so the transition table is testable
@@ -496,5 +503,31 @@ mod tests {
             status_text(true, LockStatus::Unloaded),
             status_text(false, LockStatus::Unloaded)
         );
+    }
+
+    #[test]
+    fn external_ownership_never_blocked_by_deep_lock_on_any_managed_port() {
+        for port in [8080, 8090, 8091, 8092] {
+            let mut c = Config::defaults();
+            c.ai_provider = "local".into();
+            c.ai_local_base_url = format!("http://127.0.0.1:{port}/v1");
+            c.ai_local_model = "my-external-model".into();
+            c.ai_local_ownership = crate::config::LocalServerOwnership::External;
+            c.deep_lock = true;
+
+            assert!(
+                !cfg_is_managed_local(&c),
+                "External server on :{port} must not be treated as managed"
+            );
+            let ep = c.ai_endpoint(false);
+            assert!(
+                ep.local_policy.as_ref().is_some_and(|p| p.is_external),
+                "External server on :{port} must carry is_external in LocalRequestPolicy"
+            );
+            assert!(
+                !endpoint_blocked_for_policy(true, &ep.base_url, ep.local_policy.as_ref()),
+                "deep_lock must NOT block External server requests on :{port}"
+            );
+        }
     }
 }

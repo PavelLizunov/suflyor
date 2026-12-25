@@ -157,8 +157,8 @@ fn local_model_cards_keep_jobs_actions_and_async_checks_reachable() {
         assert!(controls.contains(width));
     }
     assert!(local.contains("std::time::Duration::from_secs(3)"));
-    assert!(local.contains("overlay_backend::ai::list_models(&base, &bearer)"));
-    assert!(local.contains("if w.get_ai_local_test_result().is_empty()"));
+    assert!(local.contains("overlay_backend::ai::list_models_endpoint(&endpoint)"));
+    assert!(local.contains("if allow_now_refresh && w.get_ai_local_test_result().is_empty()"));
     assert!(local.contains("PENDING_BUILTIN_CHOICE"));
     assert!(local.contains("w.invoke_local_engine_activate(0)"));
     assert!(ai.contains("now_check_is_current(generation)"));

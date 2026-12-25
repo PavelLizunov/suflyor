@@ -93,7 +93,12 @@ pub(crate) fn wire(
             w.set_model_speed_status(if ru { "Сначала выберите локальную модель." } else { "Select a local model first." }.into());
             return;
         }
-        if deep_lock::endpoint_blocked(snapshot.deep_lock, &snapshot.ai_local_base_url) {
+        let speed_endpoint = snapshot.ai_endpoint(false);
+        if deep_lock::endpoint_blocked_for_policy(
+            snapshot.deep_lock,
+            &speed_endpoint.base_url,
+            speed_endpoint.local_policy.as_ref(),
+        ) {
             w.set_model_speed_status(deep_lock::lifecycle_guard_notice(ru).into());
             return;
         }

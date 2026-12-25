@@ -31,6 +31,26 @@ pub const MACOS_MIC_UID_PREFIX: &str = "macos-uid:";
 pub(crate) const MACOS_MIC_FALLBACK_PREFIX: &str = "macos-uid-fallback:";
 pub const SUBSCRIPTION_TTS_ENGINE: &str = "subscription";
 
+/// Explicit ownership mode for the `local` AI route (`ai_local_base_url`).
+///
+/// Prevents port collisions from making Suflyor treat a user-run external server
+/// (e.g. llama-swap / Maya on :8080, Strata on :8090, Basalt on :8092) as an
+/// app-managed engine to kill, restart, or replace on boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalServerOwnership {
+    /// Legacy configs created before explicit ownership was persisted: preserve
+    /// port-based inference for bundled `:8080` / `:8090` routes.
+    #[default]
+    Auto,
+    /// Explicitly launched and owned by Suflyor (bundled llama.cpp, Strata, or
+    /// managed catalog engine).
+    Managed,
+    /// Explicitly attached to an external local server. Suflyor never stops,
+    /// restarts, frees the port of, or replaces this process.
+    External,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -147,6 +167,11 @@ pub struct Config {
     /// until the user sets it.
     #[serde(default)]
     pub ai_local_model: String,
+    /// Explicit ownership of the local server (`auto`, `managed`, `external`).
+    /// When `external`, Suflyor never kills, restarts, or replaces the server
+    /// even if it shares a default port such as `:8080` or `:8090`.
+    #[serde(default)]
+    pub ai_local_ownership: LocalServerOwnership,
     /// User-selected GGUF file for Suflyor's managed llama.cpp server.
     /// Empty keeps the pinned 4B/12B/26B profiles. This path is machine-local.
     #[serde(default)]
@@ -969,6 +994,7 @@ impl Config {
             ai_local_base_url: default_ai_local_base_url(),
             ai_local_bearer: String::new(),
             ai_local_model: String::new(),
+            ai_local_ownership: LocalServerOwnership::Auto,
             ai_local_custom_gguf: String::new(),
             ai_local_prep_model: String::new(),
             ai_local_vision: false,
@@ -1137,6 +1163,7 @@ impl Config {
         self.ai_provider == before.ai_provider
             && self.ai_local_base_url == before.ai_local_base_url
             && self.ai_local_model == before.ai_local_model
+            && self.ai_local_ownership == before.ai_local_ownership
             && self.ai_local_bearer == before.ai_local_bearer
             && self.ai_strata_dir == before.ai_strata_dir
             && self.ai_strata_config == before.ai_strata_config
@@ -1321,8 +1348,9 @@ impl Config {
         &self,
         model: &str,
         recipe_id: Option<&str>,
+        external: bool,
     ) -> crate::local_ai::catalog::LocalRequestPolicy {
-        if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
+        let mut policy = if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
             catalog.local_request_policy(
                 recipe_id,
                 self.ai_local_thinking_override,
@@ -1331,7 +1359,11 @@ impl Config {
             )
         } else {
             crate::local_ai::catalog::LocalRequestPolicy::legacy(self.ai_local_thinking)
+        };
+        if external {
+            policy.is_external = true;
         }
+        policy
     }
 
     #[must_use]
@@ -1369,7 +1401,8 @@ impl Config {
                 } else {
                     self.ai_local_recipe.as_deref()
                 };
-                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
                 AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url: self.ai_local_base_url.clone(),
@@ -1633,7 +1666,9 @@ impl Config {
                 let recipe_id = inherits_text
                     .then_some(self.ai_local_recipe.as_deref())
                     .flatten();
-                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External
+                    && base_url == self.ai_local_base_url;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
                 Some(AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url,
@@ -2632,6 +2667,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_local_base_url = imported.ai_local_base_url;
     next.ai_local_bearer = imported.ai_local_bearer;
     next.ai_local_model = imported.ai_local_model;
+    next.ai_local_ownership = imported.ai_local_ownership;
     next.ai_local_prep_model = imported.ai_local_prep_model;
     next.ai_local_vision = imported.ai_local_vision;
     next.ai_local_thinking = imported.ai_local_thinking;

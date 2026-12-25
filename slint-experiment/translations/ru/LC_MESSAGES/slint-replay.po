@@ -1826,6 +1826,15 @@ msgstr "Модель сама решает, когда искать; кажды�
 msgid "Looking for models on this PC…"
 msgstr "Ищу модели на этом ПК…"
 
+msgid "Looking for local models…"
+msgstr "Поиск локальных моделей…"
+
+msgid "Find local models on this computer"
+msgstr "Найти локальные модели на компьютере"
+
+msgid "Enter key"
+msgstr "Указать ключ"
+
 msgid "Search again"
 msgstr "Искать снова"
 

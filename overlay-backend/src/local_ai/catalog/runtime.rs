@@ -590,13 +590,17 @@ pub fn apply_switch_to_config(
     next.ai_local_vision = recipe.capabilities.vision;
     if server.is_owned() {
         // Managed local engines do not inherit an external server's bearer token.
+        next.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
         next.ai_local_bearer.clear();
-    } else if let Some(bearer) = attach_bearer {
-        next.ai_local_bearer = bearer.to_string();
-    } else if endpoint_changed || previous.ai_provider != "local" {
-        // Switching to a different external endpoint without a new bearer clears
-        // any previous server's token instead of leaking it across endpoints.
-        next.ai_local_bearer.clear();
+    } else {
+        next.ai_local_ownership = crate::config::LocalServerOwnership::External;
+        if let Some(bearer) = attach_bearer {
+            next.ai_local_bearer = bearer.to_string();
+        } else if endpoint_changed || previous.ai_provider != "local" {
+            // Switching to a different external endpoint without a new bearer clears
+            // any previous server's token instead of leaking it across endpoints.
+            next.ai_local_bearer.clear();
+        }
     }
     next
 }

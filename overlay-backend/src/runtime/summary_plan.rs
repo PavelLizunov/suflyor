@@ -22,9 +22,13 @@ pub(super) fn managed_summary_context(
     is_local: bool,
     base_url: &str,
     local_recipe: Option<&str>,
+    ownership: crate::config::LocalServerOwnership,
     prefer_quality: bool,
     context_config: &str,
 ) -> Option<u32> {
+    if ownership == crate::config::LocalServerOwnership::External {
+        return None;
+    }
     let is_external = local_recipe
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -71,9 +75,7 @@ pub(super) fn message_text_chars(messages: &[ai::ChatMessage]) -> usize {
 }
 
 pub(super) async fn summary_request_fits(
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     messages: &[ai::ChatMessage],
     max_tokens: u32,
     context_tokens: Option<u32>,
@@ -81,7 +83,7 @@ pub(super) async fn summary_request_fits(
     let Some(context_tokens) = context_tokens else {
         return message_text_chars(messages) <= SUMMARY_INPUT_BUDGET_CLOUD_CHARS;
     };
-    match ai::count_chat_tokens(base_url, bearer, model, messages).await {
+    match ai::count_chat_tokens_endpoint(endpoint, messages).await {
         Ok(prompt_tokens) => {
             let fits = prompt_fits_context(prompt_tokens, max_tokens, context_tokens);
             log::info!(

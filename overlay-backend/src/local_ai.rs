@@ -430,6 +430,7 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_provider = "local".to_string();
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
     cfg.ai_local_bearer.clear();
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_model = res.ai_local_model.clone();
     cfg.ai_local_custom_gguf.clear();
     cfg.ai_local_prep_model.clear();
@@ -768,6 +769,7 @@ pub fn install(
         );
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let child = launch_hidden(&exe, &arg_refs)?;
+        record_owned_process(&opts.root, LLAMA_PORT, child.id());
         servers.children.push(child);
     }
     if !opts.download_only && !opts.skip_whisper {
@@ -795,6 +797,7 @@ pub fn install(
                 "/v1/audio/transcriptions",
             ],
         )?;
+        record_owned_process(&opts.root, WHISPER_PORT, child.id());
         servers.children.push(child);
     }
 
@@ -880,7 +883,9 @@ pub fn install(
                     false,
                 );
                 let arg_refs: Vec<&str> = fallback_args.iter().map(String::as_str).collect();
-                servers.children.push(launch_hidden(&exe2, &arg_refs)?);
+                let child2 = launch_hidden(&exe2, &arg_refs)?;
+                record_owned_process(&opts.root, LLAMA_PORT, child2.id());
+                servers.children.push(child2);
                 let fallback_ready: Result<()> = servers
                     .children
                     .last_mut()
@@ -920,7 +925,9 @@ pub fn install(
                         false,
                     );
                     let cpu_refs: Vec<&str> = cpu_args.iter().map(String::as_str).collect();
-                    servers.children.push(launch_hidden(&exe2, &cpu_refs)?);
+                    let child3 = launch_hidden(&exe2, &cpu_refs)?;
+                    record_owned_process(&opts.root, LLAMA_PORT, child3.id());
+                    servers.children.push(child3);
                     if !servers.children.last_mut().is_some_and(|llama| {
                         wait_for_expected_llama(GEMMA_FILE, STRICT_LLAMA_READY_BUDGET, llama)
                     }) {
@@ -1324,20 +1331,170 @@ fn wait_for_expected_model_at(
     false
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct OwnedProcessRecord {
+    pid: u32,
+    start_time: u64,
+}
+
+fn owned_process_records() -> &'static Mutex<HashMap<(PathBuf, String), OwnedProcessRecord>> {
+    static RECORDS: OnceLock<Mutex<HashMap<(PathBuf, String), OwnedProcessRecord>>> =
+        OnceLock::new();
+    RECORDS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn owned_record_path(root: &Path, port: &str) -> PathBuf {
+    root.join(format!(".suflyor-owned-{port}.json"))
+}
+
+#[cfg(any(test, target_os = "linux"))]
+fn parse_linux_proc_stat_starttime(content: &str) -> Option<u64> {
+    let after_comm = content.rsplit_once(')')?.1;
+    // After ") ", field index 0 is state (field 3), so field 22 (starttime) is index 19.
+    after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
+}
+
+#[cfg(any(test, target_os = "macos"))]
+fn fnv1a_hash64(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn process_start_time_token(pid: u32) -> Option<u64> {
+    if pid == 0 {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{CloseHandle, FILETIME};
+        use windows::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        // SAFETY: Win32 handle opened with limited query rights and always closed.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut creation = FILETIME::default();
+            let mut exit = FILETIME::default();
+            let mut kernel = FILETIME::default();
+            let mut user = FILETIME::default();
+            let res = GetProcessTimes(handle, &mut creation, &mut exit, &mut kernel, &mut user);
+            let _ = CloseHandle(handle);
+            res.ok()?;
+            Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        parse_linux_proc_stat_starttime(&stat)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let pid_s = pid.to_string();
+        let out = run_capture("/bin/ps", &["-p", &pid_s, "-o", "lstart="]).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let trimmed = String::from_utf8_lossy(&out.stdout);
+        let trimmed = trimmed.trim();
+        (!trimmed.is_empty()).then(|| fnv1a_hash64(trimmed))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = pid;
+        None
+    }
+}
+
+fn record_owned_process(root: &Path, port: &str, pid: u32) {
+    let Some(start_time) = process_start_time_token(pid) else {
+        return;
+    };
+    let rec = OwnedProcessRecord { pid, start_time };
+    let key = (root.to_path_buf(), port.to_string());
+    if let Ok(mut guard) = owned_process_records().lock() {
+        guard.insert(key, rec);
+    }
+    let path = owned_record_path(root, port);
+    if let Ok(bytes) = serde_json::to_vec(&rec) {
+        let _ = std::fs::create_dir_all(root);
+        let _ = std::fs::write(&path, bytes);
+    }
+}
+
+fn clear_owned_process(root: &Path, port: &str) {
+    let key = (root.to_path_buf(), port.to_string());
+    if let Ok(mut guard) = owned_process_records().lock() {
+        guard.remove(&key);
+    }
+    let _ = std::fs::remove_file(owned_record_path(root, port));
+}
+
+fn load_owned_process(root: &Path, port: &str) -> Option<OwnedProcessRecord> {
+    let key = (root.to_path_buf(), port.to_string());
+    if let Ok(guard) = owned_process_records().lock() {
+        if let Some(&rec) = guard.get(&key) {
+            return Some(rec);
+        }
+    }
+    let bytes = std::fs::read(owned_record_path(root, port)).ok()?;
+    serde_json::from_slice::<OwnedProcessRecord>(&bytes).ok()
+}
+
+fn pid_matches_owned_record(root: &Path, port: &str, pid: u32) -> bool {
+    load_owned_process(root, port)
+        .is_some_and(|rec| rec.pid == pid && process_start_time_token(pid) == Some(rec.start_time))
+}
+
+/// True only when Suflyor has a confirmed live `llama-server` launch record
+/// (matching PID and process creation time) for `:8080`.
+#[must_use]
+pub fn owns_recorded_llama_process(root: &Path) -> bool {
+    load_owned_process(root, LLAMA_PORT).is_some_and(|rec| {
+        pid_is_alive(rec.pid) && process_start_time_token(rec.pid) == Some(rec.start_time)
+    })
+}
+
+/// Stop ONLY a `llama-server` that Suflyor itself launched (verified by
+/// recorded PID + creation time). Leaves any user-started server on `:8080`
+/// untouched even if its binary lives inside Suflyor's install directory.
+pub fn stop_owned_llama_only(root: &Path) -> bool {
+    stop_owned_port_only(LLAMA_PORT, root)
+}
+
+fn stop_owned_port_only(port: &str, root: &Path) -> bool {
+    let Some(rec) = load_owned_process(root, port) else {
+        return true;
+    };
+    if !pid_is_alive(rec.pid) || process_start_time_token(rec.pid) != Some(rec.start_time) {
+        clear_owned_process(root, port);
+        return true;
+    }
+    let ok = stop_listener_on_port(port, root);
+    if !pid_is_alive(rec.pid) || process_start_time_token(rec.pid) != Some(rec.start_time) {
+        clear_owned_process(root, port);
+    }
+    ok
+}
+
 /// Stop local-AI servers that this app owns.
 ///
-/// Child handles cover the normal in-app install / auto-start path. The port
-/// sweep is a backstop for older versions and race windows where a managed
-/// server is alive but no handle made it into AppState yet. The sweep is
-/// owner-aware: only listeners whose executable lives under `root` are killed.
+/// Child handles cover the normal in-app install / auto-start path. The
+/// ownership-verified backstop stops only listeners whose PID and process
+/// creation time match Suflyor's own recorded launch — never a user-started
+/// server even if its binary lives under `root`.
 pub fn stop_managed_servers<I>(root: &Path, servers: I)
 where
     I: IntoIterator<Item = Child>,
 {
     terminate_servers(servers);
     stop_strata();
-    let _ = stop_listener_on_port(LLAMA_PORT, root);
-    let _ = stop_listener_on_port(WHISPER_PORT, root);
+    let _ = stop_owned_port_only(LLAMA_PORT, root);
+    let _ = stop_owned_port_only(WHISPER_PORT, root);
 }
 
 /// Terminate the given managed-server child processes (kill the whole tree)
@@ -1581,15 +1738,17 @@ fn stop_listener_on_port(port: &str, root: &Path) -> bool {
             if pid == "0" || killed.iter().any(|k| k == pid) {
                 continue;
             }
+            let numeric_pid = pid.parse::<u32>().ok();
+            let owned_by_app = numeric_pid.is_some_and(|p| pid_matches_owned_record(root, port, p));
             match exe_path_for_pid(pid) {
-                Some(p) if path_is_under_root(&p, &root_lc) => {
-                    let numeric_pid = pid.parse().ok();
+                Some(p) if owned_by_app && path_is_under_root(&p, &root_lc) => {
                     log_memory_telemetry("before-stop", numeric_pid, false);
                     if kill_pid_tree(pid) {
                         let exited = wait_for_pid_exit(pid, Duration::from_secs(5));
                         log_memory_telemetry("stopped", numeric_pid, exited);
                         if exited {
                             killed.push(pid.to_string());
+                            clear_owned_process(root, port);
                         } else {
                             log::warn!("port {port}: managed listener PID {pid} did not exit");
                             free_of_strangers = false;
@@ -1599,10 +1758,9 @@ fn stop_listener_on_port(port: &str, root: &Path) -> bool {
                         free_of_strangers = false;
                     }
                 }
-                other => {
+                _ => {
                     log::warn!(
-                        "port {port}: PID {pid} (exe {}) is not under our install dir — leaving it alive",
-                        other.as_deref().unwrap_or("<unknown>")
+                        "port {port}: PID {pid} is not owned by this app — leaving it alive"
                     );
                     free_of_strangers = false;
                 }
@@ -1727,13 +1885,10 @@ fn stop_listener_on_port(port: &str, root: &Path) -> bool {
             return false;
         };
         let exe_canonical = std::fs::canonicalize(&exe_path).unwrap_or_else(|_| exe_path.clone());
-        if exe_canonical.starts_with(&root_canonical) {
+        if pid_matches_owned_record(root, port, pid) && exe_canonical.starts_with(&root_canonical) {
             pids_to_kill.push(pid);
         } else {
-            log::warn!(
-                "port {port}: PID {pid} (exe {}) is not under our install dir — leaving it alive",
-                exe_canonical.display()
-            );
+            log::warn!("port {port}: PID {pid} is not owned by this app — leaving it alive");
             return false;
         }
     }
@@ -1965,13 +2120,10 @@ fn linux_stop_listener_on_port(port: &str, root: &Path) -> bool {
         let exe_canonical =
             std::fs::canonicalize(cleaned_path).unwrap_or_else(|_| cleaned_path.to_path_buf());
 
-        if exe_canonical.starts_with(&root_canonical) {
+        if pid_matches_owned_record(root, port, pid) && exe_canonical.starts_with(&root_canonical) {
             pids_to_kill.push(pid);
         } else {
-            log::warn!(
-                "port {port}: PID {pid} (exe {}) is not under our install dir — leaving it alive",
-                exe_canonical.display()
-            );
+            log::warn!("port {port}: PID {pid} is not owned by this app — leaving it alive");
             return false;
         }
     }
@@ -3148,7 +3300,10 @@ fn verify_engine_runs_for_choice(
     }
     let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut child = match launch_hidden(staged_exe, &arg_refs) {
-        Ok(c) => c,
+        Ok(c) => {
+            record_owned_process(root, ENGINE_VERIFY_PORT, c.id());
+            c
+        }
         Err(_) => return false,
     };
     let verify_base = format!("http://127.0.0.1:{ENGINE_VERIFY_PORT}/v1");
@@ -3160,7 +3315,9 @@ fn verify_engine_runs_for_choice(
             &mut child,
         );
     terminate_child_tree(child);
-    if !stop_listener_on_port(ENGINE_VERIFY_PORT, root) {
+    let freed = stop_listener_on_port(ENGINE_VERIFY_PORT, root);
+    clear_owned_process(root, ENGINE_VERIFY_PORT);
+    if !freed {
         log::warn!(
             "local AI: verification port {ENGINE_VERIFY_PORT} remained occupied after candidate shutdown — rejecting verification"
         );
@@ -3479,6 +3636,7 @@ fn ensure_servers_for_route(
                 );
                 let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
                 if let Ok(child) = launch_hidden(&exe, &arg_refs) {
+                    record_owned_process(root, LLAMA_PORT, child.id());
                     started.push(child);
                 }
             }
@@ -3504,6 +3662,7 @@ fn ensure_servers_for_route(
                         "/v1/audio/transcriptions",
                     ],
                 ) {
+                    record_owned_process(root, WHISPER_PORT, child.id());
                     started.push(child);
                 }
             }

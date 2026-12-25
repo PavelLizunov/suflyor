@@ -15,6 +15,21 @@ use std::sync::{
 
 static EDIT: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_TEXT_ONLY: Mutex<Option<(u64, Config, ai::AiEndpoint)>> = Mutex::new(None);
+/// Normalized URL to which the currently typed `server-token` input belongs.
+/// Cleared whenever the form is reset or the URL changes so a typed secret for
+/// Server A can never be sent to Server B.
+static TYPED_TOKEN_URL: Mutex<Option<String>> = Mutex::new(None);
+
+fn clear_typed_token_origin() {
+    *TYPED_TOKEN_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+fn current_typed_token_origin() -> Option<String> {
+    TYPED_TOKEN_URL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
 
 fn clear_fallback(win: &SettingsWindow) {
     *FALLBACK_TEXT_ONLY.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -38,6 +53,7 @@ pub(crate) fn invalidate_pending(win: &SettingsWindow) {
 
 pub(crate) fn reset_server_form(win: &SettingsWindow) {
     invalidate(win, true);
+    clear_typed_token_origin();
     win.set_ai_local_bearer_input("".into());
     win.set_server_token("".into());
     win.set_server_clear_key(false);
@@ -60,12 +76,45 @@ fn saved_key<'a>(c: &'a Config, target: ModelTarget, url: &str) -> Option<&'a st
         .then_some(key)
 }
 
-fn draft_key(c: &Config, target: ModelTarget, url: &str, input: &str, clear: bool) -> String {
-    if input.trim().is_empty() && !clear {
-        saved_key(c, target, url).unwrap_or_default().to_owned()
+/// Resolve the bearer token for a candidate URL, refusing to forward a typed
+/// token unless `input_bound_url` explicitly normalizes to the SAME destination
+/// URL. This guarantees a key typed for Server A can never be sent to Server B
+/// even if the URL field changed without clearing the token field first.
+pub(crate) fn draft_key_bound(
+    c: &Config,
+    target: ModelTarget,
+    url: &str,
+    input: &str,
+    input_bound_url: Option<&str>,
+    clear: bool,
+) -> String {
+    let normalized_target = ai::normalize_compatible_base_url(url).ok();
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        if clear {
+            String::new()
+        } else {
+            saved_key(c, target, url).unwrap_or_default().to_owned()
+        }
+    } else if normalized_target.is_some()
+        && input_bound_url.and_then(|u| ai::normalize_compatible_base_url(u).ok())
+            == normalized_target
+    {
+        trimmed.to_owned()
     } else {
-        input.trim().to_owned()
+        String::new()
     }
+}
+
+#[cfg(test)]
+pub(crate) fn draft_key(
+    c: &Config,
+    target: ModelTarget,
+    url: &str,
+    input: &str,
+    clear: bool,
+) -> String {
+    draft_key_bound(c, target, url, input, Some(url), clear)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -224,7 +273,7 @@ fn show_models(w: &SettingsWindow, ids: Vec<String>, selected: &str, ru: bool) {
 
 // A separately saved vision token can inherit its address from the text route.
 // Keep it at that address when text moves. An unbound token has no safe recipient.
-fn retain_vision_token_origin(
+pub(crate) fn retain_vision_token_origin(
     vision_url: &mut String,
     vision_token: &mut String,
     old_text_url: &str,
@@ -277,9 +326,17 @@ fn apply_endpoint_with_vision(
         if route_changed {
             c.ai_local_prep_model.clear();
             c.ai_local_vision = false;
-            c.ai_local_recipe = None;
             c.ai_local_thinking_override = None;
         }
+        // Any server attached through the Model server / discovery editor is
+        // explicitly external — always clear any managed catalog recipe / Basalt
+        // pack file even when URL and model match a previously managed route so
+        // Basalt/PolyStrata cannot auto-start on the next launch.
+        if c.ai_local_recipe.is_some() {
+            c.ai_local_thinking_override = None;
+        }
+        c.ai_local_recipe = None;
+        c.ai_local_basalt_file.clear();
         if let Some(vision) = verified_vision {
             c.ai_local_vision = vision;
         }
@@ -287,6 +344,9 @@ fn apply_endpoint_with_vision(
         c.ai_local_base_url = endpoint.base_url;
         c.ai_local_model = endpoint.model;
         c.ai_local_bearer = endpoint.bearer;
+        // Any server attached through the Model server / discovery editor is
+        // explicitly external, even if it listens on :8080 or :8090.
+        c.ai_local_ownership = config::LocalServerOwnership::External;
     } else {
         retain_vision_token_origin(
             &mut c.vision_base_url,
@@ -412,8 +472,8 @@ fn same_connection(c: &Config, before: &Config) -> bool {
 }
 
 // Only publish the new route in memory after its atomic disk write succeeds.
-#[cfg(test)]
-fn save_verified<E>(
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn save_verified<E>(
     c: &mut Config,
     endpoint: ai::AiEndpoint,
     save: impl FnOnce(&Config) -> Result<(), E>,
@@ -435,7 +495,7 @@ fn save_verified_with_vision<E>(
 }
 
 fn uses_strata(c: &Config) -> bool {
-    local_ai::is_managed_strata_endpoint(&c.ai_endpoint(false).base_url)
+    local_ai::is_managed_strata_config(c)
         || c.vision_endpoint()
             .is_some_and(|e| local_ai::is_managed_strata_endpoint(&e.base_url))
 }
@@ -513,13 +573,14 @@ fn commit_verified_endpoint(
     ai::set_local_no_think(c.ai_provider == "local" && !c.ai_local_thinking);
     ai::set_reasoning_efforts(c.reasoning_efforts());
     let release_strata = before.ai_provider == "local"
-        && local_ai::is_managed_strata_endpoint(&before.ai_local_base_url)
+        && local_ai::is_managed_strata_config(before)
         && !uses_strata(&c)
         && local_ai::strata_running();
     let (url, key, model) = target(w).connection(&c);
     w.set_server_url(url.into());
     w.set_server_model(model.into());
     w.set_server_token("".into());
+    clear_typed_token_origin();
     w.set_server_key_saved(!key.is_empty());
     w.set_server_clear_key(false);
     w.set_server_vision(vision_verified);
@@ -562,11 +623,12 @@ fn finish(
             .ok()
             .as_deref()
             != Some(endpoint.base_url.as_str())
-        || draft_key(
+        || draft_key_bound(
             &c,
             target(w),
             &endpoint.base_url,
             w.get_server_token().as_str(),
+            current_typed_token_origin().as_deref(),
             w.get_server_clear_key(),
         ) != endpoint.bearer
         || (apply && w.get_server_model().trim() != endpoint.model)
@@ -694,21 +756,27 @@ fn submit(
         );
         return;
     }
-    let key = draft_key(
+    let key = draft_key_bound(
         &before,
         target(w),
         &url,
         w.get_server_token().as_str(),
+        current_typed_token_origin().as_deref(),
         w.get_server_clear_key(),
     );
+    let is_local = w.get_model_source_page() == 1;
     let endpoint = ai::AiEndpoint {
         base_url: url,
         bearer: key,
         model,
         protocol: ai::AiProtocol::OpenAiCompatible,
         reasoning_effort: None,
-        is_local: w.get_model_source_page() == 1,
-        local_policy: None,
+        is_local,
+        local_policy: is_local.then(|| {
+            overlay_backend::local_ai::catalog::LocalRequestPolicy::external(
+                before.ai_local_thinking,
+            )
+        }),
     };
     let want_vision = apply && w.get_server_vision();
     let request = ServerRequest::new(before, endpoint, apply, want_vision);
@@ -741,25 +809,54 @@ pub(super) fn wire(
         }
     });
     let weak = win.as_weak();
+    #[cfg(not(target_os = "macos"))]
     let shared = cfg.clone();
     win.on_server_edited(move |source_changed| {
         if let Some(w) = weak.upgrade() {
-            // Model editing can continue while /models loads. Only a completion
-            // depends on which ID was in the editor when its request started.
-            if source_changed || w.get_server_verifying() {
-                invalidate(&w, source_changed);
-            } else {
-                clear_fallback(&w);
+            #[cfg(target_os = "macos")]
+            {
+                super::on_macos_local_draft_edited(&w, source_changed);
+                return;
             }
-            if source_changed {
-                let c = shared.read();
-                w.set_server_key_saved(
-                    saved_key(&c, target(&w), w.get_server_url().as_str()).is_some(),
-                );
-                #[cfg(any(windows, target_os = "linux"))]
-                catalogue(&w, &c, "", &[]);
+            #[cfg(not(target_os = "macos"))]
+            {
+                // Model editing can continue while /models loads. Only a completion
+                // depends on which ID was in the editor when its request started.
+                if source_changed || w.get_server_verifying() {
+                    invalidate(&w, source_changed);
+                } else {
+                    clear_fallback(&w);
+                }
+                if source_changed {
+                    let norm_url =
+                        ai::normalize_compatible_base_url(w.get_server_url().as_str()).ok();
+                    let typed_token = w.get_server_token();
+                    if typed_token.trim().is_empty() {
+                        clear_typed_token_origin();
+                    } else {
+                        let mut bound = TYPED_TOKEN_URL.lock().unwrap_or_else(|p| p.into_inner());
+                        match (&*bound, &norm_url) {
+                            (Some(prev), Some(curr)) if prev == curr => {}
+                            (None, Some(curr)) => {
+                                *bound = Some(curr.clone());
+                            }
+                            _ => {
+                                *bound = None;
+                                drop(bound);
+                                w.set_server_token("".into());
+                                w.set_server_clear_key(false);
+                            }
+                        }
+                    }
+                    let c = shared.read();
+                    w.set_server_key_saved(
+                        saved_key(&c, target(&w), w.get_server_url().as_str()).is_some(),
+                    );
+                    #[cfg(any(windows, target_os = "linux"))]
+                    catalogue(&w, &c, "", &[]);
+                }
+                w.set_server_status("".into());
             }
-            w.set_server_status("".into());
         }
     });
     let weak = win.as_weak();
@@ -907,6 +1004,29 @@ mod tests {
         assert_eq!(
             draft_key(&c, ModelTarget::Local, same, " replacement ", false),
             "replacement"
+        );
+        // Typed key bound to server A MUST NOT be sent when destination URL changes to server B.
+        assert_eq!(
+            draft_key_bound(
+                &c,
+                ModelTarget::Local,
+                "https://example.invalid/b/v1",
+                "typed-for-a",
+                Some("https://example.invalid/a/v1"),
+                false,
+            ),
+            ""
+        );
+        assert_eq!(
+            draft_key_bound(
+                &c,
+                ModelTarget::Local,
+                "https://example.invalid/b/v1",
+                "typed-for-b",
+                Some("https://example.invalid/b/v1"),
+                false,
+            ),
+            "typed-for-b"
         );
     }
     #[test]

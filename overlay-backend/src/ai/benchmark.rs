@@ -298,7 +298,7 @@ pub struct SavedModelSpeed {
 fn scope(cfg: &crate::config::Config) -> (String, Option<String>) {
     use sha2::{Digest, Sha256};
     let root = crate::local_ai::default_root();
-    let engine = if crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url) {
+    let engine = if crate::local_ai::is_managed_strata_config(cfg) {
         crate::local_ai::strata_engine_version(&root).map(|v| format!("Strata {v}"))
     } else if crate::local_ai::is_managed_llama_config(cfg) {
         crate::local_ai::installed_engine_build(&root).map(|v| format!("llama.cpp b{v}"))

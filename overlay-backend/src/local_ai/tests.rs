@@ -2449,3 +2449,82 @@ fn zombie_status_parsers_and_linux_unwaited_child_exit_detection() {
         );
     }
 }
+
+#[test]
+fn external_ownership_protects_all_four_managed_ports_and_auto_skips_dubious_external_models() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (port, recipe) in [
+        (8080, Some("llamacpp-gemma4-12b")),
+        (8090, Some("strata-inkling-2-mini-sq10")),
+        (8091, Some("polystrata-qwen35-35b-a3b")),
+        (8092, Some("basalt-swift-qwen4-35b-a3b")),
+    ] {
+        let mut cfg = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: format!("http://127.0.0.1:{port}/v1"),
+            ai_local_model: "external-model".into(),
+            ai_local_recipe: recipe.map(str::to_string),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            ..Default::default()
+        };
+        assert!(!is_managed_llama_config(&cfg));
+        assert!(!is_managed_strata_config(&cfg));
+        assert!(!is_managed_basalt_config(&cfg));
+        assert!(!is_managed_polystrata_config(&cfg));
+        assert!(!catalog::desktop::selected(&cfg));
+        assert!(!repair_managed_model_state(&mut cfg, tmp.path()));
+    }
+
+    // Legacy Auto config pointing at :8080 or :8090 with a non-managed model ID
+    // (like Ollama/vLLM model "qwen3:8b") must not be misclassified or repaired.
+    let mut legacy_external_8080 = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+        ai_local_model: "qwen3:8b".into(),
+        ai_local_ownership: crate::config::LocalServerOwnership::Auto,
+        ..Default::default()
+    };
+    assert!(!is_managed_llama_config(&legacy_external_8080));
+    assert!(!repair_managed_model_state(
+        &mut legacy_external_8080,
+        tmp.path()
+    ));
+    assert_eq!(legacy_external_8080.ai_local_model, "qwen3:8b");
+
+    let legacy_external_8090 = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: "http://127.0.0.1:8090/v1".into(),
+        ai_local_model: "custom-vllm".into(),
+        ai_local_ownership: crate::config::LocalServerOwnership::Auto,
+        ..Default::default()
+    };
+    assert!(!is_managed_strata_config(&legacy_external_8090));
+}
+
+#[test]
+fn owned_process_record_never_claims_unrecorded_pid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let self_pid = std::process::id();
+    assert!(!pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+    assert!(!owns_recorded_llama_process(tmp.path()));
+
+    record_owned_process(tmp.path(), LLAMA_PORT, self_pid);
+    if process_start_time_token(self_pid).is_some() {
+        assert!(pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+        assert!(owns_recorded_llama_process(tmp.path()));
+        // A different PID must never match the recorded owner.
+        assert!(!pid_matches_owned_record(
+            tmp.path(),
+            LLAMA_PORT,
+            self_pid.wrapping_add(1)
+        ));
+    }
+    clear_owned_process(tmp.path(), LLAMA_PORT);
+    assert!(!pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+    // Verify Linux /proc/<pid>/stat starttime parser even when process comm contains spaces/parens.
+    let sample_stat = "4242 (llama (server)) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 987654321 100 50";
+    assert_eq!(
+        parse_linux_proc_stat_starttime(sample_stat),
+        Some(987_654_321)
+    );
+}

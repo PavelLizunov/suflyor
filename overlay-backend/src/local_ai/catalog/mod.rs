@@ -174,9 +174,10 @@ impl EngineCatalog {
         if !gateway_auto && !recipe.model_id.eq_ignore_ascii_case(model_id.trim()) {
             // Model settings are specific to the recipe, but an attached
             // engine remains external even on a port also used by llama.cpp.
+            let is_external = matches!(recipe.engine, EngineId::Maya | EngineId::Plinth);
             return LocalRequestPolicy {
-                engine: matches!(recipe.engine, EngineId::Maya | EngineId::Plinth)
-                    .then_some(recipe.engine),
+                engine: is_external.then_some(recipe.engine),
+                is_external,
                 ..legacy
             };
         }
@@ -193,6 +194,7 @@ impl EngineCatalog {
                 recipe.model_id.as_str(),
                 "inkling-2-mini-sq-10" | "inkling-2-mini-sq-15"
             ),
+            is_external: matches!(recipe.engine, EngineId::Maya | EngineId::Plinth),
         }
     }
 }

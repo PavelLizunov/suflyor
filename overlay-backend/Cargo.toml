@@ -128,6 +128,9 @@ windows = { version = "0.62", features = [
     "Win32_Security_Credentials",
     # Fixed drives, where Settings looks for a Strata the user installed.
     "Win32_Storage_FileSystem",
+    # Local TCP listener enumeration (GetExtendedTcpTable) for universal local model discovery.
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinSock",
 ] }
 # The `#[implement(IMMNotificationClient)]` macro expands against the direct
 # crate name even though `windows` re-exports its public types.

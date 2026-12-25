@@ -441,9 +441,7 @@ fn prior_engine(before: &config::Config) -> Prior {
     if before.ai_provider != "local" {
         return Prior::None;
     }
-    if local_ai::is_managed_strata_endpoint(&before.ai_local_base_url)
-        && local_ai::served_strata_model().is_some()
-    {
+    if local_ai::is_managed_strata_config(before) && local_ai::served_strata_model().is_some() {
         if let Some((dir, config)) = local_ai::running_strata_location() {
             return Prior::Strata(dir, config);
         }

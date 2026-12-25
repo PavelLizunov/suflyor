@@ -866,6 +866,34 @@ pub fn is_managed_strata_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, STRATA_PORT)
 }
 
+/// True when `cfg` points at a Suflyor-managed Strata server on `:8090` and NOT
+/// at an externally attached server on the same port.
+#[must_use]
+pub fn is_managed_strata_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_strata_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require a positive Strata signal so a legacy external
+    // OpenAI-compatible server on :8090 with an arbitrary model ID is not
+    // misclassified as managed Strata.
+    let model_lc = cfg.ai_local_model.trim().to_ascii_lowercase();
+    model_lc.is_empty()
+        || model_lc.starts_with("inkling")
+        || !cfg.ai_strata_dir.trim().is_empty()
+        || !cfg.ai_strata_config.trim().is_empty()
+        || cfg
+            .ai_local_recipe
+            .as_deref()
+            .and_then(super::catalog::active_catalog_engine_for_recipe)
+            == Some(super::catalog::EngineId::Strata)
+        || strata_running()
+}
+
 /// The oldest NVIDIA compute capability whose code the ready-made CUDA 13
 /// engine carries (upstream `CUDA13_MIN_ARCH`). Pascal (6.x) and Volta (7.0)
 /// are an experimental CUDA 12 opt-in there, not the guided install.
@@ -1951,7 +1979,7 @@ pub fn verify_strata_model(model: &str) -> Option<String> {
 
 /// PID of the currently running app-owned Strata child, if alive.
 #[must_use]
-pub(crate) fn running_strata_pid() -> Option<u32> {
+pub fn running_strata_pid() -> Option<u32> {
     let mut guard = STRATA_CHILD.lock().unwrap_or_else(|p| p.into_inner());
     let child = guard.as_mut()?;
     matches!(child.try_wait(), Ok(None)).then(|| child.id())
@@ -2340,8 +2368,9 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
             StrataStart::FailedToStart
         };
     }
-    // Owner-aware: a foreign :8080 listener stays; only ours is stopped.
-    let _ = free_llama_port(root);
+    // Stop ONLY a llama-server that Suflyor itself launched (verified by
+    // recorded PID + creation time); a user-started server on :8080 stays alive.
+    let _ = super::stop_owned_llama_only(root);
     log::info!("strata: using the server already running on :{STRATA_PORT}");
     StrataStart::Ready
 }
@@ -2349,10 +2378,11 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
     super::model_state::retain_local_vision_token_origin(cfg, STRATA_BASE_URL, true);
-    cfg.ai_local_bearer.clear();
     let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
+    cfg.ai_local_bearer.clear();
     cfg.ai_local_model = model_id.to_string();
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_quality = false;
     if route_changed {
@@ -2444,6 +2474,25 @@ mod tests {
         assert!(!is_managed_strata_endpoint("http://192.168.1.5:8090/v1"));
         assert!(!is_managed_strata_endpoint("https://127.0.0.1:8090/v1"));
         assert!(!super::super::is_managed_llama_endpoint(STRATA_BASE_URL));
+
+        let mut cfg = crate::config::Config::defaults();
+        cfg.ai_provider = "local".into();
+        cfg.ai_local_base_url = STRATA_BASE_URL.into();
+        assert!(is_managed_strata_config(&cfg));
+        cfg.ai_local_ownership = crate::config::LocalServerOwnership::External;
+        assert!(
+            !is_managed_strata_config(&cfg),
+            "explicit External ownership on :8090 must never be treated as managed Strata"
+        );
+        cfg.ai_local_base_url = super::super::LLAMA_BASE_URL.into();
+        assert!(
+            !super::super::is_managed_llama_config(&cfg),
+            "explicit External ownership on :8080 must never be treated as managed llama.cpp"
+        );
+        assert!(
+            !crate::deep_lock::cfg_is_managed_local(&cfg),
+            "explicit External ownership must stay two-state in deep_lock"
+        );
     }
 
     #[test]

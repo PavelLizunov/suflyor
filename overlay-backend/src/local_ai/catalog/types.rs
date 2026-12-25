@@ -408,6 +408,10 @@ pub struct LocalRequestPolicy {
     pub wire: ThinkingWireSupport,
     pub short_reasoning_budget_tokens: Option<u32>,
     pub is_guided_inkling: bool,
+    /// True when the user explicitly attached this endpoint as an external
+    /// server (never owned or stopped by Suflyor, and never blocked by deep
+    /// lock even when sharing :8080/:8090/:8091/:8092).
+    pub is_external: bool,
 }
 
 impl LocalRequestPolicy {
@@ -424,7 +428,16 @@ impl LocalRequestPolicy {
             wire: ThinkingWireSupport::llama_cpp(),
             short_reasoning_budget_tokens: None,
             is_guided_inkling: false,
+            is_external: false,
         }
+    }
+
+    /// Policy for an explicitly external OpenAI-compatible local server.
+    #[must_use]
+    pub const fn external(local_thinking: bool) -> Self {
+        let mut policy = Self::legacy(local_thinking);
+        policy.is_external = true;
+        policy
     }
 }
 

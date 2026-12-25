@@ -30,18 +30,63 @@ pub fn is_managed_polystrata_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, POLYSTRATA_PORT)
 }
 
+/// True when `cfg` points at a Suflyor-managed Basalt server on `:8092` and NOT
+/// at an externally attached server sharing the port.
+#[must_use]
+pub fn is_managed_basalt_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_basalt_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require positive managed Basalt signal (recipe, custom
+    // pack file, or empty model on the Basalt port).
+    cfg.ai_local_recipe
+        .as_deref()
+        .and_then(super::catalog::active_catalog_engine_for_recipe)
+        == Some(super::catalog::EngineId::Basalt)
+        || !cfg.ai_local_basalt_file.trim().is_empty()
+        || cfg.ai_local_model.trim().is_empty()
+}
+
+/// True when `cfg` points at a Suflyor-managed PolyStrata server on `:8091` and
+/// NOT at an externally attached server sharing the port.
+#[must_use]
+pub fn is_managed_polystrata_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require positive managed PolyStrata signal.
+    cfg.ai_local_recipe
+        .as_deref()
+        .and_then(super::catalog::active_catalog_engine_for_recipe)
+        == Some(super::catalog::EngineId::PolyStrata)
+        || cfg.ai_local_model.trim().is_empty()
+}
+
 /// True when `cfg` points at Suflyor's own managed `llama.cpp` server on :8080
-/// and NOT at an externally attached server (such as Project Maya on :8080) or
-/// another actively matched catalog engine.
+/// and NOT at an externally attached server (such as Project Maya, llama-swap,
+/// or any discovered server on :8080) or another actively matched catalog engine.
 #[must_use]
 pub fn is_managed_llama_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External {
+        return false;
+    }
     if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
         return false;
     }
     if is_external_catalog_config(cfg) {
         return false;
     }
-    match cfg
+    let recipe_allows_llama = match cfg
         .ai_local_recipe
         .as_deref()
         .map(str::trim)
@@ -60,7 +105,29 @@ pub fn is_managed_llama_config(cfg: &crate::config::Config) -> bool {
                 None => true,
             }
         }
+    };
+    if !recipe_allows_llama {
+        return false;
     }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto` configs without explicit ownership: treat :8080 as managed
+    // llama.cpp only when the config carries a positive managed signal (empty
+    // default model, bundled/custom GGUF filename, quality tier, LlamaCpp
+    // recipe, or Suflyor actively owns the :8080 listener). A legacy external
+    // server with a non-GGUF model ID like "qwen3:8b" is not repaired/reclaimed.
+    let model_lc = cfg.ai_local_model.trim().to_ascii_lowercase();
+    model_lc.is_empty()
+        || model_lc.ends_with(".gguf")
+        || !cfg.ai_local_custom_gguf.trim().is_empty()
+        || cfg.ai_local_quality
+        || cfg
+            .ai_local_recipe
+            .as_deref()
+            .and_then(super::catalog::active_catalog_engine_for_recipe)
+            == Some(super::catalog::EngineId::LlamaCpp)
+        || super::owns_recorded_llama_process(&super::default_root())
 }
 
 /// True when `cfg` explicitly selects an `ExternalOnly` local engine (such as

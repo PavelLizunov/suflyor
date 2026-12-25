@@ -173,20 +173,23 @@ Column {
     C.WrapBlock {
       visible: root.catalogueOpen
       C.StatusLine { text: root.p("local-hardware-line", ""); tone: "muted" }
-      C.SettingsFieldRow {
-        C.SettingsLineEdit {
-          Layout.fillWidth: true
-          Layout.minimumWidth: 0
-          placeholderText: root.tr("Search models…")
-          text: root.query
-          onTextEdited: root.set("model-search", text)
-        }
+      C.SettingsButtonsRow {
         C.SettingsButton {
-          compact: true
-          text: root.tr("Search again")
+          text: root.tr(root.searching ? "Looking for local models…" : "Find local models on this computer")
           enabled: !root.searching
           onClicked: root.call("catalogue-refresh")
         }
+        C.SettingsButton {
+          visible: root.searching
+          compact: true
+          text: root.tr("Cancel")
+          onClicked: root.call("found-models-cancel")
+        }
+      }
+      C.SettingsLineEdit {
+        placeholderText: root.tr("Search models…")
+        text: root.query
+        onTextEdited: root.set("model-search", text)
       }
       C.SettingsFieldRow {
         C.DarkCheck {
