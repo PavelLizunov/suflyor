@@ -1979,7 +1979,7 @@ pub fn verify_strata_model(model: &str) -> Option<String> {
 
 /// PID of the currently running app-owned Strata child, if alive.
 #[must_use]
-pub(crate) fn running_strata_pid() -> Option<u32> {
+pub fn running_strata_pid() -> Option<u32> {
     let mut guard = STRATA_CHILD.lock().unwrap_or_else(|p| p.into_inner());
     let child = guard.as_mut()?;
     matches!(child.try_wait(), Ok(None)).then(|| child.id())
@@ -2376,6 +2376,7 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
+    super::model_state::retain_local_vision_token_origin(cfg, STRATA_BASE_URL, true);
     let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
     cfg.ai_local_bearer.clear();

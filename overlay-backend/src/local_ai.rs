@@ -425,6 +425,7 @@ pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResul
 /// wins over stale preferences, and the bundled single-model server never
 /// inherits an external prep-model id.
 pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
+    model_state::retain_local_vision_token_origin(cfg, LLAMA_BASE_URL, true);
     cfg.ai_provider = "local".to_string();
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
     cfg.ai_local_bearer.clear();

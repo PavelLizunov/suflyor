@@ -4883,19 +4883,21 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 } else if overlay_backend::local_ai::is_managed_strata_config(&snap)
                                 {
                                     let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                                    let (started_own, start) =
+                                    let strata_pid_before =
+                                        overlay_backend::local_ai::running_strata_pid();
+                                    let (used_running, start) =
                                         if overlay_backend::local_ai::strata_reachable()
                                             && !overlay_backend::local_ai::strata_running()
                                         {
                                             (
-                                                false,
+                                                true,
                                                 overlay_backend::local_ai::use_running_strata(
                                                     &root,
                                                 ),
                                             )
                                         } else {
                                             (
-                                                true,
+                                                false,
                                                 overlay_backend::local_ai::start_strata(
                                                     &root,
                                                     &no_cancel,
@@ -4903,11 +4905,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                                 ),
                                             )
                                         };
+                                    let strata_pid_after =
+                                        overlay_backend::local_ai::running_strata_pid();
+                                    let spawned_new_strata = !used_running
+                                        && strata_pid_after.is_some()
+                                        && strata_pid_after != strata_pid_before;
                                     let ready_strata =
                                         start == overlay_backend::local_ai::StrataStart::Ready;
                                     (
                                         false,
-                                        started_own && ready_strata,
+                                        spawned_new_strata && ready_strata,
                                         if ready_strata {
                                             overlay_backend::local_ai::ModelSwitch::Switched
                                         } else {
@@ -4917,24 +4924,25 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     )
                                 } else if overlay_backend::local_ai::is_managed_llama_config(&snap)
                                 {
-                                    let choice = {
-                                        let mut c = cfg_unlock.write();
-                                        // Repair a stale persisted tier before selecting the
-                                        // launch target. A genuinely selected model that
-                                        // then fails readiness is still an unlock failure.
-                                        let _ =
-                                            overlay_backend::local_ai::repair_managed_model_state(
-                                                &mut c, &root,
-                                            );
+                                    // Repair a stale persisted tier on a local clone before
+                                    // selecting the launch target without mutating live
+                                    // `cfg_unlock`, so the post-start `same_local_route`
+                                    // check does not mistake our own repair for an external
+                                    // route switch.
+                                    let mut repair_probe = snap.clone();
+                                    let _ = overlay_backend::local_ai::repair_managed_model_state(
+                                        &mut repair_probe,
+                                        &root,
+                                    );
+                                    let choice =
                                         overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                                            &c.ai_local_model,
-                                            c.ai_local_quality,
-                                            &c.ai_local_custom_gguf,
+                                            &repair_probe.ai_local_model,
+                                            repair_probe.ai_local_quality,
+                                            &repair_probe.ai_local_custom_gguf,
                                             overlay_backend::local_ai::LocalContextPreset::from_config(
-                                                &c.ai_local_context,
+                                                &repair_probe.ai_local_context,
                                             ),
-                                        )
-                                    };
+                                        );
                                     let (res, children) =
                                         overlay_backend::local_ai::restart_llama_server_for_unlock(
                                             &root, choice,
@@ -4967,13 +4975,20 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             if !c.deep_lock || !c.same_local_route(&before) {
                                 None
                             } else {
+                                let mut next = c.clone();
+                                if overlay_backend::local_ai::is_managed_llama_config(&next) {
+                                    let _ = overlay_backend::local_ai::repair_managed_model_state(
+                                        &mut next, &root,
+                                    );
+                                }
                                 overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                    &mut c, &root,
+                                    &mut next, &root,
                                 );
-                                c.deep_lock = false;
-                                c.suppress_tiles = target_listening;
-                                match overlay_backend::config::save(&c) {
+                                next.deep_lock = false;
+                                next.suppress_tiles = target_listening;
+                                match overlay_backend::config::save(&next) {
                                     Ok(()) => {
+                                        *c = next;
                                         overlay_backend::deep_lock::set_deep_lock_active(false);
                                         Some((
                                             c.ui_is_ru(),
@@ -4982,8 +4997,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                         ))
                                     }
                                     Err(e) => {
-                                        c.deep_lock = true;
-                                        c.suppress_tiles = true;
                                         eprintln!(
                                             "[overlay-host] deep lock release save failed; lock kept: {e:#}"
                                         );

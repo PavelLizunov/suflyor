@@ -3657,6 +3657,7 @@ pub(crate) fn wire_strata(
                             });
                         }
                     };
+                    let strata_pid_before = overlay_backend::local_ai::running_strata_pid();
                     let outcome = if running_strata {
                         overlay_backend::local_ai::use_running_strata(&root)
                     } else if let Some(f) = &selected_config {
@@ -3664,6 +3665,10 @@ pub(crate) fn wire_strata(
                     } else {
                         overlay_backend::local_ai::start_strata(&root, &cancel, &on)
                     };
+                    let strata_pid_after = overlay_backend::local_ai::running_strata_pid();
+                    let spawned_new_strata = !running_strata
+                        && strata_pid_after.is_some()
+                        && strata_pid_after != strata_pid_before;
                     strata_ready = outcome == overlay_backend::local_ai::StrataStart::Ready;
                     let mut save_notice = None;
                     if strata_ready {
@@ -3723,8 +3728,11 @@ pub(crate) fn wire_strata(
                                 true
                             }
                         };
-                        if stop_spawned_strata && !running_strata {
-                            overlay_backend::local_ai::stop_strata();
+                        if stop_spawned_strata {
+                            if spawned_new_strata {
+                                overlay_backend::local_ai::stop_strata();
+                            }
+                            strata_ready = overlay_backend::local_ai::strata_running();
                         }
                     } else if let Some(choice) = previous.filter(|_| {
                         let c = cfg_t.read();

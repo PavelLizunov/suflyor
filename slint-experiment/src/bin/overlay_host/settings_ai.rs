@@ -41,6 +41,7 @@ static MACOS_DRAFT_KEY_URL: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 pub(crate) fn clear_macos_local_draft() {
     MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
+    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
     *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
 }
@@ -52,6 +53,7 @@ pub(crate) fn clear_macos_local_draft() {
 #[cfg(target_os = "macos")]
 pub(super) fn on_macos_local_draft_edited(win: &SettingsWindow, url_changed: bool) {
     MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
+    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
     *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     win.set_ai_local_test_result(SharedString::default());
     if url_changed {
@@ -138,6 +140,7 @@ fn macos_local_draft_models(win: &SettingsWindow, cfg: &overlay_backend::config:
         return;
     };
     let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
     win.set_ai_local_test_result(SharedString::from(if ru {
         "Загружаю модели…"
     } else {
@@ -257,6 +260,7 @@ pub(crate) fn verify_and_apply_macos_local(
         return;
     }
     let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
     win.set_ai_local_test_result(SharedString::from(if ru {
         "Проверка…"
     } else {
@@ -1069,6 +1073,8 @@ pub(crate) fn fetch_models(
     target: ModelTarget,
 ) {
     let ticket = target.generation().fetch_add(1, Ordering::Relaxed) + 1;
+    #[cfg(target_os = "macos")]
+    let macos_draft_gen = MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let (base_url, bearer, provider, local_policy) = {
             let c = cfg.read();
@@ -1121,6 +1127,21 @@ pub(crate) fn fetch_models(
         };
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
+            #[cfg(target_os = "macos")]
+            if matches!(target, ModelTarget::Local) {
+                if MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst) != macos_draft_gen {
+                    return;
+                }
+                let live_norm = overlay_backend::ai::normalize_compatible_base_url(
+                    w.get_ai_local_base_url_input().as_str(),
+                )
+                .ok();
+                let fetched_norm =
+                    overlay_backend::ai::normalize_compatible_base_url(&base_url).ok();
+                if live_norm != fetched_norm {
+                    return;
+                }
+            }
             let c = cfg.read();
             if !target.still_current(&c, &base_url, &bearer, &provider, ticket) {
                 return;
@@ -2489,6 +2510,14 @@ pub(crate) fn wire_ai_settings(
             let test_endpoint = {
                 let c = cfg_c.read();
                 let raw_url = w.get_ai_local_base_url_input().to_string();
+                if raw_url.trim().is_empty() {
+                    w.set_ai_local_test_result(SharedString::from(if ui_is_ru {
+                        "Введите HTTP- или HTTPS-адрес сервера."
+                    } else {
+                        "Enter an HTTP or HTTPS server address."
+                    }));
+                    return;
+                }
                 let typed_key = w.get_ai_local_bearer_input().to_string();
                 let bound_url = MACOS_DRAFT_KEY_URL
                     .lock()
@@ -2498,8 +2527,8 @@ pub(crate) fn wire_ai_settings(
                     overlay_backend::ai::normalize_compatible_base_url(&c.ai_local_base_url).ok();
                 let draft_norm =
                     overlay_backend::ai::normalize_compatible_base_url(&raw_url).ok();
-                let draft_overrides_saved = !raw_url.trim().is_empty()
-                    && (draft_norm != saved_norm || !typed_key.trim().is_empty());
+                let draft_overrides_saved =
+                    draft_norm != saved_norm || !typed_key.trim().is_empty();
                 if draft_overrides_saved {
                     let draft_model = {
                         let idx = w.get_ai_local_model_index();

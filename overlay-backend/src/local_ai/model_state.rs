@@ -29,12 +29,40 @@ pub fn default_root() -> PathBuf {
     })
 }
 
+/// Preserve the origin URL of a separately saved `vision_local_bearer` that
+/// previously inherited `ai_local_base_url`, so moving the text route to
+/// another server (managed llama.cpp, Strata, Basalt, or another external host)
+/// never sends the old Vision token to the new text endpoint. When switching to
+/// a managed local engine on the SAME URL (which never accepts bearer auth) or
+/// when the previous URL cannot be normalized, clear the unbound token.
+pub(crate) fn retain_local_vision_token_origin(
+    cfg: &mut crate::config::Config,
+    new_text_url: &str,
+    new_is_managed: bool,
+) {
+    if !cfg.vision_local_base_url.trim().is_empty() || cfg.vision_local_bearer.is_empty() {
+        return;
+    }
+    let new_norm = crate::ai::normalize_compatible_base_url(new_text_url).ok();
+    match crate::ai::normalize_compatible_base_url(&cfg.ai_local_base_url) {
+        Ok(old) if new_norm.as_deref() != Some(old.as_str()) => {
+            cfg.vision_local_base_url = old;
+        }
+        Ok(_) if new_is_managed => {
+            cfg.vision_local_bearer.clear();
+        }
+        Err(_) => cfg.vision_local_bearer.clear(),
+        _ => {}
+    }
+}
+
 /// Persist a successfully started managed or user-selected model.
 pub fn apply_llama_choice(
     cfg: &mut crate::config::Config,
     root: &Path,
     choice: &ManagedLlamaChoice,
 ) {
+    retain_local_vision_token_origin(cfg, LLAMA_BASE_URL, true);
     let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
     cfg.ai_local_bearer.clear();
@@ -647,5 +675,59 @@ mod managed_bearer_isolation_tests {
             cfg_strata.ai_local_bearer.is_empty(),
             "apply_strata_choice must clear external bearer before pointing at managed :8090"
         );
+    }
+
+    #[test]
+    fn switching_to_managed_engines_never_leaks_separate_vision_local_bearer() {
+        let root = Path::new("/nonexistent-test-root");
+        // Separate vision token inheriting external :19123 -> moving text to Strata :8090
+        // must pin vision_local_base_url to :19123 so F8 never sends that token to :8090.
+        let mut cfg_move = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_bearer: "text-secret".into(),
+            ai_local_model: "ext-model".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "vision-secret".into(),
+            vision_local_model: "ext-vision".into(),
+            ..crate::config::Config::default()
+        };
+        apply_strata_choice(&mut cfg_move, "strata-model");
+        assert_eq!(cfg_move.ai_local_base_url, STRATA_BASE_URL);
+        assert_eq!(cfg_move.vision_local_base_url, "http://127.0.0.1:19123/v1");
+        assert_eq!(cfg_move.vision_local_bearer, "vision-secret");
+        let vep = cfg_move.vision_endpoint().expect("vision endpoint");
+        assert_eq!(vep.base_url, "http://127.0.0.1:19123/v1");
+        assert_eq!(vep.bearer, "vision-secret");
+
+        // Same check for apply_llama_choice moving from :19123 -> :8080.
+        let mut cfg_llama = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        let choice = ManagedLlamaChoice::new(false, LocalContextPreset::from_config(""));
+        apply_llama_choice(&mut cfg_llama, root, &choice);
+        assert_eq!(cfg_llama.vision_local_base_url, "http://127.0.0.1:19123/v1");
+
+        // External server on :8090 itself switching to Managed Strata :8090 must clear
+        // the unbound inherited vision token so managed Strata never receives it.
+        let mut cfg_same_port = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: STRATA_BASE_URL.into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "ext-8090-vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        apply_strata_choice(&mut cfg_same_port, "strata-model");
+        assert!(cfg_same_port.vision_local_bearer.is_empty());
     }
 }

@@ -576,6 +576,11 @@ pub fn apply_switch_to_config(
     let prev_url_norm = previous.ai_local_base_url.trim().trim_end_matches('/');
     let mut endpoint_changed = false;
     if let Some(url) = server.base_url() {
+        crate::local_ai::model_state::retain_local_vision_token_origin(
+            &mut next,
+            url,
+            server.is_owned(),
+        );
         endpoint_changed = !prev_url_norm.eq_ignore_ascii_case(url.trim().trim_end_matches('/'));
         next.ai_local_base_url = url.to_string();
     }
