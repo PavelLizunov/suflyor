@@ -258,6 +258,19 @@ pub(crate) fn record_p100_success_if_current(
     }
 }
 
+/// Record a transient transport failure on a P100 endpoint and return the
+/// updated generation so a subsequent retry in the same request can still
+/// restore `LiveState::Available` when it succeeds.
+pub(crate) fn record_p100_transport_unavailable(
+    endpoint: &AiEndpoint,
+    generation: u64,
+) -> Option<u64> {
+    if !is_p100_endpoint(endpoint) {
+        return None;
+    }
+    crate::guided_setup::p100::record_unavailable_if_current(generation)
+}
+
 /// When a Ninitux AI (P100) request fails because the model was swapped or the
 /// worker went offline (`400`/`404`/`422`/`503`) or transport failed, refresh
 /// the live gateway status once (guarded by `generation` so a stale reply never

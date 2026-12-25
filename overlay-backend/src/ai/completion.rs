@@ -1,8 +1,8 @@
 use super::control::{
     apply_local_no_think, apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache,
     apply_reasoning_effort, http_client_for_endpoint, http_client_for_url, is_p100_endpoint,
-    record_p100_success_if_current, refresh_p100_model_on_error, resolve_managed_mlx_endpoint,
-    transport_failure_kind, PROMPT_CACHE,
+    record_p100_success_if_current, record_p100_transport_unavailable, refresh_p100_model_on_error,
+    resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
 };
 use super::pricing::TokenUsage;
 use super::provider;
@@ -238,7 +238,11 @@ async fn complete_with_usage_unlocked(
                         return Err(e);
                     }
                     P100RetryDecision::MarkUnavailableKeepBudget => {
-                        let _ = refresh_p100_model_on_error(&resolved, None, p100_gen).await;
+                        if let Some(next_gen) =
+                            record_p100_transport_unavailable(&resolved, p100_gen)
+                        {
+                            p100_gen = next_gen;
+                        }
                     }
                     P100RetryDecision::NormalLoop => {}
                 }

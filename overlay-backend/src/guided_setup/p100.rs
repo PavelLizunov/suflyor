@@ -79,10 +79,23 @@ fn live_lock() -> &'static RwLock<LiveState> {
     LIVE_STATE.get_or_init(|| RwLock::new(LiveState::Unchecked))
 }
 
+#[cfg(test)]
+static LIVE_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Serialize tests across `overlay-backend` that read or mutate global P100
+/// [`LiveState`] / [`LIVE_GENERATION`].
+#[cfg(test)]
+pub(crate) fn live_state_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    LIVE_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+}
+
 /// Begin a new live-state check generation. Older in-flight checks comparing
 /// against this generation will be ignored before mutating global state.
 #[must_use]
 pub fn begin_live_update() -> u64 {
+    let _guard = live_lock().write();
     LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1
 }
 
@@ -129,10 +142,15 @@ pub fn record_status(status: &Status) -> LiveState {
 pub fn record_status_if_current(generation: u64, status: &Status) -> Option<(LiveState, u64)> {
     let next = live_state_from_status(status);
     let mut guard = live_lock().write().ok()?;
-    if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
-        return None;
-    }
-    let next_gen = LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let next_gen = generation.wrapping_add(1);
+    LIVE_GENERATION
+        .compare_exchange(
+            generation,
+            next_gen,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .ok()?;
     *guard = next.clone();
     Some((next, next_gen))
 }
@@ -181,10 +199,15 @@ pub fn record_unavailable() {
 /// Atomically advances [`LIVE_GENERATION`] and returns the new generation.
 pub fn record_unavailable_if_current(generation: u64) -> Option<u64> {
     let mut guard = live_lock().write().ok()?;
-    if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
-        return None;
-    }
-    let next_gen = LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let next_gen = generation.wrapping_add(1);
+    LIVE_GENERATION
+        .compare_exchange(
+            generation,
+            next_gen,
+            std::sync::atomic::Ordering::SeqCst,
+            std::sync::atomic::Ordering::SeqCst,
+        )
+        .ok()?;
     *guard = LiveState::Unavailable;
     Some(next_gen)
 }

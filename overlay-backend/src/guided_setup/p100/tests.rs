@@ -459,13 +459,9 @@ fn validate_status_accepts_busy_with_empty_model() {
     assert_eq!(validate_status(status.clone(), &identity), Ok(status));
 }
 
-static LIVE_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
 #[test]
 fn stale_p100_generation_cannot_overwrite_newer_live_state() {
-    let _guard = LIVE_STATE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = live_state_test_lock();
     let g1 = begin_live_update();
     let g2 = begin_live_update();
     let newer = Status {
@@ -500,9 +496,7 @@ fn stale_p100_generation_cannot_overwrite_newer_live_state() {
 
 #[test]
 fn concurrent_request_cannot_roll_back_model_refreshed_by_peer() {
-    let _guard = LIVE_STATE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = live_state_test_lock();
     let shared_start_gen = begin_live_update();
     assert!(record_connected_if_current(shared_start_gen, "model-a"));
     // Both parallel requests observe the same starting generation.
@@ -541,9 +535,7 @@ fn concurrent_request_cannot_roll_back_model_refreshed_by_peer() {
 
 #[test]
 fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() {
-    let _guard = LIVE_STATE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|p| p.into_inner());
+    let _guard = live_state_test_lock();
     let cfg: crate::config::SharedConfig =
         std::sync::Arc::new(parking_lot::RwLock::new(crate::config::Config {
             ai_provider: crate::config::P100_PROVIDER.into(),
@@ -587,6 +579,26 @@ fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() 
         live_state(),
         LiveState::Available {
             model: "model-new".into()
+        }
+    );
+    reset_live_state();
+}
+
+#[test]
+fn transport_retry_uses_returned_generation_to_restore_availability() {
+    let _guard = live_state_test_lock();
+    let g0 = begin_live_update();
+    assert!(record_connected_if_current(g0, "model-a"));
+    // Transport failure marks Unavailable and hands the caller the next generation.
+    let g1 = record_unavailable_if_current(g0).expect("current gen advances");
+    assert_eq!(live_state(), LiveState::Unavailable);
+    assert!(!record_connected_if_current(g0, "model-a"));
+    // Succeeding on retry with `g1` restores Available.
+    assert!(record_connected_if_current(g1, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-a".into()
         }
     );
     reset_live_state();

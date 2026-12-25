@@ -1012,6 +1012,7 @@ fn zonos_selection_survives_round_trip_and_local_voice_restore() {
 
 #[test]
 fn p100_route_is_ordinary_openai_compatible_remote() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     assert_eq!(cfg.ai_provider, P100_PROVIDER);
@@ -1181,6 +1182,7 @@ fn p100_debug_loopback_is_rejected_without_the_test_feature() {
 
 #[test]
 fn p100_route_round_trips_and_survives_unrelated_settings_edits() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config.json");
     let mut cfg = p100_prior_config();
@@ -2765,6 +2767,7 @@ fn cloud_vision_flag_is_fail_closed_by_default_and_preserved_across_migration_an
 
 #[test]
 fn p100_vision_is_a_separate_explicit_scoped_route() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = Config::defaults();
     cfg.vision_provider = "p100".into();
     assert!(cfg.vision_endpoint().is_none());
