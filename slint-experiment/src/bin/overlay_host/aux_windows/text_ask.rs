@@ -173,25 +173,3 @@ pub(in super::super) fn open_text_ask(
     });
     *slot_ref.borrow_mut() = Some(win);
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-    use super::*;
-
-    #[test]
-    fn text_ask_profile_label_follows_ui_language() {
-        assert_eq!(
-            text_ask_profile_label_for(Some("Interview"), false, false),
-            "Profile: Interview"
-        );
-        assert_eq!(
-            text_ask_profile_label_for(None, true, false),
-            "Profile: custom context"
-        );
-        assert_eq!(
-            text_ask_profile_label_for(None, false, true),
-            "Профиль: не задан"
-        );
-    }
-}

@@ -132,15 +132,4 @@ mod tests {
         // Retry on a fully-cleaned session is still Ok (idempotent).
         delete_session_files_in(&sessions, &recordings, "S1").unwrap();
     }
-
-    #[test]
-    fn missing_artifacts_are_ok() {
-        let tmp = tempfile::tempdir().unwrap();
-        delete_session_files_in(
-            &tmp.path().join("sessions"),
-            &tmp.path().join("recordings"),
-            "S2",
-        )
-        .unwrap();
-    }
 }

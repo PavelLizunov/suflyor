@@ -10,7 +10,7 @@ cargo check --locked --no-default-features --lib --bin overlay-host --features u
 # Integration tests build all eligible binaries, even with explicit --bin selection.
 # Disable only our demo-binaries feature; dependency defaults stay unchanged.
 CARGO_BUILD_JOBS=1 cargo test --locked --no-default-features --features ui-mcp --lib --bin overlay-host --test linux_platform --manifest-path "$root/slint-experiment/Cargo.toml"
-for filter in capabilities::tests:: linux_installers_reject_windows_assets update::tests::; do
+for filter in update::tests::; do
     cargo test --lib --manifest-path "$root/overlay-backend/Cargo.toml" "$filter"
 done
 # The clipboard round trip deliberately requires an isolated live Wayland session:

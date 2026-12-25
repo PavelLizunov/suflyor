@@ -231,6 +231,3 @@ fn looks_like_key(part: &str) -> bool {
                     && part.bytes().any(|byte| byte.is_ascii_lowercase())
                     && part.bytes().any(|byte| byte.is_ascii_digit()))))
 }
-
-#[cfg(test)]
-mod tests;

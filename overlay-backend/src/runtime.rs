@@ -48,8 +48,6 @@ mod terms;
 mod trigger_detect;
 
 pub use stream_frames::{StreamFrames, StreamUpdate};
-#[cfg(test)]
-use summary_plan::prompt_fits_context;
 pub use summary_plan::{
     build_summary_reduce_seed, build_summary_seed, build_summary_seed_from_formatted,
     format_transcript_for_summary, split_transcript_for_map, summary_gate, summary_system_prompt,

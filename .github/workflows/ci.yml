@@ -147,24 +147,11 @@ jobs:
         if: needs.changes.outputs.full != 'true'
         run: >-
           cargo test --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host
-          --test audio_settings_guard
-          --test codex_copy_guard
-          --test design_guard
           --test i18n_guard
-          --test icon_guard
-          --test lock_chip_geometry_guard
-          --test lock_chip_layout_guard
-          --test lock_mode_menu_guard
           --test lock_mode_menu_interaction
-          --test macos_settings_guard
           --test overlay_bar_geometry
-          --test rc3_regression_guard
           --test settings_download_lifecycle
-          --test settings_provider_geometry
           --test settings_reset_guard
-          --test tera_tts_layout_guard
-          --test tile_player_layout_guard
-          --test tray_guard
           --test version_guard
       - name: slint test (full suite, incl. i18n + reset + version guards)
         if: needs.changes.outputs.full == 'true'

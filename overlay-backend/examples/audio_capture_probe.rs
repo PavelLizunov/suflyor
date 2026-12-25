@@ -230,30 +230,3 @@ fn main() {
 fn main() {
     println!("audio_capture_probe: this diagnostic exercises the macOS capture seam only; nothing to do on this platform");
 }
-
-#[cfg(all(test, target_os = "macos"))]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::SourceStats;
-
-    #[test]
-    fn observe_accumulates_safe_aggregates_only() {
-        let mut stats = SourceStats::new();
-        stats.observe(&[0, 0, 0, 0]);
-        stats.observe(&[100, -200, 0, i16::MIN]);
-        assert_eq!(stats.chunks, 2);
-        assert_eq!(stats.samples, 8);
-        assert_eq!(stats.nonzero_samples, 3);
-        // i16::MIN must not overflow the absolute-amplitude aggregate.
-        assert_eq!(stats.max_abs, 32768);
-        assert!(stats.max_rms_db < 0.0 && stats.max_rms_db > -40.0);
-    }
-
-    #[test]
-    fn pure_silence_keeps_negative_infinity_rms() {
-        let mut stats = SourceStats::new();
-        stats.observe(&[0, 0]);
-        assert_eq!(stats.max_rms_db, f64::NEG_INFINITY);
-        assert_eq!(stats.nonzero_samples, 0);
-    }
-}

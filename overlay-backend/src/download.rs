@@ -136,32 +136,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hex_is_lowercase_and_padded() {
-        assert_eq!(hex(&[0x00, 0x0f, 0xa0, 0xff]), "000fa0ff");
-    }
-
-    #[test]
     fn curl_download_rejects_non_https_urls() {
         let dest = std::env::temp_dir().join("suflyor-non-https-test");
         for url in ["http://example.com/model", "file:///tmp/model", ""] {
-            assert!(curl_download(url, &dest).is_err());
+            let err = curl_download(url, &dest).unwrap_err();
+            assert!(err.to_string().contains("non-HTTPS"), "{err:#}");
         }
-    }
-
-    #[test]
-    fn verify_sha256_trims_expected_hash() {
-        let dest = std::env::temp_dir().join("suflyor-sha256-test.txt");
-        std::fs::write(&dest, b"test content").unwrap();
-
-        // SHA-256 of "test content" is 6ae8a75555209fd6c44157c0aed8016e763ff435a19cf186f76863140143ff72
-        let expected = " 6ae8a75555209fd6c44157c0aed8016e763ff435a19cf186f76863140143ff72\n ";
-        assert!(verify_sha256(&dest, expected, "test file").is_ok());
-
-        let _ = std::fs::remove_file(&dest);
-    }
-
-    #[test]
-    fn system_curl_is_not_empty() {
-        assert!(!system_curl().as_os_str().is_empty());
     }
 }

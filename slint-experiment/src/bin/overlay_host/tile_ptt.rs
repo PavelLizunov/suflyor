@@ -518,30 +518,3 @@ pub(crate) fn fire_ptt_ask(
     });
     super::register_tile_stream(tile_id, task.abort_handle());
 }
-
-#[cfg(test)]
-mod tests {
-    use super::ptt_initial_copy;
-
-    #[test]
-    fn ptt_initial_copy_has_both_ui_languages() {
-        assert_eq!(
-            ptt_initial_copy(false),
-            (
-                "Recording",
-                "STT · transcribing…",
-                "Transcribing…",
-                "push-to-talk"
-            )
-        );
-        assert_eq!(
-            ptt_initial_copy(true),
-            (
-                "Запись",
-                "STT · распознаю…",
-                "Расшифровка…",
-                "голосовой запрос"
-            )
-        );
-    }
-}

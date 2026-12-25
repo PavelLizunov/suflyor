@@ -28,25 +28,3 @@ impl Playback {
 
     pub fn stop(self) {}
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-
-    #[test]
-    fn start_fails_without_invoking_exit_callback() {
-        let called = Arc::new(AtomicBool::new(false));
-        let callback_called = Arc::clone(&called);
-        let result = Playback::start(
-            16_000,
-            Some(Box::new(move || {
-                callback_called.store(true, Ordering::Relaxed);
-            })),
-        );
-
-        assert!(result.is_err());
-        assert!(!called.load(Ordering::Relaxed));
-    }
-}

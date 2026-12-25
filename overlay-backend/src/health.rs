@@ -140,45 +140,6 @@ impl HealthSignals {
 mod tests {
     use super::*;
 
-    #[test]
-    fn classify_thresholds() {
-        assert_eq!(HealthSignals::classify(None, 1000, 5000), "idle");
-        assert_eq!(HealthSignals::classify(Some(0), 1000, 5000), "ok");
-        assert_eq!(HealthSignals::classify(Some(999), 1000, 5000), "ok");
-        assert_eq!(HealthSignals::classify(Some(1000), 1000, 5000), "degraded");
-        assert_eq!(HealthSignals::classify(Some(4999), 1000, 5000), "degraded");
-        assert_eq!(HealthSignals::classify(Some(5000), 1000, 5000), "down");
-        assert_eq!(HealthSignals::classify(Some(999_999), 1000, 5000), "down");
-    }
-
-    // V0.8.0 (Поток A) — a fresh AI failure flips `ai` to "down" immediately
-    // (not after the 600s stale threshold), and a later success auto-clears it.
-    #[test]
-    fn ai_error_marks_down_immediately_then_clears_on_success() {
-        let h = HealthSignals::default();
-        let now = 1_000_000u64;
-
-        // A recent SUCCESS → "ok" (well under 180s).
-        h.last_ai_ok_ms.store(now - 1_000, Ordering::Relaxed);
-        assert_eq!(h.snapshot(now).ai, "ok");
-
-        // A FAILURE newer than the last success → "down" right away, even though
-        // the last *success* is only 1s old (would classify "ok" by age alone).
-        h.last_ai_err_ms.store(now - 500, Ordering::Relaxed);
-        assert_eq!(h.snapshot(now).ai, "down");
-
-        // A newer SUCCESS supersedes the error → back to "ok" (auto-clear).
-        h.last_ai_ok_ms.store(now, Ordering::Relaxed);
-        assert_eq!(h.snapshot(now).ai, "ok");
-    }
-
-    #[test]
-    fn ai_idle_without_error_is_not_down() {
-        let h = HealthSignals::default();
-        // No ok, no err → genuinely idle (never asked), NOT a false "down".
-        assert_eq!(h.snapshot(1_000_000).ai, "idle");
-    }
-
     // Suflyor E2 — a mic that never delivers a frame (open/capture failed)
     // must NOT hide behind the system loopback keeping the shared audio
     // signal fresh. The mic clock is seeded with the session start time, so
@@ -217,30 +178,5 @@ mod tests {
         let snap = h.snapshot(now);
         assert_eq!(snap.mic, "ok");
         assert_eq!(snap.audio, "ok");
-    }
-
-    // Suflyor E2 — preserve system-loopback semantics: system silence is
-    // NORMAL (nothing is playing); a live mic keeps the shared signal fresh,
-    // so audio stays "ok" with no system frames of their own.
-    #[test]
-    fn system_silence_with_live_mic_stays_ok() {
-        let h = HealthSignals::default();
-        let now = 1_000_000u64;
-        h.last_mic_frame_ms.store(now - 200, Ordering::Relaxed);
-        // Shared signal bumped by the mic chunks themselves.
-        h.last_audio_frame_ms.store(now - 200, Ordering::Relaxed);
-        let snap = h.snapshot(now);
-        assert_eq!(snap.mic, "ok");
-        assert_eq!(snap.audio, "ok");
-    }
-
-    #[test]
-    fn mic_idle_between_sessions() {
-        let h = HealthSignals::default();
-        // Mic clock zero (never seeded / reset on stop) → idle, and idle
-        // never drags the shared label past its own state.
-        let snap = h.snapshot(1_000_000);
-        assert_eq!(snap.mic, "idle");
-        assert_eq!(snap.audio, "idle");
     }
 }

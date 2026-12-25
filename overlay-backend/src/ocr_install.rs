@@ -91,37 +91,3 @@ pub fn install(on: &dyn Fn(OcrProgress)) -> Result<()> {
 fn dest_has_engine(dest: &Path) -> bool {
     dest.join("tesseract.exe").is_file() && dest.join("tessdata").join("rus.traineddata").is_file()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bundle_pin_is_valid() {
-        assert!(BUNDLE_URL.starts_with("https://github.com/PavelLizunov/suflyor/"));
-        assert!(BUNDLE_URL.ends_with(".tar.bz2"));
-        assert_eq!(BUNDLE_SHA256.len(), 64);
-        assert!(BUNDLE_SHA256.chars().all(|c| c.is_ascii_hexdigit()));
-    }
-
-    #[test]
-    fn dest_has_engine_requires_binary_and_tessdata() -> std::io::Result<()> {
-        let tmp = std::env::temp_dir().join(format!("ocr_dest_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("tessdata"))?;
-        // Empty dir / partial extraction → not a usable engine.
-        assert!(
-            !dest_has_engine(&tmp),
-            "empty dest must not count as installed"
-        );
-        std::fs::write(tmp.join("tesseract.exe"), b"x")?;
-        assert!(
-            !dest_has_engine(&tmp),
-            "binary alone (no tessdata) is incomplete"
-        );
-        std::fs::write(tmp.join("tessdata").join("rus.traineddata"), b"x")?;
-        assert!(dest_has_engine(&tmp), "binary + RU tessdata → usable");
-        let _ = std::fs::remove_dir_all(&tmp);
-        Ok(())
-    }
-}

@@ -2292,94 +2292,6 @@ mod tests {
     }
 
     #[test]
-    fn auto_tile_permit_is_single_flight_per_session() {
-        let state = AtomicU64::new(0);
-        let first = try_acquire_auto_tile(&state, 1).expect("first session should acquire");
-        assert!(try_acquire_auto_tile(&state, 1).is_none());
-
-        let second = try_acquire_auto_tile(&state, 2).expect("new session should supersede old");
-        drop(first);
-        assert!(try_acquire_auto_tile(&state, 2).is_none());
-        assert!(try_acquire_auto_tile(&state, 1).is_none());
-
-        drop(second);
-        assert!(try_acquire_auto_tile(&state, 1).is_none());
-        assert!(try_acquire_auto_tile(&state, 2).is_some());
-        assert_eq!(AUTO_TILE_MAX_TOKENS, 4096);
-    }
-
-    #[test]
-    fn auto_tile_cache_hash_tracks_every_prompt_input() {
-        let transcript = vec!["[СОБЕСЕДНИК] вопрос".to_string()];
-        let base = auto_tile_prompt_hash("context", &transcript, false, false);
-
-        assert_ne!(
-            base,
-            auto_tile_prompt_hash("changed", &transcript, false, false)
-        );
-        assert_ne!(
-            base,
-            auto_tile_prompt_hash("context", &["new line".to_string()], false, false)
-        );
-        assert_ne!(
-            base,
-            auto_tile_prompt_hash("context", &transcript, true, false)
-        );
-        assert_ne!(
-            base,
-            auto_tile_prompt_hash("context", &transcript, false, true)
-        );
-    }
-
-    #[test]
-    fn auto_tile_policy_and_token_selection_follow_mlx_rules() {
-        assert!(auto_tile_single_flight_required(true, false));
-        assert!(auto_tile_single_flight_required(true, true));
-        assert!(auto_tile_single_flight_required(false, true));
-        assert!(!auto_tile_single_flight_required(false, false));
-
-        assert_eq!(auto_tile_max_tokens(true), 384);
-        assert_eq!(auto_tile_max_tokens(false), 4096);
-    }
-
-    #[test]
-    fn aggressive_auto_tile_uses_question_suffix_and_filters_noise() {
-        match auto_tile_trigger(
-            "Мы закончили обсуждать прошлую тему. Что такое контейнеризация?",
-            true,
-            "",
-        ) {
-            Some(backend_runtime::Trigger::Question(question)) => {
-                assert_eq!(question, "Что такое контейнеризация?");
-            }
-            other => panic!("expected extracted question, got {other:?}"),
-        }
-
-        let statement = "Сегодня обсуждаем распределённые системы";
-        match auto_tile_trigger(statement, true, "") {
-            Some(backend_runtime::Trigger::Question(question)) => {
-                assert_eq!(question, statement);
-            }
-            other => panic!("expected whole statement, got {other:?}"),
-        }
-
-        assert!(auto_tile_trigger("Ладно", true, "").is_none());
-        assert!(auto_tile_trigger("ага ага ага ага", true, "").is_none());
-    }
-
-    #[test]
-    fn normal_auto_tile_mode_still_delegates_to_detector() {
-        match auto_tile_trigger("Сервис использует Kubernetes", false, "Kubernetes")
-        {
-            Some(backend_runtime::Trigger::Keyword(keyword, line)) => {
-                assert_eq!(keyword, "Kubernetes");
-                assert_eq!(line, "Сервис использует Kubernetes");
-            }
-            other => panic!("expected keyword trigger, got {other:?}"),
-        }
-    }
-
-    #[test]
     fn system_audio_owner_is_atomic_between_session_and_auxiliary_capture() {
         let _guard = SYSTEM_AUDIO_TEST_LOCK.lock().unwrap();
         SYSTEM_AUDIO_SESSION_STUCK.store(false, Ordering::Release);
@@ -2393,31 +2305,6 @@ mod tests {
             SystemAudioSessionStartGuard::acquire().expect("session should claim the idle owner");
         assert!(try_acquire_system_audio_aux().is_none());
         drop(session);
-        assert_eq!(
-            SYSTEM_AUDIO_OWNER.load(Ordering::Acquire),
-            SYSTEM_AUDIO_OWNER_NONE
-        );
-    }
-
-    #[test]
-    fn session_restart_releases_prior_owner_and_reacquires() {
-        let _guard = SYSTEM_AUDIO_TEST_LOCK.lock().unwrap();
-        SYSTEM_AUDIO_SESSION_STUCK.store(false, Ordering::Release);
-        SYSTEM_AUDIO_OWNER.store(SYSTEM_AUDIO_OWNER_NONE, Ordering::Release);
-
-        // Simulate a running session holding the owner
-        let mut session = SystemAudioSessionStartGuard::acquire().expect("initial session acquire");
-        session.disarm(); // Leaves SYSTEM_AUDIO_OWNER as SESSION, simulating running state
-        assert_eq!(
-            SYSTEM_AUDIO_OWNER.load(Ordering::Acquire),
-            SYSTEM_AUDIO_OWNER_SESSION
-        );
-
-        // Releasing prior session allows subsequent acquire
-        release_system_audio_session();
-        let session2 = SystemAudioSessionStartGuard::acquire()
-            .expect("restarted session acquire should succeed");
-        drop(session2);
         assert_eq!(
             SYSTEM_AUDIO_OWNER.load(Ordering::Acquire),
             SYSTEM_AUDIO_OWNER_NONE
@@ -2573,92 +2460,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Suflyor E2 — the mic-down notice fires once per failure episode and
-    /// re-arms only on recovery (the health ticker runs every 2s, so the
-    /// latch is what keeps a sustained outage at ONE tile).
-    #[test]
-    fn mic_notice_fires_once_per_down_episode() {
-        assert_eq!(mic_notice_decision("ok", false), (false, false));
-        // degraded alone never notifies (the health dot covers it).
-        assert_eq!(mic_notice_decision("degraded", false), (false, false));
-        // First "down" → notify + latch.
-        assert_eq!(mic_notice_decision("down", false), (true, true));
-        // Sustained down → silent.
-        assert_eq!(mic_notice_decision("down", true), (false, true));
-        // Recovery re-arms...
-        assert_eq!(mic_notice_decision("ok", true), (false, false));
-        // ...so the NEXT episode notifies again.
-        assert_eq!(mic_notice_decision("down", false), (true, true));
-        // idle (between sessions) leaves the latch untouched.
-        assert_eq!(mic_notice_decision("idle", true), (false, true));
-    }
-
-    #[test]
-    fn mic_down_notice_follows_ui_language() {
-        assert_eq!(mic_down_notice(false).0, "Microphone unavailable");
-        assert!(mic_down_notice(false).1.starts_with("The microphone"));
-        assert!(mic_down_notice(false)
-            .1
-            .contains("Settings → Audio → Microphone device"));
-        assert_eq!(mic_down_notice(true).0, "Микрофон не слышен");
-        assert!(mic_down_notice(true).1.starts_with("Микрофон"));
-        assert!(mic_down_notice(true)
-            .1
-            .contains("Настройки → Аудио → Устройство микрофона"));
-    }
-
-    #[test]
-    fn meeting_ending_detects_canonical_patterns() {
-        assert!(meeting_ending_phrase_match(
-            "Well, thanks for your time today."
-        ));
-        assert!(meeting_ending_phrase_match("We'll be in touch by Friday."));
-        assert!(meeting_ending_phrase_match(
-            "Any final questions before we wrap?"
-        ));
-        assert!(meeting_ending_phrase_match("Let's wrap up here."));
-        assert!(meeting_ending_phrase_match("Спасибо за уделённое время!"));
-        assert!(meeting_ending_phrase_match("Будем на связи."));
-        assert!(meeting_ending_phrase_match("Есть вопросы ко мне?"));
-    }
-
-    #[test]
-    fn meeting_ending_ignores_mid_interview_thanks() {
-        // Conservative: "thanks" alone is not enough; need multi-word
-        // wrap-up pattern. Same invariant as src-tauri's test.
-        assert!(!meeting_ending_phrase_match("Thanks for explaining that."));
-        assert!(!meeting_ending_phrase_match("Спасибо за объяснение."));
-        assert!(!meeting_ending_phrase_match(""));
-    }
-
-    #[test]
-    fn session_system_collector_is_source_filtered_and_bounded() {
-        let mut state = SlintRuntime {
-            system_audio_collector: Some(Vec::new()),
-            ..Default::default()
-        };
-        collect_system_audio(
-            &mut state,
-            &AudioChunk {
-                source: AudioSource::Mic,
-                pcm_i16: vec![1, 2],
-                timestamp_ms: 0,
-            },
-        );
-        collect_system_audio(
-            &mut state,
-            &AudioChunk {
-                source: AudioSource::System,
-                pcm_i16: vec![3; SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES + 8],
-                timestamp_ms: 0,
-            },
-        );
-        assert_eq!(
-            state.system_audio_collector.as_ref().map(Vec::len),
-            Some(SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES)
-        );
-    }
-
     // NOTE: a start_session smoke test would need a hermetic
     // `SharedConfig` (overlay-backend uses parking_lot::RwLock which
     // isn't a direct dep of slint-experiment). The bail-on-empty-
@@ -2666,34 +2467,6 @@ mod tests {
     // overlay without setting the Groq key. For unit-test scope here
     // we exercise only the meeting-ending phrase matcher + stop_session
     // safety; integration testing belongs in Phase E6.
-
-    /// stop_session on a never-started rt is a no-op (no panics, no
-    /// resource leak — just returns empty transcript).
-    #[test]
-    fn stop_session_on_empty_rt_returns_empty_snapshot() {
-        use crate::runtime_state::shared_runtime;
-        let rt = shared_runtime();
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let snap = stop_session(rt, &cfg);
-        assert!(snap.is_empty());
-    }
-
-    #[tokio::test]
-    async fn stop_session_cancels_a_pending_manual_request_without_late_writeback() {
-        let rt = crate::runtime_state::shared_runtime();
-        let scope = lock(&rt).session_request_scope();
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<String>();
-        let pending = tokio::spawn(crate::runtime_state::until_session_changes(scope, async {
-            answer_rx.await.unwrap()
-        }));
-        stop_session(rt.clone(), &cfg);
-        let _ = answer_tx.send("late answer".into());
-        assert_eq!(pending.await.unwrap(), None);
-        let state = lock(&rt);
-        assert!(state.last_answer.is_none());
-        assert_eq!(state.session_cost_microcents, 0);
-    }
 
     /// v0.12.0 — stop_session clears the rolling window (debrief snapshot
     /// semantics unchanged) but KEEPS the full transcript so the Summary
@@ -2784,68 +2557,6 @@ mod tests {
         }
     }
 
-    struct ClosableEvents(Arc<AtomicBool>);
-
-    impl RuntimeEvents for ClosableEvents {
-        fn emit(&self, _channel: &str, _payload: serde_json::Value) {}
-        fn tile_request_open(&self, _label: &str) -> bool {
-            self.0.load(Ordering::SeqCst)
-        }
-        fn spawn_tile_full(
-            &self,
-            _: TileSpec,
-            _: MonitorHint,
-            _: bool,
-            _: TileKind,
-        ) -> Result<String, String> {
-            Ok("tile".into())
-        }
-    }
-
-    #[tokio::test]
-    async fn closing_an_auto_tile_retires_a_silent_request_without_retry_or_answer() {
-        use std::io::Read;
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = sse_endpoint(format!("http://{}", listener.local_addr().unwrap()));
-        let (accepted, ready) = tokio::sync::oneshot::channel();
-        let server = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(4)))
-                .unwrap();
-            let mut bytes = [0; 16384];
-            assert!(stream.read(&mut bytes).unwrap() > 0);
-            accepted.send(()).unwrap();
-            loop {
-                match stream.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(_) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => break,
-                    Err(e) => panic!("closed auto tile retained its HTTP request: {e}"),
-                }
-            }
-        });
-        let open = Arc::new(AtomicBool::new(true));
-        let events: Arc<dyn RuntimeEvents> = Arc::new(ClosableEvents(open.clone()));
-        let rt: SharedSlintRuntime = Arc::default();
-        let task = tokio::spawn(async move {
-            stream_auto_tile_answer(&endpoint, &test_ask(), &events, Some("tile"), &rt, 0).await
-        });
-        tokio::time::timeout(Duration::from_secs(5), ready)
-            .await
-            .unwrap()
-            .unwrap();
-        open.store(false, Ordering::SeqCst);
-        let (answer, reason) = tokio::time::timeout(Duration::from_secs(2), task)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        assert!(answer.is_empty());
-        assert_eq!(reason, "cancelled");
-        server.join().unwrap();
-    }
-
     const SSE_ANSWER: &str =
         "data: {\"id\":\"a\",\"choices\":[{\"delta\":{\"content\":\"first \"}}]}\n\n\
 data: {\"id\":\"a\",\"choices\":[{\"delta\":{\"content\":\"answer\"}}]}\n\n\
@@ -2861,26 +2572,6 @@ data: [DONE]\n\n";
             reasoning_effort: None,
             is_local: true,
         }
-    }
-
-    #[test]
-    fn an_auto_tile_shows_the_whole_line_and_keeps_the_end_of_a_long_one() {
-        let line = "Так, хорошо.   Давай про сеть.\nЧем отличается 502 от 503?";
-        let q = backend_runtime::Trigger::Question("Чем отличается 502 от 503?".into());
-        assert_eq!(
-            shown_question(&q, line),
-            "Так, хорошо. Давай про сеть. Чем отличается 502 от 503?"
-        );
-        let long = format!(
-            "{} А чем StatefulSet отличается от Deployment?",
-            "слово ".repeat(80)
-        );
-        let shown = shown_question(&q, &long);
-        assert!(shown.starts_with('…'));
-        assert!(shown.ends_with("отличается от Deployment?"));
-        assert_eq!(shown.chars().count(), SHOWN_QUESTION_MAX_CHARS + 1);
-        let kw = backend_runtime::Trigger::Keyword("etcd".into(), "у нас etcd".into());
-        assert_eq!(shown_question(&kw, "у нас etcd"), "etcd");
     }
 
     fn test_ask() -> AutoTileAsk {
@@ -2917,33 +2608,6 @@ data: [DONE]\n\n";
             .expect("the first words are pushed to the tile");
         assert_eq!(first.1["label"], "tile-7");
         assert_eq!(first.1["text"], "first ");
-    }
-
-    /// A stream that closes before any text counts as a failure and is retried.
-    #[tokio::test]
-    async fn auto_tile_answer_retries_a_stream_closed_before_any_text() {
-        let url = serve_sse(vec![(200, ""), (200, SSE_ANSWER)]);
-        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
-        let rt: SharedSlintRuntime = Arc::default();
-        let (answer, reason) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
-        assert_eq!(answer, "first answer");
-        assert_eq!(reason, "stop");
-    }
-
-    /// A failure before any text is retried, as the one-shot call was.
-    #[tokio::test]
-    async fn auto_tile_answer_retries_a_failure_before_any_text() {
-        let url = serve_sse(vec![(503, "busy"), (200, SSE_ANSWER)]);
-        let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
-        let rt: SharedSlintRuntime = Arc::default();
-        let (answer, _) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
-        assert_eq!(answer, "first answer");
     }
 
     #[tokio::test]

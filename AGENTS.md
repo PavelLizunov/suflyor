@@ -131,6 +131,14 @@ The diff classifier is `scripts/git-gate-native.ps1`. Run it on
 - GitHub Actions is independent supporting evidence, not a substitute for a
   required physical-worker or live UI check.
 
+### When to add a test
+
+The suite is intentionally small. An ordinary change adds no test. Add one only
+when the failure would harm people, money, data, privacy or access, or stop the
+service, and no existing test would catch it. Prefer extending an existing test.
+Before keeping a new test, break the protected behavior and confirm the test
+fails. Do not add tests that only search source or documentation text.
+
 ### Visible UI changes
 
 For any `.slint` edit or Rust change that affects visible UI, load and follow

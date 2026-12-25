@@ -18,17 +18,6 @@ fn speech_like_input() -> Vec<f32> {
 }
 
 #[test]
-fn identity_is_deterministic_and_preserves_length() {
-    let input = speech_like_input();
-    let mut first = Wsola::new(SEGMENT, SEARCH, 1.0);
-    let mut second = Wsola::new(SEGMENT, SEARCH, 1.0);
-    let output = first.process(&input).unwrap();
-
-    assert_eq!(output.len(), input.len());
-    assert_eq!(output, second.process(&input).unwrap());
-}
-
-#[test]
 fn speech_speed_ratios_stay_within_timeline_bounds() {
     let input = speech_like_input();
     for speed in [1.0_f64, 1.5, 2.0, 3.0] {

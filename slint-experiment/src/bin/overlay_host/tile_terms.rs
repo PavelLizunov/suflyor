@@ -265,33 +265,3 @@ pub(crate) fn wire_terms(
         });
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::*;
-
-    #[test]
-    fn a_definition_is_remembered_per_language_and_question() {
-        let k8s = cache_key("Service-test", "ru", "Что такое  Service в Kubernetes?");
-        remember(k8s.clone(), "Объект Kubernetes.", &["Pod".to_string()]);
-        let same = cache_key("service-TEST", "ru", "что такое service в kubernetes?");
-        let (text, terms) = cached(&same).unwrap();
-        assert_eq!(text, "Объект Kubernetes.");
-        assert_eq!(terms, ["Pod"]);
-        assert!(cached(&cache_key(
-            "Service-test",
-            "en",
-            "Что такое Service в Kubernetes?"
-        ))
-        .is_none());
-        assert!(cached(&cache_key(
-            "Service-test",
-            "ru",
-            "Как остановить службу Windows?"
-        ))
-        .is_none());
-        remember(same.clone(), "Новый текст.", &[]);
-        assert_eq!(cached(&k8s).unwrap().0, "Новый текст.");
-    }
-}

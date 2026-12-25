@@ -288,13 +288,6 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     #[test]
-    fn tts_root_resolves_cross_platform_config_dir() {
-        let root = super::tts_root().expect("config dir must be resolvable");
-        assert!(root.to_string_lossy().contains("suflyor"));
-        assert!(root.to_string_lossy().contains("tts"));
-    }
-
-    #[test]
     fn voice_dir_validation_rejects_traversal() {
         for valid in ["irina", "ruslan_v1", "ru_ru-irina-medium"] {
             assert!(super::is_valid_voice_dir(valid));

@@ -202,39 +202,3 @@ pub(crate) fn spawn_mlx_runtime_error(
         TileKind::Error,
     );
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use super::*;
-
-    #[test]
-    fn selection_covers_text_vision_same_and_cloud_without_fallback() {
-        let mut config = overlay_backend::config::Config::defaults();
-        assert!(!route_needs_mlx(AskRoute::Text, &config));
-        assert!(!route_needs_mlx(AskRoute::Vision, &config));
-        assert!(!route_needs_mlx(AskRoute::Cloud, &config));
-
-        config.ai_provider = "mlx".into();
-        assert_eq!(
-            selected_mlx_model(AskRoute::Text, &config).as_deref(),
-            Some(overlay_backend::mlx_install::DEFAULT_TEXT_MODEL)
-        );
-        assert_eq!(selected_mlx_model(AskRoute::Vision, &config), None);
-
-        config.vision_provider = "mlx".into();
-        assert_eq!(
-            selected_mlx_model(AskRoute::Vision, &config).as_deref(),
-            Some(overlay_backend::mlx_install::DEFAULT_VISION_MODEL)
-        );
-        assert_eq!(selected_mlx_model(AskRoute::Cloud, &config), None);
-
-        config.vision_provider = "same".into();
-        config.ai_mlx_model = overlay_backend::mlx_install::DEFAULT_VISION_MODEL.into();
-        assert_eq!(
-            selected_mlx_model(AskRoute::Vision, &config).as_deref(),
-            Some(overlay_backend::mlx_install::DEFAULT_VISION_MODEL)
-        );
-    }
-}

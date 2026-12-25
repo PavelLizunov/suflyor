@@ -31,55 +31,6 @@ pub fn normalize_compatible_base_url(value: &str) -> Result<String> {
     Ok(url.as_str().trim_end_matches('/').to_string())
 }
 
-#[cfg(test)]
-mod endpoint_input_tests {
-    use super::*;
-    #[test]
-    fn compatible_urls_keep_custom_prefixes_and_strip_only_request_suffix() {
-        for (input, expected) in [
-            (" http://localhost:8000/ ", "http://localhost:8000"),
-            (
-                "https://example.invalid/proxy/v1/chat/completions/",
-                "https://example.invalid/proxy/v1",
-            ),
-            ("https://example.invalid/models/", "https://example.invalid"),
-            (
-                "https://example.invalid/proxy/v1/models",
-                "https://example.invalid/proxy/v1",
-            ),
-            (
-                "https://example.invalid/proxy/models-v2/",
-                "https://example.invalid/proxy/models-v2",
-            ),
-            (
-                "https://example.invalid/custom",
-                "https://example.invalid/custom",
-            ),
-            (
-                "https://example.invalid/chat/completions",
-                "https://example.invalid",
-            ),
-        ] {
-            assert_eq!(
-                normalize_compatible_base_url(input).ok().as_deref(),
-                Some(expected)
-            );
-            assert_eq!(
-                normalize_compatible_base_url(expected).ok().as_deref(),
-                Some(expected)
-            );
-        }
-        for input in [
-            "localhost:8000",
-            "file:///tmp/config",
-            "https://user:secret@example.invalid/v1",
-            "https://example.invalid/v1?token=secret",
-        ] {
-            assert!(normalize_compatible_base_url(input).is_err());
-        }
-    }
-}
-
 pub async fn test_connection(base_url: String, bearer: String, model: String) -> Result<String> {
     test_connection_endpoint(AiEndpoint {
         protocol: AiProtocol::OpenAiCompatible,

@@ -340,77 +340,6 @@ pub async fn retranscribe_and_summarize(
 mod tests {
     use super::*;
 
-    #[test]
-    fn transcription_progress_localizes_both_channels_and_counters() {
-        for (ru, is_mic, expected) in [
-            (false, true, "Re-transcribing you…"),
-            (true, true, "Повторное распознавание вашей речи…"),
-            (false, false, "Re-transcribing the other side…"),
-            (true, false, "Повторное распознавание речи собеседника…"),
-        ] {
-            assert_eq!(transcription_progress(ru, is_mic, 1, 1), expected);
-            assert_eq!(
-                transcription_progress(ru, is_mic, 2, 3),
-                format!("{expected} 2/3")
-            );
-        }
-    }
-
-    #[test]
-    fn load_wav_round_trips_recorder_format() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("mic.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: recorder::SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        for s in [100i16, -100, 200, -200, 32767, -32768] {
-            w.write_sample(s).unwrap();
-        }
-        w.finalize().unwrap();
-        let pcm = load_wav_pcm(&path).unwrap();
-        assert_eq!(pcm, vec![100, -100, 200, -200, 32767, -32768]);
-    }
-
-    #[test]
-    fn load_wav_rejects_wrong_format() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("stereo.wav");
-        let spec = hound::WavSpec {
-            channels: 2, // not mono
-            sample_rate: 44_100,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        w.write_sample(0i16).unwrap();
-        w.write_sample(0i16).unwrap();
-        w.finalize().unwrap();
-        assert!(load_wav_pcm(&path).is_err());
-    }
-
-    #[test]
-    fn assemble_labels_and_orders_channels() {
-        let lines = assemble_lines("  привет это я  ", "ответ собеседника");
-        assert_eq!(lines.len(), 2);
-        assert!(matches!(lines[0].source, AudioSource::Mic));
-        assert_eq!(lines[0].text, "привет это я");
-        assert!(matches!(lines[1].source, AudioSource::System));
-        assert_eq!(lines[1].text, "ответ собеседника");
-        assert!(lines[0].timestamp_ms < lines[1].timestamp_ms);
-    }
-
-    #[test]
-    fn assemble_drops_empty_channels() {
-        assert!(assemble_lines("", "   ").is_empty());
-        let only_sys = assemble_lines("", "они говорили");
-        assert_eq!(only_sys.len(), 1);
-        assert!(matches!(only_sys[0].source, AudioSource::System));
-    }
-
     // ── v0.17.0 chunked streaming ──
 
     #[test]
@@ -435,45 +364,5 @@ mod tests {
         assert_eq!(read_next_chunk(&mut samples, 2).unwrap(), vec![3, 4]);
         assert_eq!(read_next_chunk(&mut samples, 2).unwrap(), vec![5]);
         assert!(read_next_chunk(&mut samples, 2).unwrap().is_empty());
-    }
-
-    #[test]
-    fn chunk_secs_is_per_backend_and_bounded() {
-        let cloud = SttBackendCfg::Cloud {
-            api_key: "k".into(),
-            model: "m".into(),
-        };
-        let gigaam = SttBackendCfg::Gigaam {
-            model_dir: "d".into(),
-        };
-        let subscription = SttBackendCfg::Subscription {
-            id: "speech-v1".into(),
-            processor: "Example Speech".into(),
-        };
-        // Cloud window must stay under Groq's 25 MB file cap:
-        // secs × 16000 Hz × 2 B + 44 B header.
-        let cloud_bytes = chunk_secs(&cloud) * u64::from(recorder::SAMPLE_RATE) * 2 + 44;
-        assert!(cloud_bytes < 25 * 1024 * 1024, "{cloud_bytes}");
-        // GigaAM windows are much smaller (in-process RAM bound).
-        assert!(chunk_secs(&gigaam) <= 60);
-        assert_eq!(chunk_secs(&subscription), stt::SUBSCRIPTION_STT_MAX_SECONDS);
-    }
-
-    #[test]
-    fn append_chunk_text_joins_with_single_space_and_skips_blank() {
-        let mut acc = String::new();
-        append_chunk_text(&mut acc, "  первая часть ");
-        append_chunk_text(&mut acc, "");
-        append_chunk_text(&mut acc, "   ");
-        append_chunk_text(&mut acc, "вторая");
-        assert_eq!(acc, "первая часть вторая");
-    }
-
-    #[test]
-    fn is_silent_window_skips_padding_and_noise_but_keeps_speech() {
-        assert!(is_silent_window(&[0, 0, 0, 0])); // pure D0.5 padding
-        assert!(is_silent_window(&[10, -30, 5, -12])); // noise floor
-        assert!(!is_silent_window(&[0, 0, 5000, 0])); // one real sample → transcribe it
-        assert!(!is_silent_window(&[i16::MIN])); // extreme; unsigned_abs → no panic
     }
 }

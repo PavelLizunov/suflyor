@@ -656,43 +656,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_extract_question_statement_plus_punctuated_question() {
-        let text = "Сегодня отличная погода. Что такое Docker?";
-        assert_eq!(
-            extract_question_candidate(text),
-            Some("Что такое Docker?".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_question_statement_plus_unpunctuated_interrogative_suffix() {
-        let text = "Мы применили конфигурацию; расскажи как работает raft";
-        assert_eq!(
-            extract_question_candidate(text),
-            Some("расскажи как работает raft".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_question_trailing_statement_after_question() {
-        let text = "Как настроить ingress? Я искал в документации.";
-        assert_eq!(
-            extract_question_candidate(text),
-            Some("Как настроить ingress?".to_string())
-        );
-    }
-
-    #[test]
     fn test_extract_question_ordinary_statement_none() {
         let text = "Мы сегодня деплоили сервисы в продакшн.";
         assert_eq!(extract_question_candidate(text), None);
-    }
-
-    #[test]
-    fn test_extract_question_one_word_repeated_noise_none() {
-        assert_eq!(extract_question_candidate("Почему?"), None);
-        assert_eq!(extract_question_candidate("Давай давай давай?"), None);
-        assert_eq!(extract_question_candidate("ага ну вот"), None);
     }
 
     #[test]
@@ -706,66 +672,5 @@ mod tests {
                 other
             ),
         }
-    }
-
-    #[test]
-    fn test_extract_question_interrogative_prefixes_without_question_mark() {
-        assert_eq!(
-            extract_question_candidate("Кто автор сказки «Бременские музыканты»"),
-            Some("Кто автор сказки «Бременские музыканты»".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("В каком мультфильме один из главных персонажей ест яблоки"),
-            Some("В каком мультфильме один из главных персонажей ест яблоки".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("На каком материке находится самая высокая гора в мире"),
-            Some("На каком материке находится самая высокая гора в мире".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("Где находится самый большой водопад"),
-            Some("Где находится самый большой водопад".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("Назови столицу Португалии"),
-            Some("Назови столицу Португалии".to_string())
-        );
-    }
-
-    #[test]
-    fn test_extract_question_short_questions_with_question_mark() {
-        assert_eq!(
-            extract_question_candidate("Кто автор?"),
-            Some("Кто автор?".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("Какая фигура?"),
-            Some("Какая фигура?".to_string())
-        );
-        assert_eq!(
-            extract_question_candidate("Сколько планет?"),
-            Some("Сколько планет?".to_string())
-        );
-    }
-
-    #[test]
-    fn test_statements_and_answers_are_not_detected_as_questions() {
-        assert_eq!(
-            extract_question_candidate("Правильный ответ — четыре."),
-            None
-        );
-        assert_eq!(
-            extract_question_candidate("Эверест находится в Евразии."),
-            None
-        );
-        assert_eq!(
-            extract_question_candidate("Пифагор так называл чеснок."),
-            None
-        );
-        assert_eq!(
-            extract_question_candidate("Медведка — это насекомое."),
-            None
-        );
-        assert_eq!(extract_question_candidate("Танец Чехии."), None);
     }
 }

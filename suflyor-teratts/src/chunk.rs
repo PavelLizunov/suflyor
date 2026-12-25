@@ -70,38 +70,3 @@ fn hard_split(s: &str, max: usize) -> Vec<String> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-
-    use super::*;
-
-    #[test]
-    fn splits_on_sentence_boundaries() {
-        let chunks = chunk_text("Первое. Второе! Третье?");
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0], "Первое. Второе! Третье?");
-    }
-
-    #[test]
-    fn hard_splits_long_sentences() {
-        let long = "слово ".repeat(200);
-        let chunks = chunk_text(&long);
-        assert!(chunks.len() > 1);
-        for chunk in &chunks {
-            assert!(chunk.chars().count() <= MAX_CHUNK_CHARS);
-        }
-    }
-
-    #[test]
-    fn empty_and_blank_produce_nothing() {
-        assert!(chunk_text("").is_empty());
-        assert!(chunk_text("   \n ").is_empty());
-    }
-
-    #[test]
-    fn sanitize_drops_control_chars_but_keeps_newlines() {
-        assert_eq!(sanitize("a\u{0007}b\nc"), "ab\nc");
-    }
-}

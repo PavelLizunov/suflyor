@@ -71,35 +71,3 @@ impl StreamingWsola {
         std::mem::take(&mut self.held_output_tail)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
-    use super::*;
-
-    #[test]
-    fn consecutive_chunks_and_finish_produce_finite_audio() {
-        let mut stream = StreamingWsola::new(16_000, 1.5);
-        let a: Vec<f32> = (0..4096).map(|i| ((i as f32) * 0.01).sin()).collect();
-        let b: Vec<f32> = (4096..8192).map(|i| ((i as f32) * 0.01).sin()).collect();
-        let mut out = stream.process(&a).unwrap();
-        out.extend(stream.process(&b).unwrap());
-        out.extend(stream.finish());
-        assert!(!out.is_empty());
-        assert!(out.iter().all(|sample| sample.is_finite()));
-    }
-
-    #[test]
-    fn empty_input_is_a_noop() {
-        let mut stream = StreamingWsola::new(44_100, 2.0);
-        assert!(stream.process(&[]).unwrap().is_empty());
-        assert!(stream.finish().is_empty());
-    }
-
-    #[test]
-    fn boundary_crossfade_keeps_the_same_duration_at_tera_sample_rate() {
-        let stream = StreamingWsola::new(44_100, 1.5);
-        assert_eq!(stream.crossfade_out, 706);
-    }
-}

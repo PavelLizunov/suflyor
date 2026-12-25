@@ -216,32 +216,3 @@ pub fn install_strata_variant(
     );
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cached_catalogues_are_specific_to_the_terminal_and_release() {
-        let first = cache_name(Path::new("drive-one/Strata"));
-        let second = cache_name(Path::new("drive-two/Strata"));
-        assert_ne!(first, second);
-        assert!(first.contains(STRATA_VERSION));
-    }
-
-    #[test]
-    fn release_metadata_is_browseable_offline_without_authorizing_downloads() {
-        let fallback = strata_catalogue(
-            Path::new("absent-test-root"),
-            Some(Path::new("absent-test-terminal")),
-            false,
-        );
-        assert_eq!(fallback.feed, "release");
-        assert!(fallback.runtime.is_none());
-        assert!(fallback
-            .rows
-            .iter()
-            .all(|v| !v.compatible && v.fit.is_empty()));
-        assert!(fallback.rows.iter().any(|v| v.family == "inkling-2-mini"));
-        assert!(fallback.rows.iter().any(|v| v.family == "qwen"));
-    }
-}

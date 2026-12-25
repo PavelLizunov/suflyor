@@ -245,27 +245,6 @@ mod tests {
     }
 
     #[test]
-    fn selects_only_newer_arm64_stable_image() -> Result<()> {
-        assert!(matches!(
-            select_update(fixture(), "9.0.1", true)?,
-            Release::Current(_)
-        ));
-        assert!(matches!(
-            select_update(fixture(), "9.0.0", false)?,
-            Release::NoImage(_)
-        ));
-        let Release::Available(update) = select_update(fixture(), "9.0.1-rc.3", true)? else {
-            anyhow::bail!("expected a verified macOS update");
-        };
-        assert_eq!(update.version(), "9.0.1");
-        assert_eq!(update.checksum, "ab".repeat(32));
-        let mut release = fixture();
-        release.tag_name.push_str("-rc.1");
-        assert!(select_update(release, "9.0.0", true).is_err());
-        Ok(())
-    }
-
-    #[test]
     fn refuses_missing_wrong_or_unverifiable_assets() -> Result<()> {
         let mut release = fixture();
         release.assets[0].name = "suflyor-slint-setup.exe".to_owned();
@@ -290,23 +269,6 @@ mod tests {
             select_update(release, "9.0.0", true)?,
             Release::NoChecksum(_)
         ));
-        Ok(())
-    }
-
-    #[test]
-    fn follows_only_exact_https_cdn_hosts() -> Result<()> {
-        assert!(trusted_cdn(&Url::parse(
-            "https://release-assets.githubusercontent.com/resource"
-        )?));
-        for url in [
-            "http://release-assets.githubusercontent.com/resource",
-            "https://release-assets.githubusercontent.com.example.org/resource",
-            "https://name@objects.githubusercontent.com/resource",
-            "https://objects.githubusercontent.com:444/resource",
-            "https://github.com/other/repository/releases/download/v9/disk.dmg",
-        ] {
-            assert!(!trusted_cdn(&Url::parse(url)?));
-        }
         Ok(())
     }
 

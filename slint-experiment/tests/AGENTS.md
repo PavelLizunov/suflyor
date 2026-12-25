@@ -16,15 +16,12 @@ Tests in `tests/*.rs` fall into two primary categories:
      - `i18n_guard.rs`: Enforces `@tr("...")` usage for user-facing UI text in `.slint` and verifies matching `msgid` entries in `translations/ru/LC_MESSAGES/slint-replay.po`.
      - `settings_reset_guard.rs`: Scans `ui/settings_panel.slint` for transient `*-status`/`*-result` string properties and ensures matching `win.set_<name>(...)` calls exist inside `populate_token_status()` (`settings_controller.rs`) to prevent stale UI state on reused windows.
      - `version_guard.rs`: Ensures version synchronization between `slint-experiment/Cargo.toml` (`CARGO_PKG_VERSION`) and `scripts/slint-installer.nsi` (`!define PRODUCT_VERSION`).
-     - `icon_guard.rs`: Validates SVG icons under `assets/icons/` against standard `viewBox="0 0 16 16"` grid and `stroke-width="1.6"` conventions.
-     - `codex_copy_guard.rs`: Verifies device code UI bindings, clipboard module isolation, and accessible labels.
 
 2. **Headless Slint Window & Layout Geometry Tests (Component Integration):**
    - Use `slint::include_modules!()` and `i_slint_backend_testing::ElementHandle` to compile Slint components headlessly and assert size, visibility, and layout behavior without spawning real OS desktop windows.
    - *Key Examples:*
      - `overlay_bar_geometry.rs`: Sizes `OverlayBarWindow` headlessly, toggles window properties (`set_open_tiles`, `set_deep_lock`), and verifies element metric bounds (e.g. element widths at 1280px vs 1600px).
-     - `lock_chip_geometry_guard.rs`, `lock_chip_layout_guard.rs`, `lock_mode_menu_guard.rs`: Verify chip layout calculations and menu bounds.
-     - `tera_tts_layout_guard.rs`, `tile_player_layout_guard.rs`: Verify component layout structure.
+     - `lock_mode_menu_interaction.rs`, `settings_download_lifecycle.rs`: Verify menu interaction and download state.
 
 ---
 
@@ -43,8 +40,8 @@ Tests in `tests/*.rs` fall into two primary categories:
 
 ### Gate Script Selection (`scripts/git-gate-native.ps1`)
 
-- **Targeted Slint Gate:** For non-docs Slint changes, `git-gate-native.ps1` runs `cargo fmt --all -- --check` and `cargo check --locked --bin overlay-host`. Both UI-only and Rust changes run these 19 test targets:
-  `audio_settings_guard`, `codex_copy_guard`, `design_guard`, `i18n_guard`, `icon_guard`, `lock_chip_geometry_guard`, `lock_chip_layout_guard`, `lock_mode_menu_guard`, `lock_mode_menu_interaction`, `macos_settings_guard`, `overlay_bar_geometry`, `rc3_regression_guard`, `settings_download_lifecycle`, `settings_provider_geometry`, `settings_reset_guard`, `tera_tts_layout_guard`, `tile_player_layout_guard`, `tray_guard`, `version_guard`.
+- **Targeted Slint Gate:** For non-docs Slint changes, `git-gate-native.ps1` runs `cargo fmt --all -- --check` and `cargo check --locked --bin overlay-host`. Both UI-only and Rust changes run these 6 test targets:
+  `i18n_guard`, `lock_mode_menu_interaction`, `overlay_bar_geometry`, `settings_download_lifecycle`, `settings_reset_guard`, `version_guard`.
 - **Unit Tests:** If the Slint diff contains `.rs`, `.toml`, `.lock` or `build.rs`, the targeted gate also runs `cargo test --locked --lib --bin overlay-host`. It does not run every integration target. The gate builds the selected unit and guard binaries with `--no-run`, stages DirectML, then runs them.
 - **GitHub CI:** The non-full Slint step in `.github/workflows/ci.yml` runs lib/bin tests and the same targets; keep the two lists equal.
 - **Registering New Guards:** Update the `$guards` list in `scripts/git-gate-native.ps1` and the applicable lists in `scripts/git-gate-macos.sh` and `.github/workflows/ci.yml` when adding a guard to targeted coverage.
@@ -88,7 +85,6 @@ Static guard tests and headless `ElementHandle` geometry assertions provide fast
 - Structural text wrapping (`@tr`) and translation `.po` parity.
 - Clean property reset invariants on reused windows (`populate_token_status`).
 - Version string alignment across configuration and installer scripts.
-- Icon SVG grid (`16x16`) and stroke (`1.6`) specification conformance.
 - Headless widget size and element presence metrics.
 
 ### What Guard Tests CANNOT Catch

@@ -47,21 +47,6 @@ impl Journal {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn capturing_for_test() -> (Self, mpsc::UnboundedReceiver<WriterCmd>) {
-        let (tx, rx) = mpsc::unbounded_channel::<WriterCmd>();
-        let journal = Self {
-            path: None,
-            counters: Some(Arc::new(Mutex::new(SessionCounters::default()))),
-            writer: Some(Arc::new(Mutex::new(WriterState {
-                tx: Some(tx),
-                join: None,
-                shutdown: None,
-            }))),
-        };
-        (journal, rx)
-    }
-
     pub fn open_new_session() -> Result<Self> {
         Self::open_new_session_with_limits(KEEP_LAST_SESSIONS, MAX_TOTAL_BYTES)
     }

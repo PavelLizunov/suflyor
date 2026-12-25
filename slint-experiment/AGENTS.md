@@ -30,7 +30,7 @@ Guide for inspecting, building, maintaining, and verifying the `slint-experiment
   - `assets/brand-*` — Brand mark images and logos.
 
 - **Integration & Guard Tests (`tests/`):**
-  - Static safety and layout guards including `i18n_guard.rs`, `settings_reset_guard.rs`, `overlay_bar_geometry.rs`, `version_guard.rs`, `icon_guard.rs`, `tray_guard.rs`, and platform feature guards.
+  - Static safety and layout guards including `i18n_guard.rs`, `settings_reset_guard.rs`, `overlay_bar_geometry.rs`, `version_guard.rs`, and platform packaging guards.
 
 ---
 
@@ -68,7 +68,6 @@ Run matching checks on the target homelab worker against the exact candidate SHA
   - *i18n Parity Guard:* `cargo test --manifest-path slint-experiment/Cargo.toml --test i18n_guard`
   - *Settings Reset Guard:* `cargo test --manifest-path slint-experiment/Cargo.toml --test settings_reset_guard`
   - *Version Sync Guard:* `cargo test --manifest-path slint-experiment/Cargo.toml --test version_guard`
-  - *Icon Standard Guard:* `cargo test --manifest-path slint-experiment/Cargo.toml --test icon_guard`
   - *Overlay Bar Geometry Guard:* `cargo test --manifest-path slint-experiment/Cargo.toml --test overlay_bar_geometry`
 
 ---

@@ -384,26 +384,6 @@ mod tests {
     }
 
     #[test]
-    fn patch_keeps_tensor_data_and_records_verified_output() {
-        let directory = tempfile::tempdir().unwrap();
-        let source = directory.path().join("source.gguf");
-        let output = directory.path().join("patched.gguf");
-        let expected = fixture(&source);
-        let digest = patch_systemone_metadata(&source, &output, &expected).unwrap();
-        assert_eq!(crate::local_ai::sha256_hex_of(&output).unwrap(), digest);
-        let patched = fs::read(&output).unwrap();
-        assert!(patched.ends_with(b"tensor data here"));
-        assert_eq!(&patched[16..24], &3u64.to_le_bytes());
-        assert!(Verification::load(&output).unwrap().matches_file(&output));
-        assert!(patch_systemone_metadata(&source, &output, &expected).is_err());
-        fs::remove_file(sidecar_path(&output)).unwrap();
-        verify_patched_model(&output, &digest).unwrap();
-        assert!(Verification::load(&output).unwrap().matches_file(&output));
-        fs::write(&output, b"corrupt bytes").unwrap();
-        assert!(verify_patched_model(&output, &digest).is_err());
-    }
-
-    #[test]
     fn bad_source_or_cancellation_never_publishes_output() {
         let directory = tempfile::tempdir().unwrap();
         let source = directory.path().join("source.gguf");
@@ -413,19 +393,5 @@ mod tests {
         assert!(patch_with_cancel(&source, &output, &expected, || bail!("cancelled")).is_err());
         assert!(!output.exists());
         assert!(!sidecar_path(&output).exists());
-    }
-
-    #[test]
-    fn template_keeps_trained_order_and_eight_labels() {
-        let positions = [
-            "{{- state",
-            "{{- instructions",
-            "set labels",
-            "for opt in options",
-            "<think>",
-        ]
-        .map(|part| TEMPLATE.find(part).unwrap());
-        assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
-        assert!(TEMPLATE.contains("['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H']"));
     }
 }

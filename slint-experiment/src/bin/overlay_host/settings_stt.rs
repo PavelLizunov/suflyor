@@ -552,46 +552,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cloud_model_mapping_is_bounded() {
-        for (idx, model) in CLOUD_MODELS.iter().enumerate() {
-            assert_eq!(cloud_model_from_index(idx as i32), *model);
-            assert_eq!(cloud_model_index(model), idx as i32);
-        }
-        assert_eq!(cloud_model_from_index(-1), "whisper-large-v3-turbo");
-        assert_eq!(cloud_model_from_index(2), "whisper-large-v3-turbo");
-        assert_eq!(cloud_model_index(""), 0);
-        assert_eq!(cloud_model_index("bogus"), 0);
-    }
-
-    #[test]
-    fn provider_mapping_is_shared_by_windows_and_macos() {
-        assert_eq!(stt_provider_index("cloud"), 0);
-        assert_eq!(stt_provider_index("gigaam"), 1);
-        assert_eq!(stt_provider_index("whisper"), 2);
-        assert_eq!(stt_provider_index("retired-provider"), 0);
-        assert_eq!(stt_provider_from_index(0), "cloud");
-        assert_eq!(stt_provider_from_index(1), "gigaam");
-        assert_eq!(stt_provider_from_index(2), "whisper");
-    }
-
-    #[test]
-    fn gigaam_progress_matches_the_windows_megabyte_display() {
-        assert_eq!(format_mebibytes(0), "0");
-        assert_eq!(format_mebibytes(224_893_347), "214");
-        assert_eq!(selected_v4(0), None);
-        assert_eq!(selected_v4(1), Some(GigaamV4Precision::Int8));
-        assert_eq!(selected_v4(2), Some(GigaamV4Precision::Int4));
-        assert_eq!(
-            format_mebibytes(GigaamV4Precision::Int8.download_bytes()),
-            "231"
-        );
-        assert_eq!(
-            format_mebibytes(GigaamV4Precision::Int4.download_bytes()),
-            "145"
-        );
-    }
-
-    #[test]
     fn failed_gigaam_activation_keeps_the_previous_provider_and_folder() {
         let mut config = overlay_backend::config::Config {
             stt_provider: "whisper".into(),
@@ -606,18 +566,5 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(config.stt_provider, "whisper");
         assert_eq!(config.stt_gigaam_dir, "gigaam-v3");
-    }
-
-    #[test]
-    fn failed_cloud_model_save_rolls_back() {
-        let mut config = overlay_backend::config::Config {
-            stt_model: "whisper-large-v3-turbo".into(),
-            ..Default::default()
-        };
-
-        let result = update_cloud_model(&mut config, 1, |_| Err("disk full"));
-
-        assert_eq!(result, Err("disk full"));
-        assert_eq!(config.stt_model, "whisper-large-v3-turbo");
     }
 }

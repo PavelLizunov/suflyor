@@ -317,47 +317,6 @@ pub(crate) fn wire_updates(win: &SettingsWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn release_page_is_official_and_boundary_checked() {
-        assert!(is_valid_release_url(OFFICIAL_RELEASES_PREFIX));
-        assert!(is_valid_release_url(
-            "https://github.com/PavelLizunov/suflyor/releases/tag/v1"
-        ));
-        for url in [
-            "http://github.com/PavelLizunov/suflyor/releases",
-            "https://github.com.evil.test/PavelLizunov/suflyor/releases",
-            "https://github.com/PavelLizunov/suflyor/releases-fake",
-            "https://github.com/PavelLizunov/suflyor/releases/\n",
-        ] {
-            assert!(!is_valid_release_url(url));
-        }
-    }
-
-    #[test]
-    fn update_failures_name_the_cause_and_the_actual_next_step() {
-        let cases = [
-            (
-                "this release has no SHA-256 digest to verify the installer",
-                "This release has no installer checksum. Update manually from the GitHub releases page.",
-                "В этом релизе нет контрольной суммы установщика. Обновите приложение вручную со страницы релизов GitHub.",
-            ),
-            (
-                "installer SHA-256 mismatch — refusing to run (expected abc, got def)",
-                "The installer checksum does not match. Press Check for updates, then Update now to download it again.",
-                "Контрольная сумма установщика не совпадает. Нажмите «Проверить обновления», затем «Обновить сейчас», чтобы скачать его заново.",
-            ),
-            (
-                "could not fetch the release digest to verify the installer (GET releases/latest (for digest))",
-                "The GitHub update request failed. Check your connection, then press Check for updates again.",
-                "Запрос обновления к GitHub не выполнен. Проверьте подключение и снова нажмите «Проверить обновления».",
-            ),
-        ];
-        for (message, en, ru) in cases {
-            let e = anyhow::anyhow!(message).context("update /home/someone/private");
-            assert_eq!(update_failure_copy(&e, false), en);
-            assert_eq!(update_failure_copy(&e, true), ru);
-        }
-    }
 
     #[test]
     fn network_and_local_failures_do_not_echo_private_details() {

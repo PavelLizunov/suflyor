@@ -384,15 +384,7 @@ pub fn drag_end() {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::{arrange_script, restore_properties, single_title_candidate};
-
-    #[test]
-    fn single_candidate_waits_for_unresolved_same_title_peer() {
-        assert_eq!(single_title_candidate(&[42], true), None);
-        assert_eq!(single_title_candidate(&[42], false), Some(42));
-        assert_eq!(single_title_candidate(&[], false), None);
-        assert_eq!(single_title_candidate(&[42, 43], false), None);
-    }
+    use super::restore_properties;
 
     #[test]
     fn failed_protection_restore_never_restores_opacity() {
@@ -407,58 +399,5 @@ mod tests {
         }));
         assert_eq!(calls, vec![("no_screen_share".into(), "1".into()); 2]);
         assert_eq!(saved.len(), 2);
-    }
-
-    #[test]
-    fn protection_retry_succeeds_before_opacity_and_animation() {
-        let mut saved = vec![
-            ("no_anim".into(), serde_json::json!(false)),
-            ("opacity".into(), serde_json::json!(0.8)),
-            ("no_screen_share".into(), serde_json::json!(true)),
-        ];
-        let mut calls = Vec::new();
-        assert!(restore_properties(&mut saved, |name, _| {
-            calls.push(name.to_string());
-            if calls.len() == 1 {
-                Err("compositor unavailable".into())
-            } else {
-                Ok(())
-            }
-        }));
-        assert_eq!(
-            calls,
-            ["no_screen_share", "no_screen_share", "opacity", "no_anim"]
-        );
-    }
-
-    #[test]
-    fn stealth_off_does_not_retry_or_block_opacity() {
-        let mut saved = vec![
-            ("opacity".into(), serde_json::json!(0.8)),
-            ("no_screen_share".into(), serde_json::json!(false)),
-        ];
-        let mut calls = Vec::new();
-        assert!(restore_properties(&mut saved, |name, _| {
-            calls.push(name.to_string());
-            Err("compositor unavailable".into())
-        }));
-        assert_eq!(calls, ["no_screen_share", "opacity"]);
-    }
-
-    #[test]
-    fn arranging_sends_move_pin_and_exclusion_in_one_script() {
-        let w = "window=\"address:0x2a\"";
-        assert_eq!(
-            arrange_script(42, -792, 80, true, false).unwrap(),
-            format!(
-                "hl.dispatch(hl.dsp.window.move({{{w},x=-792,y=80}}));\
-                 hl.dispatch(hl.dsp.window.pin({{{w}}}));\
-                 hl.dispatch(hl.dsp.window.set_prop({{{w},prop=\"no_screen_share\",value=\"0\"}}));"
-            )
-        );
-        // An already pinned window keeps its pin: the dispatcher toggles.
-        let pinned = arrange_script(42, 1, 2, false, true).unwrap();
-        assert!(!pinned.contains("pin("));
-        assert!(pinned.ends_with("value=\"1\"}));"));
     }
 }

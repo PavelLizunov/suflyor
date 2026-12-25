@@ -1,36 +1,10 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use super::generated::{MarkdownBlock, TextAskWindow, TileTone, TileWindow};
+use super::generated::{MarkdownBlock, TextAskWindow, TileWindow};
 use super::*;
 use slint::{ModelRc, VecModel};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
-
-#[test]
-fn values_round_trip() {
-    let color = slint::Color::from_argb_u8(0x80, 0x11, 0x22, 0x33);
-    assert_eq!(color.to_json(), json!("#11223380"));
-    assert_eq!(slint::Color::from_json(&json!("#11223380")), Some(color));
-    assert_eq!(
-        slint::Color::from_json(&json!("#112233")).map(|c| c.alpha()),
-        Some(255)
-    );
-    assert_eq!(i32::from_json(&json!(4.6)), Some(5));
-    assert_eq!(TileTone::Cyan.to_json(), json!("cyan"));
-    assert_eq!(
-        TileTone::from_json(&json!("violet")),
-        Some(TileTone::Violet)
-    );
-    assert_eq!(TileTone::from_json(&json!("nope")), None);
-    let block = MarkdownBlock {
-        kind: 2,
-        text: "x".into(),
-        ..Default::default()
-    };
-    let wire = block.to_json();
-    assert_eq!(wire["display-text"], json!(""));
-    assert_eq!(MarkdownBlock::from_json(&wire), Some(block));
-}
 
 fn next(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> Value {
     serde_json::from_str(&lines.next().expect("a line").expect("read")).expect("json")

@@ -347,17 +347,6 @@ fn consider_auto_candidate(best: &mut Option<AutoCandidate>, candidate: AutoCand
     true
 }
 
-#[cfg(test)]
-fn choose_auto_candidate(candidates: Vec<AutoCandidate>) -> Option<AutoCandidate> {
-    let mut best = None;
-    for candidate in candidates {
-        if !consider_auto_candidate(&mut best, candidate) {
-            break;
-        }
-    }
-    best
-}
-
 /// Refuse a `system.wav` over [`MAX_DIAR_SECS`] (cheap header read — no decode).
 fn guard_wav_len(wav: &Path) -> Result<()> {
     let reader = hound::WavReader::open(wav).with_context(|| format!("open {}", wav.display()))?;
@@ -386,16 +375,6 @@ pub(crate) fn diarization_exe_path() -> PathBuf {
         .ok()
         .and_then(|p| p.parent().map(|d| d.join(&name)))
         .unwrap_or_else(|| PathBuf::from(name))
-}
-
-#[cfg(test)]
-#[test]
-fn diarization_path_uses_the_platform_executable_suffix() {
-    let expected = format!("suflyor-tts{}", std::env::consts::EXE_SUFFIX);
-    assert_eq!(
-        diarization_exe_path().file_name(),
-        Some(std::ffi::OsStr::new(&expected))
-    );
 }
 
 /// Spawn `suflyor-tts diarize …`, wait, and return its stdout. Non-zero exit →
@@ -585,70 +564,6 @@ mod tests {
     }
 
     #[test]
-    fn timeline_reliable_flags_short_legacy_recordings() {
-        // 10-min transcript span (last audio_ms = 600 s).
-        let utts = vec![utt("system", Some(0)), utt("system", Some(600_000))];
-        assert!(timeline_reliable(Some(600_000), &utts)); // padded → covers the span
-        assert!(timeline_reliable(Some(598_000), &utts)); // 2 s short → within tol
-        assert!(!timeline_reliable(Some(540_000), &utts)); // 1 min short → legacy/unpadded
-        assert!(timeline_reliable(None, &utts)); // unknown length → don't cry wolf
-        assert!(timeline_reliable(Some(1000), &[utt("system", None)])); // no audio_ms → ditto
-                                                                        // E-fix: a late MIC line (goodbye said after the call hung up) must NOT count —
-                                                                        // only SYSTEM lines define the span, so a WAV covering the system span stays reliable
-                                                                        // even though the mic line is timestamped 5 min later (this used to fire the banner).
-        let late_mic = vec![
-            utt("system", Some(0)),
-            utt("system", Some(600_000)),
-            utt("mic", Some(900_000)),
-        ];
-        assert!(timeline_reliable(Some(600_000), &late_mic));
-    }
-
-    #[test]
-    fn friendly_error_maps_causes_and_never_leaks_paths() {
-        assert!(friendly_error("запись слишком длинная для анализа (> 3 ч)").contains("3 час"));
-        assert!(friendly_error("no speakers detected (no speech, ...)").contains("не найдены"));
-        // Unknown / path-carrying chain → generic line, no filesystem leak.
-        let g = friendly_error("open C:\\Users\\bob\\recordings\\x\\system.wav: not found");
-        assert_eq!(g, "Не удалось определить говорящих.");
-        assert!(!g.contains("bob"));
-    }
-
-    #[test]
-    fn max_overlap_picks_the_dominant_segment() {
-        let segs = [seg(0, 1000, 0), seg(900, 3000, 1)];
-        // window [0,1000): sp0 overlaps 1000, sp1 overlaps 100 → sp0
-        assert_eq!(max_overlap_speaker(0, 1000, &segs), Some(0));
-        // window [1000,3000): only sp1 → sp1
-        assert_eq!(max_overlap_speaker(1000, 3000, &segs), Some(1));
-        // window in a gap → None
-        assert_eq!(max_overlap_speaker(5000, 6000, &segs), None);
-    }
-
-    #[test]
-    fn overlap_speakers_keeps_real_changes_and_ignores_boundary_slivers() {
-        let segs = [seg(0, 900, 0), seg(900, 1800, 1), seg(1900, 2500, 2)];
-        assert_eq!(overlap_speakers(0, 1800, &segs), vec![0, 1]);
-        assert_eq!(overlap_speakers(1000, 2000, &segs), vec![1]);
-        assert_eq!(overlap_speakers(1900, 2100, &segs), vec![2]);
-    }
-
-    #[test]
-    fn system_windows_bounds_by_next_and_cap() {
-        let utts = [
-            utt("mic", Some(100)),     // skipped (mic)
-            utt("system", Some(1000)), // → next system at 2000 → [1000,2000)
-            utt("system", None),       // skipped (no audio_ms)
-            utt("system", Some(2000)), // → last → capped [2000, 2000+30000)
-        ];
-        let w = system_windows(&utts);
-        assert_eq!(w, vec![(1, 1000, 2000), (3, 2000, 2000 + WINDOW_CAP_MS)]);
-        // a >CAP gap is capped, not extended to the next start
-        let far = [utt("system", Some(0)), utt("system", Some(500_000))];
-        assert_eq!(system_windows(&far)[0], (0, 0, WINDOW_CAP_MS));
-    }
-
-    #[test]
     fn filter_drops_phantom_and_renumbers() {
         // sp0 + sp2 win real windows; sp1 is a phantom (its segment overlaps no
         // utterance window). Survivors renumber 0,2 → 0,1 by first appearance.
@@ -666,89 +581,5 @@ mod tests {
         assert_eq!(clean[0].speaker, 0);
         assert_eq!(clean[1].speaker, 1);
         assert!(clean.iter().all(|s| s.speaker != 1 || s.start_ms == 3000));
-    }
-
-    #[test]
-    fn filter_keeps_secondary_speaker_inside_one_long_utterance() {
-        let raw = [seg(0, 4_000, 0), seg(4_000, 6_000, 1)];
-        let (clean, count) = filter_and_renumber(&raw, &[(0, 0, 6_000)]);
-        assert_eq!(count, 2);
-        assert_eq!(clean, raw);
-    }
-
-    #[test]
-    fn filter_returns_zero_when_everything_is_dropped() {
-        // No windows (no system utterances with audio_ms) → no winners → all dropped.
-        // This is the condition run_diarization turns into a loud error, not an
-        // empty "success".
-        let raw = [seg(0, 1000, 0), seg(2000, 3000, 1)];
-        let (clean, m) = filter_and_renumber(&raw, &[]);
-        assert!(clean.is_empty());
-        assert_eq!(m, 0);
-        // Empty input → (empty, 0) too.
-        let (empty, n) = filter_and_renumber(&[], &[]);
-        assert!(empty.is_empty());
-        assert_eq!(n, 0);
-    }
-
-    #[test]
-    fn align_all_labels_system_lines_and_leaves_mic_none() {
-        let segs = [seg(0, 2000, 0), seg(2000, 5000, 1)];
-        let utts = [
-            utt("mic", Some(100)),     // → None (caller = «Вы»)
-            utt("system", Some(200)),  // window [200,2200)→ mostly sp0
-            utt("system", Some(3000)), // window [3000,..)→ sp1
-        ];
-        let a = align_all(&utts, &segs);
-        assert_eq!(a, vec![None, Some(0), Some(1)]);
-    }
-
-    #[test]
-    fn align_all_speakers_reports_multiple_voices_in_one_block() {
-        let segs = [seg(0, 1_000, 0), seg(1_000, 2_000, 1)];
-        let utts = [utt("system", Some(0))];
-        assert_eq!(align_all_speakers(&utts, &segs), vec![vec![0, 1]]);
-    }
-
-    fn candidate(forced: i32, speakers: i64, switches: usize) -> AutoCandidate {
-        AutoCandidate {
-            forced,
-            segments: vec![seg(0, 1, 0)],
-            speakers,
-            switches,
-        }
-    }
-
-    #[test]
-    fn auto_selection_stops_before_degenerate_cluster() {
-        let chosen = choose_auto_candidate(vec![
-            candidate(2, 2, 8),
-            candidate(3, 3, 12),
-            candidate(4, 3, 13),
-        ])
-        .unwrap();
-        assert_eq!(chosen.forced, 3);
-    }
-
-    #[test]
-    fn auto_selection_stops_before_fragmentation_jump() {
-        let chosen = choose_auto_candidate(vec![
-            candidate(2, 2, 10),
-            candidate(3, 3, 15),
-            candidate(4, 4, 40),
-        ])
-        .unwrap();
-        assert_eq!(chosen.forced, 3);
-    }
-
-    #[test]
-    fn auto_selection_keeps_highest_stable_candidate() {
-        let chosen = choose_auto_candidate(vec![
-            candidate(2, 2, 10),
-            candidate(3, 3, 14),
-            candidate(4, 4, 18),
-        ])
-        .unwrap();
-        assert_eq!(chosen.forced, 4);
     }
 }

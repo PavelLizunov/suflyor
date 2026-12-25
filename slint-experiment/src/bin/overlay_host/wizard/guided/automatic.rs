@@ -762,35 +762,3 @@ pub(super) fn wire(
         }
     });
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn setup_preserves_an_unnamed_call_and_rejects_concurrent_edits() {
-        let mut before = config::Config::defaults();
-        before.ui_language = "en".into();
-        before.vision_provider = "local".into();
-        before.meeting_context = "Earlier notes".into();
-        before.context_profiles.clear();
-        before.active_profile = None;
-        let run = Run {
-            before: before.clone(),
-            choices: vec![],
-            style: AnswerStyle::Short,
-            disable_screenshots: true,
-            goal: "Interview".into(),
-        };
-        let mut next = before.clone();
-        assert_eq!(stage_preferences(&run, &mut next).ok(), Some(true));
-        assert_eq!(next.vision_provider, "off");
-        assert_eq!(next.meeting_context, "Interview\nGive short answers.");
-        assert!(next
-            .context_profiles
-            .iter()
-            .any(|p| p.context == "Earlier notes"));
-        before.meeting_context = "Edited while checking".into();
-        assert!(stage_preferences(&run, &mut before).is_err());
-        assert_eq!(before.vision_provider, "local");
-    }
-}

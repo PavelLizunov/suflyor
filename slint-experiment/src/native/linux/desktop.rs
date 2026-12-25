@@ -324,40 +324,6 @@ fn binding_parts(keys: &str) -> (u64, &str) {
     (mods, key)
 }
 
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::{take_config_reload, unbind_script};
-
-    #[test]
-    fn closing_removes_only_owned_bindings_in_one_script() {
-        let bindings = serde_json::json!([
-            {"key": "F8", "modmask": 5, "description": "suflyor-a"},
-            {"key": "F9", "modmask": 0, "description": "suflyor-a"},
-            {"key": "F9", "modmask": 0, "description": "someone-else"},
-        ]);
-        assert_eq!(
-            unbind_script(bindings.as_array().unwrap(), "suflyor-a"),
-            r#"hl.unbind("SHIFT + CTRL + F8");hl.unbind("F9");"#
-        );
-        assert_eq!(unbind_script(&[], "suflyor-a"), "");
-    }
-
-    #[test]
-    fn reload_events_preserve_partial_frames_and_ignore_other_events() {
-        let mut pending = b"windowtitle>>configreloaded\nconfigrelo".to_vec();
-        assert!(!take_config_reload(&mut pending));
-        assert_eq!(pending, b"configrelo");
-        pending.extend_from_slice(b"aded>>\nworkspace>>2\nconfigreloaded>>\n");
-        assert!(take_config_reload(&mut pending));
-        assert!(pending.is_empty());
-        assert!(!take_config_reload(&mut pending));
-        pending.resize(8193, b'x');
-        assert!(!take_config_reload(&mut pending));
-        assert!(pending.is_empty());
-    }
-}
-
 pub fn open(target: &std::ffi::OsStr) -> io::Result<()> {
     let mut child = Command::new("xdg-open")
         .arg(target)

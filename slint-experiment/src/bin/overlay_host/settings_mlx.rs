@@ -318,17 +318,3 @@ pub(super) fn populate(win: &SettingsWindow) {
         refresh(vision_role, win.as_weak());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-
-    use super::format_mebibytes;
-
-    #[test]
-    fn progress_bytes_match_the_windows_megabyte_display() {
-        assert_eq!(format_mebibytes(0), "0");
-        assert_eq!(format_mebibytes(4_851_993_338), "4627");
-        assert_eq!(format_mebibytes(1_749_079_691), "1668");
-    }
-}

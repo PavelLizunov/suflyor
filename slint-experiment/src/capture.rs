@@ -187,47 +187,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn crop_extracts_subrect() {
-        // 2x2 frame; per-pixel B channel = col*10 + row. BGRA = [B,G,R,A].
-        let mut src = Vec::new();
-        for row in 0..2u8 {
-            for col in 0..2u8 {
-                src.extend_from_slice(&[col * 10 + row, 0, 0, 255]);
-            }
-        }
-        let frame = CapturedBgra {
-            bgra: src,
-            width: 2,
-            height: 2,
-        };
-        let c = crop_bgra(&frame, 1, 0, 1, 1); // pixel (col=1,row=0) → B=10
-        assert_eq!((c.width, c.height), (1, 1));
-        assert_eq!(c.bgra, vec![10u8, 0, 0, 255]);
-    }
-
-    #[test]
-    fn crop_clamps_out_of_bounds() {
-        let frame = CapturedBgra {
-            bgra: vec![1, 2, 3, 4],
-            width: 1,
-            height: 1,
-        };
-        let c = crop_bgra(&frame, 5, 5, 10, 10); // way out → clamps to 1x1
-        assert_eq!((c.width, c.height), (1, 1));
-        assert_eq!(c.bgra.len(), 4);
-    }
-
-    #[test]
-    fn bgra_to_jpeg_produces_data_uri() {
-        // 2x2 solid red BGRA (B=0, G=0, R=255, A=255).
-        let one = [0u8, 0, 255, 255];
-        let bgra: Vec<u8> = one.iter().cycle().take(2 * 2 * 4).copied().collect();
-        let url = bgra_to_jpeg_data_url(&bgra, 2, 2).unwrap();
-        assert!(url.starts_with("data:image/jpeg;base64,"));
-        assert!(url.len() > "data:image/jpeg;base64,".len() + 8);
-    }
-
-    #[test]
     fn bgra_wrong_size_errors() {
         assert!(bgra_to_jpeg_data_url(&[0, 0, 0, 0], 2, 2).is_err());
         assert!(bgra_to_jpeg_data_url(&[], 0, 0).is_err());

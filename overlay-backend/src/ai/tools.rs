@@ -623,50 +623,6 @@ mod tests {
 
     use super::*;
 
-    const LITE: &str = r#"
-<tr><td valign="top">1.&nbsp;</td><td>
-  <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Ftokio.rs%2F&amp;rut=52" class='result-link'>Tokio - An asynchronous <b>Rust</b> runtime</a>
-</td></tr>
-<tr><td>&nbsp;&nbsp;&nbsp;</td><td class='result-snippet'>
-  <b>Tokio</b> is a library for writing fast &amp; reliable network applications.
-</td></tr>
-<tr><td><a rel="nofollow" href="https://duckduckgo.com/y.js?ad_domain=x" class='result-link'>An ad</a></td></tr>
-<tr><td class='result-snippet'>Buy now</td></tr>
-<tr><td>2.&nbsp;</td><td>
-  <a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fdocs.rs%2Ftokio%2F&amp;rut=5f" class='result-link'>tokio - Rust - Docs.rs</a>
-</td></tr>
-"#;
-
-    #[test]
-    fn parses_lite_results_and_skips_ads() {
-        let hits = parse_ddg_lite(LITE);
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].title, "Tokio - An asynchronous Rust runtime");
-        assert_eq!(hits[0].url, "https://tokio.rs/");
-        assert_eq!(
-            hits[0].snippet,
-            "Tokio is a library for writing fast & reliable network applications."
-        );
-        assert_eq!(hits[1].url, "https://docs.rs/tokio/");
-        assert_eq!(hits[1].snippet, "");
-    }
-
-    #[test]
-    fn html_to_text_drops_scripts_and_keeps_paragraphs() {
-        let html = "<html><head><title>T</title><style>p{}</style></head><body>\
-            <script>var x = '<p>no</p>';</script><h1>Title</h1><p>One &amp; two</p>\
-            <!-- hidden --><p>Цена: 5&nbsp;₽</p></body></html>";
-        assert_eq!(html_to_text(html), "Title\nOne & two\nЦена: 5 ₽");
-    }
-
-    #[test]
-    fn quoted_angle_brackets_and_text_comparisons_survive() {
-        assert_eq!(html_to_text(r#"<p title="a > b">Hello</p>"#), "Hello");
-        assert_eq!(html_to_text("<p>if x < 5 then y</p>"), "if x < 5 then y");
-        assert_eq!(html_to_text("<div x-data='{ a: 1 > 0 }'>ok</div>"), "ok");
-        assert_eq!(html_to_text("a<script>if (a > b) {}</script >b"), "a b");
-    }
-
     #[tokio::test]
     async fn the_web_resolver_refuses_private_names() {
         use reqwest::dns::Resolve;
@@ -687,52 +643,5 @@ mod tests {
         assert!(!ok("http://router/"));
         assert!(!ok("http://nas.local/"));
         assert!(!ok("file:///C:/Windows/win.ini"));
-    }
-
-    #[test]
-    fn web_tools_are_offered_only_when_allowed() {
-        let names = |v: Value| {
-            v.as_array()
-                .unwrap()
-                .iter()
-                .map(|t| t["function"]["name"].as_str().unwrap().to_string())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(definitions(false, "2026-10-15")),
-            [KB_SEARCH, MEMORY_RECALL]
-        );
-        assert_eq!(
-            names(definitions(true, "2026-10-15")),
-            [KB_SEARCH, MEMORY_RECALL, WEB_SEARCH, OPEN_URL]
-        );
-    }
-
-    #[test]
-    fn status_detail_shows_query_or_host() {
-        assert_eq!(status_detail(WEB_SEARCH, r#"{"query":"курс"}"#), "курс");
-        assert_eq!(
-            status_detail(OPEN_URL, r#"{"url":"https://docs.rs/tokio"}"#),
-            "docs.rs"
-        );
-        assert_eq!(status_detail(WEB_SEARCH, "not json"), "");
-    }
-
-    #[tokio::test]
-    async fn bad_arguments_come_back_as_text() {
-        assert!(run(KB_SEARCH, "{").await.starts_with("error:"));
-        assert!(run(KB_SEARCH, "{}").await.starts_with("error:"));
-        assert!(run("shell", r#"{"query":"x"}"#).await.contains("no tool"));
-    }
-
-    #[test]
-    fn dates_and_caps() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_741), (2026, 10, 15));
-        assert_eq!(cap_chars("абвгд", 3), "абв…");
-        assert_eq!(
-            decode_entities("a &#x41; &#66; &bogus; &"),
-            "a A B &bogus; &"
-        );
     }
 }

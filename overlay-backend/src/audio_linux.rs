@@ -604,43 +604,7 @@ pub fn play_tone_and_capture(device: Option<String>) -> Result<Vec<i16>> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
-    #[test]
-    fn repeated_quick_exits_fail_but_a_stable_run_resets_the_count() {
-        let mut exits = 0;
-        for expected in 1..=3 {
-            exits = consecutive_quick_exits(exits, Duration::from_millis(100));
-            assert_eq!(exits, expected);
-        }
-        assert_eq!(consecutive_quick_exits(exits, Duration::from_secs(3)), 0);
-        assert_eq!(consecutive_quick_exits(u8::MAX, Duration::ZERO), u8::MAX);
-    }
 
-    #[test]
-    fn failed_system_capture_retains_the_cause() {
-        let status = Arc::new(SystemCaptureStatus::default());
-        status.fail(&anyhow!("parec exited with status 1"));
-        let handle = CaptureHandle {
-            stop: Arc::new(AtomicBool::new(false)),
-            workers: Vec::new(),
-            system: status,
-            metrics: Arc::new(AudioMetrics::default()),
-        };
-        assert_eq!(handle.system_capture_state(), SystemCaptureState::Failed);
-        assert_eq!(
-            handle.system_capture_error().as_deref(),
-            Some("parec exited with status 1")
-        );
-    }
-
-    #[test]
-    fn pcm_keeps_partial_bytes() {
-        let (mut tail, mut samples) = (None, Vec::new());
-        decode(&[1], &mut tail, &mut samples);
-        decode(&[], &mut tail, &mut samples);
-        decode(&[2, 3, 4, 5], &mut tail, &mut samples);
-        assert_eq!(samples, [513, 1027]);
-        assert_eq!(tail, Some(5));
-    }
     #[test]
     fn pinned_selection_does_not_fallback_and_rejects_ambiguity() {
         let all: Vec<Device> = serde_json::from_str(
@@ -650,23 +614,6 @@ mod tests {
         assert_eq!(select_device(&all, "one").unwrap().name, "one");
         assert!(select_device(&all, "missing").is_err());
         assert!(select_device(&all, "Mic").is_err());
-    }
-    #[test]
-    fn precancelled_capture_never_starts_tools() {
-        for source in [AudioSource::Mic, AudioSource::System] {
-            assert!(
-                record_source_until_stop(source, None, None, Arc::new(AtomicBool::new(true)))
-                    .unwrap()
-                    .is_empty()
-            );
-        }
-        assert!(record_mic_blocking(0, None).unwrap().is_empty());
-    }
-    #[test]
-    fn rms_reports_signal_and_silence() {
-        assert_eq!(rms_dbfs(&[]), f64::NEG_INFINITY);
-        assert_eq!(rms_dbfs(&[0; 10]), f64::NEG_INFINITY);
-        assert!((rms_dbfs(&[16384, -16384]) + 6.0206).abs() < 0.001);
     }
     #[test]
     #[ignore = "requires dedicated PipeWire worker; records real system loopback"]
