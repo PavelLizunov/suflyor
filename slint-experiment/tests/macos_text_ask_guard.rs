@@ -70,3 +70,30 @@ fn macos_clipboard_copy_keeps_its_native_contracts() {
     assert!(host.contains("Accessibility permission is required"));
     assert!(read_aloud.contains("ponytail: SA1 preserves only UTF-8 text"));
 }
+
+#[test]
+fn selection_copy_brackets_c_with_balanced_command_transitions() {
+    let source = read("src/native/macos/clipboard.m");
+    let (_, body) = source
+        .split_once("int32_t suflyor_macos_send_command_c(")
+        .unwrap();
+    let mut rest = body;
+    for step in [
+        "AXIsProcessTrusted()",
+        "CGEventCreateKeyboardEvent(NULL, 55, true)",
+        "CGEventCreateKeyboardEvent(NULL, 8, true)",
+        "CGEventCreateKeyboardEvent(NULL, 8, false)",
+        "CGEventCreateKeyboardEvent(NULL, 55, false)",
+        "if (ready)",
+        "CGEventSetType(events[0], kCGEventFlagsChanged)",
+        "CGEventSetType(events[3], kCGEventFlagsChanged)",
+        "CGEventSetFlags(events[i], i == 3 ? 0 : kCGEventFlagMaskCommand)",
+        "CGEventPost(kCGHIDEventTap, events[i])",
+        "CFRelease(events[i])",
+    ] {
+        rest = rest
+            .split_once(step)
+            .unwrap_or_else(|| panic!("missing or out-of-order copy step: {step}"))
+            .1;
+    }
+}
