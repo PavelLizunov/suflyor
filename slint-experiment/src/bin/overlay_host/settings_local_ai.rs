@@ -125,6 +125,10 @@ fn refresh_local_context_preview(
     win.set_ai_local_context_vram_hint(SharedString::from(hint));
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+static NOW_SHARED_CONFIG: std::sync::Mutex<Option<overlay_backend::config::SharedConfig>> =
+    std::sync::Mutex::new(None);
+
 /// Wire the local-AI installer Settings callbacks onto the Settings window.
 /// Moved VERBATIM out of `open_settings` (P1 domain split) — same captures, same
 /// behavior. Beyond `win` + `cfg`, the install closure captures `state` (for the
@@ -140,6 +144,7 @@ pub(crate) fn wire_local_ai(
     state: &slint_replay::app_state::SharedState,
     overlay_weak: &slint::Weak<OverlayBarWindow>,
 ) {
+    *NOW_SHARED_CONFIG.lock().unwrap_or_else(|p| p.into_inner()) = Some(cfg.clone());
     catalogue::wire(win, cfg, state, overlay_weak);
     let pending_custom_gguf =
         std::sync::Arc::new(std::sync::Mutex::new(None::<std::path::PathBuf>));
@@ -2601,32 +2606,52 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
             NOW_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             return;
         }
+        let Some(shared_cfg) = NOW_SHARED_CONFIG
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+        else {
+            return;
+        };
         let generation = begin_now_check(win);
         let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
+        let expected_base = cfg.ai_p100_base_url.clone();
+        let expected_bearer = cfg.ai_p100_bearer.clone();
         let weak = win.as_weak();
-        let snap = cfg.clone();
         std::thread::spawn(move || {
             use overlay_backend::guided_setup::p100;
             let probed = p100::status("");
             if !now_check_is_current(generation) || p100::current_live_generation() != live_gen {
                 return;
             }
-            let live = match probed {
-                Ok(status) => match p100::record_status_if_current(live_gen, &status) {
-                    Some(live) => live,
+            let (live, published_gen) = match probed {
+                Ok(status) => match p100::sync_config_from_status_if_current(
+                    &shared_cfg,
+                    live_gen,
+                    &expected_base,
+                    &expected_bearer,
+                    &status,
+                ) {
+                    Some(res) => res,
                     None => return,
                 },
-                Err(_) => {
-                    if !p100::record_unavailable_if_current(live_gen) {
-                        return;
-                    }
-                    p100::LiveState::Unavailable
-                }
+                Err(_) => match p100::record_unavailable_for_route_if_current(
+                    &shared_cfg,
+                    live_gen,
+                    &expected_base,
+                    &expected_bearer,
+                ) {
+                    Some(next_gen) => (p100::LiveState::Unavailable, next_gen),
+                    None => return,
+                },
             };
+            let snap = shared_cfg.read().clone();
             let (title, state, notice) = p100_now_card(&live, true, ru);
             let rows = super::settings_controller::active_rows(&snap);
             let _ = slint::invoke_from_event_loop(move || {
-                if now_check_is_current(generation) && p100::current_live_generation() == live_gen {
+                if now_check_is_current(generation)
+                    && p100::current_live_generation() == published_gen
+                {
                     if let Some(w) = weak.upgrade() {
                         w.set_now_title(SharedString::from(title));
                         w.set_now_state(state);

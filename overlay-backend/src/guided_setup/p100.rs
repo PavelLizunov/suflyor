@@ -123,15 +123,18 @@ pub fn record_status(status: &Status) -> LiveState {
 }
 
 /// Record a validated gateway [`Status`] only if `generation` is still current.
-/// Returns `None` when a newer check or route change has superseded it.
-pub fn record_status_if_current(generation: u64, status: &Status) -> Option<LiveState> {
+/// Atomically advances [`LIVE_GENERATION`] so older in-flight requests from
+/// `generation` cannot roll back the newly observed state, and returns the new
+/// `(LiveState, next_generation)`. Returns `None` when superseded.
+pub fn record_status_if_current(generation: u64, status: &Status) -> Option<(LiveState, u64)> {
     let next = live_state_from_status(status);
     let mut guard = live_lock().write().ok()?;
     if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
         return None;
     }
+    let next_gen = LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     *guard = next.clone();
-    Some(next)
+    Some((next, next_gen))
 }
 
 /// Record a verified live model after connecting or receiving a successful reply.
@@ -175,15 +178,15 @@ pub fn record_unavailable() {
 }
 
 /// Record unavailability only if `generation` is still current.
-pub fn record_unavailable_if_current(generation: u64) -> bool {
-    let Ok(mut guard) = live_lock().write() else {
-        return false;
-    };
+/// Atomically advances [`LIVE_GENERATION`] and returns the new generation.
+pub fn record_unavailable_if_current(generation: u64) -> Option<u64> {
+    let mut guard = live_lock().write().ok()?;
     if LIVE_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
-        return false;
+        return None;
     }
+    let next_gen = LIVE_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     *guard = LiveState::Unavailable;
-    true
+    Some(next_gen)
 }
 
 /// Reset the in-memory live P100 state (used on route switch or tests).
@@ -239,14 +242,15 @@ pub fn live_model_or(saved: &str) -> String {
 /// `expected_bearer`, atomically save and publish `cfg.ai_p100_model` under the
 /// config write lock. Returns `None` if `generation` is stale or the active
 /// config route no longer matches `expected_base_url` / `expected_bearer`
-/// (without mutating global [`LiveState`]).
+/// (without mutating global [`LiveState`]). On success returns the published
+/// `(LiveState, next_generation)`.
 pub fn sync_config_from_status_if_current(
     cfg: &crate::config::SharedConfig,
     generation: u64,
     expected_base_url: &str,
     expected_bearer: &str,
     status: &Status,
-) -> Option<LiveState> {
+) -> Option<(LiveState, u64)> {
     let mut guard = cfg.write();
     if current_live_generation() != generation
         || guard.ai_provider != crate::config::P100_PROVIDER
@@ -255,15 +259,15 @@ pub fn sync_config_from_status_if_current(
     {
         return None;
     }
-    let live = record_status_if_current(generation, status)?;
+    let (live, next_gen) = record_status_if_current(generation, status)?;
     let new_model = match &live {
         LiveState::Available { model } | LiveState::Busy { model } if !model.is_empty() => {
             model.as_str()
         }
-        _ => return Some(live),
+        _ => return Some((live, next_gen)),
     };
     if guard.ai_p100_model == new_model {
-        return Some(live);
+        return Some((live, next_gen));
     }
     let mut next = guard.clone();
     next.ai_p100_model = new_model.to_string();
@@ -275,24 +279,25 @@ pub fn sync_config_from_status_if_current(
             log::warn!("p100 live model config sync save failed: {err:#}");
         }
     }
-    Some(live)
+    Some((live, next_gen))
 }
 
 /// Mark [`LiveState::Unavailable`] only if `generation` is still current AND
 /// the active config route still points at the same `p100` URL and bearer.
+/// Returns the new generation on success.
 pub fn record_unavailable_for_route_if_current(
     cfg: &crate::config::SharedConfig,
     generation: u64,
     expected_base_url: &str,
     expected_bearer: &str,
-) -> bool {
+) -> Option<u64> {
     let guard = cfg.read();
     if current_live_generation() != generation
         || guard.ai_provider != crate::config::P100_PROVIDER
         || guard.ai_p100_base_url.trim() != expected_base_url.trim()
         || guard.ai_p100_bearer.trim() != expected_bearer.trim()
     {
-        return false;
+        return None;
     }
     record_unavailable_if_current(generation)
 }

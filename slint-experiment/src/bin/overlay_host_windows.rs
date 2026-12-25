@@ -893,34 +893,30 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if p100::current_live_generation() != live_gen {
                     return;
                 }
-                match probed {
-                    Ok(status) => {
-                        if p100::sync_config_from_status_if_current(
-                            &cfg_p100,
-                            live_gen,
-                            &expected_base,
-                            &expected_bearer,
-                            &status,
-                        )
-                        .is_none()
-                        {
-                            return;
-                        }
-                    }
-                    Err(_) => {
-                        if !p100::record_unavailable_for_route_if_current(
-                            &cfg_p100,
-                            live_gen,
-                            &expected_base,
-                            &expected_bearer,
-                        ) {
-                            return;
-                        }
-                    }
-                }
+                let published_gen = match probed {
+                    Ok(status) => match p100::sync_config_from_status_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                        &status,
+                    ) {
+                        Some((_, next_gen)) => next_gen,
+                        None => return,
+                    },
+                    Err(_) => match p100::record_unavailable_for_route_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                    ) {
+                        Some(next_gen) => next_gen,
+                        None => return,
+                    },
+                };
                 let label = active_stack_label(&cfg_p100.read());
                 let _ = slint::invoke_from_event_loop(move || {
-                    if p100::current_live_generation() != live_gen {
+                    if p100::current_live_generation() != published_gen {
                         return;
                     }
                     if let Some(o) = overlay_p100.upgrade() {

@@ -286,16 +286,18 @@ pub(crate) async fn refresh_p100_model_on_error(
     .await;
     match probed {
         Ok(Ok(Ok(status))) => {
-            let live = crate::guided_setup::p100::record_status_if_current(generation, &status)?;
+            let (live, next_gen) =
+                crate::guided_setup::p100::record_status_if_current(generation, &status)?;
             match live {
                 crate::guided_setup::p100::LiveState::Available { model }
                     if !model.is_empty() && model != endpoint.model =>
                 {
                     log::info!("Ninitux AI active model refreshed from gateway");
-                    // Preserve this request's own generation so a concurrent
-                    // newer check cannot have its generation stolen by an older
-                    // in-flight retry.
-                    Some((model, generation))
+                    // Return the exact generation atomically produced by
+                    // `record_status_if_current`: older peer requests holding
+                    // `generation` cannot roll this model back, and a newer
+                    // concurrent check cannot have its generation stolen.
+                    Some((model, next_gen))
                 }
                 _ => None,
             }

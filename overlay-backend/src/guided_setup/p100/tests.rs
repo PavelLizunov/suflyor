@@ -459,8 +459,13 @@ fn validate_status_accepts_busy_with_empty_model() {
     assert_eq!(validate_status(status.clone(), &identity), Ok(status));
 }
 
+static LIVE_STATE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn stale_p100_generation_cannot_overwrite_newer_live_state() {
+    let _guard = LIVE_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let g1 = begin_live_update();
     let g2 = begin_live_update();
     let newer = Status {
@@ -473,14 +478,16 @@ fn stale_p100_generation_cannot_overwrite_newer_live_state() {
         model: "model-a".into(),
         request_state: RequestState::None,
     };
+    let (live, g3) = record_status_if_current(g2, &newer).expect("current gen accepted");
     assert_eq!(
-        record_status_if_current(g2, &newer),
-        Some(LiveState::Available {
+        live,
+        LiveState::Available {
             model: "model-b".into()
-        })
+        }
     );
+    assert!(g3 > g2);
     assert_eq!(record_status_if_current(g1, &older), None);
-    assert!(!record_unavailable_if_current(g1));
+    assert_eq!(record_unavailable_if_current(g1), None);
     assert!(!record_connected_if_current(g1, "model-a"));
     assert_eq!(
         live_state(),
@@ -492,7 +499,51 @@ fn stale_p100_generation_cannot_overwrite_newer_live_state() {
 }
 
 #[test]
+fn concurrent_request_cannot_roll_back_model_refreshed_by_peer() {
+    let _guard = LIVE_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    let shared_start_gen = begin_live_update();
+    assert!(record_connected_if_current(shared_start_gen, "model-a"));
+    // Both parallel requests observe the same starting generation.
+    let req1_gen = current_live_generation();
+    let req2_gen = current_live_generation();
+    assert_eq!(req1_gen, req2_gen);
+
+    // Request 2 hits 404 and discovers the newly swapped model-b.
+    let status_b = Status {
+        state: Capacity::Available,
+        model: "model-b".into(),
+        request_state: RequestState::None,
+    };
+    let (live, req2_next_gen) =
+        record_status_if_current(req2_gen, &status_b).expect("refresh succeeds");
+    assert_eq!(
+        live,
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    assert!(req2_next_gen > req2_gen);
+
+    // Late HTTP 200 from Request 1 on old model-a MUST NOT roll back model-b.
+    assert!(!record_connected_if_current(req1_gen, "model-a"));
+    assert_eq!(
+        live_state(),
+        LiveState::Available {
+            model: "model-b".into()
+        }
+    );
+    // Request 2's own retry with req2_next_gen succeeds cleanly.
+    assert!(record_connected_if_current(req2_next_gen, "model-b"));
+    reset_live_state();
+}
+
+#[test]
 fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() {
+    let _guard = LIVE_STATE_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
     let cfg: crate::config::SharedConfig =
         std::sync::Arc::new(parking_lot::RwLock::new(crate::config::Config {
             ai_provider: crate::config::P100_PROVIDER.into(),
@@ -528,12 +579,10 @@ fn sync_config_from_status_rejects_route_mismatch_without_mutating_live_state() 
         ),
         None
     );
-    assert!(!record_unavailable_for_route_if_current(
-        &cfg,
-        g,
-        "https://p100-old.example/v1",
-        "new-key",
-    ));
+    assert_eq!(
+        record_unavailable_for_route_if_current(&cfg, g, "https://p100-old.example/v1", "new-key"),
+        None
+    );
     assert_eq!(
         live_state(),
         LiveState::Available {

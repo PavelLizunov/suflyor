@@ -1871,7 +1871,7 @@ pub(crate) fn wire_ai_settings(
                     {
                         return;
                     }
-                    let (live, msg) = match probed_status {
+                    let (live, published_gen, msg) = match probed_status {
                         Ok(status) => {
                             let mapped = p100::live_state_from_status(&status);
                             match &mapped {
@@ -1897,17 +1897,20 @@ pub(crate) fn wire_ai_settings(
                                         return;
                                     }
                                     if answer_ok {
-                                        let Some(synced) = p100::sync_config_from_status_if_current(
-                                            &cfg_worker,
-                                            live_gen,
-                                            &expected_base,
-                                            &expected_bearer,
-                                            &status,
-                                        ) else {
+                                        let Some((synced, next_gen)) =
+                                            p100::sync_config_from_status_if_current(
+                                                &cfg_worker,
+                                                live_gen,
+                                                &expected_base,
+                                                &expected_bearer,
+                                                &status,
+                                            )
+                                        else {
                                             return;
                                         };
                                         (
                                             synced,
+                                            next_gen,
                                             if ui_is_ru {
                                                 "Подключение работает"
                                             } else {
@@ -1915,16 +1918,19 @@ pub(crate) fn wire_ai_settings(
                                             },
                                         )
                                     } else {
-                                        if !p100::record_unavailable_for_route_if_current(
-                                            &cfg_worker,
-                                            live_gen,
-                                            &expected_base,
-                                            &expected_bearer,
-                                        ) {
+                                        let Some(next_gen) =
+                                            p100::record_unavailable_for_route_if_current(
+                                                &cfg_worker,
+                                                live_gen,
+                                                &expected_base,
+                                                &expected_bearer,
+                                            )
+                                        else {
                                             return;
-                                        }
+                                        };
                                         (
                                             LiveState::Unavailable,
+                                            next_gen,
                                             if ui_is_ru {
                                                 "Проверка ключа или модели Ninitux AI не прошла. Переподключите его через мастер настройки."
                                             } else {
@@ -1934,17 +1940,20 @@ pub(crate) fn wire_ai_settings(
                                     }
                                 }
                                 LiveState::Busy { .. } => {
-                                    let Some(synced) = p100::sync_config_from_status_if_current(
-                                        &cfg_worker,
-                                        live_gen,
-                                        &expected_base,
-                                        &expected_bearer,
-                                        &status,
-                                    ) else {
+                                    let Some((synced, next_gen)) =
+                                        p100::sync_config_from_status_if_current(
+                                            &cfg_worker,
+                                            live_gen,
+                                            &expected_base,
+                                            &expected_bearer,
+                                            &status,
+                                        )
+                                    else {
                                         return;
                                     };
                                     (
                                         synced,
+                                        next_gen,
                                         if ui_is_ru {
                                             "Сервер Ninitux AI занят другой задачей."
                                         } else {
@@ -1953,17 +1962,20 @@ pub(crate) fn wire_ai_settings(
                                     )
                                 }
                                 _ => {
-                                    let Some(synced) = p100::sync_config_from_status_if_current(
-                                        &cfg_worker,
-                                        live_gen,
-                                        &expected_base,
-                                        &expected_bearer,
-                                        &status,
-                                    ) else {
+                                    let Some((synced, next_gen)) =
+                                        p100::sync_config_from_status_if_current(
+                                            &cfg_worker,
+                                            live_gen,
+                                            &expected_base,
+                                            &expected_bearer,
+                                            &status,
+                                        )
+                                    else {
                                         return;
                                     };
                                     (
                                         synced,
+                                        next_gen,
                                         if ui_is_ru {
                                             "Модель Ninitux AI сейчас недоступна на сервере."
                                         } else {
@@ -1974,16 +1986,17 @@ pub(crate) fn wire_ai_settings(
                             }
                         }
                         Err(_) => {
-                            if !p100::record_unavailable_for_route_if_current(
+                            let Some(next_gen) = p100::record_unavailable_for_route_if_current(
                                 &cfg_worker,
                                 live_gen,
                                 &expected_base,
                                 &expected_bearer,
-                            ) {
+                            ) else {
                                 return;
-                            }
+                            };
                             (
                                 LiveState::Unavailable,
+                                next_gen,
                                 if ui_is_ru {
                                     "Модель Ninitux AI сейчас недоступна на сервере."
                                 } else {
@@ -2000,7 +2013,7 @@ pub(crate) fn wire_ai_settings(
                     let stack = active_stack_label(&snap);
                     let _ = slint::invoke_from_event_loop(move || {
                         if !super::settings_local_ai::now_check_is_current(generation)
-                            || p100::current_live_generation() != live_gen
+                            || p100::current_live_generation() != published_gen
                         {
                             return;
                         }
