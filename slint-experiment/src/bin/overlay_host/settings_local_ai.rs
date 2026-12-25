@@ -2395,8 +2395,16 @@ fn discover_models(
                             .any(|s| s.is_current(&c.ai_local_base_url, &c.ai_local_model)),
                 );
             }
-            // Discovery must not replace an explicit connection check.
-            if w.get_ai_local_test_result().is_empty() {
+            // Discovery must not replace an explicit connection check, and a
+            // strictly local scan ("Find local models on this computer") must
+            // never fire a remote P100 or non-loopback network probe.
+            let allow_now_refresh = !local_only
+                || (c.ai_provider == "local"
+                    && overlay_backend::local_ai::catalog::probe::validate_loopback_base_url(
+                        &c.ai_local_base_url,
+                    )
+                    .is_ok());
+            if allow_now_refresh && w.get_ai_local_test_result().is_empty() {
                 refresh_now_answering(&w, &c);
             }
             w.set_found_models_note(SharedString::from(if c.ui_is_ru() {
@@ -3038,7 +3046,9 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
     }
     // A compatible server may answer manual IDs without advertising them. Listing is
     // an availability hint, while only an explicit completion verifies those IDs.
-    let bearer = cfg.ai_local_bearer.clone();
+    // Pass the full AiEndpoint (with LocalRequestPolicy::is_external) so Deep Lock
+    // does not falsely block an external server running on a managed port.
+    let endpoint = cfg.ai_endpoint(false);
     let selected_model = cfg.ai_local_model.clone();
     let weak = win.as_weak();
     std::thread::spawn(move || {
@@ -3050,7 +3060,7 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
                 rt.block_on(async {
                     tokio::time::timeout(
                         std::time::Duration::from_secs(3),
-                        overlay_backend::ai::list_models(&base, &bearer),
+                        overlay_backend::ai::list_models_endpoint(&endpoint),
                     )
                     .await
                     .ok()?
@@ -3658,33 +3668,63 @@ pub(crate) fn wire_strata(
                     let mut save_notice = None;
                     if strata_ready {
                         let model = overlay_backend::local_ai::served_strata_model();
-                        let mut c = cfg_t.write();
-                        if c.deep_lock || !c.same_local_route(&before) || cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            save_notice = Some(if ru { "За время запуска подключение изменилось. Текущий выбор сохранён." } else { "The connection changed during startup. Your selection was kept." });
-                        } else if let Some(model) = model {
-                            let mut next = c.clone();
-                            if !overlay_backend::local_ai::is_managed_strata_config(&next) {
-                                next.ai_local_bearer.clear();
-                            }
-                            overlay_backend::local_ai::apply_strata_choice(&mut next, &model);
-                            if running_strata {
-                                next.ai_local_ownership =
-                                    overlay_backend::config::LocalServerOwnership::External;
-                            }
-                            next.ai_provider = "local".into();
-                            if let Some(f) = &selected_config {
-                                next.ai_strata_dir = f.dir.to_string_lossy().into_owned();
-                                next.ai_strata_config = f.config.to_string_lossy().into_owned();
-                            }
-                            if overlay_backend::config::save(&next).is_ok() {
-                                overlay_backend::local_ai::set_adopted_strata(&next.ai_strata_dir, &next.ai_strata_config);
-                                overlay_backend::ai::set_local_no_think(!next.ai_local_thinking);
-                                *c = next;
+                        let stop_spawned_strata = {
+                            let mut c = cfg_t.write();
+                            if c.deep_lock
+                                || !c.same_local_route(&before)
+                                || cancel.load(std::sync::atomic::Ordering::Relaxed)
+                            {
+                                save_notice = Some(if ru {
+                                    "За время запуска подключение изменилось. Текущий выбор сохранён."
+                                } else {
+                                    "The connection changed during startup. Your selection was kept."
+                                });
+                                true
+                            } else if let Some(model) = model {
+                                let mut next = c.clone();
+                                if !overlay_backend::local_ai::is_managed_strata_config(&next) {
+                                    next.ai_local_bearer.clear();
+                                }
+                                overlay_backend::local_ai::apply_strata_choice(&mut next, &model);
+                                if running_strata {
+                                    next.ai_local_ownership =
+                                        overlay_backend::config::LocalServerOwnership::External;
+                                }
+                                next.ai_provider = "local".into();
+                                if let Some(f) = &selected_config {
+                                    next.ai_strata_dir = f.dir.to_string_lossy().into_owned();
+                                    next.ai_strata_config =
+                                        f.config.to_string_lossy().into_owned();
+                                }
+                                if overlay_backend::config::save(&next).is_ok() {
+                                    overlay_backend::local_ai::set_adopted_strata(
+                                        &next.ai_strata_dir,
+                                        &next.ai_strata_config,
+                                    );
+                                    overlay_backend::ai::set_local_no_think(
+                                        !next.ai_local_thinking,
+                                    );
+                                    *c = next;
+                                    false
+                                } else {
+                                    save_notice = Some(if ru {
+                                        "Не удалось сохранить подключение к Strata."
+                                    } else {
+                                        "Could not save the Strata connection."
+                                    });
+                                    true
+                                }
                             } else {
-                                save_notice = Some(if ru { "Не удалось сохранить подключение к Strata." } else { "Could not save the Strata connection." });
+                                save_notice = Some(if ru {
+                                    "Strata не вернула ID модели."
+                                } else {
+                                    "Strata did not report a model ID."
+                                });
+                                true
                             }
-                        } else {
-                            save_notice = Some(if ru { "Strata не вернула ID модели." } else { "Strata did not report a model ID." });
+                        };
+                        if stop_spawned_strata && !running_strata {
+                            overlay_backend::local_ai::stop_strata();
                         }
                     } else if let Some(choice) = previous.filter(|_| {
                         let c = cfg_t.read();
@@ -4220,6 +4260,7 @@ pub(crate) fn wire_macos_local_discovery(
                         &base_url,
                         &model,
                         "",
+                        None,
                         Some(models),
                     );
                 }

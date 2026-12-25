@@ -256,39 +256,100 @@ fn scan_model_directory_cancellable(
     Some(result)
 }
 
+/// Parse a Hugging Face safetensors shard filename such as
+/// `model-00001-of-00004.safetensors` into `(prefix, shard_index, shard_total)`.
+fn parse_safetensors_shard(name: &str) -> Option<(&str, usize, usize)> {
+    let stem = name.strip_suffix(".safetensors")?;
+    let (before_of, total_str) = stem.rsplit_once("-of-")?;
+    let (prefix, index_str) = before_of.rsplit_once('-')?;
+    if prefix.is_empty()
+        || index_str.len() < 4
+        || total_str.len() < 4
+        || !index_str.chars().all(|c| c.is_ascii_digit())
+        || !total_str.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let index: usize = index_str.parse().ok()?;
+    let total: usize = total_str.parse().ok()?;
+    if total == 0 || index == 0 || index > total {
+        return None;
+    }
+    Some((prefix, index, total))
+}
+
 /// If a sharded MLX folder has `model.safetensors.index.json`, verify that all
-/// referenced shard files exist safely inside the scanned root.
+/// referenced shard files exist safely inside the scanned root. Even without an
+/// index file, detect `*-NNNNN-of-MMMMM.safetensors` sharded weights and verify
+/// that every shard `1..=MMMMM` is present and safely contained.
 fn mlx_weight_set_complete(
     folder: &Path,
     index_path: Option<&Path>,
     canonical_root: Option<&Path>,
 ) -> bool {
-    let Some(index_path) = index_path else {
-        return true;
-    };
-    let Ok(text) = std::fs::read_to_string(index_path) else {
-        return false;
-    };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return false;
-    };
-    let Some(weight_map) = json.get("weight_map").and_then(|v| v.as_object()) else {
-        return false;
-    };
-    let mut shards: HashSet<&str> = HashSet::new();
-    for v in weight_map.values() {
-        if let Some(file) = v.as_str() {
-            // Reject path traversal in weight_map filenames.
-            if file.contains('/') || file.contains('\\') || file.contains("..") {
-                return false;
+    if let Some(index_path) = index_path {
+        let Ok(text) = std::fs::read_to_string(index_path) else {
+            return false;
+        };
+        let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return false;
+        };
+        let Some(weight_map) = json.get("weight_map").and_then(|v| v.as_object()) else {
+            return false;
+        };
+        let mut shards: HashSet<&str> = HashSet::new();
+        for v in weight_map.values() {
+            if let Some(file) = v.as_str() {
+                // Reject path traversal in weight_map filenames.
+                if file.contains('/') || file.contains('\\') || file.contains("..") {
+                    return false;
+                }
+                shards.insert(file);
             }
-            shards.insert(file);
+        }
+        return !shards.is_empty()
+            && shards
+                .into_iter()
+                .all(|shard| is_safe_contained_file(&folder.join(shard), canonical_root));
+    }
+
+    // No index file: inspect `.safetensors` entries directly. If any follow the
+    // multi-shard naming scheme `*-NNNNN-of-MMMMM.safetensors`, require every
+    // shard `1..=MMMMM` to be present and safely contained (never accept a
+    // partial sharded download just because the index file was omitted).
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return false;
+    };
+    let mut single_file_present = false;
+    let mut shard_groups: std::collections::HashMap<(String, usize), HashSet<usize>> =
+        std::collections::HashMap::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if !lower.ends_with(".safetensors") {
+            continue;
+        }
+        if !is_safe_contained_file(&path, canonical_root) {
+            return false;
+        }
+        if let Some((prefix, index, total)) = parse_safetensors_shard(&lower) {
+            shard_groups
+                .entry((prefix.to_string(), total))
+                .or_default()
+                .insert(index);
+        } else {
+            single_file_present = true;
         }
     }
-    !shards.is_empty()
-        && shards
-            .into_iter()
-            .all(|shard| is_safe_contained_file(&folder.join(shard), canonical_root))
+    if !shard_groups.is_empty() {
+        return shard_groups.iter().all(|((_, total), indices)| {
+            indices.len() == *total && (1..=*total).all(|i| indices.contains(&i))
+        });
+    }
+    single_file_present
 }
 
 /// Extract a human-readable model name for an MLX weight directory, turning
@@ -605,5 +666,44 @@ mod tests {
 
         let disk = scan_model_directory(root.path(), root.path());
         assert_eq!(disk.ggufs, vec![in_root_link]);
+    }
+
+    #[test]
+    fn rejects_partial_sharded_mlx_without_index_file() {
+        let root = tempfile::tempdir().unwrap();
+        let partial = root.path().join("mlx-partial");
+        std::fs::create_dir_all(&partial).unwrap();
+        std::fs::write(partial.join("config.json"), b"{}").unwrap();
+        std::fs::write(partial.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(partial.join("model-00001-of-00004.safetensors"), b"w1").unwrap();
+
+        let complete_sharded = root.path().join("mlx-complete-sharded");
+        std::fs::create_dir_all(&complete_sharded).unwrap();
+        std::fs::write(complete_sharded.join("config.json"), b"{}").unwrap();
+        std::fs::write(complete_sharded.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(
+            complete_sharded.join("model-00001-of-00002.safetensors"),
+            b"w1",
+        )
+        .unwrap();
+        std::fs::write(
+            complete_sharded.join("model-00002-of-00002.safetensors"),
+            b"w2",
+        )
+        .unwrap();
+
+        let single = root.path().join("mlx-single");
+        std::fs::create_dir_all(&single).unwrap();
+        std::fs::write(single.join("config.json"), b"{}").unwrap();
+        std::fs::write(single.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(single.join("model.safetensors"), b"w").unwrap();
+
+        let disk = scan_model_directory(root.path(), root.path());
+        assert!(
+            !disk.mlx_dirs.contains(&partial),
+            "partial sharded MLX folder without index file must be rejected"
+        );
+        assert!(disk.mlx_dirs.contains(&complete_sharded));
+        assert!(disk.mlx_dirs.contains(&single));
     }
 }

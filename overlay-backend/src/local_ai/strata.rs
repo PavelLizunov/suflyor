@@ -2378,6 +2378,7 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
     let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
+    cfg.ai_local_bearer.clear();
     cfg.ai_local_model = model_id.to_string();
     cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_prep_model.clear();

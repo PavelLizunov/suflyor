@@ -15,6 +15,21 @@ use std::sync::{
 
 static EDIT: AtomicU64 = AtomicU64::new(0);
 static FALLBACK_TEXT_ONLY: Mutex<Option<(u64, Config, ai::AiEndpoint)>> = Mutex::new(None);
+/// Normalized URL to which the currently typed `server-token` input belongs.
+/// Cleared whenever the form is reset or the URL changes so a typed secret for
+/// Server A can never be sent to Server B.
+static TYPED_TOKEN_URL: Mutex<Option<String>> = Mutex::new(None);
+
+fn clear_typed_token_origin() {
+    *TYPED_TOKEN_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+fn current_typed_token_origin() -> Option<String> {
+    TYPED_TOKEN_URL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
 
 fn clear_fallback(win: &SettingsWindow) {
     *FALLBACK_TEXT_ONLY.lock().unwrap_or_else(|p| p.into_inner()) = None;
@@ -38,6 +53,7 @@ pub(crate) fn invalidate_pending(win: &SettingsWindow) {
 
 pub(crate) fn reset_server_form(win: &SettingsWindow) {
     invalidate(win, true);
+    clear_typed_token_origin();
     win.set_ai_local_bearer_input("".into());
     win.set_server_token("".into());
     win.set_server_clear_key(false);
@@ -60,6 +76,37 @@ fn saved_key<'a>(c: &'a Config, target: ModelTarget, url: &str) -> Option<&'a st
         .then_some(key)
 }
 
+/// Resolve the bearer token for a candidate URL, refusing to forward a typed
+/// token unless `input_bound_url` explicitly normalizes to the SAME destination
+/// URL. This guarantees a key typed for Server A can never be sent to Server B
+/// even if the URL field changed without clearing the token field first.
+pub(crate) fn draft_key_bound(
+    c: &Config,
+    target: ModelTarget,
+    url: &str,
+    input: &str,
+    input_bound_url: Option<&str>,
+    clear: bool,
+) -> String {
+    let normalized_target = ai::normalize_compatible_base_url(url).ok();
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        if clear {
+            String::new()
+        } else {
+            saved_key(c, target, url).unwrap_or_default().to_owned()
+        }
+    } else if normalized_target.is_some()
+        && input_bound_url.and_then(|u| ai::normalize_compatible_base_url(u).ok())
+            == normalized_target
+    {
+        trimmed.to_owned()
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn draft_key(
     c: &Config,
     target: ModelTarget,
@@ -67,11 +114,7 @@ pub(crate) fn draft_key(
     input: &str,
     clear: bool,
 ) -> String {
-    if input.trim().is_empty() && !clear {
-        saved_key(c, target, url).unwrap_or_default().to_owned()
-    } else {
-        input.trim().to_owned()
-    }
+    draft_key_bound(c, target, url, input, Some(url), clear)
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -537,6 +580,7 @@ fn commit_verified_endpoint(
     w.set_server_url(url.into());
     w.set_server_model(model.into());
     w.set_server_token("".into());
+    clear_typed_token_origin();
     w.set_server_key_saved(!key.is_empty());
     w.set_server_clear_key(false);
     w.set_server_vision(vision_verified);
@@ -579,11 +623,12 @@ fn finish(
             .ok()
             .as_deref()
             != Some(endpoint.base_url.as_str())
-        || draft_key(
+        || draft_key_bound(
             &c,
             target(w),
             &endpoint.base_url,
             w.get_server_token().as_str(),
+            current_typed_token_origin().as_deref(),
             w.get_server_clear_key(),
         ) != endpoint.bearer
         || (apply && w.get_server_model().trim() != endpoint.model)
@@ -711,11 +756,12 @@ fn submit(
         );
         return;
     }
-    let key = draft_key(
+    let key = draft_key_bound(
         &before,
         target(w),
         &url,
         w.get_server_token().as_str(),
+        current_typed_token_origin().as_deref(),
         w.get_server_clear_key(),
     );
     let is_local = w.get_model_source_page() == 1;
@@ -763,25 +809,54 @@ pub(super) fn wire(
         }
     });
     let weak = win.as_weak();
+    #[cfg(not(target_os = "macos"))]
     let shared = cfg.clone();
     win.on_server_edited(move |source_changed| {
         if let Some(w) = weak.upgrade() {
-            // Model editing can continue while /models loads. Only a completion
-            // depends on which ID was in the editor when its request started.
-            if source_changed || w.get_server_verifying() {
-                invalidate(&w, source_changed);
-            } else {
-                clear_fallback(&w);
+            #[cfg(target_os = "macos")]
+            {
+                super::on_macos_local_draft_edited(&w, source_changed);
+                return;
             }
-            if source_changed {
-                let c = shared.read();
-                w.set_server_key_saved(
-                    saved_key(&c, target(&w), w.get_server_url().as_str()).is_some(),
-                );
-                #[cfg(any(windows, target_os = "linux"))]
-                catalogue(&w, &c, "", &[]);
+            #[cfg(not(target_os = "macos"))]
+            {
+                // Model editing can continue while /models loads. Only a completion
+                // depends on which ID was in the editor when its request started.
+                if source_changed || w.get_server_verifying() {
+                    invalidate(&w, source_changed);
+                } else {
+                    clear_fallback(&w);
+                }
+                if source_changed {
+                    let norm_url =
+                        ai::normalize_compatible_base_url(w.get_server_url().as_str()).ok();
+                    let typed_token = w.get_server_token();
+                    if typed_token.trim().is_empty() {
+                        clear_typed_token_origin();
+                    } else {
+                        let mut bound = TYPED_TOKEN_URL.lock().unwrap_or_else(|p| p.into_inner());
+                        match (&*bound, &norm_url) {
+                            (Some(prev), Some(curr)) if prev == curr => {}
+                            (None, Some(curr)) => {
+                                *bound = Some(curr.clone());
+                            }
+                            _ => {
+                                *bound = None;
+                                drop(bound);
+                                w.set_server_token("".into());
+                                w.set_server_clear_key(false);
+                            }
+                        }
+                    }
+                    let c = shared.read();
+                    w.set_server_key_saved(
+                        saved_key(&c, target(&w), w.get_server_url().as_str()).is_some(),
+                    );
+                    #[cfg(any(windows, target_os = "linux"))]
+                    catalogue(&w, &c, "", &[]);
+                }
+                w.set_server_status("".into());
             }
-            w.set_server_status("".into());
         }
     });
     let weak = win.as_weak();
@@ -929,6 +1004,29 @@ mod tests {
         assert_eq!(
             draft_key(&c, ModelTarget::Local, same, " replacement ", false),
             "replacement"
+        );
+        // Typed key bound to server A MUST NOT be sent when destination URL changes to server B.
+        assert_eq!(
+            draft_key_bound(
+                &c,
+                ModelTarget::Local,
+                "https://example.invalid/b/v1",
+                "typed-for-a",
+                Some("https://example.invalid/a/v1"),
+                false,
+            ),
+            ""
+        );
+        assert_eq!(
+            draft_key_bound(
+                &c,
+                ModelTarget::Local,
+                "https://example.invalid/b/v1",
+                "typed-for-b",
+                Some("https://example.invalid/b/v1"),
+                false,
+            ),
+            "typed-for-b"
         );
     }
     #[test]

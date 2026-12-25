@@ -37,6 +37,7 @@ pub fn apply_llama_choice(
 ) {
     let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
+    cfg.ai_local_bearer.clear();
     cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_quality = false;
     cfg.ai_local_prep_model.clear();
@@ -584,5 +585,67 @@ pub(super) fn vision_routes_to_managed_llama(cfg: &crate::config::Config) -> boo
             is_managed_llama_endpoint(base_url)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod managed_bearer_isolation_tests {
+    use super::*;
+    use crate::local_ai::{
+        apply_result, apply_strata_choice, HardwareModelProfile, LocalAiResult, STRATA_BASE_URL,
+    };
+
+    #[test]
+    fn switching_from_external_to_managed_engines_clears_external_bearer() {
+        let root = Path::new("/nonexistent-test-root");
+        let base_external = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_bearer: "external-secret-key".into(),
+            ai_local_model: "ext-model".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            ..crate::config::Config::default()
+        };
+
+        let mut cfg_result = base_external.clone();
+        apply_result(
+            &mut cfg_result,
+            &LocalAiResult {
+                ai_local_model: "gemma-4-12b".into(),
+                ai_local_quality: false,
+                ai_local_vision: false,
+                hardware_profile: HardwareModelProfile::Fallback12B,
+                stt_gigaam_dir: String::new(),
+                on_gpu: false,
+                cuda_version: None,
+                servers: Vec::new(),
+            },
+        );
+        assert_eq!(cfg_result.ai_local_base_url, LLAMA_BASE_URL);
+        assert!(
+            cfg_result.ai_local_bearer.is_empty(),
+            "apply_result must clear external bearer before pointing at managed :8080"
+        );
+        assert_eq!(
+            cfg_result.ai_local_ownership,
+            crate::config::LocalServerOwnership::Managed
+        );
+
+        let mut cfg_llama = base_external.clone();
+        let choice = ManagedLlamaChoice::new(false, LocalContextPreset::from_config(""));
+        apply_llama_choice(&mut cfg_llama, root, &choice);
+        assert_eq!(cfg_llama.ai_local_base_url, LLAMA_BASE_URL);
+        assert!(
+            cfg_llama.ai_local_bearer.is_empty(),
+            "apply_llama_choice must clear external bearer before pointing at managed :8080"
+        );
+
+        let mut cfg_strata = base_external;
+        apply_strata_choice(&mut cfg_strata, "strata-model");
+        assert_eq!(cfg_strata.ai_local_base_url, STRATA_BASE_URL);
+        assert!(
+            cfg_strata.ai_local_bearer.is_empty(),
+            "apply_strata_choice must clear external bearer before pointing at managed :8090"
+        );
     }
 }

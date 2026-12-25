@@ -1380,7 +1380,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         },
                     ) {
                         Ok((outcome, started)) => {
-                            if !started.is_empty() {
+                            let still_managed_llama = {
+                                let c = cfg_w.read();
+                                c.ai_provider == "local"
+                                    && !c.deep_lock
+                                    && overlay_backend::local_ai::is_managed_llama_config(&c)
+                            };
+                            if !still_managed_llama {
+                                overlay_backend::local_ai::terminate_servers(started);
+                            } else if !started.is_empty() {
                                 let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
                                 s.local_ai_servers
                                     .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
@@ -4838,99 +4846,149 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             return;
                         }
                         let root = overlay_backend::local_ai::default_root();
-                        let unlock_strata =
-                            overlay_backend::local_ai::is_managed_strata_config(&cfg_unlock.read());
-                        let choice = {
-                            let mut c = cfg_unlock.write();
-                            // Repair a stale persisted tier before selecting the
-                            // launch target. A genuinely selected model that
-                            // then fails readiness is still an unlock failure.
-                            let _ = overlay_backend::local_ai::repair_managed_model_state(
-                                &mut c, &root,
-                            );
-                            overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                                &c.ai_local_model,
-                                c.ai_local_quality,
-                                &c.ai_local_custom_gguf,
-                                overlay_backend::local_ai::LocalContextPreset::from_config(
-                                    &c.ai_local_context,
-                                ),
-                            )
-                        };
+                        let before = cfg_unlock.read().clone();
                         let lifecycle_lock = {
                             let s = state_unlock.lock().unwrap_or_else(|p| p.into_inner());
                             s.local_ai_lock.clone()
                         };
-                        let catalog_engine=overlay_backend::local_ai::catalog::desktop::selected(&cfg_unlock.read());
-                        let (outcome, started) = if catalog_engine{
-                            let ok=overlay_backend::local_ai::catalog::desktop::resume(&cfg_unlock,true);
-                            (if ok {overlay_backend::local_ai::ModelSwitch::Switched}else{overlay_backend::local_ai::ModelSwitch::FailedToStart}, Vec::new())
-                        }else{match
-                            overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
-                        {
-                            // The engine in use comes back: Strata (or a Strata
-                            // the user started, still answering) or llama.cpp.
-                            Some(guard) if unlock_strata => {
-                                let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                                let start = if overlay_backend::local_ai::strata_reachable()
-                                    && !overlay_backend::local_ai::strata_running()
-                                {
-                                    overlay_backend::local_ai::use_running_strata(&root)
-                                } else {
-                                    overlay_backend::local_ai::start_strata(
-                                        &root,
-                                        &no_cancel,
-                                        &|_| {},
+                        let lifecycle_guard =
+                            overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock);
+                        let (catalog_engine, started_owned_strata, outcome, started) =
+                            if let Some(_guard) = lifecycle_guard.as_ref() {
+                                let snap = cfg_unlock.read().clone();
+                                if !snap.deep_lock || !snap.same_local_route(&before) {
+                                    (
+                                        false,
+                                        false,
+                                        overlay_backend::local_ai::ModelSwitch::FailedToStart,
+                                        Vec::new(),
                                     )
-                                };
-                                drop(guard);
+                                } else if overlay_backend::local_ai::catalog::desktop::selected(
+                                    &snap,
+                                ) {
+                                    let ok = overlay_backend::local_ai::catalog::desktop::resume(
+                                        &cfg_unlock,
+                                        true,
+                                    );
+                                    (
+                                        true,
+                                        false,
+                                        if ok {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                        } else {
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart
+                                        },
+                                        Vec::new(),
+                                    )
+                                } else if overlay_backend::local_ai::is_managed_strata_config(&snap)
+                                {
+                                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                                    let (started_own, start) =
+                                        if overlay_backend::local_ai::strata_reachable()
+                                            && !overlay_backend::local_ai::strata_running()
+                                        {
+                                            (
+                                                false,
+                                                overlay_backend::local_ai::use_running_strata(
+                                                    &root,
+                                                ),
+                                            )
+                                        } else {
+                                            (
+                                                true,
+                                                overlay_backend::local_ai::start_strata(
+                                                    &root,
+                                                    &no_cancel,
+                                                    &|_| {},
+                                                ),
+                                            )
+                                        };
+                                    let ready_strata =
+                                        start == overlay_backend::local_ai::StrataStart::Ready;
+                                    (
+                                        false,
+                                        started_own && ready_strata,
+                                        if ready_strata {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                        } else {
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart
+                                        },
+                                        Vec::new(),
+                                    )
+                                } else if overlay_backend::local_ai::is_managed_llama_config(&snap)
+                                {
+                                    let choice = {
+                                        let mut c = cfg_unlock.write();
+                                        // Repair a stale persisted tier before selecting the
+                                        // launch target. A genuinely selected model that
+                                        // then fails readiness is still an unlock failure.
+                                        let _ =
+                                            overlay_backend::local_ai::repair_managed_model_state(
+                                                &mut c, &root,
+                                            );
+                                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                                            &c.ai_local_model,
+                                            c.ai_local_quality,
+                                            &c.ai_local_custom_gguf,
+                                            overlay_backend::local_ai::LocalContextPreset::from_config(
+                                                &c.ai_local_context,
+                                            ),
+                                        )
+                                    };
+                                    let (res, children) =
+                                        overlay_backend::local_ai::restart_llama_server_for_unlock(
+                                            &root, choice,
+                                        );
+                                    (false, false, res, children)
+                                } else {
+                                    (
+                                        false,
+                                        false,
+                                        overlay_backend::local_ai::ModelSwitch::FailedToStart,
+                                        Vec::new(),
+                                    )
+                                }
+                            } else {
                                 (
-                                    if start == overlay_backend::local_ai::StrataStart::Ready {
-                                        overlay_backend::local_ai::ModelSwitch::Switched
-                                    } else {
-                                        overlay_backend::local_ai::ModelSwitch::FailedToStart
-                                    },
+                                    false,
+                                    false,
+                                    overlay_backend::local_ai::ModelSwitch::FailedToStart,
                                     Vec::new(),
                                 )
-                            }
-                            Some(guard) => {
-                                let result =
-                                    overlay_backend::local_ai::restart_llama_server_for_unlock(
-                                        &root, choice,
-                                    );
-                                drop(guard);
-                                result
-                            }
-                            None => (
-                                overlay_backend::local_ai::ModelSwitch::FailedToStart,
-                                Vec::new(),
-                            ),
-                        }};
+                            };
                         let success =
                             overlay_backend::local_ai::switch_has_ready_server(outcome);
-                        // ONLY a confirmed-ready server releases deep lock +
-                        // suppression. Persist that release before exposing it;
-                        // if the save fails, stop the just-started server and
-                        // keep the durable/runtime lock intact.
+                        // ONLY a confirmed-ready server on the unchanged route
+                        // releases deep lock + suppression. Persist that release
+                        // before exposing it; if the route changed or save fails,
+                        // stop every just-started server and keep the lock intact.
                         let ready = if success {
                             let mut c = cfg_unlock.write();
-                            overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                &mut c, &root,
-                            );
-                            c.deep_lock = false;
-                            c.suppress_tiles = target_listening;
-                            match overlay_backend::config::save(&c) {
-                                Ok(()) => {
-                                    overlay_backend::deep_lock::set_deep_lock_active(false);
-                                    Some((c.ui_is_ru(), active_stack_label(&c), target_listening))
-                                }
-                                Err(e) => {
-                                    c.deep_lock = true;
-                                    c.suppress_tiles = true;
-                                    eprintln!(
-                                        "[overlay-host] deep lock release save failed; lock kept: {e:#}"
-                                    );
-                                    None
+                            if !c.deep_lock || !c.same_local_route(&before) {
+                                None
+                            } else {
+                                overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                    &mut c, &root,
+                                );
+                                c.deep_lock = false;
+                                c.suppress_tiles = target_listening;
+                                match overlay_backend::config::save(&c) {
+                                    Ok(()) => {
+                                        overlay_backend::deep_lock::set_deep_lock_active(false);
+                                        Some((
+                                            c.ui_is_ru(),
+                                            active_stack_label(&c),
+                                            target_listening,
+                                        ))
+                                    }
+                                    Err(e) => {
+                                        c.deep_lock = true;
+                                        c.suppress_tiles = true;
+                                        eprintln!(
+                                            "[overlay-host] deep lock release save failed; lock kept: {e:#}"
+                                        );
+                                        None
+                                    }
                                 }
                             }
                         } else {
@@ -4945,9 +5003,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
                             s.local_ai_servers.extend(started);
                         } else {
-                            if catalog_engine {overlay_backend::local_ai::catalog::desktop::stop_locked();}
+                            if catalog_engine {
+                                overlay_backend::local_ai::catalog::desktop::stop_locked();
+                            }
+                            if started_owned_strata {
+                                overlay_backend::local_ai::stop_strata();
+                            }
                             overlay_backend::local_ai::terminate_servers(started);
                         }
+                        drop(lifecycle_guard);
                         busy_unlock.store(false, std::sync::atomic::Ordering::Release);
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(o) = weak_unlock.upgrade() else {

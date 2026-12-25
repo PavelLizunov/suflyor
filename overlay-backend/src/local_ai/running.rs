@@ -1449,18 +1449,10 @@ fn same_dual_stack_wildcard(a: &ProbedRecord, b: &ProbedRecord) -> bool {
     {
         return false;
     }
-    if let (Some(p1), Some(p2)) = (a.candidate.pid, b.candidate.pid) {
-        return p1 == p2;
-    }
-    match (&a.outcome, &b.outcome) {
-        (ProbeOutcome::Server(s1), ProbeOutcome::Server(s2)) => {
-            s1.models == s2.models && s1.process_name == s2.process_name
-        }
-        (ProbeOutcome::AuthRequired(a1), ProbeOutcome::AuthRequired(a2)) => {
-            a1.process_name == a2.process_name && a1.name == a2.name
-        }
-        _ => false,
-    }
+    // Only deduplicate IPv4/IPv6 wildcard bindings when both report the exact
+    // same OS PID; matching model lists or process names without a PID does not
+    // prove both sockets belong to a single process.
+    matches!((a.candidate.pid, b.candidate.pid), (Some(p1), Some(p2)) if p1 == p2)
 }
 
 fn discover_candidates(
@@ -1975,5 +1967,40 @@ n*:11434
             report.auth_required[0].base_url,
             format!("http://127.0.0.1:{auth_port}/v1")
         );
+    }
+
+    #[test]
+    fn unknown_pid_ipv4_and_ipv6_wildcard_servers_are_not_merged() {
+        let make = |ip: IpAddr, pid: Option<u32>| ProbedRecord {
+            candidate: CandidatePort {
+                ip,
+                port: 19999,
+                is_wildcard: true,
+                pid,
+                hint_name: String::new(),
+                process_name: Some("llama-server".into()),
+                priority: 1,
+            },
+            outcome: ProbeOutcome::Server(RunningServer {
+                name: "llama.cpp".into(),
+                port: 19999,
+                base_url: format!("{}/v1", loopback_origin(ip, 19999)),
+                models: vec!["same-model".into()],
+                loaded_models: None,
+                strata_ready: false,
+                process_name: Some("llama-server".into()),
+            }),
+        };
+        let v4_unknown = make(IpAddr::V4(Ipv4Addr::LOCALHOST), None);
+        let v6_unknown = make(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), None);
+        assert!(
+            !same_dual_stack_wildcard(&v4_unknown, &v6_unknown),
+            "unknown-PID IPv4/IPv6 listeners must NOT be merged by heuristic"
+        );
+        let v4_same = make(IpAddr::V4(Ipv4Addr::LOCALHOST), Some(4242));
+        let v6_same = make(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), Some(4242));
+        assert!(same_dual_stack_wildcard(&v4_same, &v6_same));
+        let v6_other = make(IpAddr::V6(std::net::Ipv6Addr::LOCALHOST), Some(4343));
+        assert!(!same_dual_stack_wildcard(&v4_same, &v6_other));
     }
 }

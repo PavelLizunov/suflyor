@@ -32,11 +32,45 @@ struct MacLocalDraft {
 static MACOS_LOCAL_DRAFT: Mutex<Option<MacLocalDraft>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 static MACOS_LOCAL_DRAFT_GEN: AtomicU64 = AtomicU64::new(0);
+/// Normalized URL to which the currently typed macOS `ai-local-bearer-input`
+/// belongs. Cleared on form reset or URL edit so a key typed for Server A can
+/// never be sent to Server B.
+#[cfg(target_os = "macos")]
+static MACOS_DRAFT_KEY_URL: Mutex<Option<String>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub(crate) fn clear_macos_local_draft() {
     MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
     *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+/// Handle edits to the macOS local server URL or bearer fields: invalidate any
+/// in-flight model fetch, probe, or verification so an older server response can
+/// never overwrite newer input, and bind any typed key strictly to the URL it
+/// was entered for.
+#[cfg(target_os = "macos")]
+pub(super) fn on_macos_local_draft_edited(win: &SettingsWindow, url_changed: bool) {
+    MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
+    *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    win.set_ai_local_test_result(SharedString::default());
+    if url_changed {
+        *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        win.set_ai_local_bearer_input(SharedString::default());
+        win.set_ai_local_models(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+        win.set_ai_local_model_index(-1);
+    } else {
+        let typed = win.get_ai_local_bearer_input();
+        let next_origin = if typed.trim().is_empty() {
+            None
+        } else {
+            overlay_backend::ai::normalize_compatible_base_url(
+                win.get_ai_local_base_url_input().as_str(),
+            )
+            .ok()
+        };
+        *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = next_origin;
+    }
 }
 
 pub(crate) fn reset_server_form(win: &SettingsWindow) {
@@ -46,18 +80,26 @@ pub(crate) fn reset_server_form(win: &SettingsWindow) {
 }
 
 /// Build an explicitly external local `AiEndpoint` from an atomic `(url, key, model)`
-/// draft pair. Uses the shared key-scoping rule from `settings_server::draft_key`:
+/// draft pair. Uses the shared key-scoping rule from `settings_server::draft_key_bound`:
 /// a saved key for server A is NEVER attached when probing or connecting to server B,
-/// and a typed key for server B is NEVER sent to server A.
+/// and a typed key entered for server A is NEVER sent to server B.
 #[cfg(any(test, target_os = "macos"))]
 fn resolve_local_draft_endpoint(
     cfg: &overlay_backend::config::Config,
     draft_url: &str,
     typed_key: &str,
+    typed_key_bound_url: Option<&str>,
     model: &str,
 ) -> Result<overlay_backend::ai::AiEndpoint, ()> {
     let url = overlay_backend::ai::normalize_compatible_base_url(draft_url).map_err(|_| ())?;
-    let bearer = settings_server::draft_key(cfg, ModelTarget::Local, &url, typed_key, false);
+    let bearer = settings_server::draft_key_bound(
+        cfg,
+        ModelTarget::Local,
+        &url,
+        typed_key,
+        typed_key_bound_url,
+        false,
+    );
     Ok(overlay_backend::ai::AiEndpoint {
         protocol: overlay_backend::ai::AiProtocol::OpenAiCompatible,
         base_url: url,
@@ -77,9 +119,17 @@ fn macos_local_draft_models(win: &SettingsWindow, cfg: &overlay_backend::config:
     let ru = before.ui_is_ru();
     let raw_url = win.get_ai_local_base_url_input();
     let typed_key = win.get_ai_local_bearer_input();
-    let Ok(endpoint) =
-        resolve_local_draft_endpoint(&before, raw_url.as_str(), typed_key.as_str(), "")
-    else {
+    let bound_url = MACOS_DRAFT_KEY_URL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    let Ok(endpoint) = resolve_local_draft_endpoint(
+        &before,
+        raw_url.as_str(),
+        typed_key.as_str(),
+        bound_url.as_deref(),
+        "",
+    ) else {
         win.set_ai_local_test_result(SharedString::from(if ru {
             "Введите HTTP- или HTTPS-адрес сервера."
         } else {
@@ -184,11 +234,18 @@ pub(crate) fn verify_and_apply_macos_local(
     draft_url: &str,
     model: &str,
     typed_key: &str,
+    typed_key_bound_url: Option<&str>,
     advertised_models: Option<std::sync::Arc<Vec<String>>>,
 ) {
     let before = cfg.read().clone();
     let ru = before.ui_is_ru();
-    let Ok(endpoint) = resolve_local_draft_endpoint(&before, draft_url, typed_key, model) else {
+    let Ok(endpoint) = resolve_local_draft_endpoint(
+        &before,
+        draft_url,
+        typed_key,
+        typed_key_bound_url,
+        model,
+    ) else {
         win.set_ai_local_test_result(SharedString::from(if ru {
             "Введите HTTP- или HTTPS-адрес сервера."
         } else {
@@ -260,6 +317,7 @@ pub(crate) fn verify_and_apply_macos_local(
                     w.set_ai_provider_index(1);
                     w.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.as_str()));
                     w.set_ai_local_bearer_input(SharedString::default());
+                    *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
                     w.set_ai_local_models(ModelRc::new(VecModel::from(
                         list.into_iter().map(SharedString::from).collect::<Vec<_>>(),
                     )));
@@ -2080,16 +2138,22 @@ pub(crate) fn wire_ai_settings(
                     let typed_key = w.get_ai_local_bearer_input();
                     let norm_url =
                         overlay_backend::ai::normalize_compatible_base_url(raw_url.as_str()).ok();
-                    let draft_key = if typed_key.trim().is_empty() {
+                    let (draft_key, bound_url) = if typed_key.trim().is_empty() {
                         MACOS_LOCAL_DRAFT
                             .lock()
                             .unwrap_or_else(|p| p.into_inner())
                             .as_ref()
                             .filter(|d| norm_url.as_deref() == Some(d.base_url.as_str()))
-                            .map(|d| d.bearer.clone())
-                            .unwrap_or_default()
+                            .map(|d| (d.bearer.clone(), Some(d.base_url.clone())))
+                            .unwrap_or_else(|| (String::new(), None))
                     } else {
-                        typed_key.to_string()
+                        (
+                            typed_key.to_string(),
+                            MACOS_DRAFT_KEY_URL
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .clone(),
+                        )
                     };
                     verify_and_apply_macos_local(
                         &w,
@@ -2098,6 +2162,7 @@ pub(crate) fn wire_ai_settings(
                         raw_url.as_str(),
                         &m,
                         &draft_key,
+                        bound_url.as_deref(),
                         None,
                     );
                 }
@@ -2418,6 +2483,57 @@ pub(crate) fn wire_ai_settings(
             }
             #[cfg(target_os = "macos")]
             let _ = (&is_p100, &overlay_c);
+            #[cfg(target_os = "macos")]
+            let macos_draft_gen = MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            let test_endpoint = {
+                let c = cfg_c.read();
+                let raw_url = w.get_ai_local_base_url_input().to_string();
+                let typed_key = w.get_ai_local_bearer_input().to_string();
+                let bound_url = MACOS_DRAFT_KEY_URL
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                let saved_norm =
+                    overlay_backend::ai::normalize_compatible_base_url(&c.ai_local_base_url).ok();
+                let draft_norm =
+                    overlay_backend::ai::normalize_compatible_base_url(&raw_url).ok();
+                let draft_overrides_saved = !raw_url.trim().is_empty()
+                    && (draft_norm != saved_norm || !typed_key.trim().is_empty());
+                if draft_overrides_saved {
+                    let draft_model = {
+                        let idx = w.get_ai_local_model_index();
+                        let models = w.get_ai_local_models();
+                        usize::try_from(idx)
+                            .ok()
+                            .and_then(|i| models.row_data(i))
+                            .map(|s| s.to_string())
+                            .unwrap_or_default()
+                    };
+                    match resolve_local_draft_endpoint(
+                        &c,
+                        &raw_url,
+                        &typed_key,
+                        bound_url.as_deref(),
+                        &draft_model,
+                    ) {
+                        Ok(ep) => ep,
+                        Err(()) => {
+                            w.set_ai_local_test_result(SharedString::from(if ui_is_ru {
+                                "Введите HTTP- или HTTPS-адрес сервера."
+                            } else {
+                                "Enter an HTTP or HTTPS server address."
+                            }));
+                            return;
+                        }
+                    }
+                } else {
+                    let mut local_cfg = c.clone();
+                    local_cfg.ai_provider = "local".into();
+                    local_cfg.ai_endpoint(false)
+                }
+            };
+            #[cfg(not(target_os = "macos"))]
             let test_endpoint = {
                 let c = cfg_c.read();
                 let mut local_cfg = c.clone();
@@ -2470,6 +2586,10 @@ pub(crate) fn wire_ai_settings(
                 let _ = slint::invoke_from_event_loop(move || {
                     #[cfg(any(windows, target_os = "linux"))]
                     if !super::settings_local_ai::now_check_is_current(generation) {
+                        return;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst) != macos_draft_gen {
                         return;
                     }
                     if let Some(w) = weak_res.upgrade() {
@@ -3305,9 +3425,14 @@ mod model_picker_tests {
         };
 
         // Selecting discovered server B with empty input MUST NEVER attach server A's bearer.
-        let ep_b_open =
-            resolve_local_draft_endpoint(&cfg, "http://127.0.0.1:19102/v1", "", "model-b")
-                .expect("valid url B");
+        let ep_b_open = resolve_local_draft_endpoint(
+            &cfg,
+            "http://127.0.0.1:19102/v1",
+            "",
+            None,
+            "model-b",
+        )
+        .expect("valid url B");
         assert_eq!(ep_b_open.base_url, "http://127.0.0.1:19102/v1");
         assert!(
             ep_b_open.bearer.is_empty(),
@@ -3318,11 +3443,26 @@ mod model_picker_tests {
             .as_ref()
             .is_some_and(|p| p.is_external));
 
+        // Typing key A while URL is A, then changing URL to B MUST NEVER leak typed key A to B.
+        let ep_b_leaked_key = resolve_local_draft_endpoint(
+            &cfg,
+            "http://127.0.0.1:19102/v1",
+            "typed-key-for-A",
+            Some("http://127.0.0.1:19101/v1"),
+            "model-b",
+        )
+        .expect("valid url B");
+        assert!(
+            ep_b_leaked_key.bearer.is_empty(),
+            "Typed key bound to Server A MUST NEVER be sent to Server B"
+        );
+
         // Typing key B for server B binds key B strictly to URL B (never URL A).
         let ep_b_auth = resolve_local_draft_endpoint(
             &cfg,
             "http://127.0.0.1:19102/v1",
             "secret-key-B",
+            Some("http://127.0.0.1:19102/v1"),
             "model-b",
         )
         .expect("valid url B");
@@ -3359,6 +3499,7 @@ mod model_picker_tests {
             &cfg,
             "http://127.0.0.1:8092/v1",
             "",
+            None,
             "Swift-Qwen4-35B-A3B",
         )
         .expect("valid basalt url");

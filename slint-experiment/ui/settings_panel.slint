@@ -3155,6 +3155,8 @@ export component SettingsWindow inherits Window {
                                 placeholder-text: @tr("Server address");
                                 text <=> root.server-url;
                                 edited(t) => {
+                                    root.server-token = "";
+                                    root.server-clear-key = false;
                                     if !root.server-model-manual { root.server-model = ""; }
                                     root.server-edited(true);
                                 }
@@ -4056,6 +4058,10 @@ export component SettingsWindow inherits Window {
                                     placeholder-text: @tr("local URL — http://127.0.0.1:11434/v1 (Ollama)");
                                     text <=> root.ai-local-base-url-input;
                                     horizontal-stretch: 1;
+                                    edited(t) => {
+                                        root.ai-local-bearer-input = "";
+                                        root.server-edited(true);
+                                    }
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
@@ -4064,6 +4070,9 @@ export component SettingsWindow inherits Window {
                                         text <=> root.ai-local-bearer-input;
                                         input-type: password;
                                         horizontal-stretch: 1;
+                                        edited(t) => {
+                                            root.server-edited(false);
+                                        }
                                     }
                                     Button {
                                         text: @tr("Load models");
