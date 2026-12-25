@@ -1,7 +1,9 @@
 //! AI providers, model selection and connection checks in Settings.
+#[cfg(not(target_os = "macos"))]
+use super::refresh_local_engine_state;
 use super::{
-    active_stack_label, populate_token_status, refresh_local_engine_state, refresh_lock_chip,
-    ComponentHandle, ModelRc, OverlayBarWindow, SettingsWindow, SharedString, VecModel,
+    active_stack_label, populate_token_status, refresh_lock_chip, ComponentHandle, ModelRc,
+    OverlayBarWindow, SettingsWindow, SharedString, VecModel,
 };
 use slint::Model;
 use std::sync::{
@@ -17,7 +19,293 @@ pub(crate) use settings_server::invalidate_pending as invalidate_pending_server;
 pub(crate) use settings_server::open_discovered_server;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use settings_server::open_server_form;
-pub(crate) use settings_server::reset_server_form;
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+struct MacLocalDraft {
+    base_url: String,
+    bearer: String,
+    models: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_LOCAL_DRAFT: Mutex<Option<MacLocalDraft>> = Mutex::new(None);
+#[cfg(target_os = "macos")]
+static MACOS_LOCAL_DRAFT_GEN: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+pub(crate) fn clear_macos_local_draft() {
+    MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
+    *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
+}
+
+pub(crate) fn reset_server_form(win: &SettingsWindow) {
+    #[cfg(target_os = "macos")]
+    clear_macos_local_draft();
+    settings_server::reset_server_form(win);
+}
+
+/// Build an explicitly external local `AiEndpoint` from an atomic `(url, key, model)`
+/// draft pair. Uses the shared key-scoping rule from `settings_server::draft_key`:
+/// a saved key for server A is NEVER attached when probing or connecting to server B,
+/// and a typed key for server B is NEVER sent to server A.
+#[cfg(any(test, target_os = "macos"))]
+fn resolve_local_draft_endpoint(
+    cfg: &overlay_backend::config::Config,
+    draft_url: &str,
+    typed_key: &str,
+    model: &str,
+) -> Result<overlay_backend::ai::AiEndpoint, ()> {
+    let url = overlay_backend::ai::normalize_compatible_base_url(draft_url).map_err(|_| ())?;
+    let bearer = settings_server::draft_key(cfg, ModelTarget::Local, &url, typed_key, false);
+    Ok(overlay_backend::ai::AiEndpoint {
+        protocol: overlay_backend::ai::AiProtocol::OpenAiCompatible,
+        base_url: url,
+        bearer,
+        model: model.trim().to_string(),
+        reasoning_effort: None,
+        is_local: true,
+        local_policy: Some(
+            overlay_backend::local_ai::catalog::LocalRequestPolicy::external(cfg.ai_local_thinking),
+        ),
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_local_draft_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
+    let before = cfg.read().clone();
+    let ru = before.ui_is_ru();
+    let raw_url = win.get_ai_local_base_url_input();
+    let typed_key = win.get_ai_local_bearer_input();
+    let Ok(endpoint) =
+        resolve_local_draft_endpoint(&before, raw_url.as_str(), typed_key.as_str(), "")
+    else {
+        win.set_ai_local_test_result(SharedString::from(if ru {
+            "Введите HTTP- или HTTPS-адрес сервера."
+        } else {
+            "Enter an HTTP or HTTPS server address."
+        }));
+        return;
+    };
+    let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    win.set_ai_local_test_result(SharedString::from(if ru {
+        "Загружаю модели…"
+    } else {
+        "Loading models…"
+    }));
+    let weak = win.as_weak();
+    let cfg_t = cfg.clone();
+    std::thread::spawn(move || {
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| anyhow::anyhow!("runtime"))
+            .and_then(|rt| rt.block_on(overlay_backend::ai::list_models_endpoint(&endpoint)));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let c = cfg_t.read();
+            let ru = c.ui_is_ru();
+            match outcome {
+                Ok(mut ids) => {
+                    ids.truncate(overlay_backend::local_ai::MAX_MODELS_PER_SERVER);
+                    let same_saved =
+                        overlay_backend::ai::normalize_compatible_base_url(&c.ai_local_base_url)
+                            .ok()
+                            .as_deref()
+                            == Some(endpoint.base_url.as_str());
+                    let selected_idx = if same_saved {
+                        model_list_index(&ids, &c.ai_local_model)
+                    } else {
+                        -1
+                    };
+                    *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) =
+                        Some(MacLocalDraft {
+                            base_url: endpoint.base_url.clone(),
+                            bearer: endpoint.bearer.clone(),
+                            models: ids.clone(),
+                        });
+                    let empty = ids.is_empty();
+                    let values = ids.into_iter().map(SharedString::from).collect::<Vec<_>>();
+                    w.set_ai_local_models(ModelRc::new(VecModel::from(values)));
+                    w.set_ai_local_model_index(selected_idx);
+                    w.set_ai_local_test_result(SharedString::from(if empty {
+                        if ru {
+                            "Сервер вернул пустой список моделей."
+                        } else {
+                            "The server listed no models."
+                        }
+                    } else if ru {
+                        "Модели загружены. Выберите модель из списка, чтобы проверить и подключиться."
+                    } else {
+                        "Models loaded. Choose a model from the list to verify and connect."
+                    }));
+                }
+                Err(error) => {
+                    let code = error
+                        .downcast_ref::<overlay_backend::ai::CompatibleHttpStatus>()
+                        .map(|s| s.0);
+                    let msg = match code {
+                        Some(401 | 403) => {
+                            if ru {
+                                "Доступ запрещён. Проверьте ключ доступа."
+                            } else {
+                                "Access denied. Check the API key."
+                            }
+                        }
+                        _ => {
+                            if ru {
+                                "Не удалось загрузить модели — проверьте адрес и запуск сервера."
+                            } else {
+                                "Could not load models — check the address and that the server is running."
+                            }
+                        }
+                    };
+                    w.set_ai_local_models(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
+                    w.set_ai_local_model_index(-1);
+                    w.set_ai_local_test_result(SharedString::from(msg));
+                }
+            }
+        });
+    });
+}
+
+/// Verify an external local server candidate on macOS (`probe_compatible_answer`)
+/// using ONLY the key scoped to that candidate's normalized URL, and commit the
+/// config atomically ONLY after verification succeeds. Never sends Server A's
+/// saved bearer token or Vision/prep settings to Server B.
+#[cfg(target_os = "macos")]
+pub(crate) fn verify_and_apply_macos_local(
+    win: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+    overlay: &slint::Weak<OverlayBarWindow>,
+    draft_url: &str,
+    model: &str,
+    typed_key: &str,
+    advertised_models: Option<std::sync::Arc<Vec<String>>>,
+) {
+    let before = cfg.read().clone();
+    let ru = before.ui_is_ru();
+    let Ok(endpoint) = resolve_local_draft_endpoint(&before, draft_url, typed_key, model) else {
+        win.set_ai_local_test_result(SharedString::from(if ru {
+            "Введите HTTP- или HTTPS-адрес сервера."
+        } else {
+            "Enter an HTTP or HTTPS server address."
+        }));
+        return;
+    };
+    if endpoint.model.is_empty() {
+        return;
+    }
+    let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    win.set_ai_local_test_result(SharedString::from(if ru {
+        "Проверка…"
+    } else {
+        "Checking…"
+    }));
+    let weak = win.as_weak();
+    let cfg_t = cfg.clone();
+    let overlay_t = overlay.clone();
+    std::thread::spawn(move || {
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|_| anyhow::anyhow!("runtime"))
+            .and_then(|rt| rt.block_on(overlay_backend::ai::probe_compatible_answer(&endpoint)));
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if MACOS_LOCAL_DRAFT_GEN.load(Ordering::SeqCst) != generation {
+                return;
+            }
+            let ru = cfg_t.read().ui_is_ru();
+            match outcome {
+                Ok(_) => {
+                    let saved = {
+                        let mut c = cfg_t.write();
+                        if !c.same_local_route(&before) {
+                            None
+                        } else if settings_server::save_verified(
+                            &mut c,
+                            endpoint.clone(),
+                            overlay_backend::config::save,
+                        )
+                        .is_ok()
+                        {
+                            Some(c.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    let Some(c) = saved else {
+                        w.set_ai_local_test_result(SharedString::from(if ru {
+                            "Не удалось сохранить подключение."
+                        } else {
+                            "Could not save the connection."
+                        }));
+                        return;
+                    };
+                    let draft_models = MACOS_LOCAL_DRAFT
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                        .filter(|d| d.base_url == c.ai_local_base_url)
+                        .map(|d| d.models);
+                    let list: Vec<String> = advertised_models
+                        .map(|m| m.as_ref().clone())
+                        .or(draft_models)
+                        .unwrap_or_else(|| vec![c.ai_local_model.clone()]);
+                    let picked_idx = model_list_index(&list, &c.ai_local_model);
+                    w.set_ai_provider_index(1);
+                    w.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.as_str()));
+                    w.set_ai_local_bearer_input(SharedString::default());
+                    w.set_ai_local_models(ModelRc::new(VecModel::from(
+                        list.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+                    )));
+                    w.set_ai_local_model_index(picked_idx);
+                    w.set_ai_local_vision(c.ai_local_vision);
+                    w.set_vision_same_available(c.ai_local_vision);
+                    w.set_vision_provider_index(
+                        super::settings_vision::vision_provider_index_from_id(&c.vision_provider),
+                    );
+                    w.set_ai_local_test_result(SharedString::from(if ru {
+                        "Подключение работает"
+                    } else {
+                        "Connection works"
+                    }));
+                    super::settings_local_ai::refresh_macos_found_models(&w, &c);
+                    if let Some(o) = overlay_t.upgrade() {
+                        o.set_active_stack(SharedString::from(active_stack_label(&c)));
+                        refresh_lock_chip(&o, &cfg_t);
+                    }
+                }
+                Err(error) => {
+                    let code = error
+                        .downcast_ref::<overlay_backend::ai::CompatibleHttpStatus>()
+                        .map(|s| s.0);
+                    let msg = match code {
+                        Some(401 | 403) => {
+                            if ru {
+                                "Доступ запрещён. Проверьте ключ доступа."
+                            } else {
+                                "Access denied. Check the API key."
+                            }
+                        }
+                        _ => {
+                            if ru {
+                                "Локальный сервер не отвечает — прежнее подключение сохранено."
+                            } else {
+                                "The local server did not answer — previous connection kept."
+                            }
+                        }
+                    };
+                    w.set_ai_local_test_result(SharedString::from(msg));
+                }
+            }
+        });
+    });
+}
 
 /// Monotonically invalidates older worker results for the reused Settings
 /// window. Hardware discovery for a 26B note can outlast a later model choice.
@@ -724,21 +1012,52 @@ pub(crate) fn fetch_models(
 ) {
     let ticket = target.generation().fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || {
-        let (base_url, bearer, provider) = {
+        let (base_url, bearer, provider, local_policy) = {
             let c = cfg.read();
             let (url, key, _) = target.connection(&c);
-            (url.to_owned(), key.to_owned(), c.ai_provider.clone())
+            let policy = matches!(target, ModelTarget::Local).then(|| {
+                if c.ai_local_ownership == overlay_backend::config::LocalServerOwnership::External {
+                    overlay_backend::local_ai::catalog::LocalRequestPolicy::external(
+                        c.ai_local_thinking,
+                    )
+                } else {
+                    c.ai_endpoint(false).local_policy.unwrap_or_else(|| {
+                        overlay_backend::local_ai::catalog::LocalRequestPolicy::legacy(
+                            c.ai_local_thinking,
+                        )
+                    })
+                }
+            });
+            (
+                url.to_owned(),
+                key.to_owned(),
+                c.ai_provider.clone(),
+                policy,
+            )
         };
         let ids = if base_url.trim().is_empty() {
             Vec::new()
         } else {
+            let ep = overlay_backend::ai::AiEndpoint {
+                protocol: overlay_backend::ai::AiProtocol::OpenAiCompatible,
+                base_url: base_url.clone(),
+                bearer: bearer.clone(),
+                model: String::new(),
+                reasoning_effort: None,
+                is_local: matches!(target, ModelTarget::Local),
+                local_policy,
+            };
             tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
                 .ok()
                 .and_then(|rt| {
-                    rt.block_on(overlay_backend::ai::list_models(&base_url, &bearer))
+                    rt.block_on(overlay_backend::ai::list_models_endpoint(&ep))
                         .ok()
+                })
+                .map(|mut list| {
+                    list.truncate(overlay_backend::local_ai::MAX_MODELS_PER_SERVER);
+                    list
                 })
                 .unwrap_or_default()
         };
@@ -1653,106 +1972,172 @@ pub(crate) fn wire_ai_settings(
         let weak = win.as_weak();
         let overlay = overlay_weak.clone();
         win.on_ai_local_base_url_save(move |v| {
-            let base_url = v.trim().to_string();
-            let root = overlay_backend::local_ai::default_root();
-            // Strata pins tens of GB of RAM; leaving it for another server stops it.
-            if !overlay_backend::local_ai::is_managed_strata_endpoint(&base_url)
-                && overlay_backend::local_ai::strata_running()
+            #[cfg(target_os = "macos")]
             {
-                overlay_backend::local_ai::abort_strata_start();
-                std::thread::spawn(overlay_backend::local_ai::stop_strata);
-            }
-            let (
-                managed,
-                quality,
-                model,
-                saved_base_url,
-                local_vision,
-                vision_provider,
-                vision_available,
-            ) = {
-                let mut c = cfg_c.write();
-                let managed = apply_local_base_url_change(&mut c, &base_url, &root);
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_local_base_url save failed: {e:#}");
-                    return;
+                let _ = (&v, &overlay);
+                if let Some(w) = weak.upgrade() {
+                    macos_local_draft_models(&w, &cfg_c);
                 }
-                (
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let base_url = v.trim().to_string();
+                let root = overlay_backend::local_ai::default_root();
+                // Strata pins tens of GB of RAM; leaving it for another server stops it.
+                if !overlay_backend::local_ai::is_managed_strata_endpoint(&base_url)
+                    && overlay_backend::local_ai::strata_running()
+                {
+                    overlay_backend::local_ai::abort_strata_start();
+                    std::thread::spawn(overlay_backend::local_ai::stop_strata);
+                }
+                let (
                     managed,
-                    c.ai_local_quality,
-                    c.ai_local_model.clone(),
-                    c.ai_local_base_url.clone(),
-                    c.ai_local_vision,
-                    c.vision_provider.clone(),
-                    overlay_backend::local_ai::local_vision_available(&c, &root),
-                )
-            };
-            if let Some(o) = overlay.upgrade() {
-                refresh_lock_chip(&o, &cfg_c);
-            }
-            if let Some(w) = weak.upgrade() {
-                w.set_managed_local_server(managed);
-                w.set_ai_local_quality(quality);
-                w.set_ai_local_model_profile_index(
-                    overlay_backend::local_ai::ManagedModel::from_config(&model, quality).index(),
-                );
-                w.set_ai_local_base_url_input(SharedString::from(saved_base_url.clone()));
-                w.set_ai_local_vision(local_vision);
-                w.set_vision_same_available(local_vision);
-                w.set_ai_local_vision_available(vision_available);
-                w.set_vision_provider_index(super::settings_vision::vision_provider_index_from_id(
-                    &vision_provider,
-                ));
-                refresh_local_model_resource_warning(&w, root, saved_base_url, model);
-                refresh_local_engine_state(&w, &cfg_c.read());
-            }
-            // #E10.1 — re-query models against the new URL.
-            fetch_models(weak.clone(), cfg_c.clone(), ModelTarget::Local);
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_ai_local_bearer_save(move |v| {
-            let mut c = cfg_c.write();
-            c.ai_local_bearer = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] ai_local_bearer save failed: {e:#}");
+                    quality,
+                    model,
+                    saved_base_url,
+                    local_vision,
+                    vision_provider,
+                    vision_available,
+                ) = {
+                    let mut c = cfg_c.write();
+                    let managed = apply_local_base_url_change(&mut c, &base_url, &root);
+                    if let Err(e) = overlay_backend::config::save(&c) {
+                        eprintln!("[overlay-host] ai_local_base_url save failed: {e:#}");
+                        return;
+                    }
+                    (
+                        managed,
+                        c.ai_local_quality,
+                        c.ai_local_model.clone(),
+                        c.ai_local_base_url.clone(),
+                        c.ai_local_vision,
+                        c.vision_provider.clone(),
+                        overlay_backend::local_ai::local_vision_available(&c, &root),
+                    )
+                };
+                if let Some(o) = overlay.upgrade() {
+                    refresh_lock_chip(&o, &cfg_c);
+                }
+                if let Some(w) = weak.upgrade() {
+                    w.set_managed_local_server(managed);
+                    w.set_ai_local_quality(quality);
+                    w.set_ai_local_model_profile_index(
+                        overlay_backend::local_ai::ManagedModel::from_config(&model, quality)
+                            .index(),
+                    );
+                    w.set_ai_local_base_url_input(SharedString::from(saved_base_url.clone()));
+                    w.set_ai_local_vision(local_vision);
+                    w.set_vision_same_available(local_vision);
+                    w.set_ai_local_vision_available(vision_available);
+                    w.set_vision_provider_index(
+                        super::settings_vision::vision_provider_index_from_id(&vision_provider),
+                    );
+                    refresh_local_model_resource_warning(&w, root, saved_base_url, model);
+                    refresh_local_engine_state(&w, &cfg_c.read());
+                }
+                // #E10.1 — re-query models against the new URL.
+                fetch_models(weak.clone(), cfg_c.clone(), ModelTarget::Local);
             }
         });
     }
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        win.on_ai_local_bearer_save(move |v| {
+            #[cfg(target_os = "macos")]
+            {
+                let _ = v;
+                if let Some(w) = weak.upgrade() {
+                    macos_local_draft_models(&w, &cfg_c);
+                }
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = &weak;
+                let mut c = cfg_c.write();
+                c.ai_local_bearer = v.trim().to_string();
+                if let Err(e) = overlay_backend::config::save(&c) {
+                    eprintln!("[overlay-host] ai_local_bearer save failed: {e:#}");
+                }
+            }
+        });
+    }
+    {
+        let cfg_c = cfg.clone();
+        let weak = win.as_weak();
+        let overlay_m = overlay_weak.clone();
         win.on_ai_local_model_selected(move |model| {
             let m = model.trim().to_string();
             if m.is_empty() {
                 return;
             }
-            let base_url = {
-                let mut c = cfg_c.write();
-                apply_local_model_selection(&mut c, &m);
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_local_model save failed: {e:#}");
-                    return;
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(w) = weak.upgrade() {
+                    let raw_url = w.get_ai_local_base_url_input();
+                    let typed_key = w.get_ai_local_bearer_input();
+                    let norm_url =
+                        overlay_backend::ai::normalize_compatible_base_url(raw_url.as_str()).ok();
+                    let draft_key = if typed_key.trim().is_empty() {
+                        MACOS_LOCAL_DRAFT
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .as_ref()
+                            .filter(|d| norm_url.as_deref() == Some(d.base_url.as_str()))
+                            .map(|d| d.bearer.clone())
+                            .unwrap_or_default()
+                    } else {
+                        typed_key.to_string()
+                    };
+                    verify_and_apply_macos_local(
+                        &w,
+                        &cfg_c,
+                        &overlay_m,
+                        raw_url.as_str(),
+                        &m,
+                        &draft_key,
+                        None,
+                    );
                 }
-                c.ai_local_base_url.clone()
-            };
-            if let Some(w) = weak.upgrade() {
-                refresh_local_engine_state(&w, &cfg_c.read());
-                refresh_local_model_resource_warning(
-                    &w,
-                    overlay_backend::local_ai::default_root(),
-                    base_url,
-                    m.clone(),
-                );
+                return;
             }
-            diag!("ai_local_model selected: {m}");
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = &overlay_m;
+                let base_url = {
+                    let mut c = cfg_c.write();
+                    apply_local_model_selection(&mut c, &m);
+                    if let Err(e) = overlay_backend::config::save(&c) {
+                        eprintln!("[overlay-host] ai_local_model save failed: {e:#}");
+                        return;
+                    }
+                    c.ai_local_base_url.clone()
+                };
+                if let Some(w) = weak.upgrade() {
+                    refresh_local_engine_state(&w, &cfg_c.read());
+                    refresh_local_model_resource_warning(
+                        &w,
+                        overlay_backend::local_ai::default_root(),
+                        base_url,
+                        m.clone(),
+                    );
+                }
+                diag!("ai_local_model selected: {m}");
+            }
         });
     }
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_ai_local_models_refresh(move || {
+            #[cfg(target_os = "macos")]
+            if let Some(w) = weak.upgrade() {
+                macos_local_draft_models(&w, &cfg_c);
+                return;
+            }
+            #[cfg(not(target_os = "macos"))]
             fetch_models(weak.clone(), cfg_c.clone(), ModelTarget::Local);
         });
     }
@@ -2033,13 +2418,11 @@ pub(crate) fn wire_ai_settings(
             }
             #[cfg(target_os = "macos")]
             let _ = (&is_p100, &overlay_c);
-            let (base_url, bearer, model) = {
+            let test_endpoint = {
                 let c = cfg_c.read();
-                (
-                    c.ai_local_base_url.clone(),
-                    c.ai_local_bearer.clone(),
-                    c.ai_local_model.clone(),
-                )
+                let mut local_cfg = c.clone();
+                local_cfg.ai_provider = "local".into();
+                local_cfg.ai_endpoint(false)
             };
             let weak_res = w.as_weak();
             std::thread::spawn(move || {
@@ -2049,8 +2432,8 @@ pub(crate) fn wire_ai_settings(
                     .build()
                 {
                     Ok(rt) => {
-                        match rt.block_on(overlay_backend::ai::test_connection(
-                            base_url, bearer, model,
+                        match rt.block_on(overlay_backend::ai::test_connection_endpoint(
+                            test_endpoint,
                         )) {
                             Ok(_) => {
                                 working = true;
@@ -2563,7 +2946,9 @@ mod tests {
 }
 
 /// Apply a direct local base-URL edit, clearing any previously attached catalog
-/// recipe/thinking override whenever the endpoint URL or repaired model changes.
+/// recipe/thinking override, bearer token, prep model, and inherited vision
+/// whenever the normalized endpoint URL changes.
+#[cfg(any(test, not(target_os = "macos")))]
 fn apply_local_base_url_change(
     c: &mut overlay_backend::config::Config,
     base_url: &str,
@@ -2571,6 +2956,25 @@ fn apply_local_base_url_change(
 ) -> bool {
     let prev_url = c.ai_local_base_url.clone();
     let prev_model = c.ai_local_model.clone();
+    let prev_norm = overlay_backend::ai::normalize_compatible_base_url(&prev_url).ok();
+    let next_norm = overlay_backend::ai::normalize_compatible_base_url(base_url).ok();
+    let url_changed = prev_norm != next_norm || prev_url != base_url;
+    if url_changed {
+        let new_target = next_norm.as_deref().unwrap_or(base_url);
+        settings_server::retain_vision_token_origin(
+            &mut c.vision_local_base_url,
+            &mut c.vision_local_bearer,
+            &prev_url,
+            new_target,
+        );
+        c.ai_local_bearer.clear();
+        c.ai_local_prep_model.clear();
+        c.ai_local_vision = false;
+        c.ai_local_basalt_file.clear();
+        if c.ai_provider == "local" && c.vision_provider == "same" {
+            c.vision_provider = "off".into();
+        }
+    }
     c.ai_local_base_url = base_url.to_string();
     let managed = !cfg!(target_os = "macos")
         && overlay_backend::local_ai::is_managed_llama_endpoint(base_url)
@@ -2585,7 +2989,7 @@ fn apply_local_base_url_change(
     {
         c.ai_local_ownership = overlay_backend::config::LocalServerOwnership::External;
     }
-    if c.ai_local_base_url != prev_url || c.ai_local_model != prev_model {
+    if url_changed || c.ai_local_model != prev_model {
         c.ai_local_recipe = None;
         c.ai_local_thinking_override = None;
     }
@@ -2594,6 +2998,7 @@ fn apply_local_base_url_change(
 
 /// Apply a direct local model selection, clearing any previously attached
 /// catalog recipe/thinking override whenever the model id changes.
+#[cfg(any(test, not(target_os = "macos")))]
 fn apply_local_model_selection(c: &mut overlay_backend::config::Config, model: &str) {
     if c.ai_local_model != model {
         c.ai_local_recipe = None;
@@ -2879,5 +3284,91 @@ mod model_picker_tests {
         if cfg!(any(windows, target_os = "linux")) {
             assert!(same_cfg.same_text_model_accepts_images_declared());
         }
+    }
+
+    #[test]
+    fn local_draft_isolates_bearer_keys_and_vision_between_servers_a_and_b() {
+        use super::{resolve_local_draft_endpoint, settings_server};
+        use overlay_backend::config::{Config, LocalServerOwnership};
+
+        let mut cfg = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19101/v1".into(),
+            ai_local_bearer: "secret-key-A".into(),
+            ai_local_model: "model-a".into(),
+            ai_local_prep_model: "prep-a".into(),
+            ai_local_vision: true,
+            vision_provider: "same".into(),
+            vision_local_bearer: "vision-secret-A".into(),
+            ai_local_ownership: LocalServerOwnership::External,
+            ..Config::defaults()
+        };
+
+        // Selecting discovered server B with empty input MUST NEVER attach server A's bearer.
+        let ep_b_open =
+            resolve_local_draft_endpoint(&cfg, "http://127.0.0.1:19102/v1", "", "model-b")
+                .expect("valid url B");
+        assert_eq!(ep_b_open.base_url, "http://127.0.0.1:19102/v1");
+        assert!(
+            ep_b_open.bearer.is_empty(),
+            "Server A's bearer token MUST NEVER be attached to Server B"
+        );
+        assert!(ep_b_open
+            .local_policy
+            .as_ref()
+            .is_some_and(|p| p.is_external));
+
+        // Typing key B for server B binds key B strictly to URL B (never URL A).
+        let ep_b_auth = resolve_local_draft_endpoint(
+            &cfg,
+            "http://127.0.0.1:19102/v1",
+            "secret-key-B",
+            "model-b",
+        )
+        .expect("valid url B");
+        assert_eq!(ep_b_auth.base_url, "http://127.0.0.1:19102/v1");
+        assert_eq!(ep_b_auth.bearer, "secret-key-B");
+
+        // Atomic commit after verified probe clears A's prep/vision/recipe and retains vision token origin at A.
+        settings_server::save_verified(&mut cfg, ep_b_auth, |_| Ok::<(), ()>(())).expect("save");
+        assert_eq!(cfg.ai_local_base_url, "http://127.0.0.1:19102/v1");
+        assert_eq!(cfg.ai_local_bearer, "secret-key-B");
+        assert_eq!(cfg.ai_local_model, "model-b");
+        assert!(cfg.ai_local_prep_model.is_empty());
+        assert!(!cfg.ai_local_vision);
+        assert_eq!(cfg.vision_provider, "off");
+        assert_eq!(cfg.vision_local_base_url, "http://127.0.0.1:19101/v1");
+        assert_eq!(cfg.ai_local_ownership, LocalServerOwnership::External);
+    }
+
+    #[test]
+    fn reattaching_external_server_on_basalt_port_clears_managed_recipe() {
+        use super::{resolve_local_draft_endpoint, settings_server};
+        use overlay_backend::config::{Config, LocalServerOwnership};
+
+        let mut cfg = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:8092/v1".into(),
+            ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+            ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+            ai_local_basalt_file: "/tmp/custom.basalt".into(),
+            ai_local_ownership: LocalServerOwnership::Managed,
+            ..Config::defaults()
+        };
+        let ep = resolve_local_draft_endpoint(
+            &cfg,
+            "http://127.0.0.1:8092/v1",
+            "",
+            "Swift-Qwen4-35B-A3B",
+        )
+        .expect("valid basalt url");
+        settings_server::save_verified(&mut cfg, ep, |_| Ok::<(), ()>(())).expect("save");
+        assert_eq!(cfg.ai_local_ownership, LocalServerOwnership::External);
+        assert!(
+            cfg.ai_local_recipe.is_none(),
+            "re-attaching as External must clear managed catalog recipe even when URL & model match"
+        );
+        assert!(cfg.ai_local_basalt_file.is_empty());
+        assert!(!overlay_backend::local_ai::catalog::desktop::selected(&cfg));
     }
 }

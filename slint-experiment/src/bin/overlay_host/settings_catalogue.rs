@@ -314,7 +314,7 @@ fn server_rows(
     let mut rows = Vec::new();
     let mut verified_local_urls = std::collections::HashSet::new();
     for ((address, cloud), (listing, detail)) in lists {
-        if !cloud {
+        if !cloud && listing.is_some() {
             verified_local_urls.insert(address.clone());
         }
         let selected_id = selected
@@ -322,12 +322,18 @@ fn server_rows(
             .filter(|(a, c, _)| a == &address && *c == cloud)
             .map(|(_, _, id)| *id);
         let mut seen = std::collections::HashSet::new();
-        for id in listing.unwrap_or_default().iter().map(String::as_str) {
+        for id in listing
+            .unwrap_or_default()
+            .iter()
+            .map(String::as_str)
+            .take(local_ai::MAX_MODELS_PER_SERVER)
+        {
             if id.trim().is_empty() || !seen.insert(id) {
                 continue;
             }
+            let display_title = local_ai::safe_model_display_name(id);
             let mut row = Row::new(
-                id,
+                display_title,
                 detail.clone(),
                 true,
                 Action::Server {
@@ -355,7 +361,13 @@ fn server_rows(
                     "Сохранённая модель · список сервера не подтверждён",
                 )
             };
-            let mut row = Row::new(id, format!("{detail} · {state}"), true, Action::None);
+            let display_title = local_ai::safe_model_display_name(id);
+            let mut row = Row::new(
+                display_title,
+                format!("{detail} · {state}"),
+                true,
+                Action::None,
+            );
             row.active = true;
             row.group = 0;
             row.button = tr("Selected", "Выбрана").into();
@@ -840,6 +852,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         }
         let running = listed_servers();
         let auth_servers = listed_auth_servers();
+        let conflict_index = local_ai::RunningModelIndex::new(&running);
         let chosen = PathBuf::from(&cfg.ai_local_custom_gguf);
         for path in &i.disk.ggufs {
             let title = path.file_name().unwrap_or_default().to_string_lossy();
@@ -852,7 +865,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 || "GGUF · llama.cpp".to_owned(),
                 |p| format!("GGUF · {}", p.display()),
             );
-            if let Some(conflict) = local_ai::possible_running_conflict(path, &running) {
+            if let Some(conflict) = conflict_index.find_conflict(path) {
                 detail.push_str(&if ru {
                     format!(
                         " · возможно, уже загружена на сервере (порт {}) — запуск загрузит копию в память",
@@ -1319,7 +1332,11 @@ mod server_catalogue_tests {
             name: String::new(),
             port: 9123,
             base_url: "http://127.0.0.1:9123/v1".into(),
-            models: vec!["custom-model-7b".into()],
+            models: vec![
+                "custom-model-7b".into(),
+                r"C:\Users\alice\private\secret-model.gguf".into(),
+            ],
+            loaded_models: None,
             strata_ready: false,
             process_name: None,
         }];
@@ -1331,15 +1348,46 @@ mod server_catalogue_tests {
         }];
         let inventory = Inventory::default();
         let rows = server_rows(&cfg, &running, &auth, &inventory);
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
         assert_eq!(rows[0].group, 0);
         assert_eq!(rows[0].title, "custom-model-7b");
         assert_eq!(rows[0].detail, "Compatible server · port 9123");
         assert_eq!(rows[0].button, "Connect");
-        assert_eq!(rows[1].group, 0);
-        assert_eq!(rows[1].title, "Compatible server · port 9444");
-        assert_eq!(rows[1].detail, "Server requires an API key");
-        assert_eq!(rows[1].button, "Enter key");
+        // Path-like model ID hides username/directory in title while keeping raw ID in Action.
+        assert_eq!(rows[1].title, "secret-model.gguf");
+        assert!(matches!(
+            &rows[1].action,
+            Action::Server { id, .. } if id == r"C:\Users\alice\private\secret-model.gguf"
+        ));
+        assert_eq!(rows[2].group, 0);
+        assert_eq!(rows[2].title, "Compatible server · port 9444");
+        assert_eq!(rows[2].detail, "Server requires an API key");
+        assert_eq!(rows[2].button, "Enter key");
+    }
+
+    #[test]
+    fn saved_local_server_returning_401_still_offers_enter_key() {
+        let cfg = Config {
+            ui_language: "en".into(),
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:9444/v1".into(),
+            ai_local_model: "locked-model".into(),
+            ai_local_ownership: overlay_backend::config::LocalServerOwnership::External,
+            ..Config::defaults()
+        };
+        let auth = vec![local_ai::AuthRequiredServer {
+            name: String::new(),
+            port: 9444,
+            base_url: "http://127.0.0.1:9444/v1".into(),
+            process_name: None,
+        }];
+        let inventory = Inventory::default();
+        let rows = server_rows(&cfg, &[], &auth, &inventory);
+        assert!(
+            rows.iter()
+                .any(|r| matches!(r.action, Action::AuthServer { .. }) && r.button == "Enter key"),
+            "saved local server whose list failed (401) must still offer Enter key"
+        );
     }
 }
 

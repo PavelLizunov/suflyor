@@ -870,8 +870,28 @@ pub fn is_managed_strata_endpoint(base_url: &str) -> bool {
 /// at an externally attached server on the same port.
 #[must_use]
 pub fn is_managed_strata_config(cfg: &crate::config::Config) -> bool {
-    cfg.ai_local_ownership != crate::config::LocalServerOwnership::External
-        && is_managed_strata_endpoint(&cfg.ai_local_base_url)
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_strata_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require a positive Strata signal so a legacy external
+    // OpenAI-compatible server on :8090 with an arbitrary model ID is not
+    // misclassified as managed Strata.
+    let model_lc = cfg.ai_local_model.trim().to_ascii_lowercase();
+    model_lc.is_empty()
+        || model_lc.starts_with("inkling")
+        || !cfg.ai_strata_dir.trim().is_empty()
+        || !cfg.ai_strata_config.trim().is_empty()
+        || cfg
+            .ai_local_recipe
+            .as_deref()
+            .and_then(super::catalog::active_catalog_engine_for_recipe)
+            == Some(super::catalog::EngineId::Strata)
+        || strata_running()
 }
 
 /// The oldest NVIDIA compute capability whose code the ready-made CUDA 13
@@ -2347,8 +2367,9 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
             StrataStart::FailedToStart
         };
     }
-    // Owner-aware: a foreign :8080 listener stays; only ours is stopped.
-    let _ = free_llama_port(root);
+    // Stop ONLY a llama-server that Suflyor itself launched (verified by
+    // recorded PID + creation time); a user-started server on :8080 stays alive.
+    let _ = super::stop_owned_llama_only(root);
     log::info!("strata: using the server already running on :{STRATA_PORT}");
     StrataStart::Ready
 }

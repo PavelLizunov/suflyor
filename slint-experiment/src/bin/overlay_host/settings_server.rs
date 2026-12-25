@@ -60,7 +60,13 @@ fn saved_key<'a>(c: &'a Config, target: ModelTarget, url: &str) -> Option<&'a st
         .then_some(key)
 }
 
-fn draft_key(c: &Config, target: ModelTarget, url: &str, input: &str, clear: bool) -> String {
+pub(crate) fn draft_key(
+    c: &Config,
+    target: ModelTarget,
+    url: &str,
+    input: &str,
+    clear: bool,
+) -> String {
     if input.trim().is_empty() && !clear {
         saved_key(c, target, url).unwrap_or_default().to_owned()
     } else {
@@ -224,7 +230,7 @@ fn show_models(w: &SettingsWindow, ids: Vec<String>, selected: &str, ru: bool) {
 
 // A separately saved vision token can inherit its address from the text route.
 // Keep it at that address when text moves. An unbound token has no safe recipient.
-fn retain_vision_token_origin(
+pub(crate) fn retain_vision_token_origin(
     vision_url: &mut String,
     vision_token: &mut String,
     old_text_url: &str,
@@ -277,9 +283,17 @@ fn apply_endpoint_with_vision(
         if route_changed {
             c.ai_local_prep_model.clear();
             c.ai_local_vision = false;
-            c.ai_local_recipe = None;
             c.ai_local_thinking_override = None;
         }
+        // Any server attached through the Model server / discovery editor is
+        // explicitly external — always clear any managed catalog recipe / Basalt
+        // pack file even when URL and model match a previously managed route so
+        // Basalt/PolyStrata cannot auto-start on the next launch.
+        if c.ai_local_recipe.is_some() {
+            c.ai_local_thinking_override = None;
+        }
+        c.ai_local_recipe = None;
+        c.ai_local_basalt_file.clear();
         if let Some(vision) = verified_vision {
             c.ai_local_vision = vision;
         }
@@ -415,8 +429,8 @@ fn same_connection(c: &Config, before: &Config) -> bool {
 }
 
 // Only publish the new route in memory after its atomic disk write succeeds.
-#[cfg(test)]
-fn save_verified<E>(
+#[cfg(any(test, target_os = "macos"))]
+pub(crate) fn save_verified<E>(
     c: &mut Config,
     endpoint: ai::AiEndpoint,
     save: impl FnOnce(&Config) -> Result<(), E>,
@@ -704,14 +718,19 @@ fn submit(
         w.get_server_token().as_str(),
         w.get_server_clear_key(),
     );
+    let is_local = w.get_model_source_page() == 1;
     let endpoint = ai::AiEndpoint {
         base_url: url,
         bearer: key,
         model,
         protocol: ai::AiProtocol::OpenAiCompatible,
         reasoning_effort: None,
-        is_local: w.get_model_source_page() == 1,
-        local_policy: None,
+        is_local,
+        local_policy: is_local.then(|| {
+            overlay_backend::local_ai::catalog::LocalRequestPolicy::external(
+                before.ai_local_thinking,
+            )
+        }),
     };
     let want_vision = apply && w.get_server_vision();
     let request = ServerRequest::new(before, endpoint, apply, want_vision);

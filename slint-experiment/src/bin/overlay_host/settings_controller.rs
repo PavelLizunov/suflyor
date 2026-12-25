@@ -132,8 +132,8 @@ fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
     }
     if overlay_backend::local_ai::is_managed_llama_config(c)
         || overlay_backend::local_ai::is_managed_strata_config(c)
-        || overlay_backend::local_ai::is_managed_basalt_endpoint(&c.ai_local_base_url)
-        || overlay_backend::local_ai::is_managed_polystrata_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_basalt_config(c)
+        || overlay_backend::local_ai::is_managed_polystrata_config(c)
     {
         0
     } else {
@@ -1209,7 +1209,7 @@ pub(crate) fn open_settings(
                 w.invoke_context_dictate_clicked();
             }
             w.set_basalt_quarantine_pending(false);
-            #[cfg(not(target_os = "macos"))]
+            super::settings_local_ai::cancel_active_discovery(Some(&w));
             super::settings_ai::reset_server_form(&w);
             let _ = w.hide();
             slint_replay::win32::force_hide(w.window());

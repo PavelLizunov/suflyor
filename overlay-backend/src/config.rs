@@ -1339,8 +1339,9 @@ impl Config {
         &self,
         model: &str,
         recipe_id: Option<&str>,
+        external: bool,
     ) -> crate::local_ai::catalog::LocalRequestPolicy {
-        if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
+        let mut policy = if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
             catalog.local_request_policy(
                 recipe_id,
                 self.ai_local_thinking_override,
@@ -1349,7 +1350,11 @@ impl Config {
             )
         } else {
             crate::local_ai::catalog::LocalRequestPolicy::legacy(self.ai_local_thinking)
+        };
+        if external {
+            policy.is_external = true;
         }
+        policy
     }
 
     #[must_use]
@@ -1387,7 +1392,8 @@ impl Config {
                 } else {
                     self.ai_local_recipe.as_deref()
                 };
-                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
                 AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url: self.ai_local_base_url.clone(),
@@ -1639,7 +1645,9 @@ impl Config {
                 let recipe_id = inherits_text
                     .then_some(self.ai_local_recipe.as_deref())
                     .flatten();
-                let local_policy = Some(self.resolve_local_policy(&model, recipe_id));
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External
+                    && base_url == self.ai_local_base_url;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
                 Some(AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url,

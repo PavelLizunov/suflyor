@@ -254,11 +254,9 @@ pub async fn run_meeting_summary(
         ui_is_ru,
         preferred_monitor,
         stealth,
-        base_url,
-        bearer,
-        model,
-        is_local,
+        endpoint,
         local_recipe,
+        local_ownership,
         prefer_quality,
         local_context,
     ) = {
@@ -271,15 +269,14 @@ pub async fn run_meeting_summary(
             c.ui_is_ru(),
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.is_local,
+            ep,
             c.ai_local_recipe.clone(),
+            c.ai_local_ownership,
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
     };
+    let is_local = endpoint.is_local;
     let is_ru = response_language == "ru";
     let tile_title = summary_tile_title(ui_is_ru);
     let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
@@ -336,8 +333,9 @@ pub async fn run_meeting_summary(
     // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
     let context_tokens = managed_summary_context(
         is_local,
-        &base_url,
+        &endpoint.base_url,
         local_recipe.as_deref(),
+        local_ownership,
         prefer_quality,
         &local_context,
     );
@@ -349,9 +347,7 @@ pub async fn run_meeting_summary(
         direct_memory_ref.as_deref(),
     );
     let direct = summary_request_fits(
-        &base_url,
-        &bearer,
-        &model,
+        &endpoint,
         &direct_messages,
         SUMMARY_MAX_TOKENS,
         context_tokens,
@@ -628,9 +624,7 @@ fn split_map_source(source: &str) -> Option<(String, String)> {
 
 async fn ensure_map_parts_fit(
     cs: &mut Conspect,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
 ) -> bool {
     let mut index = 0;
@@ -651,9 +645,7 @@ async fn ensure_map_parts_fit(
             },
         ];
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -688,12 +680,10 @@ async fn ensure_map_parts_fit(
 async fn pack_reduce_batches(
     partials: Vec<String>,
     is_ru: bool,
-    is_local: bool,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
 ) -> anyhow::Result<Vec<Vec<String>>> {
+    let is_local = endpoint.is_local;
     let mut batches = Vec::new();
     let mut current = Vec::new();
     for partial in partials {
@@ -701,9 +691,7 @@ async fn pack_reduce_batches(
         candidate.push(partial.clone());
         let messages = build_summary_reduce_seed(&candidate, is_ru, is_local, None);
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -720,9 +708,7 @@ async fn pack_reduce_batches(
         let single = vec![partial];
         let messages = build_summary_reduce_seed(&single, is_ru, is_local, None);
         if !summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -749,15 +735,10 @@ async fn reduce_summary_full(
     exclusive: bool,
 ) -> anyhow::Result<String> {
     let is_local = endpoint.is_local;
-    let base_url = &endpoint.base_url;
-    let bearer = &endpoint.bearer;
-    let model = &endpoint.model;
     loop {
         let final_messages = build_summary_reduce_seed(&partials, is_ru, is_local, memory_ref);
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &final_messages,
             SUMMARY_MAX_TOKENS,
             context_tokens,
@@ -772,16 +753,7 @@ async fn reduce_summary_full(
 
         let old_len = partials.len();
         let old_chars: usize = partials.iter().map(String::len).sum();
-        let batches = pack_reduce_batches(
-            partials,
-            is_ru,
-            is_local,
-            base_url,
-            bearer,
-            model,
-            context_tokens,
-        )
-        .await?;
+        let batches = pack_reduce_batches(partials, is_ru, endpoint, context_tokens).await?;
         let mut next = Vec::with_capacity(batches.len());
         for batch in batches {
             let messages = build_summary_reduce_seed(&batch, is_ru, is_local, None);
@@ -854,11 +826,12 @@ async fn finish_summary_from_conspect_inner(
     ui_is_ru: bool,
     exclusive: bool,
 ) {
-    let (endpoint, local_recipe, prefer_quality, local_context) = {
+    let (endpoint, local_recipe, local_ownership, prefer_quality, local_context) = {
         let c = cfg.read();
         (
             c.ai_endpoint(true),
             c.ai_local_recipe.clone(),
+            c.ai_local_ownership,
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
@@ -869,6 +842,7 @@ async fn finish_summary_from_conspect_inner(
         is_local,
         &endpoint.base_url,
         local_recipe.as_deref(),
+        local_ownership,
         prefer_quality,
         &local_context,
     );
@@ -877,15 +851,7 @@ async fn finish_summary_from_conspect_inner(
     // pass or an already-mapped conspect). Never reduce an incomplete map:
     // completed parts stay persisted and Retry resumes from the first gap.
     if !cs.single_pass {
-        if !ensure_map_parts_fit(
-            &mut cs,
-            &endpoint.base_url,
-            &endpoint.bearer,
-            &endpoint.model,
-            context_tokens,
-        )
-        .await
-        {
+        if !ensure_map_parts_fit(&mut cs, &endpoint, context_tokens).await {
             log::warn!("meeting summary: a map part cannot fit the active context");
             spawn_summary_error_tile(
                 events,
@@ -959,16 +925,7 @@ async fn finish_summary_from_conspect_inner(
     let result = if cs.single_pass {
         let messages =
             build_summary_seed_from_formatted(&joined, is_ru, is_local, memory_ref.as_deref());
-        if !summary_request_fits(
-            &endpoint.base_url,
-            &endpoint.bearer,
-            &endpoint.model,
-            &messages,
-            SUMMARY_MAX_TOKENS,
-            context_tokens,
-        )
-        .await
-        {
+        if !summary_request_fits(&endpoint, &messages, SUMMARY_MAX_TOKENS, context_tokens).await {
             Err(anyhow::anyhow!(
                 "single-pass summary no longer fits the active context"
             ))

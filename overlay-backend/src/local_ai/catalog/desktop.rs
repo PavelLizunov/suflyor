@@ -25,6 +25,7 @@ fn manager() -> &'static CatalogRuntimeManager {
 
 pub fn selected(cfg: &Config) -> bool {
     cfg.ai_provider == "local"
+        && cfg.ai_local_ownership != crate::config::LocalServerOwnership::External
         && cfg
             .ai_local_recipe
             .as_deref()
@@ -32,10 +33,8 @@ pub fn selected(cfg: &Config) -> bool {
             .is_some_and(|r| {
                 r.model_id == cfg.ai_local_model
                     && match r.engine {
-                        EngineId::Basalt => ai::is_managed_basalt_endpoint(&cfg.ai_local_base_url),
-                        EngineId::PolyStrata => {
-                            ai::is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
-                        }
+                        EngineId::Basalt => ai::is_managed_basalt_config(cfg),
+                        EngineId::PolyStrata => ai::is_managed_polystrata_config(cfg),
                         _ => false,
                     }
             })
@@ -186,6 +185,7 @@ pub(super) fn unchanged(a: &Config, b: &Config) -> bool {
         && a.ai_local_base_url == b.ai_local_base_url
         && a.ai_local_model == b.ai_local_model
         && a.ai_local_bearer == b.ai_local_bearer
+        && a.ai_local_ownership == b.ai_local_ownership
         && a.ai_local_recipe == b.ai_local_recipe
         && a.ai_local_basalt_file == b.ai_local_basalt_file
         && a.ai_local_custom_gguf == b.ai_local_custom_gguf

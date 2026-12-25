@@ -1,6 +1,7 @@
 use super::{strata_in_folder, valid_custom_gguf_path, FoundStrata, ManagedModel, RunningServer};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_SCAN_DEPTH: usize = 6;
 const MAX_SCAN_DIRS: usize = 2000;
@@ -10,7 +11,7 @@ pub struct DiskModels {
     pub library: PathBuf,
     pub ggufs: Vec<PathBuf>,
     pub configs: Vec<FoundStrata>,
-    /// Standalone MLX weight directories (`config.json` + `*.safetensors` + tokenizer).
+    /// Standalone MLX weight directories (`config.json` + complete `*.safetensors` + tokenizer).
     pub mlx_dirs: Vec<PathBuf>,
 }
 
@@ -38,6 +39,23 @@ pub fn well_known_model_directories(library: &Path) -> Vec<PathBuf> {
 /// Hugging Face Hub) for GGUF files, Strata folders, and MLX weight sets.
 #[must_use]
 pub fn scan_local_model_directories(library: &Path, runtime_root: &Path) -> DiskModels {
+    scan_local_model_directories_cancellable(library, runtime_root, None).unwrap_or_else(|| {
+        DiskModels {
+            library: library.to_path_buf(),
+            ..DiskModels::default()
+        }
+    })
+}
+
+/// Cancellable variant of [`scan_local_model_directories`]. Returns `None` if
+/// `cancel` became true before completion so callers never publish partial disk
+/// scan results over previous good ones.
+#[must_use]
+pub fn scan_local_model_directories_cancellable(
+    library: &Path,
+    runtime_root: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Option<DiskModels> {
     let mut combined = DiskModels {
         library: library.to_path_buf(),
         ..DiskModels::default()
@@ -45,7 +63,10 @@ pub fn scan_local_model_directories(library: &Path, runtime_root: &Path) -> Disk
     let mut seen_gguf = HashSet::new();
     let mut seen_mlx = HashSet::new();
     for root in well_known_model_directories(library) {
-        let part = scan_model_directory(&root, runtime_root);
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
+        let part = scan_model_directory_cancellable(&root, runtime_root, cancel)?;
         for g in part.ggufs {
             if seen_gguf.insert(g.clone()) {
                 combined.ggufs.push(g);
@@ -62,12 +83,65 @@ pub fn scan_local_model_directories(library: &Path, runtime_root: &Path) -> Disk
     combined.mlx_dirs.sort();
     combined.configs.sort_by(|a, b| a.config.cmp(&b.config));
     combined.configs.dedup_by(|a, b| a.config == b.config);
-    combined
+    Some(combined)
+}
+
+fn path_contained_in_root(path: &Path, canonical_root: Option<&Path>) -> bool {
+    let Some(root) = canonical_root else {
+        return false;
+    };
+    std::fs::canonicalize(path)
+        .ok()
+        .is_some_and(|target| target.is_file() && target.starts_with(root))
+}
+
+#[cfg(windows)]
+fn is_windows_reparse_point(path: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_attributes() & 0x400 != 0)
+}
+
+#[cfg(not(windows))]
+fn is_windows_reparse_point(_path: &Path) -> bool {
+    false
+}
+
+/// Verify that `path` is a safe file contained inside `canonical_root` (no
+/// symlink or Windows file reparse-point escape outside the scanned root)
+/// BEFORE opening it for content validation.
+fn is_safe_contained_file(path: &Path, canonical_root: Option<&Path>) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    let is_symlink_or_reparse = meta.file_type().is_symlink() || is_windows_reparse_point(path);
+    if is_symlink_or_reparse {
+        path_contained_in_root(path, canonical_root)
+    } else if meta.file_type().is_file() {
+        // Also confirm canonical path stays within root (guards parent links).
+        canonical_root.map_or(true, |root| {
+            std::fs::canonicalize(path)
+                .ok()
+                .is_some_and(|target| target.is_file() && target.starts_with(root))
+        })
+    } else {
+        false
+    }
 }
 
 /// Look inside the selected library without following symlinks, junctions,
 /// or the private implementation folders of installed engines.
 pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
+    scan_model_directory_cancellable(library, runtime_root, None).unwrap_or_else(|| DiskModels {
+        library: library.to_path_buf(),
+        ..DiskModels::default()
+    })
+}
+
+fn scan_model_directory_cancellable(
+    library: &Path,
+    runtime_root: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Option<DiskModels> {
     let mut result = DiskModels {
         library: library.to_path_buf(),
         ..DiskModels::default()
@@ -76,6 +150,9 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
     let mut folders: Vec<(PathBuf, usize)> = vec![(library.to_owned(), 0)];
     let mut visited_dirs: usize = 0;
     while let Some((folder, depth)) = folders.pop() {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            return None;
+        }
         if depth > MAX_SCAN_DEPTH || visited_dirs >= MAX_SCAN_DIRS {
             continue;
         }
@@ -87,22 +164,15 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
         let mut has_config_json = false;
         let mut has_safetensors = false;
         let mut has_tokenizer = false;
+        let mut safetensors_index: Option<PathBuf> = None;
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::MetadataExt;
-                if kind.is_dir()
-                    && entry
-                        .metadata()
-                        .is_ok_and(|m| m.file_attributes() & 0x400 != 0)
-                {
-                    continue;
-                }
+            if kind.is_dir() && is_windows_reparse_point(&path) {
+                continue;
             }
             if kind.is_dir() {
                 has_terminal |= matches!(name.as_str(), "serve" | "terminal");
@@ -123,23 +193,13 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
                     folders.push((path, depth + 1));
                 }
             } else if kind.is_file() || kind.is_symlink() {
-                let is_safe_file = if kind.is_file() {
-                    true
-                } else {
-                    // Allow regular-file symlinks (such as Hugging Face Hub
-                    // `snapshots/<rev>/* -> ../../blobs/<hash>`) only when the
-                    // target resolves to a file inside this same root.
-                    canonical_library.as_ref().is_some_and(|root| {
-                        std::fs::canonicalize(&path)
-                            .ok()
-                            .is_some_and(|target| target.is_file() && target.starts_with(root))
-                    })
-                };
-                if !is_safe_file {
+                if !is_safe_contained_file(&path, canonical_library.as_deref()) {
                     continue;
                 }
                 if name == "config.json" {
                     has_config_json = true;
+                } else if name == "model.safetensors.index.json" {
+                    safetensors_index = Some(path.clone());
                 } else if name.ends_with(".safetensors") {
                     has_safetensors = true;
                 } else if name == "tokenizer.json" || name == "tokenizer_config.json" {
@@ -163,7 +223,7 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
                     ]
                     .iter()
                     .any(|model| path == runtime_root.join("llama.cpp").join(model.file_name()))
-                    && complete_shard_set(&path)
+                    && complete_shard_set(&path, canonical_library.as_deref())
                     && valid_custom_gguf_path(&path.to_string_lossy()).is_some()
                 {
                     result.ggufs.push(path);
@@ -171,9 +231,21 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
             }
         }
         if has_terminal {
-            result.configs.extend(strata_in_folder(&folder));
+            for cfg in strata_in_folder(&folder) {
+                if is_safe_contained_file(&cfg.config, canonical_library.as_deref()) {
+                    result.configs.push(cfg);
+                }
+            }
         }
-        if has_config_json && has_safetensors && has_tokenizer {
+        if has_config_json
+            && has_safetensors
+            && has_tokenizer
+            && mlx_weight_set_complete(
+                &folder,
+                safetensors_index.as_deref(),
+                canonical_library.as_deref(),
+            )
+        {
             result.mlx_dirs.push(folder);
         }
     }
@@ -181,7 +253,82 @@ pub fn scan_model_directory(library: &Path, runtime_root: &Path) -> DiskModels {
     result.mlx_dirs.sort();
     result.configs.sort_by(|a, b| a.config.cmp(&b.config));
     result.configs.dedup_by(|a, b| a.config == b.config);
-    result
+    Some(result)
+}
+
+/// If a sharded MLX folder has `model.safetensors.index.json`, verify that all
+/// referenced shard files exist safely inside the scanned root.
+fn mlx_weight_set_complete(
+    folder: &Path,
+    index_path: Option<&Path>,
+    canonical_root: Option<&Path>,
+) -> bool {
+    let Some(index_path) = index_path else {
+        return true;
+    };
+    let Ok(text) = std::fs::read_to_string(index_path) else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return false;
+    };
+    let Some(weight_map) = json.get("weight_map").and_then(|v| v.as_object()) else {
+        return false;
+    };
+    let mut shards: HashSet<&str> = HashSet::new();
+    for v in weight_map.values() {
+        if let Some(file) = v.as_str() {
+            // Reject path traversal in weight_map filenames.
+            if file.contains('/') || file.contains('\\') || file.contains("..") {
+                return false;
+            }
+            shards.insert(file);
+        }
+    }
+    !shards.is_empty()
+        && shards
+            .into_iter()
+            .all(|shard| is_safe_contained_file(&folder.join(shard), canonical_root))
+}
+
+/// Extract a human-readable model name for an MLX weight directory, turning
+/// Hugging Face cache paths `.../models--org--repo/snapshots/<hash>` into
+/// `org/repo` instead of showing the raw commit hash.
+#[must_use]
+pub fn mlx_dir_display_name(dir: &Path) -> String {
+    if let Some(snapshots) = dir.parent() {
+        if snapshots
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("snapshots"))
+        {
+            if let Some(repo_dir) = snapshots
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix("models--"))
+            {
+                let formatted = repo_dir.replacen("--", "/", 1);
+                if !formatted.is_empty() {
+                    return formatted;
+                }
+            }
+        }
+    }
+    dir.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn is_size_token(tok: &str) -> bool {
+    let Some(num) = tok.strip_suffix('b') else {
+        return false;
+    };
+    let digits = num
+        .strip_prefix('e')
+        .or_else(|| num.strip_prefix('a'))
+        .unwrap_or(num);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn normalized_model_tokens(raw: &str) -> Vec<String> {
@@ -227,36 +374,92 @@ fn normalized_model_tokens(raw: &str) -> Vec<String> {
         .collect()
 }
 
+struct TokenizedModel {
+    tokens: HashSet<String>,
+    sizes: HashSet<String>,
+}
+
+impl TokenizedModel {
+    fn from_name(raw: &str) -> Self {
+        let tokens: HashSet<String> = normalized_model_tokens(raw).into_iter().collect();
+        let sizes: HashSet<String> = tokens
+            .iter()
+            .filter(|t| is_size_token(t))
+            .cloned()
+            .collect();
+        Self { tokens, sizes }
+    }
+
+    fn matches(&self, other: &Self) -> bool {
+        if self.tokens.len() < 2 || other.tokens.len() < 2 {
+            return false;
+        }
+        // When both sides specify parameter-size tokens (e.g. `8b` vs `35b`),
+        // require at least one matching size so `Qwen3.5-8B` and `Qwen3.5-35B`
+        // do not falsely collide on shared family/version tokens.
+        if !self.sizes.is_empty() && !other.sizes.is_empty() && self.sizes.is_disjoint(&other.sizes)
+        {
+            return false;
+        }
+        let overlap = self.tokens.intersection(&other.tokens).count();
+        let min_side = self.tokens.len().min(other.tokens.len());
+        overlap >= 2 && overlap * 2 >= min_side
+    }
+}
+
+/// Pre-tokenized index of currently running (loaded) models built once per
+/// inventory refresh/render so GGUF conflict checking does not re-tokenize
+/// every running server for every disk file.
+pub struct RunningModelIndex<'a> {
+    entries: Vec<(&'a RunningServer, TokenizedModel)>,
+}
+
+impl<'a> RunningModelIndex<'a> {
+    #[must_use]
+    pub fn new(servers: &'a [RunningServer]) -> Self {
+        let mut entries = Vec::new();
+        for server in servers {
+            // If the server explicitly reported its resident models (Ollama `/api/ps`),
+            // check only those so idle installed tags do not trigger false duplicate warnings.
+            let active_models: &[String] = match server.loaded_models.as_deref() {
+                Some(loaded) => loaded,
+                None => &server.models,
+            };
+            for model_id in active_models {
+                let parsed = TokenizedModel::from_name(model_id);
+                if parsed.tokens.len() >= 2 {
+                    entries.push((server, parsed));
+                }
+            }
+        }
+        Self { entries }
+    }
+
+    #[must_use]
+    pub fn find_conflict(&self, path: &Path) -> Option<&'a RunningServer> {
+        let stem = path.file_stem()?.to_str()?;
+        let disk = TokenizedModel::from_name(stem);
+        if disk.tokens.len() < 2 {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find_map(|(server, running)| disk.matches(running).then_some(*server))
+    }
+}
+
 /// Detect whether a disk weight file/folder likely matches a model already
-/// advertised by a running local server, so UI can warn against loading a
+/// loaded on a running local server, so UI can warn against loading a
 /// duplicate copy into VRAM/RAM.
 #[must_use]
 pub fn possible_running_conflict<'a>(
     path: &Path,
     servers: &'a [RunningServer],
 ) -> Option<&'a RunningServer> {
-    let stem = path.file_stem()?.to_str()?;
-    let disk_tokens: HashSet<String> = normalized_model_tokens(stem).into_iter().collect();
-    if disk_tokens.len() < 2 {
-        return None;
-    }
-    for server in servers {
-        for model_id in &server.models {
-            let server_tokens: HashSet<String> =
-                normalized_model_tokens(model_id).into_iter().collect();
-            let overlap = disk_tokens.intersection(&server_tokens).count();
-            // Require at least two meaningful tokens (e.g. family + size like "qwen3" + "8b")
-            // covering at least half of the smaller token set.
-            let min_side = disk_tokens.len().min(server_tokens.len());
-            if overlap >= 2 && overlap * 2 >= min_side {
-                return Some(server);
-            }
-        }
-    }
-    None
+    RunningModelIndex::new(servers).find_conflict(path)
 }
 
-fn complete_shard_set(path: &Path) -> bool {
+fn complete_shard_set(path: &Path, canonical_root: Option<&Path>) -> bool {
     let Some((name, count)) = path
         .file_stem()
         .and_then(|s| s.to_str())
@@ -276,12 +479,9 @@ fn complete_shard_set(path: &Path) -> bool {
     index == "00001"
         && count > 0
         && (1..=count).all(|i| {
-            valid_custom_gguf_path(
-                &path
-                    .with_file_name(format!("{base}-{i:05}-of-{count:05}.gguf"))
-                    .to_string_lossy(),
-            )
-            .is_some()
+            let shard = path.with_file_name(format!("{base}-{i:05}-of-{count:05}.gguf"));
+            is_safe_contained_file(&shard, canonical_root)
+                && valid_custom_gguf_path(&shard.to_string_lossy()).is_some()
         })
 }
 
@@ -306,13 +506,28 @@ mod tests {
     }
 
     #[test]
-    fn discovers_complete_mlx_weight_directories() {
+    fn discovers_complete_mlx_weight_directories_and_rejects_missing_indexed_shards() {
         let root = tempfile::tempdir().unwrap();
         let mlx = root.path().join("gemma-4-26b-mlx");
         std::fs::create_dir(&mlx).unwrap();
         std::fs::write(mlx.join("config.json"), b"{}").unwrap();
         std::fs::write(mlx.join("model.safetensors"), b"ST").unwrap();
         std::fs::write(mlx.join("tokenizer.json"), b"{}").unwrap();
+
+        let partial_sharded = root.path().join("partial-sharded-mlx");
+        std::fs::create_dir(&partial_sharded).unwrap();
+        std::fs::write(partial_sharded.join("config.json"), b"{}").unwrap();
+        std::fs::write(partial_sharded.join("tokenizer.json"), b"{}").unwrap();
+        std::fs::write(
+            partial_sharded.join("model-00001-of-00002.safetensors"),
+            b"ST",
+        )
+        .unwrap();
+        std::fs::write(
+            partial_sharded.join("model.safetensors.index.json"),
+            br#"{"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#,
+        )
+        .unwrap();
 
         let incomplete = root.path().join("incomplete-mlx");
         std::fs::create_dir(&incomplete).unwrap();
@@ -323,27 +538,46 @@ mod tests {
     }
 
     #[test]
-    fn detects_possible_duplicate_load_conflict_with_running_server() {
+    fn mlx_display_name_extracts_hf_repo_instead_of_revision_hash() {
+        let hf_snap = Path::new("/home/u/.cache/huggingface/hub/models--mlx-community--Qwen3-8B-4bit/snapshots/0123456789abcdef");
+        assert_eq!(mlx_dir_display_name(hf_snap), "mlx-community/Qwen3-8B-4bit");
+        let plain = Path::new("/models/gemma-4-26b-mlx");
+        assert_eq!(mlx_dir_display_name(plain), "gemma-4-26b-mlx");
+    }
+
+    #[test]
+    fn detects_possible_duplicate_load_conflict_and_avoids_size_mismatch_or_unloaded_ollama() {
         let servers = vec![RunningServer {
             name: "Ollama".into(),
             port: 11434,
             base_url: "http://127.0.0.1:11434/v1".into(),
-            models: vec!["qwen3:8b".into()],
+            models: vec!["qwen3.5:8b".into(), "llama3:70b".into()],
+            loaded_models: Some(vec!["qwen3.5:8b".into()]),
             strata_ready: false,
             process_name: Some("ollama".into()),
         }];
-        let matching = Path::new("/models/Qwen3-8B-Instruct-Q4_K_M.gguf");
+        let matching = Path::new("/models/Qwen3.5-8B-Instruct-Q4_K_M.gguf");
+        let wrong_size = Path::new("/models/Qwen3.5-35B-Instruct-Q4_K_M.gguf");
+        let unloaded_ollama = Path::new("/models/Llama3-70B-Instruct-Q4_K_M.gguf");
         let unrelated = Path::new("/models/mistral-small-24b.gguf");
         assert_eq!(
             possible_running_conflict(matching, &servers).map(|s| s.port),
             Some(11434)
+        );
+        assert!(
+            possible_running_conflict(wrong_size, &servers).is_none(),
+            "Qwen3.5-8B and Qwen3.5-35B must NOT collide on shared family tokens"
+        );
+        assert!(
+            possible_running_conflict(unloaded_ollama, &servers).is_none(),
+            "unloaded Ollama tag must not warn about duplicate memory load"
         );
         assert!(possible_running_conflict(unrelated, &servers).is_none());
     }
 
     #[cfg(unix)]
     #[test]
-    fn discovers_in_root_hf_snapshot_symlinks_but_rejects_external_symlinks() {
+    fn rejects_external_symlink_in_first_or_second_gguf_shard() {
         use std::os::unix::fs::symlink;
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
@@ -364,6 +598,10 @@ mod tests {
         std::fs::write(&outside_file, b"GGUF").unwrap();
         let escape_link = snap.join("escape.gguf");
         symlink(&outside_file, &escape_link).unwrap();
+
+        // Shard 1 inside library + shard 2 symlinking outside library -> MUST reject!
+        std::fs::write(snap.join("split-00001-of-00002.gguf"), b"GGUF").unwrap();
+        symlink(&outside_file, snap.join("split-00002-of-00002.gguf")).unwrap();
 
         let disk = scan_model_directory(root.path(), root.path());
         assert_eq!(disk.ggufs, vec![in_root_link]);

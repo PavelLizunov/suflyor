@@ -727,13 +727,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let t = std::time::Instant::now();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
                 loop {
-                    match overlay_backend::ai::test_connection(
-                        ai_ep.base_url.clone(),
-                        ai_ep.bearer.clone(),
-                        ai_ep.model.clone(),
-                    )
-                    .await
-                    {
+                    match overlay_backend::ai::test_connection_endpoint(ai_ep.clone()).await {
                         Ok(_) => {
                             diag!("local AI warmed in {:?}", t.elapsed());
                             break;
@@ -1115,6 +1109,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         std::thread::spawn(move || {
             let root = overlay_backend::local_ai::default_root();
             let deep_locked_at_boot = cfg_w.read().deep_lock;
+            let deep_locked_managed_llama_at_boot = {
+                let c = cfg_w.read();
+                c.deep_lock && overlay_backend::local_ai::is_managed_llama_config(&c)
+            };
             // fs-audit #1 — GC orphaned engine-update leftovers (a crashed
             // mid-update's `.llama-staging-update` + stale rollback backups) so
             // they don't accumulate when the user stops updating. Held UNDER the
@@ -1132,10 +1130,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     return;
                 };
                 overlay_backend::local_ai::sweep_orphaned_engine_artifacts(&root);
-                // A persisted deep lock also reclaims an app-owned orphan left
-                // behind by a crash. Owner-aware: a foreign :8080 listener is
-                // never killed, and Whisper :8081 is not touched.
-                if deep_locked_at_boot && !overlay_backend::local_ai::free_llama_port(&root) {
+                // A persisted deep lock reclaims ONLY an app-owned orphan
+                // (verified PID + start time) when managed llama is active.
+                // External servers on :8080 and Whisper :8081 are never touched.
+                if deep_locked_managed_llama_at_boot
+                    && !overlay_backend::local_ai::stop_owned_llama_only(&root)
+                {
                     eprintln!("[overlay-host] deep lock boot: foreign :8080 listener left alive");
                 }
             }
@@ -1187,40 +1187,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         && overlay_backend::local_ai::is_managed_llama_config(&c)
                 };
                 if want_llama {
-                    let choice = {
-                        let mut c = cfg_w.write();
-                        if overlay_backend::local_ai::repair_managed_model_state(&mut c, &root) {
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                eprintln!(
-                                    "[overlay-host] local AI state repair save failed: {e:#}"
-                                );
-                            }
-                        }
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    };
-                    // Cold boot: any server already on :8080 is necessarily from
-                    // a PREVIOUS process — typically a stale orphan an in-place
-                    // upgrade or force-kill left squatting the port. Bare
-                    // `ensure_servers` would TRUST that occupant and never
-                    // replace it (the "local AI is dead until I press Install"
-                    // report). Do the SAME owner-aware free + relaunch +
-                    // readiness-poll that the Install button does, so the first
-                    // launch always brings up OUR fresh, confirmed server.
-                    // `free_llama_port` only kills listeners under our root, so a
-                    // foreign :8080 is left untouched (→ PortBusy, no relaunch).
-                    // (Forward-looking: the Job Object in local_ai means our own
-                    // servers no longer outlive us, so on a clean quit the port
-                    // is already free here and this just launches fresh.)
-                    // Held under the lifecycle lock (same as the engine-update
-                    // block below) so this destructive free+relaunch can't race a
-                    // user pressing "Install local AI" in the first second of boot.
                     let lifecycle_lock = {
                         let s = state_w.lock().unwrap_or_else(|p| p.into_inner());
                         s.local_ai_lock.clone()
@@ -1230,41 +1196,86 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     else {
                         return;
                     };
-                    let (outcome, started) =
-                        overlay_backend::local_ai::restart_llama_server(&root, choice);
-                    drop(guard);
-                    if matches!(
-                        outcome,
-                        overlay_backend::local_ai::ModelSwitch::Switched
-                            | overlay_backend::local_ai::ModelSwitch::FallbackStarted
-                    ) {
+                    // Re-check route AFTER acquiring lifecycle lock so an early
+                    // switch to an External server is never clobbered.
+                    let boot_snapshot = {
                         let mut c = cfg_w.write();
-                        if outcome == overlay_backend::local_ai::ModelSwitch::FallbackStarted {
-                            c.ai_local_quality = false;
+                        if c.ai_provider != "local"
+                            || c.deep_lock
+                            || !overlay_backend::local_ai::is_managed_llama_config(&c)
+                        {
+                            None
+                        } else {
+                            if overlay_backend::local_ai::repair_managed_model_state(&mut c, &root)
+                            {
+                                if let Err(e) = overlay_backend::config::save(&c) {
+                                    eprintln!(
+                                        "[overlay-host] local AI state repair save failed: {e:#}"
+                                    );
+                                }
+                            }
+                            let choice = overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                                &c.ai_local_model,
+                                c.ai_local_quality,
+                                &c.ai_local_custom_gguf,
+                                overlay_backend::local_ai::LocalContextPreset::from_config(
+                                    &c.ai_local_context,
+                                ),
+                            );
+                            Some((c.clone(), choice))
                         }
-                        if overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                            &mut c, &root,
-                        ) {
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                eprintln!(
-                                    "[overlay-host] verified local AI state repair save failed: {e:#}"
-                                );
+                    };
+                    if let Some((before, choice)) = boot_snapshot {
+                        let (outcome, started) =
+                            overlay_backend::local_ai::restart_llama_server(&root, choice);
+                        drop(guard);
+                        let route_still_same = {
+                            let c = cfg_w.read();
+                            !c.deep_lock && c.same_local_route(&before)
+                        };
+                        if !route_still_same {
+                            overlay_backend::local_ai::terminate_servers(started);
+                        } else {
+                            if matches!(
+                                outcome,
+                                overlay_backend::local_ai::ModelSwitch::Switched
+                                    | overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                            ) {
+                                let mut c = cfg_w.write();
+                                if !c.deep_lock && c.same_local_route(&before) {
+                                    if outcome
+                                        == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                    {
+                                        c.ai_local_quality = false;
+                                    }
+                                    if overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                        &mut c, &root,
+                                    ) {
+                                        if let Err(e) = overlay_backend::config::save(&c) {
+                                            eprintln!(
+                                                "[overlay-host] verified local AI state repair save failed: {e:#}"
+                                            );
+                                        }
+                                    }
+                                    let label = active_stack_label(&c);
+                                    let overlay_for_refresh = overlay_w.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(o) = overlay_for_refresh.upgrade() {
+                                            o.set_active_stack(SharedString::from(label));
+                                        }
+                                    });
+                                }
+                            }
+                            if !started.is_empty() {
+                                state_w
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .local_ai_servers
+                                    .extend(started);
                             }
                         }
-                        let label = active_stack_label(&c);
-                        let overlay_for_refresh = overlay_w.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(o) = overlay_for_refresh.upgrade() {
-                                o.set_active_stack(SharedString::from(label));
-                            }
-                        });
-                    }
-                    if !started.is_empty() {
-                        state_w
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .local_ai_servers
-                            .extend(started);
+                    } else {
+                        drop(guard);
                     }
                 }
             }
@@ -1287,11 +1298,24 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     else {
                         return;
                     };
-                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                    let outcome =
-                        overlay_backend::local_ai::start_strata(&root, &no_cancel, &|_| {});
+                    let before = cfg_w.read().clone();
+                    let still_wanted = before.ai_provider == "local"
+                        && !before.deep_lock
+                        && overlay_backend::local_ai::is_managed_strata_config(&before);
+                    if still_wanted {
+                        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                        let outcome =
+                            overlay_backend::local_ai::start_strata(&root, &no_cancel, &|_| {});
+                        let changed = {
+                            let c = cfg_w.read();
+                            c.deep_lock || !c.same_local_route(&before)
+                        };
+                        if changed && outcome == overlay_backend::local_ai::StrataStart::Ready {
+                            overlay_backend::local_ai::stop_strata();
+                        }
+                        diag!("Strata boot start: {outcome:?}");
+                    }
                     drop(guard);
-                    diag!("Strata boot start: {outcome:?}");
                 }
             }
             // v0.18.2 — keep llama.cpp fresh: a throttled (weekly) auto-update of
@@ -1327,49 +1351,60 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 };
                 let update_choice = {
                     let c = cfg_w.read();
-                    overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                        &c.ai_local_model,
-                        c.ai_local_quality,
-                        &c.ai_local_custom_gguf,
-                        overlay_backend::local_ai::LocalContextPreset::from_config(
-                            &c.ai_local_context,
-                        ),
-                    )
+                    (c.ai_provider == "local"
+                        && !c.deep_lock
+                        && overlay_backend::local_ai::is_managed_llama_config(&c))
+                    .then(|| {
+                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                            &c.ai_local_model,
+                            c.ai_local_quality,
+                            &c.ai_local_custom_gguf,
+                            overlay_backend::local_ai::LocalContextPreset::from_config(
+                                &c.ai_local_context,
+                            ),
+                        )
+                    })
                 };
-                let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                match overlay_backend::local_ai::update_llama_engine_with_choice(
-                    &root,
-                    update_choice,
-                    &no_cancel,
-                    &|p| {
-                        if let overlay_backend::local_ai::Progress::Step(s) = p {
-                            diag!("engine auto-update: {s}");
-                        }
-                    },
-                ) {
-                    Ok((outcome, started)) => {
-                        if !started.is_empty() {
-                            let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
-                            s.local_ai_servers
-                                .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-                            s.local_ai_servers.extend(started);
-                        }
-                        match outcome {
-                            overlay_backend::local_ai::EngineUpdate::Updated { from, to } => {
-                                diag!("llama.cpp auto-updated {from:?} -> b{to}");
+                let mut checked_update = false;
+                if let Some(update_choice) = update_choice {
+                    checked_update = true;
+                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                    match overlay_backend::local_ai::update_llama_engine_with_choice(
+                        &root,
+                        update_choice,
+                        &no_cancel,
+                        &|p| {
+                            if let overlay_backend::local_ai::Progress::Step(s) = p {
+                                diag!("engine auto-update: {s}");
                             }
-                            overlay_backend::local_ai::EngineUpdate::UpToDate { build } => {
-                                diag!("llama.cpp already current (b{build})");
+                        },
+                    ) {
+                        Ok((outcome, started)) => {
+                            if !started.is_empty() {
+                                let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
+                                s.local_ai_servers
+                                    .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                                s.local_ai_servers.extend(started);
                             }
-                            overlay_backend::local_ai::EngineUpdate::Skipped { reason } => {
-                                diag!("llama.cpp engine update skipped: {reason}");
+                            match outcome {
+                                overlay_backend::local_ai::EngineUpdate::Updated { from, to } => {
+                                    diag!("llama.cpp auto-updated {from:?} -> b{to}");
+                                }
+                                overlay_backend::local_ai::EngineUpdate::UpToDate { build } => {
+                                    diag!("llama.cpp already current (b{build})");
+                                }
+                                overlay_backend::local_ai::EngineUpdate::Skipped { reason } => {
+                                    diag!("llama.cpp engine update skipped: {reason}");
+                                }
                             }
                         }
+                        Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                     }
-                    Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                 }
                 drop(guard);
-                overlay_backend::local_ai::mark_engine_update_checked(&root);
+                if checked_update {
+                    overlay_backend::local_ai::mark_engine_update_checked(&root);
+                }
             }
             let mut watchdog = WatchdogState::default();
             let mut strata_watchdog = WatchdogState::default();
@@ -1420,12 +1455,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 // Re-check UNDER the lock — a manual op may have
                                 // brought :8080 up between our probe and the lock,
                                 // or switched the local engine to Strata.
-                                let still_wanted = {
-                                    let c = cfg_w.read();
-                                    c.ai_provider == "local"
-                                        && !c.deep_lock
-                                        && overlay_backend::local_ai::is_managed_llama_config(&c)
-                                };
+                                let before = cfg_w.read().clone();
+                                let still_wanted = before.ai_provider == "local"
+                                    && !before.deep_lock
+                                    && overlay_backend::local_ai::is_managed_llama_config(&before);
                                 if still_wanted && !overlay_backend::local_ai::llama_reachable() {
                                     diag!(
                                         "local AI :8080 not answering — auto-(re)starting llama-server"
@@ -1435,99 +1468,97 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                             &root, choice,
                                         );
                                     let attempt_now = std::time::Instant::now();
-                                    match outcome {
-                                        overlay_backend::local_ai::ModelSwitch::Switched
-                                        | overlay_backend::local_ai::ModelSwitch::FallbackStarted => {
-                                            watchdog.note_attempt(attempt_now, true);
-                                            {
-                                                let mut s = state_w
-                                                    .lock()
-                                                    .unwrap_or_else(|p| p.into_inner());
-                                                // Reap only definitively-exited
-                                                // handles (Ok(Some)); keep running
-                                                // (Ok(None)) AND unknown (Err) so a
-                                                // live child is never lost from
-                                                // kill-on-quit tracking.
-                                                s.local_ai_servers.retain_mut(|c| {
-                                                    !matches!(c.try_wait(), Ok(Some(_)))
+                                    let route_changed = {
+                                        let c = cfg_w.read();
+                                        c.deep_lock || !c.same_local_route(&before)
+                                    };
+                                    if route_changed {
+                                        overlay_backend::local_ai::terminate_servers(started);
+                                    } else {
+                                        match outcome {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                            | overlay_backend::local_ai::ModelSwitch::FallbackStarted => {
+                                                watchdog.note_attempt(attempt_now, true);
+                                                {
+                                                    let mut s = state_w
+                                                        .lock()
+                                                        .unwrap_or_else(|p| p.into_inner());
+                                                    s.local_ai_servers.retain_mut(|c| {
+                                                        !matches!(c.try_wait(), Ok(Some(_)))
+                                                    });
+                                                    s.local_ai_servers.extend(started);
+                                                }
+                                                let label = {
+                                                    let mut c = cfg_w.write();
+                                                    if !c.deep_lock && c.same_local_route(&before) {
+                                                        if outcome
+                                                            == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                                        {
+                                                            c.ai_local_quality = false;
+                                                        }
+                                                        overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                                            &mut c,
+                                                            &root,
+                                                        );
+                                                        if let Err(e) =
+                                                            overlay_backend::config::save(&c)
+                                                        {
+                                                            eprintln!(
+                                                                "[overlay-host] local AI watchdog save failed: {e:#}"
+                                                            );
+                                                        }
+                                                    }
+                                                    active_stack_label(&c)
+                                                };
+                                                diag!("local AI server ready ({label})");
+                                                let ow = overlay_w.clone();
+                                                let _ = slint::invoke_from_event_loop(move || {
+                                                    if let Some(o) = ow.upgrade() {
+                                                        o.set_active_stack(SharedString::from(label));
+                                                    }
                                                 });
-                                                s.local_ai_servers.extend(started);
                                             }
-                                            // Sync the persisted model name to what
-                                            // is actually serving + refresh the bar
-                                            // so the readout shows the real model.
-                                            let label = {
-                                                let mut c = cfg_w.write();
-                                                if outcome
-                                                    == overlay_backend::local_ai::ModelSwitch::FallbackStarted
-                                                {
-                                                    c.ai_local_quality = false;
-                                                }
-                                                overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                                    &mut c,
-                                                    &root,
+                                            overlay_backend::local_ai::ModelSwitch::PortBusy => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI :8080 held by a foreign process — not restarting"
                                                 );
-                                                if let Err(e) =
-                                                    overlay_backend::config::save(&c)
-                                                {
-                                                    eprintln!(
-                                                        "[overlay-host] local AI watchdog save failed: {e:#}"
-                                                    );
-                                                }
-                                                active_stack_label(&c)
-                                            };
-                                            diag!("local AI server ready ({label})");
-                                            let ow = overlay_w.clone();
-                                            let _ = slint::invoke_from_event_loop(move || {
-                                                if let Some(o) = ow.upgrade() {
-                                                    o.set_active_stack(SharedString::from(label));
-                                                }
-                                            });
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::PortBusy => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            // started is empty on PortBusy; harmless.
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI :8080 held by a foreign process — not restarting"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::RolledBack => {
-                                            watchdog.note_attempt(attempt_now, true);
-                                            state_w
-                                                .lock()
-                                                .unwrap_or_else(|p| p.into_inner())
-                                                .local_ai_servers
-                                                .extend(started);
-                                            diag!(
-                                                "local AI restart target failed — previous model restored"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::TargetUnavailable => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI selected primary file unavailable"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::HardwareUnsupported => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI primary is outside the confirmed hardware matrix"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::FailedToStart => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            let fails = watchdog.consecutive_fails;
-                                            // Kill the wedged/dead child instead of
-                                            // leaking it until quit. No port sweep →
-                                            // whisper (:8081) is left alone.
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI failed to (re)start (attempt {fails}/{WATCHDOG_MAX_FAILS}) \
-                                                 — check the local model/binary in Settings → AI"
-                                            );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::RolledBack => {
+                                                watchdog.note_attempt(attempt_now, true);
+                                                state_w
+                                                    .lock()
+                                                    .unwrap_or_else(|p| p.into_inner())
+                                                    .local_ai_servers
+                                                    .extend(started);
+                                                diag!(
+                                                    "local AI restart target failed — previous model restored"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::TargetUnavailable => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI selected primary file unavailable"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::HardwareUnsupported => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI primary is outside the confirmed hardware matrix"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                let fails = watchdog.consecutive_fails;
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI failed to (re)start (attempt {fails}/{WATCHDOG_MAX_FAILS}) \
+                                                     — check the local model/binary in Settings → AI"
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1557,15 +1588,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // A Settings switch owns the lifecycle: skip this tick.
                         if let Ok(_ai_guard) = lifecycle_lock.try_acquire_owned() {
                             // Re-check under the lock: a Settings switch may have
-                            // moved the local engine away from Strata meanwhile.
-                            let still_wanted = {
-                                let c = cfg_w.read();
-                                c.ai_provider == "local"
-                                    && !c.deep_lock
-                                    && overlay_backend::local_ai::is_managed_strata_endpoint(
-                                        &c.ai_local_base_url,
-                                    )
-                            };
+                            // moved the local engine away from managed Strata meanwhile.
+                            let before = cfg_w.read().clone();
+                            let still_wanted = before.ai_provider == "local"
+                                && !before.deep_lock
+                                && overlay_backend::local_ai::is_managed_strata_config(&before);
                             if still_wanted && !overlay_backend::local_ai::strata_reachable() {
                                 diag!("Strata :8090 not answering — restarting it");
                                 let no_cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1574,6 +1601,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     &no_cancel,
                                     &|_| {},
                                 );
+                                let changed = {
+                                    let c = cfg_w.read();
+                                    c.deep_lock || !c.same_local_route(&before)
+                                };
+                                if changed
+                                    && outcome == overlay_backend::local_ai::StrataStart::Ready
+                                {
+                                    overlay_backend::local_ai::stop_strata();
+                                }
                                 strata_watchdog.note_attempt(
                                     std::time::Instant::now(),
                                     outcome == overlay_backend::local_ai::StrataStart::Ready,
@@ -4659,12 +4695,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         if let Some(_guard) =
                             overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
                         {
-                            // Owner-aware stop: only a listener under our install
-                            // dir is killed — a foreign :8080 stays alive (the
-                            // request guard still blocks OUR managed traffic).
-                            // Whisper :8081 is untouched — recording + local STT
-                            // continue under deep lock.
-                            if !overlay_backend::local_ai::free_llama_port(&root) {
+                            // Stop ONLY a llama-server that Suflyor itself owns
+                            // (verified PID + creation time) when managed llama is active.
+                            // External servers and Whisper :8081 stay untouched.
+                            let stop_managed_llama = overlay_backend::local_ai::is_managed_llama_config(
+                                &cfg_stop.read(),
+                            );
+                            if stop_managed_llama
+                                && !overlay_backend::local_ai::stop_owned_llama_only(&root)
+                            {
                                 eprintln!(
                                     "[overlay-host] deep lock: :8080 is held by a foreign process — left alive"
                                 );
@@ -4799,9 +4838,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             return;
                         }
                         let root = overlay_backend::local_ai::default_root();
-                        let unlock_strata = overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &cfg_unlock.read().ai_local_base_url,
-                        );
+                        let unlock_strata =
+                            overlay_backend::local_ai::is_managed_strata_config(&cfg_unlock.read());
                         let choice = {
                             let mut c = cfg_unlock.write();
                             // Repair a stale persisted tier before selecting the
