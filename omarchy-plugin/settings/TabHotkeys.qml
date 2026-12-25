@@ -48,7 +48,8 @@ Column {
     case Qt.Key_Shift: case Qt.Key_Control: case Qt.Key_Alt: case Qt.Key_Meta: case Qt.Key_Super_L: case Qt.Key_Super_R: return
     case Qt.Key_Escape: root.call("shortcut-cancel"); return
     case Qt.Key_Return: case Qt.Key_Enter:
-      if (root.canSave) root.call("shortcut-apply")
+      // The host validates the queued preview even if the reply is still in flight.
+      root.call("shortcut-apply")
       return
     }
     const mods = event.modifiers
@@ -82,10 +83,10 @@ Column {
         width: parent.width
         spacing: Style.space(10)
         C.SettingsButton {
-          text: entry.modelData
+          text: entry.modelData.replace(/\+/g, "+\u200b")
           Layout.fillWidth: false
           Layout.preferredWidth: Style.space(150)
-          Accessible.name: actions.label(entry.index) + " " + text
+          Accessible.name: actions.label(entry.index) + " " + entry.modelData
           onClicked: root.call("shortcut-begin", [entry.index])
         }
         C.SettingsCaption {

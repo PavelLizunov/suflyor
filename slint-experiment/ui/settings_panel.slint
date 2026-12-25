@@ -5269,7 +5269,8 @@ export component SettingsWindow inherits Window {
                                     : root.shortcut-error == 6 ? @tr("Release the recording shortcut first.")
                                     : root.shortcut-preview != "" ? @tr("Enter to save, Esc to cancel.")
                                     : Platform.is-macos ? @tr("Use an F-key, or press a letter, number or Space with Control, Option or Command.")
-                                    : @tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super.");
+                                    : Platform.is-linux ? @tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super.")
+                                    : @tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Win.");
                                 font-size: Metrics.font-body;
                                 wrap: word-wrap;
                                 color: root.shortcut-error == 0 ? Theme.text-secondary : Theme.warning;

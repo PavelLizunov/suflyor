@@ -3337,6 +3337,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         o.set_sys_recording(false);
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if hotkeys::HOLD.with_borrow_mut(|h| h.finished(&rec_id)) {
+                    diag!("[overlay-host] PTT canceled during compositor reload");
+                    continue;
+                }
                 let pcm = match recording {
                     Ok(pcm) => pcm,
                     Err(error) => {
@@ -5509,10 +5514,35 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             apply_bar_stealth(&bar, &stealth_state, on);
                             stealth_registry.apply_stealth(on);
                         }
-                        "ptt-mic-down" => bar.invoke_ptt_mic_pressed(),
-                        "ptt-mic-up" => bar.invoke_ptt_mic_released(),
-                        "ptt-sys-down" => bar.invoke_ptt_sys_pressed(),
-                        "ptt-sys-up" => bar.invoke_ptt_sys_released(),
+                        "ptt-mic-down" | "ptt-sys-down" => {
+                            if ptt_state.borrow().is_some() {
+                                continue;
+                            }
+                            if action == "ptt-mic-down" {
+                                bar.invoke_ptt_mic_pressed();
+                            } else {
+                                bar.invoke_ptt_sys_pressed();
+                            }
+                            if let Some(rec) = ptt_state.borrow().as_ref() {
+                                hotkeys::HOLD.with_borrow_mut(|h| h.started(&rec.stop));
+                            }
+                        }
+                        "ptt-mic-up" | "ptt-sys-up" => {
+                            let mic = action == "ptt-mic-up";
+                            let ours = ptt_state.borrow().as_ref().is_some_and(|rec| {
+                                rec.is_mic == mic
+                                    && hotkeys::HOLD
+                                        .with_borrow_mut(|h| h.accept_release(&rec.stop))
+                            });
+                            if ours {
+                                if mic {
+                                    bar.invoke_ptt_mic_released();
+                                } else {
+                                    bar.invoke_ptt_sys_released();
+                                }
+                            }
+                        }
+                        "ptt-cancel" => hotkeys::HOLD.with_borrow_mut(|h| h.cancel()),
                         "show" => restore_bar_from_tray(&weak),
                         "hide" => bar.invoke_hide_to_tray_clicked(),
                         "tray-online" | "tray-offline" => {

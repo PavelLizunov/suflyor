@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-191 A lost Hyprland release leaves a recording shortcut held   Severity: P2   Status: Candidate
+
+On 4483d76e the compositor can clear a push-to-talk binding on reload. The host still remembers its press after recording has stopped. A delayed press can also follow its release because the two bindings start independent senders. Cancel a pending keyboard recording on reload without submitting the partial recording. Clear the hold after the recording deadline and do not let an unrelated key release stop a recording started on the panel.
+
 ### D-190 Reading selected text can overwrite a macOS input   Severity: **P0**   Status: Candidate
 
 On `23e65e43` and `4483d76e`, select the 12-character sample in the profile name field and press Shift+Option+1. Slint replaces the selection with a single letter and reports zero characters copied. A native AppKit text view keeps the text intact. Send the normalized copy chord directly to the focused Slint window. For other applications, send both Command modifier transitions around C. Verify that each view retains the sample and copies all 12 characters.

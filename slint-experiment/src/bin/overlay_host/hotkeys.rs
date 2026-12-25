@@ -4,6 +4,9 @@
 mod bindings;
 #[path = "hotkeys/editor.rs"]
 mod editor;
+#[cfg(any(target_os = "linux", test))]
+#[path = "hotkeys/hold.rs"]
+mod hold;
 #[cfg(test)]
 #[path = "hotkeys/tests.rs"]
 mod tests;
@@ -19,7 +22,7 @@ use std::cell::RefCell;
 
 pub(crate) use editor::{cancel, filter, wire};
 #[cfg(target_os = "linux")]
-pub(crate) use wayland::take_actions;
+pub(crate) use wayland::{take_actions, HOLD};
 
 struct Registry {
     rows: Vec<Binding>,

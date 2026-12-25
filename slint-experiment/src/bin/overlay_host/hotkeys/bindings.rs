@@ -63,7 +63,7 @@ impl Chord {
         if raw.len() > 64 || !raw.is_ascii() {
             return None;
         }
-        let key = raw.parse::<HotKey>().ok()?;
+        let key = raw.replace("Win+", "Super+").parse::<HotKey>().ok()?;
         let code = key.key.to_string();
         let function = code
             .strip_prefix('F')
@@ -134,6 +134,8 @@ pub(super) fn display(text: &str) -> String {
         text.replace("Ctrl+", "Control+")
             .replace("Alt+", "Option+")
             .replace("Super+", "Command+")
+    } else if cfg!(windows) {
+        text.replace("Super+", "Win+")
     } else {
         text.to_owned()
     }

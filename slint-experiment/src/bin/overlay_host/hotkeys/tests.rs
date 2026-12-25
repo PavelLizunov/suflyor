@@ -88,6 +88,7 @@ fn parsing_uses_physical_keys_and_keeps_normal_typing_and_copy_available() {
         ("alt+shift+digit1", "Shift+Alt+1"),
         ("control+KeyB", "Ctrl+B"),
         ("super+space", "Super+Space"),
+        ("Win+Shift+K", "Super+Shift+K"),
         ("F12", "F12"),
         ("Ctrl+Shift+F20", "Ctrl+Shift+F20"),
     ] {

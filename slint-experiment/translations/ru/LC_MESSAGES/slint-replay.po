@@ -3094,6 +3094,9 @@ msgstr "Нажмите новое сочетание"
 msgid "Use an F-key, or press a letter, number or Space with Control, Option or Command."
 msgstr "Нажмите одну из клавиш F или зажмите Control, Option либо Command и нажмите букву, цифру или пробел."
 
+msgid "Use an F-key, or press a letter, number or Space with Ctrl, Alt or Win."
+msgstr "Нажмите одну из клавиш F или зажмите Ctrl, Alt либо Win и нажмите букву, цифру или пробел."
+
 msgid "Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super."
 msgstr "Нажмите одну из клавиш F или зажмите Ctrl, Alt либо Super и нажмите букву, цифру или пробел."
 

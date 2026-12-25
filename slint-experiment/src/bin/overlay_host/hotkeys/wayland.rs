@@ -1,6 +1,6 @@
 //! Compositor bindings use the same registry as the native shortcut editor.
 //! The key id distinguishes a delayed old process from the new assignment.
-use super::{dispatch, refresh, Binding, Registration, REGISTRY};
+use super::{dispatch, hold::Hold, refresh, Binding, Registration, REGISTRY};
 use slint_replay::native::desktop;
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
@@ -56,7 +56,7 @@ impl Registration for Platform {
 
 thread_local! {
     static ACTIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static HELD: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    pub(crate) static HOLD: RefCell<Hold> = RefCell::new(Hold::default());
     static CAPTURE_ENDED: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
@@ -72,7 +72,7 @@ pub(super) fn held(index: usize) -> bool {
     super::bindings::ACTIONS
         .get(index)
         .and_then(|a| a.release)
-        .is_some_and(|release| HELD.with_borrow(|keys| keys.contains(&release)))
+        .is_some_and(|release| HOLD.with_borrow(|h| h.release == Some(release)))
 }
 
 pub(super) fn end_capture() {
@@ -108,13 +108,8 @@ fn route(command: String) -> Option<&'static str> {
         }
         return None;
     };
-    if row.action.release == Some(name) {
-        let started = HELD.with_borrow_mut(|keys| {
-            keys.iter()
-                .position(|&key| key == name)
-                .map(|i| keys.swap_remove(i))
-        });
-        if let Some(release) = started {
+    if let Some(release) = row.action.release.filter(|&key| key == name) {
+        if HOLD.with_borrow_mut(|h| h.up(release, Instant::now())) {
             queue(release.into());
         }
         return None;
@@ -129,12 +124,9 @@ fn route(command: String) -> Option<&'static str> {
     }
     let action = dispatch(&row)?;
     if let Some(release) = row.action.release {
-        HELD.with_borrow_mut(|keys| {
-            if !keys.contains(&release) {
-                keys.push(release);
-                queue(action.into());
-            }
-        });
+        if HOLD.with_borrow_mut(|h| h.down(release, Instant::now())) {
+            queue(action.into());
+        }
     } else if action == "show" {
         queue(action.into());
     } else {
@@ -148,6 +140,11 @@ pub(super) fn next_event() -> Option<&'static str> {
         let command = desktop::receive()?;
         match command.as_str() {
             "config-reloaded" => {
+                // A replacement binding cannot receive the old key-up.
+                // Process cancellation after any earlier queued press.
+                if HOLD.with_borrow(|h| h.release.is_some()) {
+                    queue("ptt-cancel".into());
+                }
                 REGISTRY.with_borrow_mut(|slot| {
                     if let Some(reg) = slot {
                         reg.install();

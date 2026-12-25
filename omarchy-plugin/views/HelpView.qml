@@ -98,7 +98,7 @@ Item {
             Layout.fillWidth: true
             keyRow: true
             required property int index
-            glyph: modelData
+            glyph: modelData.replace(/\+/g, "+\u200b")
             description: actions.label(index)
           }
         }

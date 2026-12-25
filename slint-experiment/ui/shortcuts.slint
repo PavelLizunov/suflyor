@@ -38,7 +38,8 @@ export component ShortcutKey inherits Rectangle {
     border-color: root.missing ? Theme.warning : hit.has-hover || focus-area.has-focus ? Theme.accent : Theme.border-strong;
     background: hit.pressed ? Theme.accent-subtle : hit.has-hover ? Theme.tint(Theme.accent) : Theme.bg-surface;
     key-name := Text {
-        text: root.label;
+        // Break a long chord after a separator, never inside a key name.
+        text: root.label.replace-all("+", "+\u{200B}");
         x: Metrics.space-xs;
         width: parent.width - 2 * self.x;
         height: parent.height;
@@ -47,7 +48,7 @@ export component ShortcutKey inherits Rectangle {
         font-weight: 700;
         horizontal-alignment: center;
         vertical-alignment: center;
-        wrap: char-wrap;
+        wrap: word-wrap;
     }
     focus-area := FocusScope {
         key-pressed(event) => {

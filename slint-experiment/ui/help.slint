@@ -75,7 +75,8 @@ component TableRow inherits Rectangle {
     in property <string> glyph: "";
     in property <string> desc;
     in property <bool> key-row: false;
-    height: max(42px, detail.preferred-height + 2 * Metrics.space-xs);
+    height: max(42px, detail.preferred-height + 2 * Metrics.space-xs,
+        root.key-row ? key-text.preferred-height + 3 * Metrics.space-xs : 0px);
     background: transparent;
     border-width: 1px;
     border-color: Theme.border;
@@ -87,7 +88,7 @@ component TableRow inherits Rectangle {
             height: parent.height;
             Rectangle {
                 width: root.key-row ? 116px : (root.glyph != "" ? 104px : 28px);
-                height: root.key-row ? 36px : 26px;
+                height: root.key-row ? parent.height - 6px : 26px;
                 border-radius: 7px;
                 border-width: 1px;
                 border-color: Theme.border-strong;
@@ -102,8 +103,10 @@ component TableRow inherits Rectangle {
                     slot-width: parent.width;
                     slot-height: parent.height;
                 }
-                if root.glyph != "" : Text {
-                    text: root.glyph;
+                key-text := Text {
+                    accessible-label: root.glyph;
+                    visible: root.glyph != "";
+                    text: root.key-row ? root.glyph.replace-all("+", "+\u{200B}") : root.glyph;
                     x: 0px;
                     width: parent.width;
                     height: parent.height;
@@ -113,7 +116,7 @@ component TableRow inherits Rectangle {
                     color: root.key-row ? Theme.accent : Theme.text-primary;
                     horizontal-alignment: center;
                     vertical-alignment: center;
-                    wrap: root.key-row ? char-wrap : no-wrap;
+                    wrap: root.key-row ? word-wrap : no-wrap;
                     overflow: elide;
                 }
             }
