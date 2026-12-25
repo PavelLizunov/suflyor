@@ -1211,6 +1211,15 @@ impl Config {
     }
 
     pub(crate) fn same_answer_and_vision_routes(&self, before: &Self) -> bool {
+        // Resolution can map two different saved models to the same live model.
+        if (self.ai_provider == P100_PROVIDER || self.vision_provider == P100_PROVIDER)
+            && (self.ai_p100_model != before.ai_p100_model
+                || self.ai_p100_base_url != before.ai_p100_base_url
+                || self.ai_p100_bearer_url != before.ai_p100_bearer_url
+                || self.ai_p100_bearer != before.ai_p100_bearer)
+        {
+            return false;
+        }
         if self.ai_provider != before.ai_provider
             || self.vision_provider != before.vision_provider
             || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))
@@ -1589,6 +1598,18 @@ impl Config {
 
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
+        let mut endpoint = self.resolve_vision_endpoint()?;
+        if !endpoint.bearer.is_empty()
+            && crate::local_ai::port_auth::credential(&endpoint.base_url, &endpoint.bearer)
+                .value
+                .is_empty()
+        {
+            endpoint.bearer.clear();
+        }
+        Some(endpoint)
+    }
+
+    fn resolve_vision_endpoint(&self) -> Option<AiEndpoint> {
         let pick = |specific: &str, fallback: &str| {
             if specific.trim().is_empty() {
                 fallback.to_string()

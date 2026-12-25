@@ -39,7 +39,7 @@ pub(crate) fn local_no_redirect_http_client() -> reqwest::Client {
 pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client {
     if endpoint.is_local
         || endpoint.local_policy.is_some()
-        || crate::local_ai::catalog::validate_loopback_base_url(&endpoint.base_url).is_ok()
+        || crate::local_ai::port_auth::loopback_port(&endpoint.base_url).is_some()
     {
         local_no_redirect_http_client()
     } else {
@@ -48,7 +48,7 @@ pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client
 }
 
 pub(crate) fn http_client_for_url(url: &str) -> reqwest::Client {
-    if crate::local_ai::catalog::validate_loopback_base_url(url).is_ok() {
+    if crate::local_ai::port_auth::loopback_port(url).is_some() {
         local_no_redirect_http_client()
     } else {
         http_client()
@@ -271,25 +271,14 @@ pub(crate) fn record_p100_transport_unavailable(
     crate::guided_setup::p100::record_unavailable_if_current(generation)
 }
 
-/// When a Ninitux AI (P100) request fails because the model was swapped or the
-/// worker went offline (`400`/`404`/`422`/`503`) or transport failed, refresh
-/// the live gateway status once (guarded by `generation` so a stale reply never
-/// overwrites a newer check). Returns `Some((new_model, next_generation))` if
-/// the server is available with a different active model so the caller can
-/// retry once.
+/// Keep the generation of *every* accepted probe for the normal retry loop.
+/// Only a replacement model warrants an extra immediate retry (also for SSE).
 pub(crate) async fn refresh_p100_model_on_error(
     endpoint: &AiEndpoint,
     status_code: Option<u16>,
-    generation: u64,
-) -> Option<(String, u64)> {
-    if !is_p100_endpoint(endpoint) {
-        return None;
-    }
-    let Some(code) = status_code else {
-        let _ = crate::guided_setup::p100::record_unavailable_if_current(generation);
-        return None;
-    };
-    if !matches!(code, 400 | 404 | 422 | 503) {
+    generation: &mut u64,
+) -> Option<String> {
+    if !is_p100_endpoint(endpoint) || !matches!(status_code, Some(400 | 404 | 422 | 503)) {
         return None;
     }
     let probed = tokio::time::timeout(
@@ -297,27 +286,32 @@ pub(crate) async fn refresh_p100_model_on_error(
         tokio::task::spawn_blocking(|| crate::guided_setup::p100::status("")),
     )
     .await;
-    match probed {
-        Ok(Ok(Ok(status))) => {
-            let (live, next_gen) =
-                crate::guided_setup::p100::record_status_if_current(generation, &status)?;
-            match live {
-                crate::guided_setup::p100::LiveState::Available { model }
-                    if !model.is_empty() && model != endpoint.model =>
-                {
-                    log::info!("Ninitux AI active model refreshed from gateway");
-                    // Return the exact generation atomically produced by
-                    // `record_status_if_current`: older peer requests holding
-                    // `generation` cannot roll this model back, and a newer
-                    // concurrent check cannot have its generation stolen.
-                    Some((model, next_gen))
-                }
-                _ => None,
-            }
+    let status = match probed {
+        Ok(Ok(Ok(status))) => Some(status),
+        _ => None,
+    };
+    apply_p100_probe(&endpoint.model, generation, status.as_ref())
+}
+
+/// Never reload the global generation after a probe. A concurrent update may
+/// already own it, in which case the late retry must remain stale.
+pub(super) fn apply_p100_probe(
+    current_model: &str,
+    generation: &mut u64,
+    status: Option<&crate::guided_setup::p100::Status>,
+) -> Option<String> {
+    use crate::guided_setup::p100;
+    let Some(status) = status else {
+        *generation = p100::record_unavailable_if_current(*generation)?;
+        return None;
+    };
+    let (live, next) = p100::record_status_if_current(*generation, status)?;
+    *generation = next;
+    match live {
+        p100::LiveState::Available { model } if model != current_model => {
+            log::info!("Ninitux AI active model refreshed from gateway");
+            Some(model)
         }
-        _ => {
-            let _ = crate::guided_setup::p100::record_unavailable_if_current(generation);
-            None
-        }
+        _ => None,
     }
 }

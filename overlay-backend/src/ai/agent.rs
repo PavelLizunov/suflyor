@@ -212,13 +212,10 @@ pub(crate) async fn stream_agent(
             "{}/chat/completions",
             endpoint.base_url.trim_end_matches('/')
         );
-        let mut request = http_client_for_endpoint(&endpoint)
+        let request = http_client_for_endpoint(&endpoint)
             .post(&url)
             .timeout(Duration::from_secs(120));
-        if !endpoint.bearer.is_empty() {
-            request = request.bearer_auth(&endpoint.bearer);
-        }
-        let resp = match request.json(&body).send().await {
+        let resp = match super::provider::send(request.json(&body), &endpoint).await {
             Ok(r) => r,
             Err(error) => {
                 let kind = transport_failure_kind(&error);

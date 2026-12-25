@@ -2203,7 +2203,8 @@ fn launch_strata(dir: &Path, config: &Path) -> Result<Child> {
         .stdin(Stdio::null())
         .stdout(Stdio::from(log))
         .stderr(Stdio::from(log_err));
-    spawn_owned(&mut cmd).context("start the Strata server")
+    super::port_auth::spawn_server(&mut cmd, STRATA_PORT.parse()?)
+        .context("start the Strata server")
 }
 
 /// Start Strata and wait until it answers. Stops the managed llama.cpp first,

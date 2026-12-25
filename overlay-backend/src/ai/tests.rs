@@ -1723,6 +1723,7 @@ async fn cloud_and_p100_requests_ignore_local_recipe() {
         ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
         ..crate::config::Config::default()
     };
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let p100_ep = p100_cfg.ai_endpoint(false);
     assert!(p100_ep.local_policy.is_none());
     assert!(!p100_ep.is_local);

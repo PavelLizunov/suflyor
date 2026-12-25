@@ -1089,6 +1089,7 @@ fn p100_same_screenshot_route_is_off_not_sent_to_the_gateway() {
 
 #[test]
 fn p100_token_never_follows_a_different_or_near_miss_address() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
 
@@ -1132,6 +1133,7 @@ fn p100_import_with_both_strings_on_a_foreign_address_fails_closed() {
 
 #[test]
 fn p100_accepts_only_the_fixed_release_gateway() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     let endpoint = cfg.ai_endpoint(false);
@@ -1141,6 +1143,7 @@ fn p100_accepts_only_the_fixed_release_gateway() {
 
 #[test]
 fn p100_set_canonicalizes_the_gateway_trailing_slash() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     // The sibling p100 module may return a base with a trailing slash; the
     // guided-setup candidate must still resolve to the fixed origin.
     let mut cfg = p100_prior_config();
@@ -1213,6 +1216,7 @@ fn p100_route_round_trips_and_survives_unrelated_settings_edits() {
 
 #[test]
 fn p100_server_settings_preview_and_merge_keep_the_token_scoped() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut current = p100_prior_config();
     current.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "CURRENT-P100-TOKEN");
     let mut imported = Config::defaults();
@@ -1254,6 +1258,7 @@ fn p100_server_settings_preview_and_merge_keep_the_token_scoped() {
 
 #[test]
 fn same_p100_route_reacts_to_answer_and_vision_edits() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut before = p100_prior_config();
     before.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     assert!(before.same_p100_route(&before));
@@ -1279,6 +1284,15 @@ fn same_p100_route_reacts_to_answer_and_vision_edits() {
     vision.vision_provider = "cloud".into();
     vision.vision_model = "vision-edited".into();
     assert!(!before.same_p100_route(&vision));
+
+    crate::guided_setup::p100::record_connected("live-model");
+    assert!(!before.same_p100_route(&answer));
+    before.ai_provider = "cloud".into();
+    before.vision_provider = P100_PROVIDER.into();
+    let mut edited = before.clone();
+    edited.ai_p100_model = "edited-screenshot-model".into();
+    assert!(!before.same_p100_route(&edited));
+    crate::guided_setup::p100::reset_live_state();
 }
 
 #[test]

@@ -33,6 +33,7 @@ pub mod hub;
 mod inventory;
 mod model_choice;
 mod model_state;
+pub(crate) mod port_auth;
 mod running;
 mod strata;
 
@@ -421,7 +422,7 @@ pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResul
 }
 
 /// Write the installer's resulting endpoints/models into a `Config`, switching
-/// it to the local stack. Secrets are untouched. The actual installed selection
+/// it to the local stack. Keep external keys scoped to their original server. The installed selection
 /// wins over stale preferences, and the bundled single-model server never
 /// inherits an external prep-model id.
 pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
@@ -5357,7 +5358,12 @@ fn launch_hidden(exe: &Path, args: &[&str]) -> Result<Child> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    spawn_owned(&mut cmd)
+    let port = args
+        .windows(2)
+        .find(|pair| pair[0] == "--port")
+        .and_then(|pair| pair[1].parse().ok())
+        .context("missing managed server port")?;
+    port_auth::spawn_server(&mut cmd, port)
 }
 
 #[cfg(target_os = "linux")]

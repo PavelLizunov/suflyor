@@ -30,19 +30,8 @@ pub fn default_root() -> PathBuf {
 }
 
 fn same_loopback_managed_target(a: &str, b: &str) -> bool {
-    let (Ok(ua), Ok(ub)) = (reqwest::Url::parse(a), reqwest::Url::parse(b)) else {
-        return false;
-    };
-    let is_loopback = |u: &reqwest::Url| match u.host() {
-        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
-        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
-        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
-        None => false,
-    };
-    is_loopback(&ua)
-        && is_loopback(&ub)
-        && ua.port_or_known_default().is_some()
-        && ua.port_or_known_default() == ub.port_or_known_default()
+    let port = super::port_auth::loopback_port(a);
+    port.is_some() && port == super::port_auth::loopback_port(b)
 }
 
 /// Preserve the origin URL of a separately saved `vision_local_bearer` that

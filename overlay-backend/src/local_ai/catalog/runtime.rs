@@ -414,7 +414,7 @@ impl RuntimeOps for LiveRuntimeOps {
                 for (k, v) in &cmd_spec.env {
                     cmd.env(k, v);
                 }
-                let child = crate::local_ai::spawn_owned(&mut cmd)
+                let child = crate::local_ai::port_auth::spawn_server(&mut cmd, cmd_spec.port)
                     .with_context(|| format!("spawn {:?} managed server", cmd_spec.engine))?;
                 Ok(ManagedServer::Owned {
                     engine: cmd_spec.engine,
@@ -576,12 +576,12 @@ pub fn apply_switch_to_config(
     let prev_url_norm = previous.ai_local_base_url.trim().trim_end_matches('/');
     let mut endpoint_changed = false;
     if let Some(url) = server.base_url() {
+        endpoint_changed = !prev_url_norm.eq_ignore_ascii_case(url.trim().trim_end_matches('/'));
         crate::local_ai::model_state::retain_local_vision_token_origin(
             &mut next,
             url,
             server.is_owned(),
         );
-        endpoint_changed = !prev_url_norm.eq_ignore_ascii_case(url.trim().trim_end_matches('/'));
         next.ai_local_base_url = url.to_string();
     }
     next.ai_local_model = resolved_model_id.to_string();

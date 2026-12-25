@@ -8,6 +8,26 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-189 IPv4-mapped loopback aliases bypass managed Vision credential cleanup   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `local_ai/model_state.rs` tests IPv6 loopback without examining mapped IPv4. Classify mapped IPv4 loopback on the same port as local when protecting credentials. Keep the server ownership allowlist separate.
+
+### D-188 A managed listener can receive a previous server's Vision key during a switch   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `settings_local_ai.rs` starts Strata before saving the new settings. `settings_vision.rs` can resolve the previous key during loading. The earlier 0.42 code also has separate launch and save operations. Reserve the port before spawning, protect in-flight authenticated requests and recheck at send time. Pin or clear saved keys on route changes. Use fixture credentials only.
+
+### D-187 A live gateway model masks an edit to the saved route   Severity: P2   Status: Candidate
+
+On `5dd5a328`, `config.rs::same_answer_and_vision_routes` resolves both saved models to the same live value. A delayed check can then accept an edited route. Compare the saved gateway fields as well when either active channel uses Ninitux AI.
+
+### D-186 Subscription routing test depends on concurrent gateway tests   Severity: P2   Status: Candidate
+
+On `5dd5a328`, `ai/subscription_answers.rs` checks the saved model through a resolver that prefers the live model. Guard reads with the same test mutex as the live-state writers.
+
+### D-185 A successful retry after HTTP 503 can leave Ninitux AI unavailable   Severity: P1   Status: Candidate
+
+On `5dd5a328`, `ai/control.rs` discards the generation of a failed or non-replacing probe. The regular retry in `ai/completion.rs` cannot publish its success. Carry the generation for every accepted probe, keeping an immediate retry exclusive to a changed model.
+
 ### D-184 Weekly gitleaks scan fails on 10 historical DLL SHA-256 hashes   Severity: P2   Status: Candidate
 
 Full-history `security.yml` gitleaks runs failed on 2026-12-07, 2026-12-14, and 2026-12-21 on ten 64-hex DLL SHA-256 checksums in commit `0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95` (`docs/agent-map/reconciliation/powershell-parser-provenance.json`, lines 43, 75, 85, 90, 262, 334, 369, 506, 513, 572). Added `.gitleaksignore` with those exact 10 fingerprints while keeping `generic-api-key` active everywhere else (verified locally: 0 leaks on that commit, synthetic secret still rejected).

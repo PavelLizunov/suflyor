@@ -1,7 +1,8 @@
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
-    http_client_for_endpoint, record_p100_success_if_current, refresh_p100_model_on_error,
-    resolve_managed_mlx_endpoint, transport_failure_kind, PROMPT_CACHE,
+    http_client_for_endpoint, record_p100_success_if_current, record_p100_transport_unavailable,
+    refresh_p100_model_on_error, resolve_managed_mlx_endpoint, transport_failure_kind,
+    PROMPT_CACHE,
 };
 use super::provider;
 use super::tps::{begin_request, record_stream_tps};
@@ -365,18 +366,14 @@ pub(crate) async fn stream_plain(
         let request = client
             .post(&url)
             .timeout(std::time::Duration::from_secs(120));
-        let candidate = match provider::authorize(request, endpoint.protocol, &endpoint.bearer)
-            .json(&body)
-            .send()
-            .await
-        {
+        let candidate = match provider::send(request.json(&body), &endpoint).await {
             Ok(r) => r,
             Err(error) => {
                 // The kind (timeout, connect, ...) carries no address, so the tile
                 // can tell "did not answer in time" from "could not connect".
                 let kind = transport_failure_kind(&error);
                 log::warn!("AI stream transport error ({kind})");
-                let _ = refresh_p100_model_on_error(&endpoint, None, p100_gen).await;
+                let _ = record_p100_transport_unavailable(&endpoint, p100_gen);
                 return Err(anyhow!("AI connection error ({kind})"));
             }
         };
@@ -396,11 +393,10 @@ pub(crate) async fn stream_plain(
             crate::http_log::http_error_line("AI stream", status.as_u16(), err_body.len())
         );
         if attempt == 0 {
-            if let Some((new_model, next_gen)) =
-                refresh_p100_model_on_error(&endpoint, Some(status.as_u16()), p100_gen).await
+            if let Some(new_model) =
+                refresh_p100_model_on_error(&endpoint, Some(status.as_u16()), &mut p100_gen).await
             {
                 endpoint.model = new_model;
-                p100_gen = next_gen;
                 continue;
             }
         }
