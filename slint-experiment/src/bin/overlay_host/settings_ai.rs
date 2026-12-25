@@ -2572,12 +2572,18 @@ fn apply_local_base_url_change(
     let prev_url = c.ai_local_base_url.clone();
     let prev_model = c.ai_local_model.clone();
     c.ai_local_base_url = base_url.to_string();
-    let managed = overlay_backend::local_ai::is_managed_llama_endpoint(base_url);
+    let managed = !cfg!(target_os = "macos")
+        && overlay_backend::local_ai::is_managed_llama_endpoint(base_url)
+        && c.ai_local_ownership != overlay_backend::config::LocalServerOwnership::External;
     if managed {
         overlay_backend::local_ai::repair_managed_model_state(c, root);
         if c.ai_provider == "local" && c.deep_lock {
             c.suppress_tiles = true;
         }
+    } else if !overlay_backend::local_ai::is_managed_strata_endpoint(base_url)
+        || cfg!(target_os = "macos")
+    {
+        c.ai_local_ownership = overlay_backend::config::LocalServerOwnership::External;
     }
     if c.ai_local_base_url != prev_url || c.ai_local_model != prev_model {
         c.ai_local_recipe = None;

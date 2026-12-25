@@ -3198,6 +3198,12 @@
             "prim": "void"
           }
         },
+        "found-models-cancel": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "found-models-search": {
           "args": [],
           "ret": {

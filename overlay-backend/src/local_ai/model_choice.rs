@@ -31,10 +31,13 @@ pub fn is_managed_polystrata_endpoint(base_url: &str) -> bool {
 }
 
 /// True when `cfg` points at Suflyor's own managed `llama.cpp` server on :8080
-/// and NOT at an externally attached server (such as Project Maya on :8080) or
-/// another actively matched catalog engine.
+/// and NOT at an externally attached server (such as Project Maya, llama-swap,
+/// or any discovered server on :8080) or another actively matched catalog engine.
 #[must_use]
 pub fn is_managed_llama_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External {
+        return false;
+    }
     if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
         return false;
     }

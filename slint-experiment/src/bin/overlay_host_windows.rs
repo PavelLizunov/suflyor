@@ -1275,9 +1275,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_w.read();
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_strata_config(&c)
                 };
                 if want_strata {
                     let lifecycle_lock = {
@@ -1542,9 +1540,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_w.read();
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_strata_config(&c)
                 };
                 if want_strata {
                     if overlay_backend::local_ai::strata_reachable() {

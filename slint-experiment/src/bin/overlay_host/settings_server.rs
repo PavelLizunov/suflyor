@@ -287,6 +287,9 @@ fn apply_endpoint_with_vision(
         c.ai_local_base_url = endpoint.base_url;
         c.ai_local_model = endpoint.model;
         c.ai_local_bearer = endpoint.bearer;
+        // Any server attached through the Model server / discovery editor is
+        // explicitly external, even if it listens on :8080 or :8090.
+        c.ai_local_ownership = config::LocalServerOwnership::External;
     } else {
         retain_vision_token_origin(
             &mut c.vision_base_url,
@@ -435,7 +438,7 @@ fn save_verified_with_vision<E>(
 }
 
 fn uses_strata(c: &Config) -> bool {
-    local_ai::is_managed_strata_endpoint(&c.ai_endpoint(false).base_url)
+    local_ai::is_managed_strata_config(c)
         || c.vision_endpoint()
             .is_some_and(|e| local_ai::is_managed_strata_endpoint(&e.base_url))
 }
@@ -513,7 +516,7 @@ fn commit_verified_endpoint(
     ai::set_local_no_think(c.ai_provider == "local" && !c.ai_local_thinking);
     ai::set_reasoning_efforts(c.reasoning_efforts());
     let release_strata = before.ai_provider == "local"
-        && local_ai::is_managed_strata_endpoint(&before.ai_local_base_url)
+        && local_ai::is_managed_strata_config(before)
         && !uses_strata(&c)
         && local_ai::strata_running();
     let (url, key, model) = target(w).connection(&c);

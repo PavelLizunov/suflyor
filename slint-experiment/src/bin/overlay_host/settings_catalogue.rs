@@ -1,6 +1,6 @@
 //! The native Settings catalogue. Discovery supplies identities and paths.
 //! A filtered row retains its original action, including the exact server ID.
-use super::{listed_servers, SettingsWindow};
+use super::{discovery_incomplete, listed_auth_servers, listed_servers, SettingsWindow};
 use crate::ui::CatalogueRow;
 use local_ai::catalog::{self as catalog, EngineId, FitGrade, Goal, SwitchErrorKind};
 use overlay_backend::config::{Config, SharedConfig};
@@ -24,6 +24,9 @@ enum Action {
         address: String,
         id: String,
         cloud: bool,
+    },
+    AuthServer {
+        address: String,
     },
     Variant(PathBuf, StrataVariant),
     None,
@@ -234,7 +237,7 @@ impl Row {
             title: title.into(),
             detail: detail.into(),
             installed,
-            group: if installed { 0 } else { 2 },
+            group: if installed { 1 } else { 2 },
             active: false,
             job: 0,
             button: String::new(),
@@ -247,7 +250,7 @@ fn selected_server(cfg: &Config) -> Option<(String, bool, &str)> {
     let (base, cloud, model) = match cfg.ai_provider.as_str() {
         "local"
             if !local_ai::is_managed_llama_config(cfg)
-                && !local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
+                && !local_ai::is_managed_strata_config(cfg)
                 && !local_ai::catalog::desktop::selected(cfg) =>
         {
             (&cfg.ai_local_base_url, false, &cfg.ai_local_model)
@@ -262,6 +265,7 @@ fn selected_server(cfg: &Config) -> Option<(String, bool, &str)> {
 fn server_rows(
     cfg: &Config,
     running: &[local_ai::RunningServer],
+    auth_servers: &[local_ai::AuthRequiredServer],
     inventory: &Inventory,
 ) -> Vec<Row> {
     let ru = cfg.ui_is_ru();
@@ -269,7 +273,7 @@ fn server_rows(
     let mut lists = std::collections::BTreeMap::new();
     for server in running {
         let label = if server.name.is_empty() {
-            tr("Server", "Сервер")
+            tr("Compatible server", "Совместимый сервер")
         } else {
             &server.name
         };
@@ -308,7 +312,11 @@ fn server_rows(
             .or_insert_with(|| (None, source_label(address, *cloud)));
     }
     let mut rows = Vec::new();
+    let mut verified_local_urls = std::collections::HashSet::new();
     for ((address, cloud), (listing, detail)) in lists {
+        if !cloud {
+            verified_local_urls.insert(address.clone());
+        }
         let selected_id = selected
             .as_ref()
             .filter(|(a, c, _)| a == &address && *c == cloud)
@@ -329,7 +337,7 @@ fn server_rows(
                 },
             );
             row.active = Some(id) == selected_id;
-            row.group = 1;
+            row.group = 0;
             if !row.active {
                 row.button = tr("Connect", "Подключить").into();
             }
@@ -349,10 +357,31 @@ fn server_rows(
             };
             let mut row = Row::new(id, format!("{detail} · {state}"), true, Action::None);
             row.active = true;
-            row.group = 1;
+            row.group = 0;
             row.button = tr("Selected", "Выбрана").into();
             rows.push(row);
         }
+    }
+    for auth in auth_servers {
+        if verified_local_urls.contains(&auth.base_url) {
+            continue;
+        }
+        let label = if auth.name.is_empty() {
+            tr("Compatible server", "Совместимый сервер")
+        } else {
+            &auth.name
+        };
+        let mut row = Row::new(
+            format!("{} · {} {}", label, tr("port", "порт"), auth.port),
+            tr("Server requires an API key", "Сервер требует ключ доступа"),
+            true,
+            Action::AuthServer {
+                address: auth.base_url.clone(),
+            },
+        );
+        row.group = 0;
+        row.button = tr("Enter key", "Указать ключ").into();
+        rows.push(row);
     }
     rows
 }
@@ -809,6 +838,8 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
+        let running = listed_servers();
+        let auth_servers = listed_auth_servers();
         let chosen = PathBuf::from(&cfg.ai_local_custom_gguf);
         for path in &i.disk.ggufs {
             let title = path.file_name().unwrap_or_default().to_string_lossy();
@@ -817,10 +848,23 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 .parent()
                 .and_then(|dir| dir.strip_prefix(library).ok())
                 .filter(|p| !p.as_os_str().is_empty());
-            let detail = relative.map_or_else(
+            let mut detail = relative.map_or_else(
                 || "GGUF · llama.cpp".to_owned(),
                 |p| format!("GGUF · {}", p.display()),
             );
+            if let Some(conflict) = local_ai::possible_running_conflict(path, &running) {
+                detail.push_str(&if ru {
+                    format!(
+                        " · возможно, уже загружена на сервере (порт {}) — запуск загрузит копию в память",
+                        conflict.port
+                    )
+                } else {
+                    format!(
+                        " · may already be loaded on server (port {}) — starting loads a second copy",
+                        conflict.port
+                    )
+                });
+            }
             let mut row = Row::new(title, detail, true, Action::File(path.clone()));
             row.active = managed && path == &chosen;
             if !w.get_llama_installed() {
@@ -862,7 +906,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        rows.extend(server_rows(cfg, &listed_servers(), i));
+        rows.extend(server_rows(cfg, &running, &auth_servers, i));
         let mut variants: Vec<_> = i
             .upstream
             .rows
@@ -915,7 +959,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        let note = match i.upstream.feed.as_str() {
+        let mut note = match i.upstream.feed.as_str() {
             "release" | "unavailable" => tr(
                 "Showing the Strata 0.2.23 release catalogue. Install or select Strata to check available downloads.",
                 "Показан каталог релиза Strata 0.2.23. Установите или выберите Strata, чтобы проверить доступные загрузки.",
@@ -929,7 +973,18 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 "Сетевой каталог Strata недоступен. Показан каталог установленной версии.",
             ),
             _ => "",
-        };
+        }
+        .to_owned();
+        if discovery_incomplete() {
+            let partial = tr(
+                "Could not read all local listening ports — checked standard ports. For a custom port, enter its address under Model server.",
+                "Не удалось прочитать список всех локальных портов — проверены стандартные порты. Если сервер на другом порту, укажите его адрес в разделе «Сервер моделей».",
+            );
+            if !note.is_empty() {
+                note.push(' ');
+            }
+            note.push_str(partial);
+        }
         w.set_catalogue_note(note.into());
     });
     let query = w.get_model_search().trim().to_lowercase();
@@ -965,8 +1020,8 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 ""
             } else {
                 match r.group {
-                    0 => tr("On this PC", "На этом ПК"),
-                    1 => tr("Model servers", "Серверы моделей"),
+                    0 => tr("Running model servers", "Работающие серверы моделей"),
+                    1 => tr("On this PC", "На этом ПК"),
                     2 => tr("Available to download", "Доступно для загрузки"),
                     3 => tr("Unavailable on this PC", "Недоступно на этом ПК"),
                     _ => tr("External engines", "Внешние движки"),
@@ -1077,6 +1132,19 @@ pub(super) fn wire(
                     &id,
                 );
                 w.invoke_server_request(false);
+            }
+            Action::AuthServer { address } => {
+                let c = shared.read();
+                let ru = c.ui_is_ru();
+                super::super::settings_ai::open_discovered_server(&w, &c, false, &address, "");
+                w.set_server_status(
+                    if ru {
+                        "Укажите ключ доступа к этому серверу и нажмите «Загрузить модели»."
+                    } else {
+                        "Enter the API key for this server, then press Load models."
+                    }
+                    .into(),
+                );
             }
             Action::Variant(dir, variant) => {
                 set_installing(Some((dir, variant)));
@@ -1194,7 +1262,7 @@ mod server_catalogue_tests {
             ticket,
         };
         let displayed = |inventory: &Inventory| {
-            server_rows(&cfg, &[], inventory)
+            server_rows(&cfg, &[], &[], inventory)
                 .into_iter()
                 .map(|row| (row.title, row.detail, row.active))
                 .collect::<Vec<_>>()
@@ -1239,6 +1307,39 @@ mod server_catalogue_tests {
             ..managed
         };
         assert!(selected_server(&foreign).is_some());
+    }
+
+    #[test]
+    fn unknown_compatible_and_auth_servers_render_in_top_server_group() {
+        let cfg = Config {
+            ui_language: "en".into(),
+            ..Config::defaults()
+        };
+        let running = vec![local_ai::RunningServer {
+            name: String::new(),
+            port: 9123,
+            base_url: "http://127.0.0.1:9123/v1".into(),
+            models: vec!["custom-model-7b".into()],
+            strata_ready: false,
+            process_name: None,
+        }];
+        let auth = vec![local_ai::AuthRequiredServer {
+            name: String::new(),
+            port: 9444,
+            base_url: "http://127.0.0.1:9444/v1".into(),
+            process_name: None,
+        }];
+        let inventory = Inventory::default();
+        let rows = server_rows(&cfg, &running, &auth, &inventory);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].group, 0);
+        assert_eq!(rows[0].title, "custom-model-7b");
+        assert_eq!(rows[0].detail, "Compatible server · port 9123");
+        assert_eq!(rows[0].button, "Connect");
+        assert_eq!(rows[1].group, 0);
+        assert_eq!(rows[1].title, "Compatible server · port 9444");
+        assert_eq!(rows[1].detail, "Server requires an API key");
+        assert_eq!(rows[1].button, "Enter key");
     }
 }
 

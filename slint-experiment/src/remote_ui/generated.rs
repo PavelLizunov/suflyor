@@ -5620,6 +5620,7 @@ struct SettingsWindowCallbacks {
     export_server_settings_clicked: Handler<dyn FnMut() -> ()>,
     fast_answers_changed: Handler<dyn FnMut(bool) -> ()>,
     found_model_use: Handler<dyn FnMut(i32) -> ()>,
+    found_models_cancel: Handler<dyn FnMut() -> ()>,
     found_models_search: Handler<dyn FnMut() -> ()>,
     groq_api_key_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
     hermes_api_key_save: Handler<dyn FnMut(slint::SharedString) -> ()>,
@@ -9672,6 +9673,18 @@ impl SettingsWindow {
         self.0
             .base
             .send_invoke("found-model-use", vec![arg0.to_json()]);
+        Default::default()
+    }
+    pub fn on_found_models_cancel(&self, f: impl FnMut() -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().found_models_cancel = Handler(Some(f));
+    }
+    pub fn invoke_found_models_cancel(&self) -> () {
+        let handler = self.0.callbacks.borrow().found_models_cancel.clone();
+        if handler.is_set() {
+            return handler.call(|f| f()).unwrap_or_default();
+        }
+        self.0.base.send_invoke("found-models-cancel", vec![]);
         Default::default()
     }
     pub fn on_found_models_search(&self, f: impl FnMut() -> () + 'static) {
@@ -13917,6 +13930,13 @@ impl RemoteObject for SettingsWindowInner {
                 let handler = self.callbacks.borrow().found_model_use.clone();
                 Ok(handler
                     .call(|f| f(a0))
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "found-models-cancel" => {
+                let handler = self.callbacks.borrow().found_models_cancel.clone();
+                Ok(handler
+                    .call(|f| f())
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

@@ -427,6 +427,7 @@ pub fn apply_download_result(cfg: &mut crate::config::Config, res: &LocalAiResul
 pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     cfg.ai_provider = "local".to_string();
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_model = res.ai_local_model.clone();
     cfg.ai_local_custom_gguf.clear();
     cfg.ai_local_prep_model.clear();

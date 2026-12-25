@@ -131,7 +131,7 @@ fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
         return 2;
     }
     if overlay_backend::local_ai::is_managed_llama_config(c)
-        || overlay_backend::local_ai::is_managed_strata_endpoint(&c.ai_local_base_url)
+        || overlay_backend::local_ai::is_managed_strata_config(c)
         || overlay_backend::local_ai::is_managed_basalt_endpoint(&c.ai_local_base_url)
         || overlay_backend::local_ai::is_managed_polystrata_endpoint(&c.ai_local_base_url)
     {
@@ -631,6 +631,8 @@ pub(crate) fn open_settings(
     wire_local_ai(&win, cfg, state, overlay_weak);
     #[cfg(any(windows, target_os = "linux"))]
     wire_strata(&win, cfg, state, overlay_weak);
+    #[cfg(target_os = "macos")]
+    super::wire_macos_local_discovery(&win, cfg, overlay_weak);
 
     // Phase E6 v20 — tile opacity slider. Save a cloned config first so a disk
     // failure never leaves in-memory config and UI slider out of sync with tiles.
@@ -2223,8 +2225,13 @@ pub(crate) fn populate_token_status(
     let managed_local_server = overlay_backend::local_ai::is_managed_llama_config(&c);
     win.set_managed_local_server(managed_local_server);
     refresh_local_engine_controls(win, &c);
+    win.set_found_models_note(blank());
     #[cfg(any(windows, target_os = "linux"))]
     super::search_found_models(win, cfg);
+    #[cfg(target_os = "macos")]
+    if c.ai_provider == "local" {
+        super::search_found_models_macos(win, cfg);
+    }
     #[cfg(any(windows, target_os = "linux"))]
     {
         refresh_catalogue_hardware(win, c.ui_is_ru());

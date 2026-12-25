@@ -96,11 +96,14 @@ pub fn cfg_is_managed_local(cfg: &crate::config::Config) -> bool {
     if cfg.ai_provider == "mlx" {
         return cfg!(target_os = "macos");
     }
-    if cfg.ai_provider != "local" || crate::local_ai::is_external_catalog_config(cfg) {
+    if cfg.ai_provider != "local"
+        || cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || crate::local_ai::is_external_catalog_config(cfg)
+    {
         return false;
     }
     crate::local_ai::is_managed_llama_config(cfg)
-        || crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
+        || crate::local_ai::is_managed_strata_config(cfg)
         || crate::local_ai::is_managed_basalt_endpoint(&cfg.ai_local_base_url)
         || crate::local_ai::is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
 }

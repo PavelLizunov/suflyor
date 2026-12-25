@@ -28,11 +28,11 @@
 //! the `mod settings_local_ai;` declaration); only the crate-root items are
 //! imported explicitly below (`active_stack_label` stays in `overlay_host.rs`).
 #[cfg(any(windows, target_os = "linux"))]
+use super::refresh_local_model_resource_warning;
 use super::{
-    active_stack_label, refresh_local_model_resource_warning, ComponentHandle, ModelRc,
-    OverlayBarWindow, VecModel,
+    active_stack_label, ComponentHandle, ModelRc, OverlayBarWindow, SettingsWindow, SharedString,
+    VecModel,
 };
-use super::{SettingsWindow, SharedString};
 
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "settings_catalogue.rs"]
@@ -1960,21 +1960,74 @@ static PENDING_BUILTIN_CHOICE: std::sync::Mutex<
 
 /// A Strata the user installed before Suflyor: found on Settings open or
 /// picked by folder. "Use" on its row adopts it.
+#[cfg(any(windows, target_os = "linux"))]
 static FOUND_STRATA: std::sync::Mutex<Option<overlay_backend::local_ai::FoundStrata>> =
     std::sync::Mutex::new(None);
 /// Model servers found running on this PC, in row order after the Strata row.
 static FOUND_SERVERS: std::sync::Mutex<Vec<overlay_backend::local_ai::RunningServer>> =
     std::sync::Mutex::new(Vec::new());
+/// Loopback model servers that returned HTTP 401/403 and require an API key.
+static FOUND_AUTH_SERVERS: std::sync::Mutex<Vec<overlay_backend::local_ai::AuthRequiredServer>> =
+    std::sync::Mutex::new(Vec::new());
+/// True when OS listening-socket enumeration was partial and fell back to well-known ports.
+static DISCOVERY_INCOMPLETE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+/// Shared cancellation flag for the currently running local discovery scan.
+static DISCOVERY_CANCEL: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> =
+    std::sync::Mutex::new(None);
 /// Bumped by a folder pick: a discovery that started earlier does not
 /// replace the picked Strata when it finishes.
 #[cfg(any(windows, target_os = "linux"))]
 static FOUND_STRATA_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn begin_discovery_cancel_token() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    let next = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut guard = DISCOVERY_CANCEL.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(prev) = guard.replace(next.clone()) {
+        prev.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    next
+}
+
+pub(crate) fn cancel_active_discovery() {
+    let guard = DISCOVERY_CANCEL.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(flag) = guard.as_ref() {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
 
 fn listed_servers() -> Vec<overlay_backend::local_ai::RunningServer> {
     FOUND_SERVERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
         .clone()
+}
+
+fn listed_auth_servers() -> Vec<overlay_backend::local_ai::AuthRequiredServer> {
+    FOUND_AUTH_SERVERS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone()
+}
+
+fn discovery_incomplete() -> bool {
+    DISCOVERY_INCOMPLETE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn is_own_managed_llama_server(
+    cfg: &overlay_backend::config::Config,
+    root: &std::path::Path,
+    server: &overlay_backend::local_ai::RunningServer,
+) -> bool {
+    cfg.ai_provider == "local"
+        && overlay_backend::local_ai::is_managed_llama_config(cfg)
+        && overlay_backend::local_ai::is_managed_llama_endpoint(&server.base_url)
+        && overlay_backend::local_ai::llama_engine_installed(root)
+        && server
+            .process_name
+            .as_deref()
+            .is_none_or(|proc_name| proc_name.to_ascii_lowercase().contains("llama-server"))
 }
 
 #[cfg(any(windows, target_os = "linux"))]
@@ -2032,6 +2085,7 @@ fn select_strata_folder(
 
 /// The "Already on this PC" rows: the found Strata, then running servers.
 /// Only folder names: Settings may be screen-shared.
+#[cfg(any(windows, target_os = "linux"))]
 fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config) {
     let ru = cfg.ui_is_ru();
     let strata = FOUND_STRATA
@@ -2059,7 +2113,12 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
     let mut external = false;
     for server in listed_servers() {
         let name = if server.name.is_empty() {
-            if ru { "Сервер" } else { "Server" }.to_string()
+            if ru {
+                "Совместимый сервер"
+            } else {
+                "Compatible server"
+            }
+            .to_string()
         } else {
             server.name.clone()
         };
@@ -2091,9 +2150,34 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
             active: current,
         });
     }
+    for auth in listed_auth_servers() {
+        let name = if auth.name.is_empty() {
+            if ru {
+                "Совместимый сервер"
+            } else {
+                "Compatible server"
+            }
+            .to_string()
+        } else {
+            auth.name.clone()
+        };
+        rows.push(super::FoundModel {
+            title: SharedString::from(format!(
+                "{name} · {} {}",
+                if ru { "порт" } else { "port" },
+                auth.port
+            )),
+            detail: SharedString::from(if ru {
+                "Сервер требует ключ доступа"
+            } else {
+                "Server requires an API key"
+            }),
+            kind: 2,
+            active: false,
+        });
+    }
     win.set_strata_external(external);
-    win.set_found_models(super::ModelRc::new(super::VecModel::from(rows)));
-    #[cfg(any(windows, target_os = "linux"))]
+    win.set_found_models(ModelRc::new(VecModel::from(rows)));
     catalogue::render(win, cfg);
 }
 
@@ -2181,35 +2265,43 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         return;
     }
     let completion = std::sync::Arc::new(DiscoveryCompletion(win.as_weak()));
+    let cancel = begin_discovery_cancel_token();
+    let cfg_snapshot = cfg.read().clone();
     let weak = win.as_weak();
     let cfg_t = cfg.clone();
     let source_done = completion.clone();
     std::thread::spawn(move || {
         let _done = source_done;
-        let servers: Vec<_> = overlay_backend::local_ai::find_running_servers()
+        let root = overlay_backend::local_ai::default_root();
+        let report = overlay_backend::local_ai::discover_running_servers(Some(&cancel));
+        let servers: Vec<_> = report
+            .servers
             .into_iter()
             // Suflyor's own managed engines already have their rows in the catalogue.
-            // A foreign external server on the same port remains discoverable.
+            // A foreign external server on :8080 or :8090 remains discoverable.
             .filter(|s| {
-                !(overlay_backend::local_ai::strata_running()
-                    && overlay_backend::local_ai::is_managed_strata_endpoint(&s.base_url))
+                !is_own_managed_llama_server(&cfg_snapshot, &root, s)
+                    && !(overlay_backend::local_ai::strata_running()
+                        && overlay_backend::local_ai::is_managed_strata_endpoint(&s.base_url))
                     && !overlay_backend::local_ai::catalog::desktop::owns_endpoint(&s.base_url)
             })
             .collect();
+        let auth_required = report.auth_required;
+        let scan_incomplete = report.scan_incomplete;
         let _ = slint::invoke_from_event_loop(move || {
             let Some(w) = weak.upgrade() else { return };
             if SEARCH_GENERATION.load(Ordering::SeqCst) != request {
                 return;
             }
             *FOUND_SERVERS.lock().unwrap_or_else(|p| p.into_inner()) = servers;
+            *FOUND_AUTH_SERVERS.lock().unwrap_or_else(|p| p.into_inner()) = auth_required;
+            DISCOVERY_INCOMPLETE.store(scan_incomplete, Ordering::Relaxed);
             let c = cfg_t.read();
             show_found_models(&w, &c);
             if w.get_local_connect_auto() {
                 w.set_local_connect_open(
                     !overlay_backend::local_ai::is_managed_llama_config(&c)
-                        && !overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && !overlay_backend::local_ai::is_managed_strata_config(&c)
                         && !overlay_backend::local_ai::catalog::desktop::selected(&c)
                         && !listed_servers()
                             .iter()
@@ -2245,9 +2337,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     };
     let list_ticket = catalogue::begin_applied_list(win, &cfg.read());
     if let Some((provider, endpoint, is_managed_llama)) = route {
-        if !is_managed_llama
-            && !overlay_backend::local_ai::is_managed_strata_endpoint(&endpoint.base_url)
-        {
+        if !is_managed_llama && !overlay_backend::local_ai::is_managed_strata_config(&cfg.read()) {
             let source_done = completion.clone();
             std::thread::spawn(move || {
                 let _done = source_done;
@@ -2310,7 +2400,7 @@ fn discover_models(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
         }
         let engines = catalogue::discover(&root, &library);
         let quarantined = ai::catalog::basalt_setup::quarantine_snapshot(&root);
-        let mut disk = ai::scan_model_directory(&library, &root);
+        let mut disk = ai::scan_local_model_directories(&library, &root);
         if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
             if !disk.ggufs.contains(&file) {
                 disk.ggufs.push(file);
@@ -2695,7 +2785,7 @@ pub(crate) fn refresh_now_answering(win: &SettingsWindow, cfg: &overlay_backend:
     }
     let base = cfg.ai_local_base_url.clone();
     let llama = overlay_backend::local_ai::is_managed_llama_config(cfg);
-    let strata = overlay_backend::local_ai::is_managed_strata_endpoint(&base);
+    let strata = overlay_backend::local_ai::is_managed_strata_config(cfg);
     let server = listed_servers().into_iter().find(|s| {
         s.is_current(&base, &cfg.ai_local_model)
             && !(strata && (win.get_strata_adopted() || !win.get_strata_external()))
@@ -2859,19 +2949,22 @@ pub(crate) fn refresh_local_engine_state(
     super::settings_strata_vision::refresh(win, cfg);
     #[cfg(any(windows, target_os = "linux"))]
     super::settings_strata_updates::refresh(win);
-    win.set_strata_active(overlay_backend::local_ai::is_managed_strata_endpoint(
-        &cfg.ai_local_base_url,
-    ));
+    win.set_strata_active(overlay_backend::local_ai::is_managed_strata_config(cfg));
     let adopted = overlay_backend::local_ai::adopted_strata();
     win.set_strata_adopted(adopted.is_some());
-    if let Some(found) = adopted {
-        *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = Some(found);
-    }
-    show_found_models(win, cfg);
     #[cfg(any(windows, target_os = "linux"))]
     {
+        if let Some(found) = adopted {
+            *FOUND_STRATA.lock().unwrap_or_else(|p| p.into_inner()) = Some(found);
+        }
+        show_found_models(win, cfg);
         win.set_ai_local_test_result(SharedString::default());
         refresh_now_answering(win, cfg);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = adopted;
+        show_found_models_macos(win, cfg, 0);
     }
 }
 
@@ -2882,14 +2975,13 @@ pub(crate) fn refresh_local_engine_controls(
 ) {
     win.set_local_connect_open(
         !overlay_backend::local_ai::is_managed_llama_config(cfg)
-            && !overlay_backend::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url)
+            && !overlay_backend::local_ai::is_managed_strata_config(cfg)
             && !listed_servers()
                 .iter()
                 .any(|s| s.is_current(&cfg.ai_local_base_url, &cfg.ai_local_model)),
     );
     refresh_local_engine_state(win, cfg);
-    let strata_active =
-        overlay_backend::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url);
+    let strata_active = overlay_backend::local_ai::is_managed_strata_config(cfg);
     let llama_active = overlay_backend::local_ai::is_managed_llama_config(cfg);
     win.set_local_engine_index(if win.get_strata_busy() || strata_active {
         1
@@ -3028,6 +3120,9 @@ pub(crate) fn wire_strata(
                 search_found_models(&w, &cfg_c);
             }
         });
+        win.on_found_models_cancel(move || {
+            cancel_active_discovery();
+        });
     }
 
     {
@@ -3061,7 +3156,21 @@ pub(crate) fn wire_strata(
                 }
                 index -= 1;
             }
-            let Some(server) = listed_servers().get(index).cloned() else {
+            let servers = listed_servers();
+            let Some(server) = servers.get(index).cloned() else {
+                if let Some(auth) = listed_auth_servers()
+                    .get(index.saturating_sub(servers.len()))
+                    .cloned()
+                {
+                    let c = cfg_c.read();
+                    let ru = c.ui_is_ru();
+                    super::settings_ai::open_discovered_server(&w, &c, false, &auth.base_url, "");
+                    w.set_server_status(SharedString::from(if ru {
+                        "Укажите ключ доступа к этому серверу и нажмите «Загрузить модели»."
+                    } else {
+                        "Enter the API key for this server, then press Load models."
+                    }));
+                }
                 return;
             };
             if cfg!(windows) {
@@ -3413,10 +3522,14 @@ pub(crate) fn wire_strata(
                             save_notice = Some(if ru { "За время запуска подключение изменилось. Текущий выбор сохранён." } else { "The connection changed during startup. Your selection was kept." });
                         } else if let Some(model) = model {
                             let mut next = c.clone();
-                            if !overlay_backend::local_ai::is_managed_strata_endpoint(&next.ai_local_base_url) {
+                            if !overlay_backend::local_ai::is_managed_strata_config(&next) {
                                 next.ai_local_bearer.clear();
                             }
                             overlay_backend::local_ai::apply_strata_choice(&mut next, &model);
+                            if running_strata {
+                                next.ai_local_ownership =
+                                    overlay_backend::config::LocalServerOwnership::External;
+                            }
                             next.ai_provider = "local".into();
                             if let Some(f) = &selected_config {
                                 next.ai_strata_dir = f.dir.to_string_lossy().into_owned();
@@ -3488,6 +3601,8 @@ pub(crate) fn wire_strata(
                     let choice = requested_choice.unwrap_or_else(|| {
                         let mut target = cfg_t.read().clone();
                         target.ai_local_base_url = overlay_backend::local_ai::LLAMA_BASE_URL.to_string();
+                        target.ai_local_ownership =
+                            overlay_backend::config::LocalServerOwnership::Managed;
                         overlay_backend::local_ai::repair_managed_model_state(&mut target, &root);
                         overlay_backend::local_ai::ManagedLlamaChoice::from_config(
                             &target.ai_local_model,
@@ -3625,5 +3740,266 @@ mod p100_now_card_tests {
         assert_eq!(title, "Ninitux AI");
         assert_eq!(state, 6);
         assert!(notice.contains("busy"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone)]
+enum MacFoundAction {
+    Server {
+        base_url: String,
+        model: String,
+        models: Vec<String>,
+    },
+    Auth {
+        base_url: String,
+    },
+}
+
+#[cfg(target_os = "macos")]
+static MACOS_SEARCH_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(target_os = "macos")]
+static MACOS_FOUND_ACTIONS: std::sync::Mutex<Vec<MacFoundAction>> =
+    std::sync::Mutex::new(Vec::new());
+
+#[cfg(target_os = "macos")]
+fn show_found_models_macos(
+    win: &SettingsWindow,
+    cfg: &overlay_backend::config::Config,
+    disk_weight_count: usize,
+) {
+    let ru = cfg.ui_is_ru();
+    let mut rows = Vec::new();
+    let mut actions = Vec::new();
+    for server in listed_servers() {
+        let name = if server.name.is_empty() {
+            if ru {
+                "Совместимый сервер"
+            } else {
+                "Compatible server"
+            }
+            .to_string()
+        } else {
+            server.name.clone()
+        };
+        let detail = if ru {
+            format!("{name} · уже запущен · порт {}", server.port)
+        } else {
+            format!("{name} · already running · port {}", server.port)
+        };
+        let mut seen = std::collections::HashSet::new();
+        for model in &server.models {
+            if model.trim().is_empty() || !seen.insert(model.as_str()) {
+                continue;
+            }
+            let current = cfg.ai_provider == "local"
+                && server.is_current(&cfg.ai_local_base_url, model)
+                && cfg.ai_local_model == *model;
+            rows.push(super::FoundModel {
+                title: SharedString::from(model.clone()),
+                detail: SharedString::from(detail.clone()),
+                kind: 0,
+                active: current,
+            });
+            actions.push(MacFoundAction::Server {
+                base_url: server.base_url.clone(),
+                model: model.clone(),
+                models: server.models.clone(),
+            });
+        }
+    }
+    for auth in listed_auth_servers() {
+        let name = if auth.name.is_empty() {
+            if ru {
+                "Совместимый сервер"
+            } else {
+                "Compatible server"
+            }
+            .to_string()
+        } else {
+            auth.name.clone()
+        };
+        rows.push(super::FoundModel {
+            title: SharedString::from(format!(
+                "{name} · {} {}",
+                if ru { "порт" } else { "port" },
+                auth.port
+            )),
+            detail: SharedString::from(if ru {
+                "Сервер требует ключ доступа"
+            } else {
+                "Server requires an API key"
+            }),
+            kind: 2,
+            active: false,
+        });
+        actions.push(MacFoundAction::Auth {
+            base_url: auth.base_url,
+        });
+    }
+    let rows_empty = rows.is_empty();
+    *MACOS_FOUND_ACTIONS
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = actions;
+    win.set_found_models(ModelRc::new(VecModel::from(rows)));
+    let note = if rows_empty {
+        if disk_weight_count > 0 {
+            if ru {
+                format!(
+                    "Запущенных серверов не найдено (на диске найдено локальных весов: {disk_weight_count}). Запустите движок (Ollama, LM Studio, MLX и др.) и повторите поиск."
+                )
+            } else {
+                format!(
+                    "No running servers found ({disk_weight_count} local model files/folders found on disk). Start your server (Ollama, LM Studio, MLX, etc.) and search again."
+                )
+            }
+        } else if discovery_incomplete() {
+            if ru {
+                "Запущенных серверов на стандартных портах не найдено; полный список локальных портов недоступен. Укажите адрес вручную ниже."
+            } else {
+                "No running servers found on standard ports; full local port listing was unavailable. Enter a custom address below."
+            }
+            .to_string()
+        } else if ru {
+            "На этом Mac не найдено запущенных серверов моделей.".to_string()
+        } else {
+            "No running model servers found on this Mac.".to_string()
+        }
+    } else if discovery_incomplete() {
+        if ru {
+            "Не удалось прочитать список всех локальных портов — проверены стандартные порты. Если сервер на другом порту, укажите его адрес ниже."
+        } else {
+            "Could not read all local listening ports — checked standard ports. For a custom port, enter its address below."
+        }
+        .to_string()
+    } else {
+        String::new()
+    };
+    win.set_found_models_note(SharedString::from(note));
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn search_found_models_macos(
+    win: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+) {
+    use std::sync::atomic::Ordering;
+    let request = MACOS_SEARCH_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let cancel = begin_discovery_cancel_token();
+    win.set_found_models_searching(true);
+    let weak = win.as_weak();
+    let cfg_t = cfg.clone();
+    std::thread::spawn(move || {
+        let report = overlay_backend::local_ai::discover_running_servers(Some(&cancel));
+        let root = overlay_backend::local_ai::default_root();
+        let library =
+            overlay_backend::paths::configured_model_storage_root().unwrap_or_else(|| root.clone());
+        let disk = overlay_backend::local_ai::scan_local_model_directories(&library, &root);
+        let disk_weight_count = disk.ggufs.len() + disk.mlx_dirs.len();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if MACOS_SEARCH_GENERATION.load(Ordering::SeqCst) != request {
+                return;
+            }
+            *FOUND_SERVERS.lock().unwrap_or_else(|p| p.into_inner()) = report.servers;
+            *FOUND_AUTH_SERVERS.lock().unwrap_or_else(|p| p.into_inner()) = report.auth_required;
+            DISCOVERY_INCOMPLETE.store(report.scan_incomplete, Ordering::Relaxed);
+            w.set_found_models_searching(false);
+            let c = cfg_t.read();
+            show_found_models_macos(&w, &c, disk_weight_count);
+        });
+    });
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn wire_macos_local_discovery(
+    win: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+    overlay_weak: &slint::Weak<OverlayBarWindow>,
+) {
+    {
+        let weak = win.as_weak();
+        let cfg_c = cfg.clone();
+        win.on_found_models_search(move || {
+            if let Some(w) = weak.upgrade() {
+                search_found_models_macos(&w, &cfg_c);
+            }
+        });
+        win.on_found_models_cancel(move || {
+            cancel_active_discovery();
+        });
+    }
+    {
+        let weak = win.as_weak();
+        let cfg_c = cfg.clone();
+        let overlay = overlay_weak.clone();
+        win.on_found_model_use(move |index| {
+            let Some(w) = weak.upgrade() else { return };
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            let Some(action) = MACOS_FOUND_ACTIONS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(index)
+                .cloned()
+            else {
+                return;
+            };
+            match action {
+                MacFoundAction::Auth { base_url } => {
+                    let ru = cfg_c.read().ui_is_ru();
+                    w.set_ai_local_base_url_input(SharedString::from(base_url));
+                    w.set_ai_local_test_result(SharedString::from(if ru {
+                        "Укажите ключ доступа к этому серверу ниже, нажмите «Сохранить», затем обновите модели."
+                    } else {
+                        "Enter the API key for this server below, press Save, then refresh models."
+                    }));
+                }
+                MacFoundAction::Server {
+                    base_url,
+                    model,
+                    models,
+                } => {
+                    let saved_snapshot = {
+                        let mut c = cfg_c.write();
+                        let mut candidate = c.clone();
+                        candidate.ai_provider = "local".to_string();
+                        candidate.ai_local_base_url = base_url.clone();
+                        candidate.ai_local_model = model.clone();
+                        candidate.ai_local_ownership =
+                            overlay_backend::config::LocalServerOwnership::External;
+                        candidate.ai_local_recipe = None;
+                        candidate.ai_local_thinking_override = None;
+                        if let Err(e) = overlay_backend::config::save(&candidate) {
+                            eprintln!("[overlay-host] macOS discovered server save failed: {e:#}");
+                            return;
+                        }
+                        *c = candidate.clone();
+                        Some(candidate)
+                    };
+                    let Some(c) = saved_snapshot else { return };
+                    w.set_ai_provider_index(1);
+                    w.set_ai_local_base_url_input(SharedString::from(base_url));
+                    let picked_idx = models
+                        .iter()
+                        .position(|m| m == &model)
+                        .unwrap_or(0) as i32;
+                    w.set_ai_local_models(ModelRc::new(VecModel::from(
+                        models
+                            .into_iter()
+                            .map(SharedString::from)
+                            .collect::<Vec<_>>(),
+                    )));
+                    w.set_ai_local_model_index(picked_idx);
+                    show_found_models_macos(&w, &c, 0);
+                    if let Some(o) = overlay.upgrade() {
+                        o.set_active_stack(SharedString::from(active_stack_label(&c)));
+                    }
+                    w.invoke_ai_local_test_clicked();
+                }
+            }
+        });
     }
 }

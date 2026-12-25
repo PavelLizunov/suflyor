@@ -525,6 +525,7 @@ export component SettingsWindow inherits Window {
     in-out property <bool> strata-external: false;
     callback found-model-use(int);
     callback found-models-search();
+    callback found-models-cancel();
     // Searchable model catalogue (Windows native; ported from the Omarchy
     // checkpoint 1df0ed82 / 30917aca). View-only state: applying a filter
     // never changes the selected provider, route, or an active download.
@@ -2973,9 +2974,21 @@ export component SettingsWindow inherits Window {
                             Text { text: root.local-hardware-line; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
-                                SettingsLineEdit { min-width: 0px; horizontal-stretch: 1; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
-                                Button { text: @tr("Search again"); enabled: !root.found-models-searching; clicked => { root.catalogue-refresh(); } }
+                                alignment: start;
+                                Button {
+                                    primary: true;
+                                    text: root.found-models-searching
+                                        ? @tr("Looking for local models…")
+                                        : @tr("Find local models on this computer");
+                                    enabled: !root.found-models-searching;
+                                    clicked => { root.catalogue-refresh(); }
+                                }
+                                if root.found-models-searching : Button {
+                                    text: @tr("Cancel");
+                                    clicked => { root.found-models-cancel(); }
+                                }
                             }
+                            SettingsLineEdit { min-width: 0px; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 alignment: start;
@@ -3985,6 +3998,54 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             if Platform.is-macos : WrapBlock {
+                                HorizontalLayout {
+                                    spacing: Metrics.space-sm;
+                                    alignment: start;
+                                    Button {
+                                        primary: true;
+                                        text: root.found-models-searching
+                                            ? @tr("Looking for local models…")
+                                            : @tr("Find local models on this computer");
+                                        enabled: !root.found-models-searching;
+                                        clicked => { root.found-models-search(); }
+                                    }
+                                    if root.found-models-searching : Button {
+                                        text: @tr("Cancel");
+                                        clicked => { root.found-models-cancel(); }
+                                    }
+                                }
+                                if root.found-models-note != "" : Text {
+                                    text: root.found-models-note;
+                                    font-size: Metrics.font-caption;
+                                    color: Theme.text-muted;
+                                    wrap: word-wrap;
+                                }
+                                for f[i] in root.found-models : HorizontalLayout {
+                                    spacing: Metrics.space-sm;
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        spacing: 2px;
+                                        Text {
+                                            text: f.title;
+                                            font-size: Metrics.font-label;
+                                            font-weight: 700;
+                                            color: Theme.text-primary;
+                                            overflow: elide;
+                                        }
+                                        Text {
+                                            text: f.detail;
+                                            font-size: Metrics.font-caption;
+                                            color: Theme.text-muted;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                    Button {
+                                        height: 30px;
+                                        text: f.active ? @tr("In use") : f.kind == 2 ? @tr("Enter key") : @tr("Connect");
+                                        enabled: !f.active;
+                                        clicked => { root.found-model-use(i); }
+                                    }
+                                }
                                 Text {
                                     text: @tr("Any OpenAI-compatible server, such as Ollama or LM Studio. Save its URL to use it.");
                                     font-size: Metrics.font-label;

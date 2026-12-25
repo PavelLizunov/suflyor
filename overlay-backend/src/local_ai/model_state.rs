@@ -37,6 +37,7 @@ pub fn apply_llama_choice(
 ) {
     let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_quality = false;
     cfg.ai_local_prep_model.clear();
     if let (Some(path), Some(alias)) = (
@@ -240,7 +241,7 @@ pub fn repair_managed_model_state_after_verification(
 /// and matching projector state instead of trusting the persisted UI flag.
 #[must_use]
 pub fn local_vision_available(cfg: &crate::config::Config, root: &Path) -> bool {
-    if super::is_managed_strata_endpoint(&cfg.ai_local_base_url) {
+    if super::is_managed_strata_config(cfg) {
         return super::strata_vision_available(root);
     }
     !is_managed_llama_config(cfg)
