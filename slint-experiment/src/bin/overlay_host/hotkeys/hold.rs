@@ -58,8 +58,20 @@ impl Hold {
         true
     }
 
+    /// A normal release already queued for the panel is still valid.
+    /// Only a hold which has not seen its release is interrupted.
+    pub(crate) fn on_reload(&mut self) -> bool {
+        self.early_up = None;
+        if self.release.is_none() {
+            return false;
+        }
+        self.cancel();
+        true
+    }
+
     pub(crate) fn cancel(&mut self) {
         self.release = None;
+        self.early_up = None;
         if let Some(stop) = self.recording.as_ref().and_then(Weak::upgrade) {
             self.canceled = true;
             stop.store(true, Ordering::Release);
@@ -107,6 +119,29 @@ mod tests {
         assert!(hold.up(SYSTEM, now));
         assert!(hold.accept_release(&button));
         assert!(!hold.finished(&button));
+    }
+
+    #[test]
+    fn repeated_reload_drops_a_keyboard_hold_but_cannot_stop_a_panel_recording() {
+        let now = Instant::now();
+        let mut hold = Hold::default();
+        let panel = Arc::new(AtomicBool::new(false));
+        let recording = Arc::new(AtomicBool::new(false));
+        assert!(hold.down(SYSTEM, now));
+        hold.started(&recording);
+        assert!(!hold.up(MIC, now));
+        assert!(hold.on_reload());
+        assert!(!hold.on_reload());
+        assert!(recording.load(Ordering::Acquire));
+        assert!(!hold.accept_release(&panel));
+        assert!(!hold.finished(&panel));
+        assert!(hold.finished(&recording));
+        // An unmatched release in the previous generation is no longer relevant.
+        assert!(hold.down(MIC, now));
+        // An already active panel capture prevents the keyboard from starting one.
+        hold.cancel();
+        assert!(!hold.accept_release(&panel));
+        assert!(!panel.load(Ordering::Acquire));
     }
 
     #[test]

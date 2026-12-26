@@ -482,3 +482,21 @@ fn macos_mlx_models_are_opt_in_downloads_with_honest_state() {
     assert!(ui.contains("One managed MLX model stays active at a time"));
     assert!(!mlx.contains("install(role.model(), &cancel, &|_, _| {})"));
 }
+
+#[test]
+fn macos_verified_local_server_reloads_the_screenshot_form() {
+    let ai = read("src/bin/overlay_host/settings_ai.rs");
+    let apply = ai
+        .split_once("pub(crate) fn verify_and_apply_macos_local(")
+        .expect("macOS local connection")
+        .1
+        .split_once("let Some(c) = saved else")
+        .expect("publish only after save")
+        .1
+        .split_once("refresh_macos_found_models")
+        .expect("refresh the list after applying")
+        .0;
+    assert!(apply.contains("set_vision_local_base_url_input(c.vision_local_base_url"));
+    assert!(apply.contains("set_vision_local_model_input(c.vision_local_model"));
+    assert!(apply.contains("set_vision_local_bearer_input(SharedString::default())"));
+}

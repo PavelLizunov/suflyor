@@ -2972,7 +2972,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // Shift+Alt+1 — read the SELECTED text: copy the foreground
                     // selection, then read the clipboard aloud (zero OCR artifacts).
                     diag!("[overlay-host] Shift+Alt+1 — read selection (clipboard)");
-                    let saved = slint_replay::win32::clipboard_read_text();
+                    let Some(request) = SelectionRead::begin() else {
+                        continue;
+                    };
                     let bridge_sa1 = hp_bridge.clone();
                     let events_sa1 = hp_events.clone();
                     let cfg_sa1 = hp_cfg.clone();
@@ -2987,10 +2989,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         "Selected text"
                     }
                     .to_string();
-                    let saved = Rc::new(saved);
                     #[cfg(target_os = "macos")]
                     let windows = hp_windows.clone();
                     let copy_selection = Rc::new(move || {
+                        // Snapshot only when the modifiers have been released. On
+                        // Wayland the primary selection never uses the clipboard.
+                        #[cfg(not(target_os = "linux"))]
+                        let saved = Rc::new(slint_replay::win32::clipboard_read_text());
                         #[cfg(not(target_os = "linux"))]
                         slint_replay::win32::clipboard_clear();
                         #[cfg(target_os = "macos")]
@@ -3027,7 +3032,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             );
                             return;
                         }
-                        let saved = saved.clone();
                         let bridge_sa1 = bridge_sa1.clone();
                         let events_sa1 = events_sa1.clone();
                         let cfg_sa1 = cfg_sa1.clone();
@@ -3038,7 +3042,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         let title = title.clone();
                         // Ctrl+C is async — the foreground app writes the clipboard
                         // on its own message loop; read after a short second delay.
-                        Timer::single_shot(std::time::Duration::from_millis(140), move || {
+                        request.after_copy(move || {
                             #[cfg(not(target_os = "linux"))]
                             let copied = slint_replay::win32::clipboard_read_text();
                             #[cfg(target_os = "linux")]
@@ -3049,8 +3053,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             );
                             #[cfg(not(target_os = "linux"))]
                             restore_text_clipboard(saved.as_ref());
-                            #[cfg(target_os = "linux")]
-                            let _ = saved;
                             if let Some(text) = copied.filter(|text| !text.trim().is_empty()) {
                                 // Spawn a visible tile showing the text + 🔊/⏯/📋/✕,
                                 // which auto-starts the read-aloud.

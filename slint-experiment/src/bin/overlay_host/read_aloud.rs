@@ -22,6 +22,35 @@ thread_local! {
     pub(super) static LAST_CLOSED_READ_TILE: RefCell<Option<TileWindow>> = const { RefCell::new(None) };
 }
 
+/// Keep a single copy in flight from the first key-down through clipboard
+/// restoration. The last callback releases this token, including on timeout,
+/// permission refusal or cancellation before the delayed read.
+pub(super) struct SelectionRead(Rc<()>);
+
+impl SelectionRead {
+    pub(super) fn begin() -> Option<Self> {
+        thread_local! {
+            static ACTIVE: RefCell<std::rc::Weak<()>> = const { RefCell::new(std::rc::Weak::new()) };
+        }
+        ACTIVE.with_borrow_mut(|slot| {
+            if slot.strong_count() != 0 {
+                return None;
+            }
+            let token = Rc::new(());
+            *slot = Rc::downgrade(&token);
+            Some(Self(token))
+        })
+    }
+
+    pub(super) fn after_copy(&self, finish: impl FnOnce() + 'static) {
+        let token = self.0.clone();
+        Timer::single_shot(std::time::Duration::from_millis(140), move || {
+            finish();
+            drop(token);
+        });
+    }
+}
+
 #[cfg(not(target_os = "linux"))]
 pub(super) fn restore_text_clipboard(saved: &Option<String>) {
     // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
@@ -137,13 +166,31 @@ pub(super) fn spawn_text_tile(
     speak_explicit(text, convo_id);
 }
 
+#[cfg(any(target_os = "macos", all(test, not(feature = "remote-ui"))))]
+fn copy_slint_selection(window: &slint::Window) {
+    use slint::platform::{Key, WindowEvent};
+
+    // Slint translates Command to Control before delivering input.
+    let send = |event| window.dispatch_event_with_result(event);
+    if send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    })
+    .is_ok()
+    {
+        let _ = send(WindowEvent::KeyPressed { text: "c".into() });
+        let _ = send(WindowEvent::KeyReleased { text: "c".into() });
+    }
+    let _ = send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
 /// macOS may consume Command+C as a menu shortcut before it reaches the
 /// Slint field. Deliver the normalized copy chord directly to our key window.
 /// Even an empty or protected selection is handled locally: never fall
 /// through and type a second C into a different foreground application.
 #[cfg(target_os = "macos")]
 pub(super) fn copy_in_own_window(windows: &super::WindowRegistry) -> bool {
-    use slint::platform::{Key, WindowEvent};
     use slint::winit_030::WinitWindowAccessor;
     use slint::ComponentHandle;
 
@@ -151,19 +198,7 @@ pub(super) fn copy_in_own_window(windows: &super::WindowRegistry) -> bool {
         if !window.is_visible() || window.with_winit_window(|w| w.has_focus()) != Some(true) {
             return false;
         }
-        // Slint translates Command to Control before delivering input.
-        let send = |event| window.dispatch_event_with_result(event);
-        if send(WindowEvent::KeyPressed {
-            text: Key::Control.into(),
-        })
-        .is_ok()
-        {
-            let _ = send(WindowEvent::KeyPressed { text: "c".into() });
-            let _ = send(WindowEvent::KeyReleased { text: "c".into() });
-        }
-        let _ = send(WindowEvent::KeyReleased {
-            text: Key::Control.into(),
-        });
+        copy_slint_selection(window);
         true
     }
 
@@ -283,4 +318,97 @@ pub(super) fn fill_ocr_error_tile(
     tile.set_can_copy(false);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));
+}
+
+#[cfg(test)]
+mod selection_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn timeout_and_denied_access_release_the_copy_slot_without_a_timer() {
+        let prepare = || {
+            let request = SelectionRead::begin().unwrap();
+            Rc::new(move |permitted: bool| {
+                assert!(SelectionRead::begin().is_none());
+                if !permitted {
+                    return;
+                }
+                request.after_copy(|| panic!("a denied copy must not read the clipboard"));
+            })
+        };
+        let pending = prepare();
+        assert!(SelectionRead::begin().is_none());
+        drop(pending); // modifier release timed out before the callback ran
+        let denied = prepare();
+        denied(false);
+        drop(denied);
+        assert!(SelectionRead::begin().is_some());
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn rapid_repeats_keep_the_input_selection_focus_and_original_clipboard(
+    ) -> Result<(), slint::PlatformError> {
+        use i_slint_core::{platform::Clipboard::DefaultClipboard, window::WindowInner};
+        use slint::platform::{Key, WindowEvent};
+        use slint::ComponentHandle;
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let field = crate::ui::TextAskWindow::new()?;
+        field.set_query("Suflyor-1234".into());
+        field.show()?;
+        let window = field.window();
+        window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true))?;
+        let inner = WindowInner::from_pub(window);
+        assert!(inner.text_input_focused());
+        let platform = inner.context().platform();
+        platform.set_clipboard_text("previous", DefaultClipboard);
+        for text in [Key::Control.into(), slint::SharedString::from("a")] {
+            window.dispatch_event_with_result(WindowEvent::KeyPressed { text })?;
+        }
+        for text in [slint::SharedString::from("a"), Key::Control.into()] {
+            window.dispatch_event_with_result(WindowEvent::KeyReleased { text })?;
+        }
+
+        let request = SelectionRead::begin().unwrap();
+        let saved = platform.clipboard_text(DefaultClipboard).unwrap();
+        platform.set_clipboard_text("", DefaultClipboard);
+        copy_slint_selection(window);
+        let read_back = Rc::new(RefCell::new(Vec::new()));
+        let results = read_back.clone();
+        let target = field.clone_strong();
+        request.after_copy(move || {
+            let clipboard = WindowInner::from_pub(target.window()).context().platform();
+            results
+                .borrow_mut()
+                .push(clipboard.clipboard_text(DefaultClipboard).unwrap());
+            clipboard.set_clipboard_text(&saved, DefaultClipboard);
+        });
+        drop(request);
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(40));
+            assert!(SelectionRead::begin().is_none());
+            assert_eq!(field.get_query(), "Suflyor-1234");
+            assert!(inner.text_input_focused());
+        }
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(25));
+        assert_eq!(*read_back.borrow(), vec!["Suflyor-1234"]);
+        assert_eq!(
+            platform.clipboard_text(DefaultClipboard).as_deref(),
+            Some("previous")
+        );
+        assert!(SelectionRead::begin().is_some());
+        // A second copy without selecting again proves the selection survived.
+        copy_slint_selection(window);
+        assert_eq!(
+            platform.clipboard_text(DefaultClipboard).as_deref(),
+            Some("Suflyor-1234")
+        );
+        assert_eq!(field.get_query(), "Suflyor-1234");
+        assert!(inner.text_input_focused());
+        field.hide()?;
+        Ok(())
+    }
 }

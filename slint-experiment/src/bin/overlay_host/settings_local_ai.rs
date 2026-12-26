@@ -126,6 +126,151 @@ fn refresh_local_context_preview(
 static NOW_SHARED_CONFIG: std::sync::Mutex<Option<overlay_backend::config::SharedConfig>> =
     std::sync::Mutex::new(None);
 
+#[cfg(any(windows, target_os = "linux"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivationFailure {
+    Superseded,
+    Save,
+    Restore,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl ActivationFailure {
+    fn message(self, ru: bool) -> &'static str {
+        match (self, ru) {
+            (Self::Superseded, true) => "Переключение отменено. Текущий выбор сохранён.",
+            (Self::Superseded, false) => "Switch cancelled. Your current selection was kept.",
+            (Self::Save, true) => "Не удалось сохранить изменения. Прежние настройки сохранены.",
+            (Self::Save, false) => "Could not save the change. Your previous settings were kept.",
+            (Self::Restore, true) => {
+                "Не удалось сохранить изменения и запустить прежнюю модель. Запустите её повторно."
+            }
+            (Self::Restore, false) => {
+                "Could not save the change or restart the previous model. Start it again."
+            }
+        }
+    }
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn activation_current(
+    live: &overlay_backend::config::Config,
+    before: &overlay_backend::config::Config,
+) -> bool {
+    !live.deep_lock
+        && live.same_local_route(before)
+        && live.ai_local_context == before.ai_local_context
+        && live.ai_local_custom_gguf == before.ai_local_custom_gguf
+        && live.ai_local_recipe == before.ai_local_recipe
+        && live.ai_local_quality == before.ai_local_quality
+}
+
+// Call under the config write lock. Preserve unrelated changes made during startup.
+#[cfg(any(windows, target_os = "linux"))]
+fn save_activation(
+    live: &mut overlay_backend::config::Config,
+    before: &overlay_backend::config::Config,
+    cancelled: bool,
+    apply: impl FnOnce(&mut overlay_backend::config::Config),
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> Result<(), ActivationFailure> {
+    if cancelled || !activation_current(live, before) {
+        return Err(ActivationFailure::Superseded);
+    }
+    let mut next = live.clone();
+    apply(&mut next);
+    save(&next).map_err(|_| ActivationFailure::Save)?;
+    *live = next;
+    Ok(())
+}
+
+// Only a running, owned process is eligible for an automatic restart.
+// The caller holds the lifecycle lock until a catalog restart needs its own.
+#[cfg(any(windows, target_os = "linux"))]
+enum PreviousEngine {
+    Llama(overlay_backend::local_ai::ManagedLlamaChoice),
+    Strata(std::path::PathBuf, std::path::PathBuf),
+    Catalog,
+    None,
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+impl PreviousEngine {
+    fn capture(root: &std::path::Path, cfg: &overlay_backend::config::Config) -> Self {
+        use overlay_backend::local_ai as ai;
+        if let Some((dir, config)) = ai::running_strata_location() {
+            Self::Strata(dir, config)
+        } else if ai::is_managed_llama_config(cfg) && ai::owns_recorded_llama_process(root) {
+            Self::Llama(ai::ManagedLlamaChoice::from_config(
+                &cfg.ai_local_model,
+                cfg.ai_local_quality,
+                &cfg.ai_local_custom_gguf,
+                ai::LocalContextPreset::from_config(&cfg.ai_local_context),
+            ))
+        } else if ai::catalog::desktop::selected(cfg)
+            && ai::catalog::desktop::owns_endpoint(&cfg.ai_local_base_url)
+        {
+            Self::Catalog
+        } else {
+            Self::None
+        }
+    }
+
+    fn reject_candidate(
+        self,
+        error: ActivationFailure,
+        root: &std::path::Path,
+        cfg: &overlay_backend::config::SharedConfig,
+        before: &overlay_backend::config::Config,
+        children: &mut Vec<std::process::Child>,
+        release_for_catalog: impl FnOnce(),
+    ) -> ActivationFailure {
+        use overlay_backend::local_ai as ai;
+        // A confirmed switch has verified the first child as llama.cpp.
+        // Keep the independent Whisper server, if one was also launched.
+        let mut launched = std::mem::take(children).into_iter();
+        ai::terminate_servers(launched.next());
+        children.extend(launched);
+        let current = || activation_current(&cfg.read(), before);
+        if error == ActivationFailure::Superseded || !current() {
+            return ActivationFailure::Superseded;
+        }
+        let restored = match self {
+            Self::Llama(choice) => {
+                let (outcome, processes) = ai::restart_llama_server(root, choice);
+                if current() && ai::switch_commits_choice(outcome) {
+                    children.extend(processes);
+                    true
+                } else {
+                    ai::terminate_servers(processes);
+                    false
+                }
+            }
+            Self::Strata(dir, config) => {
+                let cancel = std::sync::atomic::AtomicBool::new(false);
+                let outcome = ai::start_strata_at(root, &dir, &config, &cancel, &|_| {});
+                if outcome == ai::StrataStart::Ready && !current() {
+                    ai::stop_strata();
+                }
+                outcome == ai::StrataStart::Ready
+            }
+            Self::Catalog => {
+                // resume acquires the AI and lifecycle permits itself.
+                release_for_catalog();
+                current() && ai::catalog::desktop::resume(cfg, false)
+            }
+            Self::None => true,
+        };
+        if !current() {
+            ActivationFailure::Superseded
+        } else if restored {
+            ActivationFailure::Save
+        } else {
+            ActivationFailure::Restore
+        }
+    }
+}
+
 /// Wire the local-AI installer Settings callbacks onto the Settings window.
 /// Moved VERBATIM out of `open_settings` (P1 domain split) — same captures, same
 /// behavior. Beyond `win` + `cfg`, the install closure captures `state` (for the
@@ -304,15 +449,43 @@ pub(crate) fn wire_local_ai(
                     };
                     overlay_backend::local_ai::stop_managed_servers(&opts.root, old_servers);
                 }
-                match overlay_backend::local_ai::install(&opts, &cancel, &on) {
-                    Ok(res) if download_only => {
-                        {
+                let mut activation_failure = None;
+                let installed = overlay_backend::local_ai::install(&opts, &cancel, &on)
+                    .and_then(|res| {
+                        let outcome = {
                             let mut c = cfg_t.write();
-                            overlay_backend::local_ai::apply_download_result(&mut c, &res);
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                eprintln!("[overlay-host] local-ai download config save failed: {e:#}");
+                            let cancelled = cancel.load(std::sync::atomic::Ordering::Relaxed);
+                            if download_only {
+                                let mut next = c.clone();
+                                overlay_backend::local_ai::apply_download_result(&mut next, &res);
+                                if next.stt_gigaam_dir == c.stt_gigaam_dir {
+                                    Ok(())
+                                } else if overlay_backend::config::save(&next).is_ok() {
+                                    *c = next;
+                                    Ok(())
+                                } else {
+                                    Err(ActivationFailure::Save)
+                                }
+                            } else {
+                                let stale = !install_routes_unchanged(&c, &before_install);
+                                save_activation(
+                                    &mut c,
+                                    &before_install,
+                                    cancelled || stale,
+                                    |next| overlay_backend::local_ai::apply_result(next, &res),
+                                    overlay_backend::config::save,
+                                )
                             }
+                        };
+                        if let Err(error) = outcome {
+                            activation_failure = Some(error);
+                            overlay_backend::local_ai::terminate_servers(res.servers);
+                            anyhow::bail!("local AI activation was not committed");
                         }
+                        Ok(res)
+                    });
+                match installed {
+                    Ok(res) if download_only => {
                         let cfg_done = cfg_t.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(w) = weak_t.upgrade() {
@@ -356,40 +529,7 @@ pub(crate) fn wire_local_ai(
                             overlay_backend::local_ai::primary_26b_allowed(res.hardware_profile);
                         let quality_present =
                             overlay_backend::local_ai::quality_model_present(&opts.root);
-                        let route_changed = {
-                            let mut c = cfg_t.write();
-                            if c.deep_lock
-                                || !c.same_local_route(&before_install)
-                                || cancel.load(std::sync::atomic::Ordering::Relaxed)
-                            {
-                                true
-                            } else {
-                                overlay_backend::local_ai::apply_result(&mut c, &res);
-                                if let Err(e) = overlay_backend::config::save(&c) {
-                                    eprintln!("[overlay-host] local-ai config save failed: {e:#}");
-                                }
-                                overlay_backend::ai::set_local_no_think(!c.ai_local_thinking);
-                                false
-                            }
-                        };
-                        if route_changed {
-                            overlay_backend::local_ai::terminate_servers(res.servers);
-                            let weak_done = weak_t.clone();
-                            let cfg_done = cfg_t.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(w) = weak_done.upgrade() {
-                                    w.set_local_ai_installing(false);
-                                    w.set_local_ai_status(SharedString::from(
-                                        if cfg_done.read().ui_is_ru() {
-                                            "Установка завершена, но за это время подключение изменилось — ваш выбор сохранён."
-                                        } else {
-                                            "Install finished, but your connection changed meanwhile — your selection was kept."
-                                        },
-                                    ));
-                                }
-                            });
-                            return;
-                        }
+                        overlay_backend::ai::set_local_no_think(!cfg_t.read().ai_local_thinking);
                         {
                             let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
                             s.local_ai_servers.extend(res.servers);
@@ -469,7 +609,7 @@ pub(crate) fn wire_local_ai(
                         let mut restored_servers = Vec::new();
                         let mut restored_label = None;
                         let mut restored_settings = None;
-                        if restore_previous {
+                        if restore_previous && activation_current(&cfg_t.read(), &before_install) {
                             let (outcome, restored) =
                                 overlay_backend::local_ai::restart_llama_server(
                                     &opts.root,
@@ -509,7 +649,12 @@ pub(crate) fn wire_local_ai(
                                 overlay_backend::local_ai::terminate_servers(restored);
                             }
                         }
-                        if restore_whisper {
+                        if restore_whisper && {
+                            let live = cfg_t.read();
+                            !live.deep_lock
+                                && live.stt_provider == before_install.stt_provider
+                                && live.stt_whisper_url == before_install.stt_whisper_url
+                        } {
                             restored_servers.extend(overlay_backend::local_ai::ensure_servers(
                                 &opts.root,
                                 false,
@@ -530,11 +675,11 @@ pub(crate) fn wire_local_ai(
                         {
                             eprintln!("[overlay-host] local-ai install failed: {e:#}");
                         }
-                        let msg = local_ai_stop_copy(
-                            &e,
-                            cfg_t.read().ui_is_ru(),
-                            ("Установить", "Install"),
-                        );
+                        let ru = cfg_t.read().ui_is_ru();
+                        let msg = match activation_failure {
+                            Some(failure) => failure.message(ru).to_owned(),
+                            None => local_ai_stop_copy(&e, ru, ("Установить", "Install")),
+                        };
                         let weak_err = weak_t.clone();
                         let overlay_err = overlay_t.clone();
                         let _ = slint::invoke_from_event_loop(move || {
@@ -857,7 +1002,8 @@ pub(crate) fn wire_local_ai(
                 // Backend frees :8080 owner-aware, relaunches with the chosen
                 // GGUF, and POLLS until it answers — returning the honest
                 // outcome (review #1/#2) instead of a blind "done".
-                let (outcome, started) = overlay_backend::local_ai::switch_local_model(
+                let rollback = PreviousEngine::capture(&root, &before_switch);
+                let (outcome, mut started) = overlay_backend::local_ai::switch_local_model(
                     &root,
                     previous,
                     target.clone(),
@@ -891,6 +1037,26 @@ pub(crate) fn wire_local_ai(
                     });
                     return;
                 }
+                let mut failure = None;
+                if switched {
+                    let result = save_activation(
+                        &mut cfg_t.write(),
+                        &before_switch,
+                        false,
+                        |c| overlay_backend::local_ai::apply_llama_choice(c, &root, &target),
+                        overlay_backend::config::save,
+                    );
+                    if let Err(error) = result {
+                        failure = Some(rollback.reject_candidate(
+                            error,
+                            &root,
+                            &cfg_t,
+                            &before_switch,
+                            &mut started,
+                            || drop(_ai_guard),
+                        ));
+                    }
+                }
                 let to_terminate = {
                     let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
                     // Reap only DEFINITIVELY-exited handles (Ok(Some)); keep
@@ -910,16 +1076,6 @@ pub(crate) fn wire_local_ai(
                 // (no-op when switched). No port sweep → whisper (:8081) is left
                 // alone.
                 overlay_backend::local_ai::terminate_servers(to_terminate);
-                // Commit the choice ONLY on a confirmed switch when route still stands.
-                if switched {
-                    let mut c = cfg_t.write();
-                    if !c.deep_lock && c.same_local_route(&before_switch) {
-                        overlay_backend::local_ai::apply_llama_choice(&mut c, &root, &target);
-                        if let Err(e) = overlay_backend::config::save(&c) {
-                            eprintln!("[overlay-host] quality switch save failed: {e:#}");
-                        }
-                    }
-                }
                 let weak_done = weak_t.clone();
                 let overlay_done = overlay_t.clone();
                 let cfg_done = cfg_t.clone();
@@ -935,7 +1091,9 @@ pub(crate) fn wire_local_ai(
                             w.set_quality_model_present(quality_present);
                         }
                         let ru = cfg_done.read().ui_is_ru();
-                        let status = if outcome
+                        let status = if let Some(error) = failure {
+                            error.message(ru).to_string()
+                        } else if outcome
                             == overlay_backend::local_ai::ModelSwitch::Switched
                             && custom_name.is_some()
                         {
@@ -1168,8 +1326,23 @@ pub(crate) fn wire_local_ai(
                     return;
                 };
                 let root = overlay_backend::local_ai::default_root();
+                let before_switch = cfg_t.read().clone();
+                if before_switch.deep_lock
+                    || !overlay_backend::local_ai::is_managed_llama_config(&before_switch)
+                {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak_t.upgrade() {
+                            w.set_model_switching(false);
+                            let c = cfg_t.read();
+                            refresh_local_context_controls(&w, &c);
+                            w.set_quality_status(ActivationFailure::Superseded.message(c.ui_is_ru()).into());
+                        }
+                    });
+                    return;
+                }
+                let rollback = PreviousEngine::capture(&root, &before_switch);
                 let (previous, want_whisper) = {
-                    let c = cfg_t.read();
+                    let c = &before_switch;
                     let previous_context =
                         overlay_backend::local_ai::LocalContextPreset::from_config(
                             &c.ai_local_context,
@@ -1185,7 +1358,7 @@ pub(crate) fn wire_local_ai(
                     )
                 };
                 let target = previous.with_context(target_context);
-                let (outcome, started) = overlay_backend::local_ai::switch_local_model(
+                let (outcome, mut started) = overlay_backend::local_ai::switch_local_model(
                     &root,
                     previous,
                     target,
@@ -1197,6 +1370,36 @@ pub(crate) fn wire_local_ai(
                         | overlay_backend::local_ai::ModelSwitch::RolledBack
                         | overlay_backend::local_ai::ModelSwitch::FallbackStarted
                 );
+                let mut failure = None;
+                if matches!(
+                    outcome,
+                    overlay_backend::local_ai::ModelSwitch::Switched
+                        | overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                ) {
+                    let result = save_activation(
+                        &mut cfg_t.write(),
+                        &before_switch,
+                        false,
+                        |c| {
+                            c.ai_local_context = target_context.as_config().to_string();
+                            if outcome == overlay_backend::local_ai::ModelSwitch::FallbackStarted {
+                                c.ai_local_quality = false;
+                                overlay_backend::local_ai::repair_managed_model_state_after_verification(c, &root);
+                            }
+                        },
+                        overlay_backend::config::save,
+                    );
+                    if let Err(error) = result {
+                        failure = Some(rollback.reject_candidate(
+                            error,
+                            &root,
+                            &cfg_t,
+                            &before_switch,
+                            &mut started,
+                            || drop(_ai_guard),
+                        ));
+                    }
+                }
                 let to_terminate = {
                     let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
                     s.local_ai_servers
@@ -1210,28 +1413,6 @@ pub(crate) fn wire_local_ai(
                 };
                 overlay_backend::local_ai::terminate_servers(to_terminate);
 
-                {
-                    let mut c = cfg_t.write();
-                    if outcome == overlay_backend::local_ai::ModelSwitch::Switched {
-                        c.ai_local_context = target_context.as_config().to_string();
-                    } else if outcome == overlay_backend::local_ai::ModelSwitch::FallbackStarted {
-                        c.ai_local_quality = false;
-                        c.ai_local_context = target_context.as_config().to_string();
-                        overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                            &mut c, &root,
-                        );
-                    }
-                    if matches!(
-                        outcome,
-                        overlay_backend::local_ai::ModelSwitch::Switched
-                            | overlay_backend::local_ai::ModelSwitch::FallbackStarted
-                    ) {
-                        if let Err(e) = overlay_backend::config::save(&c) {
-                            eprintln!("[overlay-host] local context switch save failed: {e:#}");
-                        }
-                    }
-                }
-
                 let weak_done = weak_t.clone();
                 let cfg_done = cfg_t.clone();
                 let overlay_done = overlay_t.clone();
@@ -1241,7 +1422,7 @@ pub(crate) fn wire_local_ai(
                         let c = cfg_done.read();
                         w.set_ai_local_quality(c.ai_local_quality);
                         refresh_local_context_controls(&w, &c);
-                        w.set_quality_status(SharedString::from(match outcome {
+                        let status = match outcome {
                             _ if !c.ui_is_ru() => context_outcome_en(outcome),
                             overlay_backend::local_ai::ModelSwitch::Switched => {
                                 "Готово: контекст применён."
@@ -1264,7 +1445,10 @@ pub(crate) fn wire_local_ai(
                             overlay_backend::local_ai::ModelSwitch::FailedToStart => {
                                 "Не удалось перезапустить локальный AI."
                             }
-                        }));
+                        };
+                        w.set_quality_status(SharedString::from(
+                            failure.map_or(status, |error| error.message(c.ui_is_ru())),
+                        ));
                     }
                     if let Some(o) = overlay_done.upgrade() {
                         o.set_active_stack(SharedString::from(active_stack_label(
@@ -1408,6 +1592,7 @@ pub(crate) fn wire_local_ai(
             }) else {
                 return; // another local-AI op is already running
             };
+            let before_download = cfg_c.read().clone();
             w.set_vision12b_downloading(true);
             w.set_quality_progress(0.0);
             w.set_vision12b_status(preparing_copy(cfg_c.read().ui_is_ru()));
@@ -1455,60 +1640,67 @@ pub(crate) fn wire_local_ai(
                 // download never blocks the watchdog. RAII release. A deep
                 // lock keeps the server unloaded — the download still lands,
                 // the restart is skipped (status offers the app-restart path).
-                let restart_allowed = {
-                    let c = cfg_t.read();
-                    c.ai_provider == "local" && c.ai_local_quality && !c.deep_lock
-                };
-                let restarted = if res.is_ok() && restart_allowed {
+                let mut save_failed = false;
+                let restarted = (|| {
+                    use overlay_backend::local_ai as ai;
+                    let eligible = || {
+                        !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                            && projector_target_unchanged(&cfg_t.read(), &before_download)
+                    };
+                    if res.is_err() || !eligible() {
+                        return false;
+                    }
                     let lifecycle_lock = {
                         let s = state_t.lock().unwrap_or_else(|p| p.into_inner());
                         s.local_ai_lock.clone()
                     };
-                    let Some(_ai_guard) =
-                        overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
-                    else {
-                        return;
+                    let Some(_ai_guard) = ai::blocking_acquire_lifecycle(&lifecycle_lock) else {
+                        return false;
                     };
-                    let (want_whisper, context) = {
-                        let c = cfg_t.read();
-                        (
-                            c.stt_provider == "whisper" && c.stt_whisper_url.contains(":8081"),
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    };
-                    let choice =
-                        overlay_backend::local_ai::ManagedLlamaChoice::new(true, context);
+                    if !eligible() || !ai::owns_recorded_llama_process(&root) {
+                        return false;
+                    }
+                    let context = ai::LocalContextPreset::from_config(&before_download.ai_local_context);
+                    let choice = ai::ManagedLlamaChoice::new(true, context);
+                    // The projector only affects the answer server. Leave speech alone.
                     let (outcome, started) =
-                        overlay_backend::local_ai::switch_local_model(
-                            &root,
-                            choice.clone(),
-                            choice,
-                            want_whisper,
-                        );
-                    let ok = outcome == overlay_backend::local_ai::ModelSwitch::Switched;
-                    {
-                        let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
-                        s.local_ai_servers
-                            .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-                        if ok {
-                            s.local_ai_servers.extend(started);
-                        } else {
-                            overlay_backend::local_ai::terminate_servers(started);
-                        }
-                    }
-                    if ok {
+                        ai::switch_local_model(&root, choice.clone(), choice, false);
+                    let (keep, enabled) = {
                         let mut c = cfg_t.write();
-                        overlay_backend::local_ai::set_local_vision(&mut c, &root, true);
-                        if let Err(e) = overlay_backend::config::save(&c) {
-                            eprintln!("[overlay-host] 26B vision state save failed: {e:#}");
+                        let keep = ai::switch_has_ready_server(outcome)
+                            && managed_projector_target(&c)
+                            && c.same_local_route(&before_download);
+                        let mut enabled = false;
+                        if keep
+                            && ai::switch_commits_choice(outcome)
+                            && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                            && projector_target_unchanged(&c, &before_download)
+                        {
+                            let mut next = c.clone();
+                            ai::set_local_vision(&mut next, &root, true);
+                            if managed_projector_target(&next)
+                                && next.ai_local_vision
+                                && next.vision_provider == "same"
+                            {
+                                if overlay_backend::config::save(&next).is_ok() {
+                                    *c = next;
+                                    enabled = true;
+                                } else {
+                                    save_failed = true;
+                                }
+                            }
                         }
+                        (keep, enabled)
+                    };
+                    if keep {
+                        let mut s = state_t.lock().unwrap_or_else(|p| p.into_inner());
+                        s.local_ai_servers.retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                        s.local_ai_servers.extend(started);
+                    } else {
+                        ai::terminate_servers(started);
                     }
-                    ok
-                } else {
-                    false
-                };
+                    enabled
+                })();
                 let weak_done = weak_t.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = weak_done.upgrade() else { return };
@@ -1516,25 +1708,24 @@ pub(crate) fn wire_local_ai(
                     match res {
                         Ok(()) => {
                             w.set_quality_vision_present(true);
-                            if cfg_t.read().ai_provider == "local" {
-                                w.set_ai_local_vision_available(restarted);
-                                w.set_ai_local_vision(restarted);
-                                w.set_vision_same_available(restarted);
-                            }
-                            if restarted {
+                            let c = cfg_t.read();
+                            let enabled = restarted && managed_projector_target(&c)
+                                && c.ai_local_vision && c.vision_provider == "same";
+                            if enabled {
+                                w.set_ai_local_vision_available(true);
+                                w.set_ai_local_vision(true);
+                                w.set_vision_same_available(true);
                                 w.set_vision_provider_index(
                                     super::settings_vision::vision_provider_index_from_id("same"),
                                 );
                             }
-                            let ru = cfg_t.read().ui_is_ru();
-                            let local = cfg_t.read().ai_provider == "local";
-                            w.set_vision12b_status(SharedString::from(match (restarted, local, ru) {
+                            w.set_vision12b_status(SharedString::from(match (enabled, save_failed, c.ui_is_ru()) {
                                 (true, _, true) => "Зрение 26B включено — скриншоты обрабатывает модель 26B.",
                                 (true, _, false) => "26B vision is on — screenshots now use 26B.",
-                                (false, false, true) => "Проектор 26B загружен. Выберите локальную модель, чтобы использовать зрение.",
-                                (false, false, false) => "The 26B projector is downloaded. Choose the local model to use vision.",
-                                (false, true, true) => "Проектор 26B загружен. Перезапустите приложение, чтобы включить зрение.",
-                                (false, true, false) => "The 26B projector is downloaded. Restart the app to turn on vision.",
+                                (_, true, true) => "Проектор 26B загружен. Не удалось сохранить настройки скриншотов.",
+                                (_, true, false) => "The 26B projector was downloaded. Could not save screenshot settings.",
+                                (_, false, true) => "Проектор 26B загружен. Настройки скриншотов не изменились.",
+                                (_, false, false) => "The 26B projector was downloaded. Screenshot settings are unchanged.",
                             }));
                         }
                         Err(e) => {
@@ -3138,6 +3329,95 @@ pub(crate) fn refresh_local_engine_controls(
     });
 }
 
+// A saved quality preference survives a switch to an external server.
+// Only the managed 26B model can use this particular projector.
+#[cfg(any(windows, target_os = "linux"))]
+fn managed_projector_target(c: &overlay_backend::config::Config) -> bool {
+    let active = c.ai_provider == "local" && c.ai_local_quality && !c.deep_lock;
+    active
+        && overlay_backend::local_ai::is_managed_llama_config(c)
+        && c.ai_local_custom_gguf.trim().is_empty()
+        && c.ai_local_model
+            .eq_ignore_ascii_case(overlay_backend::local_ai::ManagedModel::Primary26B.file_name())
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn projector_target_unchanged(
+    c: &overlay_backend::config::Config,
+    before: &overlay_backend::config::Config,
+) -> bool {
+    managed_projector_target(before)
+        && managed_projector_target(c)
+        && c.same_local_route(before)
+        && c.ai_local_context == before.ai_local_context
+        && vision_route_unchanged(c, before)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn install_routes_unchanged(
+    c: &overlay_backend::config::Config,
+    before: &overlay_backend::config::Config,
+) -> bool {
+    c.stt_provider == before.stt_provider
+        && c.stt_whisper_url == before.stt_whisper_url
+        && c.stt_whisper_model == before.stt_whisper_model
+        && c.stt_gigaam_dir == before.stt_gigaam_dir
+        && vision_route_unchanged(c, before)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn vision_route_unchanged(
+    c: &overlay_backend::config::Config,
+    before: &overlay_backend::config::Config,
+) -> bool {
+    c.ai_local_vision == before.ai_local_vision
+        && c.vision_provider == before.vision_provider
+        && c.vision_local_base_url == before.vision_local_base_url
+        && c.vision_local_model == before.vision_local_model
+        && c.vision_local_bearer == before.vision_local_bearer
+        && c.vision_base_url == before.vision_base_url
+        && c.vision_model == before.vision_model
+        && c.vision_bearer == before.vision_bearer
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+#[test]
+fn projector_activation_requires_the_same_managed_26b_route() {
+    use overlay_backend::config::{Config, LocalServerOwnership};
+    use overlay_backend::local_ai::{ManagedModel, LLAMA_BASE_URL};
+
+    let before = Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: LLAMA_BASE_URL.into(),
+        ai_local_model: ManagedModel::Primary26B.file_name().into(),
+        ai_local_quality: true,
+        ai_local_ownership: LocalServerOwnership::Managed,
+        vision_provider: "off".into(),
+        ..Config::default()
+    };
+    assert!(projector_target_unchanged(&before, &before));
+    let mut current = before.clone();
+    current.ai_local_ownership = LocalServerOwnership::External;
+    assert!(!projector_target_unchanged(&current, &current));
+    assert!(!projector_target_unchanged(&current, &before));
+    current.ai_local_base_url = "http://127.0.0.1:19001/v1".into();
+    assert!(!projector_target_unchanged(&current, &current));
+    let mut current = before.clone();
+    current.ai_local_model = "different.gguf".into();
+    assert!(!projector_target_unchanged(&current, &current));
+    let mut current = before.clone();
+    current.vision_provider = "local".into();
+    assert!(!projector_target_unchanged(&current, &before));
+    assert!(!install_routes_unchanged(&current, &before));
+    current = before.clone();
+    assert!(install_routes_unchanged(&current, &before));
+    current.stt_whisper_url = "http://127.0.0.1:19005".into();
+    assert!(!install_routes_unchanged(&current, &before));
+    current = before.clone();
+    current.deep_lock = true;
+    assert!(!projector_target_unchanged(&current, &before));
+}
+
 /// Wire the Strata engine and the engine switch (built-in llama.cpp or Strata).
 /// Both engines need the whole GPU, so a switch stops one before it starts
 /// the other, under the same busy flag and lifecycle lock as a model switch.
@@ -3833,6 +4113,7 @@ pub(crate) fn wire_strata(
                                 .to_string()
                         }
                     } else {
+                        let rollback = PreviousEngine::capture(&root, &before);
                         overlay_backend::local_ai::stop_strata();
                         let activate_answers = requested_choice.is_some();
                         let choice = requested_choice.unwrap_or_else(|| {
@@ -3877,6 +4158,7 @@ pub(crate) fn wire_strata(
                             let ready = overlay_backend::local_ai::switch_has_ready_server(outcome)
                                 && (cfg_t.read().ai_provider == "local"
                                     || overlay_backend::local_ai::switch_commits_choice(outcome));
+                            let mut failure = None;
                             if ready {
                                 let choice = if outcome
                                     == overlay_backend::local_ai::ModelSwitch::FallbackStarted
@@ -3891,31 +4173,45 @@ pub(crate) fn wire_strata(
                                 } else {
                                     choice
                                 };
-                                let mut c = cfg_t.write();
-                                if !c.deep_lock && c.same_local_route(&before) {
-                                    overlay_backend::local_ai::apply_llama_choice(
-                                        &mut c, &root, &choice,
+                                let result = {
+                                    let mut live = cfg_t.write();
+                                    let saved = save_activation(
+                                        &mut live,
+                                        &before,
+                                        cancel.load(std::sync::atomic::Ordering::Relaxed),
+                                        |c| {
+                                            overlay_backend::local_ai::apply_llama_choice(c, &root, &choice);
+                                            overlay_backend::local_ai::repair_managed_model_state_after_verification(c, &root);
+                                            if activate_answers {
+                                                c.ai_provider = "local".to_string();
+                                            }
+                                        },
+                                        overlay_backend::config::save,
                                     );
-                                    overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                        &mut c, &root,
-                                    );
-                                    if activate_answers {
-                                        c.ai_provider = "local".to_string();
-                                        overlay_backend::ai::set_local_no_think(
-                                            !c.ai_local_thinking,
-                                        );
+                                    if saved.is_ok() && activate_answers {
+                                        overlay_backend::ai::set_local_no_think(!live.ai_local_thinking);
                                     }
-                                    if let Err(e) = overlay_backend::config::save(&c) {
-                                        eprintln!("[overlay-host] built-in engine save failed: {e:#}");
+                                    saved
+                                };
+                                match result {
+                                    Ok(()) => started = children,
+                                    Err(error) => {
+                                        started = children;
+                                        failure = Some(rollback.reject_candidate(
+                                            error,
+                                            &root,
+                                            &cfg_t,
+                                            &before,
+                                            &mut started,
+                                            || drop(_ai_guard),
+                                        ));
+                                        strata_ready = overlay_backend::local_ai::strata_running();
                                     }
-                                    started = children;
-                                } else {
-                                    overlay_backend::local_ai::terminate_servers(children);
                                 }
                             } else {
                                 overlay_backend::local_ai::terminate_servers(children);
                             }
-                            match (ready, outcome, ru) {
+                            let status = match (ready, outcome, ru) {
                                 (true, overlay_backend::local_ai::ModelSwitch::FallbackStarted, true) => "Выбранная модель не запустилась; работает резервная модель.".to_string(),
                                 (true, overlay_backend::local_ai::ModelSwitch::FallbackStarted, false) => "The selected model did not start; the fallback model is running.".to_string(),
                                 (true, _, true) => "Готово: работает встроенный движок.".to_string(),
@@ -3928,7 +4224,8 @@ pub(crate) fn wire_strata(
                                     "The built-in engine did not start — check the local AI install."
                                         .to_string()
                                 }
-                            }
+                            };
+                            failure.map_or(status, |error| error.message(ru).to_owned())
                         }
                     }
                 };
@@ -3971,6 +4268,85 @@ pub(crate) fn wire_strata(
                 });
             });
         });
+    }
+}
+
+#[cfg(all(test, any(windows, target_os = "linux")))]
+mod activation_tests {
+    use super::{save_activation, ActivationFailure};
+    use overlay_backend::config::{Config, LocalServerOwnership};
+
+    #[test]
+    fn failed_model_save_keeps_the_live_route_and_its_key() {
+        let mut live = Config {
+            ai_provider: "cloud".into(),
+            ai_local_model: "previous".into(),
+            ai_local_bearer: "fixture".into(),
+            ai_local_ownership: LocalServerOwnership::External,
+            ..Config::default()
+        };
+        let before = live.clone();
+        let result = save_activation(
+            &mut live,
+            &before,
+            false,
+            |c| {
+                c.ai_provider = "local".into();
+                c.ai_local_model = "candidate".into();
+                c.ai_local_bearer.clear();
+                c.ai_local_ownership = LocalServerOwnership::Managed;
+            },
+            |next| {
+                assert_eq!(next.ai_local_model, "candidate");
+                anyhow::bail!("simulated write failure")
+            },
+        );
+        assert_eq!(result, Err(ActivationFailure::Save));
+        assert!(live.same_local_route(&before));
+        assert_eq!(live.ai_local_bearer, "fixture");
+    }
+
+    #[test]
+    fn stale_model_activation_never_writes_or_replaces_newer_settings() {
+        let before = Config::default();
+        for change in 0..4 {
+            let mut live = before.clone();
+            match change {
+                0 => live.deep_lock = true,
+                1 => live.ai_local_model = "newer".into(),
+                2 => live.ai_local_context = "other".into(),
+                _ => {}
+            }
+            let mut written = false;
+            let result = save_activation(
+                &mut live,
+                &before,
+                change == 3,
+                |c| c.ai_local_model = "stale".into(),
+                |_| {
+                    written = true;
+                    Ok(())
+                },
+            );
+            assert_eq!(result, Err(ActivationFailure::Superseded));
+            assert!(!written);
+            assert_ne!(live.ai_local_model, "stale");
+        }
+        let mut live = before.clone();
+        live.stealth_enabled = !before.stealth_enabled;
+        let result = save_activation(
+            &mut live,
+            &before,
+            false,
+            |c| c.ai_local_model = "candidate".into(),
+            |next| {
+                assert_ne!(next.stealth_enabled, before.stealth_enabled);
+                Ok(())
+            },
+        );
+        assert_eq!(result, Ok(()));
+        assert_eq!(live.ai_local_model, "candidate");
+        assert_ne!(live.stealth_enabled, before.stealth_enabled);
     }
 }
 

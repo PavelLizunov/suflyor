@@ -87,6 +87,9 @@ impl Chord {
                 key.key,
                 Code::KeyA | Code::KeyC | Code::KeyV | Code::KeyX | Code::KeyY | Code::KeyZ
             )
+            || (key.key == Code::KeyZ
+                && (key.mods == (Modifiers::CONTROL | Modifiers::SHIFT)
+                    || key.mods == (Modifiers::SUPER | Modifiers::SHIFT)))
             || (key.mods == Modifiers::ALT && key.key == Code::F4)
             || (key.mods == Modifiers::SUPER && matches!(key.key, Code::KeyL | Code::KeyQ))
         {
@@ -146,6 +149,10 @@ pub(super) struct Binding {
     pub action: Action,
     pub chord: Chord,
     pub active: bool,
+    // A delayed Hyprland sender must identify the exact installation, not
+    // just the physical chord, which can recur after a reload or an undo.
+    #[cfg(target_os = "linux")]
+    pub registration: u64,
 }
 
 pub(super) fn load(saved: &Overrides) -> Vec<Binding> {
@@ -160,6 +167,8 @@ pub(super) fn load(saved: &Overrides) -> Vec<Binding> {
                 action,
                 chord,
                 active: false,
+                #[cfg(target_os = "linux")]
+                registration: 0,
             })
         })
         .collect();
@@ -190,6 +199,13 @@ pub(super) fn load(saved: &Overrides) -> Vec<Binding> {
 pub(super) trait Registration {
     fn register(&self, row: &Binding) -> bool;
     fn unregister(&self, row: &Binding) -> bool;
+
+    /// A native unregister refusal leaves the old registration in place.
+    /// Hyprland has a separate readback, so a failure can also mean that
+    /// the operation succeeded and only its confirmation was lost.
+    fn recover_after_unregister_error(&self, _old: &Binding) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -224,12 +240,17 @@ pub(super) fn replace(
         action: old.action,
         chord,
         active: true,
+        #[cfg(target_os = "linux")]
+        registration: super::wayland::next_registration(),
     };
     if !os.register(&new) {
         return Err(Failure::Unavailable);
     }
     if old.active && !os.unregister(&old) {
-        return Err(if os.unregister(&new) {
+        let removed = os.unregister(&new);
+        let restored = os.recover_after_unregister_error(&old);
+        rows[index].active = restored;
+        return Err(if removed && restored {
             Failure::Unavailable
         } else {
             Failure::Restore

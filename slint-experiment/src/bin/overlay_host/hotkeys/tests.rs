@@ -9,6 +9,7 @@ struct Mock {
     owned: RefCell<HashSet<u32>>,
     reject: Cell<Option<u32>>,
     stuck: Cell<Option<u32>>,
+    lost_ack: Cell<Option<u32>>,
 }
 
 impl Registration for Mock {
@@ -18,7 +19,13 @@ impl Registration for Mock {
     }
     fn unregister(&self, row: &Binding) -> bool {
         let id = row.chord.key.id();
-        self.stuck.get() != Some(id) && self.owned.borrow_mut().remove(&id)
+        self.stuck.get() != Some(id)
+            && self.owned.borrow_mut().remove(&id)
+            && self.lost_ack.get() != Some(id)
+    }
+    fn recover_after_unregister_error(&self, old: &Binding) -> bool {
+        let intact = self.owned.borrow().contains(&old.chord.key.id());
+        intact || self.register(old)
     }
 }
 
@@ -73,6 +80,9 @@ fn parsing_uses_physical_keys_and_keeps_normal_typing_and_copy_available() {
         "Ctrl+V",
         "Command+C",
         "Ctrl+X",
+        "Ctrl+Shift+Z",
+        "Super+Shift+Z",
+        "Command+Shift+Z",
         "Alt+F4",
         "Super+L",
         "Ctrl+Enter",
@@ -165,4 +175,36 @@ fn retrying_an_inactive_shortcut_registers_it_again() {
     assert!(rows[0].active);
     replace(&mut rows, 0, same, &os, |_| panic!()).unwrap();
     assert_eq!(os.owned.borrow().len(), 1);
+}
+
+#[test]
+fn lost_unbind_reply_recovers_the_old_key_or_makes_the_same_key_retryable() {
+    let (mut rows, os) = setup();
+    let before = os.owned.borrow().clone();
+    let old = rows[0].chord.clone();
+    let new = Chord::parse("Ctrl+K").unwrap();
+    os.lost_ack.set(Some(old.key.id()));
+    assert_eq!(
+        replace(&mut rows, 0, new.clone(), &os, |_| panic!()),
+        Err(Failure::Unavailable)
+    );
+    assert_eq!(*os.owned.borrow(), before);
+    assert_eq!(rows[0].chord, old);
+    assert!(rows[0].active);
+
+    // Another application wins the old key during the failed readback.
+    os.reject.set(Some(old.key.id()));
+    assert_eq!(
+        replace(&mut rows, 0, new.clone(), &os, |_| panic!()),
+        Err(Failure::Restore)
+    );
+    assert!(!os.owned.borrow().contains(&new.key.id()));
+    assert!(!os.owned.borrow().contains(&old.key.id()));
+    assert_eq!(rows[0].chord, old);
+    assert!(!rows[0].active);
+
+    os.reject.set(None);
+    replace(&mut rows, 0, old, &os, |_| true).unwrap();
+    assert!(rows[0].active);
+    assert_eq!(*os.owned.borrow(), before);
 }

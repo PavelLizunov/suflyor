@@ -1,8 +1,8 @@
 //! Load + downmix a session's saved recordings for in-app playback (ТЗ2b).
 //!
 //! Mix separate Opus or legacy WAV tracks on the same 16 kHz timeline.
-//! Timestamp padding preserves idle gaps. Device startup skew and gaps beyond
-//! the recorder's padding budget may still affect alignment.
+//! Timestamp padding preserves idle gaps. Devices can start at slightly
+//! different times, and older recordings may already have shortened gaps.
 
 use crate::audio::AudioSource;
 use crate::recorder::TtsMaskSpan;
@@ -10,15 +10,28 @@ use crate::recording_storage::plain_metadata;
 use anyhow::{bail, Result};
 use std::path::{Path, PathBuf};
 
+/// A crash before the first flush leaves a zero-length file. Dropping an
+/// unfinished writer can also leave just its two single-packet Ogg headers
+/// (28 bytes of framing per page, 19-byte OpusHead and 23-byte OpusTags).
+/// Do not shadow an older playable WAV with an empty replacement.
+fn has_payload(path: &Path) -> bool {
+    let header_bytes = if path.extension().is_some_and(|ext| ext == "opus") {
+        2 * 28 + 19 + 23
+    } else {
+        44
+    };
+    plain_metadata(path, false).is_ok_and(|meta| meta.len() > header_bytes)
+}
+
 /// Resolve one saved channel, preferring its Ogg Opus file when present and
 /// otherwise retaining the legacy per-track WAV independently.
 pub(crate) fn track_path(session_dir: &Path, stem: &str) -> Option<PathBuf> {
     let opus = session_dir.join(format!("{stem}.opus"));
-    if plain_metadata(&opus, false).is_ok() {
+    if has_payload(&opus) {
         return Some(opus);
     }
     let wav = session_dir.join(format!("{stem}.wav"));
-    plain_metadata(&wav, false).ok().map(|_| wav)
+    has_payload(&wav).then_some(wav)
 }
 
 /// Sum two i16 PCM channels into one (clamped to i16), padding the shorter with
@@ -217,7 +230,7 @@ pub fn has_tracks_in(dir: &Path) -> bool {
     plain_metadata(dir, true).is_ok()
         && ["mic.opus", "system.opus", "mic.wav", "system.wav"]
             .iter()
-            .any(|name| plain_metadata(&dir.join(name), false).is_ok())
+            .any(|name| has_payload(&dir.join(name)))
 }
 
 /// Mixed playback PCM for an archived session by id (its `recordings/<id>/`).
@@ -569,6 +582,23 @@ mod tests {
         let mut writer = crate::recording_opus::Writer::create(path).unwrap();
         writer.write(samples).unwrap();
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn interrupted_first_page_cannot_hide_a_playable_legacy_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let opus = dir.join("system.opus");
+        let wav = dir.join("system.wav");
+        let writer = crate::recording_opus::Writer::create(&opus).unwrap();
+        assert!(!has_tracks_in(dir));
+        drop(writer);
+        assert!(!has_tracks_in(dir));
+        write_wav(&wav, &[1800; 320]);
+        assert!(has_tracks_in(dir));
+        assert_eq!(track_path(dir, "system").as_deref(), Some(wav.as_path()));
+        assert_eq!(system_recording_ms_in_dir(dir), Some(20));
+        assert_eq!(load_mixed_from_dir(dir).unwrap().0.len(), 320);
     }
 
     #[test]

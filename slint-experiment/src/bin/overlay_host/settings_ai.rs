@@ -41,9 +41,13 @@ static MACOS_DRAFT_KEY_URL: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 pub(crate) fn clear_macos_local_draft() {
     MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
-    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
+    ModelTarget::Local
+        .generation()
+        .fetch_add(1, Ordering::Relaxed);
     *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
-    *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    *MACOS_DRAFT_KEY_URL
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = None;
 }
 
 /// Handle edits to the macOS local server URL or bearer fields: invalidate any
@@ -53,11 +57,15 @@ pub(crate) fn clear_macos_local_draft() {
 #[cfg(target_os = "macos")]
 pub(super) fn on_macos_local_draft_edited(win: &SettingsWindow, url_changed: bool) {
     MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
-    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
+    ModelTarget::Local
+        .generation()
+        .fetch_add(1, Ordering::Relaxed);
     *MACOS_LOCAL_DRAFT.lock().unwrap_or_else(|p| p.into_inner()) = None;
     win.set_ai_local_test_result(SharedString::default());
     if url_changed {
-        *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *MACOS_DRAFT_KEY_URL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = None;
         win.set_ai_local_bearer_input(SharedString::default());
         win.set_ai_local_models(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
         win.set_ai_local_model_index(-1);
@@ -71,7 +79,9 @@ pub(super) fn on_macos_local_draft_edited(win: &SettingsWindow, url_changed: boo
             )
             .ok()
         };
-        *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = next_origin;
+        *MACOS_DRAFT_KEY_URL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = next_origin;
     }
 }
 
@@ -140,7 +150,9 @@ fn macos_local_draft_models(win: &SettingsWindow, cfg: &overlay_backend::config:
         return;
     };
     let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
+    ModelTarget::Local
+        .generation()
+        .fetch_add(1, Ordering::Relaxed);
     win.set_ai_local_test_result(SharedString::from(if ru {
         "Загружаю модели…"
     } else {
@@ -242,13 +254,9 @@ pub(crate) fn verify_and_apply_macos_local(
 ) {
     let before = cfg.read().clone();
     let ru = before.ui_is_ru();
-    let Ok(endpoint) = resolve_local_draft_endpoint(
-        &before,
-        draft_url,
-        typed_key,
-        typed_key_bound_url,
-        model,
-    ) else {
+    let Ok(endpoint) =
+        resolve_local_draft_endpoint(&before, draft_url, typed_key, typed_key_bound_url, model)
+    else {
         win.set_ai_local_test_result(SharedString::from(if ru {
             "Введите HTTP- или HTTPS-адрес сервера."
         } else {
@@ -260,7 +268,9 @@ pub(crate) fn verify_and_apply_macos_local(
         return;
     }
     let generation = MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst) + 1;
-    ModelTarget::Local.generation().fetch_add(1, Ordering::Relaxed);
+    ModelTarget::Local
+        .generation()
+        .fetch_add(1, Ordering::Relaxed);
     win.set_ai_local_test_result(SharedString::from(if ru {
         "Проверка…"
     } else {
@@ -321,12 +331,18 @@ pub(crate) fn verify_and_apply_macos_local(
                     w.set_ai_provider_index(1);
                     w.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.as_str()));
                     w.set_ai_local_bearer_input(SharedString::default());
-                    *MACOS_DRAFT_KEY_URL.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    *MACOS_DRAFT_KEY_URL
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()) = None;
                     w.set_ai_local_models(ModelRc::new(VecModel::from(
                         list.into_iter().map(SharedString::from).collect::<Vec<_>>(),
                     )));
                     w.set_ai_local_model_index(picked_idx);
                     w.set_ai_local_vision(c.ai_local_vision);
+                    w.set_vision_local_base_url_input(c.vision_local_base_url.as_str().into());
+                    w.set_vision_local_model_input(c.vision_local_model.as_str().into());
+                    w.set_vision_local_bearer_input(SharedString::default());
+                    w.set_vision_test_result(SharedString::default());
                     w.set_vision_same_available(c.ai_local_vision);
                     w.set_vision_provider_index(
                         super::settings_vision::vision_provider_index_from_id(&c.vision_provider),
@@ -397,6 +413,28 @@ fn clear_cloud_vision_on_route_change(next: &mut overlay_backend::config::Config
     if next.ai_provider == "cloud" && next.vision_provider == "same" {
         next.vision_provider = "off".into();
     }
+}
+
+// The macOS bridge editor saves the address separately from the text key.
+// An inactive screenshot profile may still inherit the old bridge address.
+fn apply_bridge_url_change(next: &mut overlay_backend::config::Config, url: String) -> bool {
+    let changed = overlay_backend::ai::normalize_compatible_base_url(&next.ai_base_url)
+        .ok()
+        .as_deref()
+        != Some(url.as_str());
+    let cleared = changed && !next.ai_bearer.is_empty();
+    if changed {
+        settings_server::retain_vision_token_origin(
+            &mut next.vision_base_url,
+            &mut next.vision_bearer,
+            &next.ai_base_url,
+            &url,
+        );
+        next.ai_bearer.clear();
+        clear_cloud_vision_on_route_change(next);
+    }
+    next.ai_base_url = url;
+    cleared
 }
 
 fn build_codex_reasoning_options(
@@ -1323,13 +1361,7 @@ pub(crate) fn wire_ai_settings(
             let cleared = {
                 let mut c = cfg_c.write();
                 let mut next = c.clone();
-                let changed = overlay_backend::ai::normalize_compatible_base_url(&c.ai_base_url).ok().as_deref() != Some(trimmed.as_str());
-                let cleared = changed && !c.ai_bearer.is_empty();
-                if cleared { next.ai_bearer.clear(); }
-                if changed {
-                    clear_cloud_vision_on_route_change(&mut next);
-                }
-                next.ai_base_url = trimmed;
+                let cleared = apply_bridge_url_change(&mut next, trimmed);
                 if overlay_backend::config::save(&next).is_err() {
                     if let Some(w) = weak.upgrade() {
                         w.set_ai_bridge_test_result(if c.ui_is_ru() { "Не удалось сохранить адрес." } else { "Could not save the address." }.into());
@@ -3399,6 +3431,34 @@ mod model_picker_tests {
     }
 
     #[test]
+    fn macos_bridge_change_pins_even_an_inactive_screenshot_key() {
+        use overlay_backend::config::Config;
+        let a = "https://a.invalid/v1";
+        let b = "https://b.invalid/v1";
+        for provider in ["off", "local", "cloud", "same"] {
+            for answer_key in ["", "text-a"] {
+                let mut cfg = Config {
+                    ai_provider: "cloud".into(),
+                    ai_base_url: a.into(),
+                    ai_bearer: answer_key.into(),
+                    vision_provider: provider.into(),
+                    vision_bearer: "image-a".into(),
+                    ..Config::default()
+                };
+                assert_eq!(
+                    super::apply_bridge_url_change(&mut cfg, b.into()),
+                    !answer_key.is_empty()
+                );
+                assert_eq!(cfg.ai_base_url, b);
+                assert!(cfg.ai_bearer.is_empty());
+                cfg.vision_provider = "cloud".into();
+                let vision = cfg.vision_endpoint().map(|ep| (ep.base_url, ep.bearer));
+                assert_eq!(vision, Some((a.into(), "image-a".into())));
+            }
+        }
+    }
+
+    #[test]
     fn codex_vision_suggestion_and_apply_follow_explicit_truth_table() {
         use super::{apply_codex_vision_choice, codex_suggested_vision};
         use overlay_backend::config::Config;
@@ -3454,14 +3514,9 @@ mod model_picker_tests {
         };
 
         // Selecting discovered server B with empty input MUST NEVER attach server A's bearer.
-        let ep_b_open = resolve_local_draft_endpoint(
-            &cfg,
-            "http://127.0.0.1:19102/v1",
-            "",
-            None,
-            "model-b",
-        )
-        .expect("valid url B");
+        let ep_b_open =
+            resolve_local_draft_endpoint(&cfg, "http://127.0.0.1:19102/v1", "", None, "model-b")
+                .expect("valid url B");
         assert_eq!(ep_b_open.base_url, "http://127.0.0.1:19102/v1");
         assert!(
             ep_b_open.bearer.is_empty(),
@@ -3508,6 +3563,53 @@ mod model_picker_tests {
         assert_eq!(cfg.vision_provider, "off");
         assert_eq!(cfg.vision_local_base_url, "http://127.0.0.1:19101/v1");
         assert_eq!(cfg.ai_local_ownership, LocalServerOwnership::External);
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn macos_verified_local_change_preserves_inherited_vision_until_edited() {
+        use super::super::settings_vision::save_vision_form;
+        use super::{resolve_local_draft_endpoint, settings_server};
+        use overlay_backend::config::{Config, LocalServerOwnership};
+
+        let a = "http://127.0.0.1:19101/v1";
+        let b = "http://127.0.0.1:19102/v1";
+        for separate_key in ["", "images-a"] {
+            let mut cfg = Config {
+                ai_provider: "local".into(),
+                ai_local_base_url: a.into(),
+                ai_local_bearer: "text-a".into(),
+                ai_local_model: "model-a".into(),
+                ai_local_ownership: LocalServerOwnership::External,
+                vision_provider: "local".into(),
+                vision_local_bearer: separate_key.into(),
+                ..Config::defaults()
+            };
+            let endpoint = resolve_local_draft_endpoint(&cfg, b, "text-b", Some(b), "model-b")
+                .expect("valid draft");
+            settings_server::save_verified(&mut cfg, endpoint, |_| Ok::<(), ()>(()))
+                .expect("saved");
+            assert_eq!(cfg.vision_local_base_url, a);
+            assert_eq!(cfg.vision_local_model, "model-a");
+            let expected = if separate_key.is_empty() {
+                "text-a"
+            } else {
+                separate_key
+            };
+            save_vision_form(&mut cfg, true, a, "images", "", |_| Ok(())).expect("same address");
+            let vision = cfg
+                .vision_endpoint()
+                .expect("separate vision remains enabled");
+            assert_eq!(vision.base_url, a);
+            assert_eq!(vision.bearer, expected);
+
+            // Reverting the image address to blank must use only B's own credentials.
+            save_vision_form(&mut cfg, true, "", "images", "", |_| Ok(())).expect("inherit B");
+            let vision = cfg.vision_endpoint().expect("vision inherits text");
+            assert_eq!(vision.base_url, b);
+            assert_eq!(vision.bearer, "text-b");
+            assert!(cfg.vision_local_bearer.is_empty());
+        }
     }
 
     #[test]

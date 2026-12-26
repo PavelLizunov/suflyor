@@ -118,7 +118,11 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("blank = same as the answers bridge", []) : ""
           text: root.win ? root.win.prop("vision-base-url-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-base-url-input", text)
+          onTextEdited: {
+            if (!root.win || !root.service) return
+            root.service.client.set(root.win.winId, "vision-bearer-input", "")
+            root.service.client.set(root.win.winId, "vision-base-url-input", text)
+          }
         }
       }
       C.SettingsRow {
@@ -143,12 +147,6 @@ Column {
         onClicked: {
           if (!root.win || !root.service) return
           root.service.client.call(root.win.winId, "vision-base-url-save", [root.win.prop("vision-base-url-input", "")])
-          root.service.client.call(root.win.winId, "vision-model-save", [root.win.prop("vision-model-input", "")])
-          var key = root.win.prop("vision-bearer-input", "")
-          if (key !== "") {
-            root.service.client.call(root.win.winId, "vision-bearer-save", [key])
-            root.service.client.set(root.win.winId, "vision-bearer-input", "")
-          }
         }
       }
     }
@@ -163,7 +161,11 @@ Column {
           // Literal URL in Slint; pass through the same visible-text route.
           placeholderText: root.service ? root.service.tr("http://127.0.0.1:8082/v1", []) : ""
           text: root.win ? root.win.prop("vision-local-base-url-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-base-url-input", text)
+          onTextEdited: {
+            if (!root.win || !root.service) return
+            root.service.client.set(root.win.winId, "vision-local-bearer-input", "")
+            root.service.client.set(root.win.winId, "vision-local-base-url-input", text)
+          }
         }
       }
       C.SettingsRow {
@@ -188,12 +190,6 @@ Column {
         onClicked: {
           if (!root.win || !root.service) return
           root.service.client.call(root.win.winId, "vision-local-base-url-save", [root.win.prop("vision-local-base-url-input", "")])
-          root.service.client.call(root.win.winId, "vision-local-model-save", [root.win.prop("vision-local-model-input", "")])
-          var key = root.win.prop("vision-local-bearer-input", "")
-          if (key !== "") {
-            root.service.client.call(root.win.winId, "vision-local-bearer-save", [key])
-            root.service.client.set(root.win.winId, "vision-local-bearer-input", "")
-          }
         }
       }
     }

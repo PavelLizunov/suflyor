@@ -115,6 +115,75 @@ impl ChannelReader {
     }
 }
 
+/// The archive may use an existing transcript when audio cannot be read.
+/// A busy recording or an STT failure must not trigger that fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingIssue {
+    Busy,
+    Unreadable,
+}
+
+impl std::fmt::Display for RecordingIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Busy => "recording is in use",
+            Self::Unreadable => "recording is unavailable or incomplete",
+        })
+    }
+}
+
+struct Track {
+    source: AudioSource,
+    reader: ChannelReader,
+    samples: u64,
+}
+
+/// Open both tracks and validate their lengths before the first paid
+/// request. Hold the same lease as recording, retention and archiving until
+/// the last window has been read, including while waiting for cloud STT.
+fn prepare_tracks(dir: &Path) -> Result<(crate::recording_storage::RecordingLease, Vec<Track>)> {
+    let lease =
+        crate::recording_storage::RecordingLease::acquire(dir).context(RecordingIssue::Busy)?;
+    let mut tracks = Vec::with_capacity(2);
+    for (stem, source) in [("mic", AudioSource::Mic), ("system", AudioSource::System)] {
+        let Some(path) = crate::session_audio::track_path(dir, stem) else {
+            continue;
+        };
+        let (reader, samples) = if path.extension().is_some_and(|ext| ext == "opus") {
+            let reader =
+                crate::recording_opus::Reader::open(&path).context(RecordingIssue::Unreadable)?;
+            let len = reader.len_samples();
+            (ChannelReader::Opus(Box::new(reader)), len)
+        } else {
+            let reader = hound::WavReader::open(&path).context(RecordingIssue::Unreadable)?;
+            validate_wav_spec(&reader.spec()).context(RecordingIssue::Unreadable)?;
+            let len = u64::from(reader.len());
+            // Hound trusts the data length in the header. A torn WAV may
+            // claim more PCM than the file can hold even with no extra chunks.
+            let bytes = std::fs::metadata(&path)
+                .context(RecordingIssue::Unreadable)?
+                .len();
+            (len * 2 + 44 <= bytes)
+                .then_some(())
+                .context(RecordingIssue::Unreadable)?;
+            (ChannelReader::Wav(reader.into_samples::<i16>()), len)
+        };
+        guard_reasonable_len(samples).context(RecordingIssue::Unreadable)?;
+        if samples > 0 {
+            tracks.push(Track {
+                source,
+                reader,
+                samples,
+            });
+        }
+    }
+    if tracks.is_empty() {
+        return Err(anyhow::anyhow!("no usable recording channels"))
+            .context(RecordingIssue::Unreadable);
+    }
+    Ok((lease, tracks))
+}
+
 /// Guard a channel's streamed re-transcription length from cheap metadata
 /// before decoding any audio.
 fn guard_reasonable_len(total_samples: u64) -> Result<()> {
@@ -214,7 +283,8 @@ pub async fn transcribe_session(
     on_progress: &impl Fn(Progress),
 ) -> Result<Vec<TranscriptLine>> {
     let dir = crate::session_audio::session_dir_in(&recorder::recordings_dir()?, session_id)
-        .context("no recordings found for this session")?;
+        .context(RecordingIssue::Unreadable)?;
+    let (_lease, tracks) = prepare_tracks(&dir)?;
     // Snapshot the STT config once (provider, language, whisper prompt).
     let (backend, language, whisper_prompt) = {
         let c = cfg.read();
@@ -225,9 +295,7 @@ pub async fn transcribe_session(
         )
     };
 
-    // Fail fast (mirror `start_session_inner`'s pre-flight) BEFORE loading any
-    // recording into RAM: a misconfigured backend should error in milliseconds, not
-    // after reading up to ~230 MB/channel only to fail inside `transcribe_once`.
+    // Check the backend before decoding or sending any audio.
     match &backend {
         SttBackendCfg::Cloud { api_key, .. } if api_key.trim().is_empty() => {
             bail!("cloud STT is not configured (empty API key)");
@@ -250,37 +318,16 @@ pub async fn transcribe_session(
     };
 
     let mut texts = [String::new(), String::new()]; // [mic, system]
-    for (idx, stem, source) in [
-        (0usize, "mic", AudioSource::Mic),
-        (1, "system", AudioSource::System),
-    ] {
-        let Some(path) = crate::session_audio::track_path(&dir, stem) else {
-            continue;
+    for Track {
+        source,
+        mut reader,
+        samples: total_samples,
+    } in tracks
+    {
+        let (idx, file) = match source {
+            AudioSource::Mic => (0, "mic"),
+            AudioSource::System => (1, "system"),
         };
-        let file = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or(stem)
-            .to_string();
-        // v0.17.0 — STREAM the channel in per-backend windows instead of one
-        // full-file load + one giant inference (план B: 7-8 h recordings).
-        let (mut stream, total_samples) =
-            if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
-                let reader = crate::recording_opus::Reader::open(&path)
-                    .with_context(|| format!("open {}", path.display()))?;
-                let total_samples = reader.len_samples();
-                (ChannelReader::Opus(Box::new(reader)), total_samples)
-            } else {
-                let reader = hound::WavReader::open(&path)
-                    .with_context(|| format!("open {}", path.display()))?;
-                validate_wav_spec(&reader.spec()).with_context(|| format!("load {file}"))?;
-                let total_samples = u64::from(reader.len());
-                (
-                    ChannelReader::Wav(reader.into_samples::<i16>()),
-                    total_samples,
-                )
-            };
-        guard_reasonable_len(total_samples)?;
         let chunk = usize::try_from(chunk_secs(&backend) * u64::from(recorder::SAMPLE_RATE))
             .unwrap_or(usize::MAX);
         let n_chunks = usize::try_from(total_samples.div_ceil(chunk as u64)).unwrap_or(1);
@@ -296,7 +343,7 @@ pub async fn transcribe_session(
                 part,
                 n_chunks,
             )));
-            let mut buf = stream
+            let mut buf = reader
                 .read_chunk(chunk)
                 .with_context(|| format!("load {file}"))?;
             if buf.is_empty() {
@@ -380,6 +427,73 @@ pub async fn retranscribe_and_summarize(
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preflight_keeps_the_good_channel_and_holds_the_recording_until_done() -> Result<()> {
+        use crate::recording_storage::RecordingLease;
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mic = dir.join("mic.opus");
+        let system = dir.join("system.opus");
+        std::fs::write(&system, [])?;
+        let mut writer = crate::recording_opus::Writer::create(&mic)?;
+        writer.write(&[0; 900])?;
+        writer.finish()?;
+        let (lease, mut tracks) = prepare_tracks(dir)?;
+        assert_eq!(tracks.len(), 1);
+        assert!(matches!(tracks[0].source, AudioSource::Mic));
+        assert_eq!(tracks[0].reader.read_chunk(1000)?.len(), 900);
+        assert!(RecordingLease::acquire(dir).is_none());
+        let busy = prepare_tracks(dir).err().unwrap();
+        assert_eq!(
+            busy.downcast_ref::<RecordingIssue>(),
+            Some(&RecordingIssue::Busy)
+        );
+        drop(lease);
+        assert!(RecordingLease::acquire(dir).is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn preflight_rejects_a_broken_second_track_before_consuming_the_first() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let mut writer = crate::recording_opus::Writer::create(&dir.join("mic.opus"))?;
+        writer.write(&[2000; 320])?;
+        writer.finish()?;
+        let system = dir.join("system.wav");
+        let mut writer = hound::WavWriter::create(
+            &system,
+            hound::WavSpec {
+                channels: 1,
+                sample_rate: recorder::SAMPLE_RATE,
+                bits_per_sample: 16,
+                sample_format: hound::SampleFormat::Int,
+            },
+        )?;
+        for _ in 0..40 {
+            writer.write_sample(1234i16)?;
+        }
+        writer.finalize()?;
+        assert_eq!(prepare_tracks(dir)?.1.len(), 2);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&system)?
+            .set_len(50)?;
+        let err = prepare_tracks(dir).err().unwrap();
+        assert_eq!(
+            err.downcast_ref::<RecordingIssue>(),
+            Some(&RecordingIssue::Unreadable)
+        );
+        std::fs::write(dir.join("system.opus"), [0; 130])?;
+        let err = prepare_tracks(dir).err().unwrap();
+        assert_eq!(
+            err.downcast_ref::<RecordingIssue>(),
+            Some(&RecordingIssue::Unreadable)
+        );
+        assert!(crate::recording_storage::RecordingLease::acquire(dir).is_some());
+        Ok(())
+    }
 
     #[test]
     fn transcription_progress_localizes_both_channels_and_counters() {

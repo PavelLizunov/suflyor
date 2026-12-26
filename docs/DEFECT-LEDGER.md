@@ -8,6 +8,66 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-206 A recording can fail silently   Severity: P1   Status: Candidate
+
+In `fe34224a`, recording startup, write, back-pressure and finalization failures are logged only. Report incomplete recordings independently of speech recognition and always finish the unaffected channel.
+
+### D-205 A late projector download can reroute screenshots   Severity: P1   Status: Candidate
+
+In `fe34224a`, changing the answer or screenshot server during a 26B projector download can restart the old model and enable the wrong route. Recheck the selected managed process and both routes before activation and before saving.
+
+### D-204 A repeated read-selection shortcut can read the old clipboard   Severity: P1   Status: Candidate
+
+In `fe34224a`, two overlapping delayed clipboard restores can read one another's contents. Serialize selection requests through the final callback, including early returns.
+
+### D-203 Reassigning redo can break editing   Severity: P2   Status: Candidate
+
+In `fe34224a`, the shortcut editor accepts the modified Z combinations that Slint uses for redo. Reserve them alongside undo and copy.
+
+### D-202 A legacy WAV repair can interpret metadata as sound   Severity: P2   Status: Candidate
+
+In `fe34224a`, extra RIFF chunks after the data block are counted as PCM by the repair sweep. Preserve valid trailing metadata without searching for arbitrary markers inside samples.
+
+### D-201 Local engine activation can report success after a failed save   Severity: P1   Status: Candidate
+
+In `fe34224a`, the local model, context and engine handlers can publish a new model before persistence succeeds, or mark an obsolete start as ready. Commit the current route only after it is saved and recover the owned process on failure.
+
+### D-200 A separate screenshot key can follow a changed bridge   Severity: P0   Status: Candidate
+
+In `fe34224a`, the macOS bridge editor forgets the previous address of a separate screenshot token, including when screenshot analysis is off. Pin the old address before publishing the new bridge.
+
+### D-199 Long pauses shift one recording relative to the other   Severity: P1   Status: Candidate
+
+On `fe34224a`, the legacy ten-minute gap and thirty-minute total padding caps in `recorder.rs` discard time on only one track. A fifteen-minute pause can advance later speech by five minutes.
+
+### D-198 Delayed PTT commands can outlive a compositor reload   Severity: P2   Status: Candidate
+
+In `fe34224a`, a delayed press sender can arrive after the reload handler ran with an empty hold and Hyprland lost the release. The binding ID still matches. Reject commands from the old registration.
+
+### D-197 A failed unbind check can leave a shortcut falsely active   Severity: P2   Status: Candidate
+
+In `fe34224a`, a failed query after a successful unbind can roll back the replacement without restoring the old binding. Reconcile the actual binding before advertising success.
+
+### D-196 Installer can leave mixed Omarchy versions on failure   Severity: P1   Status: Candidate
+
+In `fe34224a`, installation replaces the daemon before parsing the plugin manifest and accepts incomplete packaged speech files. Stage and validate the package before replacing the installed files.
+
+### D-195 Cleanup can remove an unrelated branch or a newer remote tip   Severity: P0   Status: Candidate
+
+In `fe34224a`, the cleanup script accepts a merge to any branch and deletes by name only. Restrict proof to the default branch and check the expected tip when deleting. Preserve independent prerelease families.
+
+### D-194 Windows release can pick an old binary   Severity: P1   Status: Candidate
+
+In `fe34224a`, a custom Cargo target directory redirects the host build while the installer still packages the default output. Use a single explicit build directory.
+
+### D-193 Interrupted recordings can abort a summary after starting speech recognition   Severity: P1   Status: Candidate
+
+In `fe34224a`, a zero-length Opus track from a crash before the first page makes the reader fail even when the other channel is valid. The second file is only opened after processing the first. Protect both tracks from maintenance and check them before sending audio.
+
+### D-192 Changing the screenshot server can retain another server's key   Severity: **P0**   Status: Candidate
+
+In `fe34224a`, a verified change of the local answers server on macOS pins the prior image route on disk but leaves its address blank in the open form. Saving the unchanged form drops the pinned address and keeps its key. Reproduced with synthetic profiles in both languages. Save the connection together, match the effective addresses, and refresh the form after a switch.
+
 ### D-191 A lost Hyprland release leaves a recording shortcut held   Severity: P2   Status: Candidate
 
 On 4483d76e the compositor can clear a push-to-talk binding on reload. The host still remembers its press after recording has stopped. A delayed press can also follow its release because the two bindings start independent senders. Cancel a pending keyboard recording on reload without submitting the partial recording. Clear the hold after the recording deadline and do not let an unrelated key release stop a recording started on the panel.

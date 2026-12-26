@@ -82,7 +82,8 @@ function Remove-OldPrereleases([string]$Prefix = '') {
     $prereleases = @($releases | Where-Object {
         # Installed releases fetch pinned voice assets long after a new RC ships.
         $_.isPrerelease -and -not $_.isDraft -and $_.tagName -notlike 'tts-nini-work-v*' -and
-        (-not $Prefix -or ([string]$_.tagName).StartsWith($Prefix, [StringComparison]::Ordinal))
+        (($Prefix -and ([string]$_.tagName).StartsWith($Prefix, [StringComparison]::Ordinal)) -or
+            (-not $Prefix -and $_.tagName -match '^v[0-9]+[.][0-9]+[.][0-9]+-'))
     } | Sort-Object { [DateTime]$_.publishedAt } -Descending)
     for ($i = $KeepPrerelease; $i -lt $prereleases.Count; $i++) {
         $tag = $prereleases[$i].tagName
@@ -100,6 +101,9 @@ if ($ReleasePrefix) {
     Remove-OldPrereleases $ReleasePrefix
     Write-Host "[release-cleanup:$mode] complete (release family: $ReleasePrefix)"
     exit 0
+}
+if ($Apply -and (Get-Process cargo, rustc -ErrorAction SilentlyContinue)) {
+    throw 'Build in progress. Retry cleanup after it finishes.'
 }
 & git.exe fetch origin --prune
 if ($LASTEXITCODE -ne 0) { throw 'git fetch failed' }
@@ -136,15 +140,17 @@ if ($Apply) {
     if ($LASTEXITCODE -ne 0) { throw 'post-merge fetch failed' }
 }
 
-# Keep the newest published prerelease(s), regardless of whether an older
-# project version used -rc.N or -pre naming. Stable and draft releases stay.
+# Keep independent plugin and model releases. Only the main application's
+# prereleases compete for the same retention slots.
 Remove-OldPrereleases
 
-$allPrs = @((& gh.exe pr list --repo $repo --state all --limit 500 --json number,state,mergedAt,headRefName,headRefOid | ConvertFrom-Json) |
+$allPrs = @((& gh.exe pr list --repo $repo --state all --limit 500 --json number,state,mergedAt,baseRefName,headRefName,headRefOid,isCrossRepository | ConvertFrom-Json) |
     Where-Object { $_ -and $_.headRefOid })
 $mergedExact = @{}
 foreach ($pr in $allPrs) {
-    if ($pr.mergedAt) { $mergedExact["$($pr.headRefName)|$($pr.headRefOid)"] = $pr.number }
+    if ($pr.mergedAt -and $pr.baseRefName -ceq 'master' -and $pr.isCrossRepository -eq $false) {
+        $mergedExact["$($pr.headRefName)|$($pr.headRefOid)"] = $pr.number
+    }
 }
 
 # Delete legacy remote branches only with proof: exact ancestry in master or an
@@ -163,15 +169,9 @@ foreach ($line in $remoteRefs) {
     }
     Say 'DELETE merged remote branch' $branch
     if ($Apply) {
-        & git.exe push --no-verify origin --delete $branch
+        & git.exe push --no-verify "--force-with-lease=refs/heads/${branch}:$sha" origin ":refs/heads/$branch"
         Assert-LastExit "deleting remote branch $branch"
     }
-}
-
-$builders = @(Get-Process cargo, rustc -ErrorAction SilentlyContinue)
-if ($builders.Count -gt 0) {
-    Say 'SKIP local cleanup while cargo/rustc is running' (($builders | Select-Object -ExpandProperty Id) -join ',')
-    exit 0
 }
 
 $worktrees = @(Read-Worktrees)
@@ -191,6 +191,7 @@ foreach ($wt in $worktrees) {
         continue
     }
     $dirty = @(& git.exe -C $path status --porcelain=v1 --untracked-files=all)
+    Assert-LastExit 'checking inactive worktree'
     $branch = if ($wt.branch) { [string]$wt.branch } else { '' }
     $safe = (Git-IsAncestor $wt.head) -or ($branch -and $mergedExact.ContainsKey("$branch|$($wt.head)"))
     if ($safe -and $dirty.Count -eq 0) {
@@ -235,7 +236,7 @@ foreach ($line in $localRefs) {
     }
     Say 'DELETE completed local branch' $branch
     if ($Apply) {
-        & git.exe branch -D -- $branch
+        & git.exe update-ref -d "refs/heads/$branch" $sha
         Assert-LastExit "deleting local branch $branch"
     }
 }

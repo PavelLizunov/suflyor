@@ -730,13 +730,17 @@ fn start_session_inner(
             ) {
                 Ok(recorder) => {
                     log_info("audio recording started");
-                    Some(recorder)
+                    Some(SessionRecording {
+                        recorder,
+                        events: events.clone(),
+                        ru: cfg.read().ui_is_ru(),
+                    })
                 }
-                Err(e) => {
+                Err(_) => {
                     // Recording is best-effort: a failure must NOT abort the session.
-                    log_info(&format!(
-                        "audio recording unavailable (continuing without it): {e:#}"
-                    ));
+                    log_warn("audio recording unavailable (continuing without it)");
+                    let ru = cfg.read().ui_is_ru();
+                    warn_recording(events.as_ref(), ru, true);
                     None
                 }
             }
@@ -946,10 +950,41 @@ fn qa_transcript_source() -> Option<tokio::sync::mpsc::Receiver<stt::TranscriptE
     None
 }
 
+struct SessionRecording {
+    recorder: SessionRecorder,
+    events: Arc<dyn RuntimeEvents>,
+    ru: bool,
+}
+
+fn warn_recording(events: &dyn RuntimeEvents, ru: bool, at_start: bool) {
+    let title = match (ru, at_start) {
+        (true, true) => "Сессия продолжается без записи звука",
+        (true, false) => "Звук сессии записан не полностью",
+        (false, true) => "Session continuing without audio recording",
+        (false, false) => "Session audio recording incomplete",
+    };
+    let body = if ru {
+        "Проверьте свободное место на диске и доступ к папке записей."
+    } else {
+        "Check free disk space and access to the recordings folder."
+    };
+    let _ = events.spawn_tile_full(
+        TileSpec {
+            question: title.into(),
+            answer: body.into(),
+            source: "recording".into(),
+            ..Default::default()
+        },
+        MonitorHint::Primary,
+        true,
+        TileKind::Error,
+    );
+}
+
 fn forward_audio_chunks(
     mut src_rx: tokio::sync::mpsc::Receiver<AudioChunk>,
     rt: SharedSlintRuntime,
-    recorder: Option<SessionRecorder>,
+    recorder: Option<SessionRecording>,
 ) -> tokio::sync::mpsc::Receiver<AudioChunk> {
     let (stt_tx, stt_rx) = tokio::sync::mpsc::channel::<AudioChunk>(128);
     tokio::spawn(async move {
@@ -995,7 +1030,7 @@ fn forward_audio_chunks(
                 // Raw PCM is always recorded. Only direct system-loopback
                 // chunks get text-free app-TTS mask metadata; real microphone
                 // speech remains available during simultaneous read-aloud.
-                recorder.feed_with_tts_mask(
+                recorder.recorder.feed_with_tts_mask(
                     &chunk,
                     matches!(chunk.source, AudioSource::System)
                         && overlay_backend::tts::should_suppress_stt(),
@@ -1012,10 +1047,20 @@ fn forward_audio_chunks(
             }
             permit.send(chunk);
         }
-        if let Some(recorder) = recorder {
-            // Finalise the WAVs on the blocking pool: Drop joins the writer
-            // thread and must not park a scarce async runtime worker.
-            std::mem::drop(tokio::task::spawn_blocking(move || drop(recorder)));
+        if let Some(recording) = recorder {
+            // Join the writer on the blocking pool. The session can end while
+            // its files flush, without parking a runtime worker or the UI.
+            let SessionRecording {
+                recorder,
+                events,
+                ru,
+            } = recording;
+            if !matches!(
+                tokio::task::spawn_blocking(move || recorder.finish()).await,
+                Ok(true)
+            ) {
+                warn_recording(events.as_ref(), ru, false);
+            }
         }
     });
     stt_rx
@@ -2928,7 +2973,15 @@ mod tests {
         let rt = shared_runtime();
         lock(&rt).mic_muted = true;
         let (source_tx, source_rx) = tokio::sync::mpsc::channel(4);
-        let mut stt_rx = forward_audio_chunks(source_rx, rt, Some(recorder));
+        let mut stt_rx = forward_audio_chunks(
+            source_rx,
+            rt,
+            Some(SessionRecording {
+                recorder,
+                events: Arc::new(RecordingEvents::default()),
+                ru: false,
+            }),
+        );
         source_tx
             .send(AudioChunk {
                 source: AudioSource::Mic,
@@ -2947,21 +3000,55 @@ mod tests {
             .unwrap();
         drop(source_tx);
         while stt_rx.recv().await.is_some() {}
-        // The forwarder finalises the recorder on the blocking pool; wait
-        // (bounded) for the writer thread to flush system.opus.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !dir.join("system.opus").exists() {
-            assert!(std::time::Instant::now() < deadline, "system.opus missing");
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
-        // Let the writer thread finish finalising before the assertions +
-        // cleanup touch the dir.
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        // The forwarder has joined the writer before closing its STT sender.
+        assert!(dir.join("system.opus").is_file());
         assert!(
             !dir.join("mic.opus").exists(),
             "muted mic must not be recorded"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn recording_error_warns_once_and_does_not_interrupt_recognition() {
+        let events = Arc::new(RecordingEvents::default());
+        let dir = std::env::temp_dir().join(format!(
+            "suflyor-rec-failure-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        let recorder = SessionRecorder::start_in(dir.clone()).unwrap();
+        std::fs::write(dir.join("mic.opus"), b"prior").unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let mut stt = forward_audio_chunks(
+            rx,
+            crate::runtime_state::shared_runtime(),
+            Some(SessionRecording {
+                recorder,
+                events: events.clone(),
+                ru: true,
+            }),
+        );
+        for source in [AudioSource::Mic, AudioSource::System] {
+            tx.send(AudioChunk {
+                source,
+                pcm_i16: vec![1; 320],
+                timestamp_ms: 20,
+            })
+            .await
+            .unwrap();
+        }
+        drop(tx);
+        assert!(stt.recv().await.is_some());
+        assert!(stt.recv().await.is_some());
+        assert!(stt.recv().await.is_none());
+        assert_eq!(std::fs::read(dir.join("mic.opus")).unwrap(), b"prior");
+        assert!(dir.join("system.opus").is_file());
+        std::fs::remove_dir_all(dir).unwrap();
+        let warnings = events.0.lock().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].0, "recording");
+        assert_eq!(warnings[0].1, "Звук сессии записан не полностью");
     }
 
     /// Suflyor E2 — the mic-down notice fires once per failure episode and
@@ -3166,11 +3253,14 @@ mod tests {
         }
         fn spawn_tile_full(
             &self,
-            _spec: TileSpec,
+            spec: TileSpec,
             _monitor: MonitorHint,
             _stealth: bool,
-            _kind: TileKind,
+            kind: TileKind,
         ) -> Result<String, String> {
+            if spec.source == "recording" && matches!(kind, TileKind::Error) {
+                self.emit("recording", serde_json::json!(spec.question));
+            }
             Ok("tile".into())
         }
     }

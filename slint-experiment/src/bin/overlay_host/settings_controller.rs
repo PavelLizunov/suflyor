@@ -2122,6 +2122,8 @@ pub(crate) fn populate_token_status(
         &c.vision_provider,
     ));
     win.set_vision_same_available(super::settings_vision::same_choice_available(&c));
+    win.set_vision_bearer_input(SharedString::default());
+    win.set_vision_local_bearer_input(SharedString::default());
     win.set_vision_base_url_input(SharedString::from(c.vision_base_url.clone()));
     win.set_vision_model_input(SharedString::from(c.vision_model.clone()));
     win.set_vision_local_base_url_input(SharedString::from(c.vision_local_base_url.clone()));

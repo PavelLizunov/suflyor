@@ -17,12 +17,14 @@ param([switch]$Installer)
 $ErrorActionPreference = "Stop"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $crate = Join-Path $projectRoot "slint-experiment"
+# NSIS always reads from this crate. An inherited Cargo target must not redirect a build.
+$target = Join-Path $crate "target"
 
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 
 Write-Host "[build-slint-release] cargo build --release --bin overlay-host" -ForegroundColor Cyan
 Set-Location $crate
-& cargo build --locked --release --bin overlay-host
+& cargo build --locked --release --target-dir $target --bin overlay-host
 if ($LASTEXITCODE -ne 0) {
     Write-Host "build failed: exit $LASTEXITCODE" -ForegroundColor Red
     exit $LASTEXITCODE
@@ -36,12 +38,10 @@ if (-not (Test-Path $exe)) {
 
 # Read-aloud TTS sidecar (separate process — its onnxruntime can't share a
 # binary with the app's ort/GigaAM STT). Build it into the SAME target dir so it
-# lands beside overlay-host.exe (CARGO_TARGET_DIR reuses the cached sherpa lib).
+# lands beside overlay-host.exe (the shared target reuses the cached sherpa lib).
 Write-Host "[build-slint-release] cargo build --release suflyor-tts (read-aloud sidecar)" -ForegroundColor Cyan
-$env:CARGO_TARGET_DIR = Join-Path $crate "target"
-& cargo build --locked --release --manifest-path (Join-Path $projectRoot "suflyor-tts\Cargo.toml")
+& cargo build --locked --release --target-dir $target --manifest-path (Join-Path $projectRoot "suflyor-tts\Cargo.toml")
 $sidecarExit = $LASTEXITCODE
-Remove-Item Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 if ($sidecarExit -ne 0) {
     Write-Host "sidecar build failed: exit $sidecarExit" -ForegroundColor Red
     exit $sidecarExit
@@ -57,10 +57,8 @@ Write-Host "  sidecar: $sidecar" -ForegroundColor Green
 # process, same reason as suflyor-tts). Same shared target dir: the ort
 # prebuilt is already cached by the host build.
 Write-Host "[build-slint-release] cargo build --release suflyor-teratts (Tera sidecar)" -ForegroundColor Cyan
-$env:CARGO_TARGET_DIR = Join-Path $crate "target"
-& cargo build --locked --release --manifest-path (Join-Path $projectRoot "suflyor-teratts\Cargo.toml")
+& cargo build --locked --release --target-dir $target --manifest-path (Join-Path $projectRoot "suflyor-teratts\Cargo.toml")
 $teraExit = $LASTEXITCODE
-Remove-Item Env:\CARGO_TARGET_DIR -ErrorAction SilentlyContinue
 if ($teraExit -ne 0) {
     Write-Host "teratts sidecar build failed: exit $teraExit" -ForegroundColor Red
     exit $teraExit
@@ -139,7 +137,7 @@ if ($Installer) {
     # Under `powershell -File`, `& $makensis ...` left the parser in a state
     # that bound the *next* statement as an argument and threw a bogus
     # SwitchParameter cast error. Start-Process side-steps it entirely.
-    $proc = Start-Process -FilePath $makensis -ArgumentList @("/V2", $nsi) -NoNewWindow -Wait -PassThru
+    $proc = Start-Process -FilePath $makensis -ArgumentList @("/V2", ('"{0}"' -f $nsi)) -NoNewWindow -Wait -PassThru
     if ($proc.ExitCode -ne 0) {
         Write-Host "makensis failed: exit $($proc.ExitCode)" -ForegroundColor Red
         exit $proc.ExitCode

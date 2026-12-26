@@ -669,8 +669,10 @@ pub(in super::super) fn open_archive(
             let cfg_job = cfg_c.clone();
             let events_job = events_c.clone();
             let events_err = events_c.clone();
+            let transcript_store = store_s.clone();
             let stealth = cfg_c.read().stealth_enabled;
             rt.spawn(async move {
+                use overlay_backend::re_transcribe::RecordingIssue;
                 let weak_prog = weak_job.clone();
                 // Progress is Send-safe: it only carries a String + the Send
                 // slint::Weak, re-upgraded on the UI thread.
@@ -684,33 +686,61 @@ pub(in super::super) fn open_archive(
                     });
                 };
                 let result = overlay_backend::re_transcribe::retranscribe_and_summarize(
-                    events_job,
-                    cfg_job,
+                    events_job.clone(),
+                    cfg_job.clone(),
                     &sid,
                     ru,
                     &on_progress,
                 )
                 .await;
-                if let Err(e) = &result {
-                    // Log the chain locally; show a GENERIC tile (no leak).
-                    eprintln!("[overlay-host] re-transcribe failed: {e:#}");
-                    let _ = events_err.spawn_tile_full(
-                        overlay_backend::events::TileSpec {
-                            question: "Ре-Summary из архива".to_string(),
-                            answer: "Не удалось перетранскрибировать запись этой сессии. \
-                                     Проверьте, что запись на месте и STT настроен \
-                                     (Настройки → STT), и попробуйте ещё раз."
-                                .to_string(),
-                            source: "summary".into(),
-                            is_translation: false,
-                            highlights: vec![],
-                            // Re-STT failed before any conspect — nothing to resume.
-                            summary_session: None,
-                        },
-                        overlay_backend::events::MonitorHint::Auto,
-                        stealth,
-                        overlay_backend::events::TileKind::Error,
-                    );
+                if let Err(e) = result {
+                    let reason = e.downcast_ref::<RecordingIssue>().copied();
+                    // Only a failed input check, before any STT request, may
+                    // fall back to the saved transcript. Do not retry a failed
+                    // service, summarize a live recording, or do either twice.
+                    let saved = if reason == Some(RecordingIssue::Unreadable) {
+                        lock_store(&transcript_store)
+                            .as_ref()
+                            .and_then(|st| overlay_backend::summary_source::from_catalog(st, &sid))
+                    } else {
+                        None
+                    };
+                    if let Some(transcript) = saved {
+                        on_progress(overlay_backend::re_transcribe::Progress::Step(
+                            if ru {
+                                "Аудио неполное. Составляю сводку по сохранённому тексту…"
+                            } else {
+                                "Audio incomplete. Using the saved transcript…"
+                            }
+                            .into(),
+                        ));
+                        overlay_backend::runtime::run_meeting_summary(
+                            events_job, cfg_job, transcript, sid, true,
+                        )
+                        .await;
+                    } else {
+                        let answer = match (reason, ru) {
+                            (Some(RecordingIssue::Busy), true) => "Суфлёр ещё сохраняет или переносит запись. Попробуйте снова через несколько секунд.",
+                            (Some(RecordingIssue::Busy), false) => "Suflyor is saving or moving the recording. Try again in a few seconds.",
+                            (Some(RecordingIssue::Unreadable), true) => "Не удалось прочитать запись. Сохранённой расшифровки нет.",
+                            (Some(RecordingIssue::Unreadable), false) => "The recording could not be read. No saved transcript is available.",
+                            (None, true) => "Не удалось распознать речь в записи. Проверьте настройки распознавания и попробуйте снова.",
+                            (None, false) => "Could not transcribe the recording. Check your speech recognition settings and try again.",
+                        };
+                        let _ = events_err.spawn_tile_full(
+                            overlay_backend::events::TileSpec {
+                                question: if ru { "Сводка по записи" } else { "Recording summary" }.into(),
+                                answer: answer.into(),
+                                source: "summary".into(),
+                                is_translation: false,
+                                highlights: vec![],
+                                summary_session: None,
+                            },
+                            overlay_backend::events::MonitorHint::Auto,
+                            stealth,
+                            overlay_backend::events::TileKind::Error,
+                        );
+                    }
                 }
                 // Release the PROCESS-GLOBAL latch first (survives even if this
                 // window was closed mid-job and the weak upgrade below fails).
@@ -1697,10 +1727,11 @@ mod tests {
         .unwrap();
         std::fs::create_dir_all(root.join("empty")).unwrap();
         std::fs::create_dir_all(root.join("with-wav")).unwrap();
-        std::fs::write(root.join("with-wav").join("mic.wav"), b"RIFF").unwrap();
+        std::fs::write(root.join("with-wav").join("mic.wav"), [0; 46]).unwrap();
 
         std::fs::create_dir_all(root.join("with-opus")).unwrap();
-        std::fs::write(root.join("with-opus").join("system.opus"), b"OggS").unwrap();
+        std::fs::write(root.join("with-opus").join("system.opus"), [0; 160]).unwrap();
+        std::fs::write(root.join("empty").join("mic.opus"), []).unwrap();
         let ids = recording_ids_snapshot_in(root);
         assert!(ids.contains("with-opus"));
         assert!(!ids.contains("mask-only"));
