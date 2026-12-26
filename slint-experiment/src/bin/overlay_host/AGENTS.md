@@ -12,7 +12,7 @@ The host orchestration layer lives under `slint-experiment/src/bin/overlay_host/
 
 | Subsystem | Module | Primary Responsibility |
 |---|---|---|
-| **Platform Assembly** | `overlay_host.rs` | Thin binary entrypoint (`windows_subsystem = "windows"`), compiles Slint UI via `mod ui`, includes platform root. |
+| **Platform Assembly** | `overlay_host.rs` | Thin binary entrypoint (`windows_subsystem = "windows"`), imports the shared Slint UI, includes platform root. |
 | | `overlay_host_windows.rs` | Canonical platform runtime root (`main()`), Tokio runtime initialization, event loop timers, module globs. |
 | **Window Lifecycle & Stealth** | `window_lifecycle.rs` | `WindowRegistry`, global stealth (`STEALTH_ON`, `STEALTH_EFFECTIVE`), theme schemes (`COLOR_SCHEME`), tile opacity (`TILE_BODY_OPACITY_BITS`), off-screen window parking (`present_window_stealth_aware`). |
 | **Hotkeys & Input** | `hotkeys.rs` | Global hotkey registration (`register_hotkeys`, `RegisteredHotkeys`) via `GlobalHotKeyManager`, hotkey diagnostics (`HotkeyDiag`). |
@@ -56,7 +56,7 @@ The host orchestration layer lives under `slint-experiment/src/bin/overlay_host/
 
 1. **Thin Entrypoint (`src/bin/overlay_host.rs`):**
    - Configures the process subsystem (`#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]`).
-   - Compiles Slint UI files via `mod ui { slint::include_modules!(); }`.
+   - Imports `slint_replay::ui` for native windows. The Omarchy host uses `remote_ui::generated`.
    - Delegates execution by platform `include!("overlay_host_windows.rs");`.
 
 2. **Root Compilation Module (`src/bin/overlay_host_windows.rs`):**

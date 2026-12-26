@@ -2,13 +2,25 @@
 set -euo pipefail
 
 # Fast fmt/compile/unit/static-guard checks by default; Clippy for stable --full.
+usage() {
+  echo "usage: $0 [--full] [--part rust-checks|slint-tests|mlx]" >&2
+  exit 1
+}
+
+# Local hooks still run the entire gate in order. Each CI part runs in a
+# separate VM and must pass the same process and memory checks below.
 full=false
+part=all
 case "${1:-}" in
-  '') ;;
-  --full) full=true ;;
-  *) echo "usage: $0 [--full]" >&2; exit 1 ;;
+  --full) full=true; shift ;;
 esac
-if (($# > 1)); then echo "usage: $0 [--full]" >&2; exit 1; fi
+if (($#)); then
+  [[ $# == 2 && $1 == --part ]] || usage
+  case "$2" in
+    rust-checks|slint-tests|mlx) part="$2" ;;
+    *) usage ;;
+  esac
+fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
@@ -41,98 +53,110 @@ fi
 printf 'macOS memory preflight: %s%% free; Cargo jobs=%s; Rust test threads=%s\n' \
   "$free_percent" "$CARGO_BUILD_JOBS" "$RUST_TEST_THREADS"
 
-echo "=== macOS backend ==="
-cargo fmt --manifest-path overlay-backend/Cargo.toml --all -- --check
-if $full; then
-  cargo clippy --manifest-path overlay-backend/Cargo.toml --all-targets -- -D warnings
+if [[ $part == all || $part == rust-checks ]]; then
+  echo "=== macOS backend ==="
+  cargo fmt --manifest-path overlay-backend/Cargo.toml --all -- --check
+  if $full; then
+    cargo clippy --manifest-path overlay-backend/Cargo.toml --all-targets -- -D warnings
+  fi
+  cargo test --manifest-path overlay-backend/Cargo.toml
+
+  echo "=== CoreAudio capture lifecycle (simulated devices) ==="
+  (
+    fixture="$(mktemp -d "${TMPDIR:-/tmp}/suflyor-capture.XXXXXXXX")"
+    trap 'rm -f "$fixture/test"; rmdir "$fixture"' EXIT
+    xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=14.2 \
+      -I overlay-backend/native/macos -framework Foundation -framework CoreAudio \
+      overlay-backend/tests/macos_capture_lifecycle.m -o "$fixture/test"
+    "$fixture/test"
+  )
+
+  echo "=== macOS portable Slint/UI ==="
+  cargo fmt --manifest-path slint-experiment/Cargo.toml --all -- --check
+  cargo check --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host \
+    --manifest-path slint-experiment/Cargo.toml
+  if $full; then
+    cargo clippy --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host --tests \
+      --manifest-path slint-experiment/Cargo.toml -- -D warnings
+  fi
 fi
-cargo test --manifest-path overlay-backend/Cargo.toml
 
-echo "=== CoreAudio capture lifecycle (simulated devices) ==="
-(
-  fixture="$(mktemp -d "${TMPDIR:-/tmp}/suflyor-capture.XXXXXXXX")"
-  trap 'rm -f "$fixture/test"; rmdir "$fixture"' EXIT
-  xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=14.2 \
-    -I overlay-backend/native/macos -framework Foundation -framework CoreAudio \
-    overlay-backend/tests/macos_capture_lifecycle.m -o "$fixture/test"
-  "$fixture/test"
-)
-
-echo "=== macOS portable Slint/UI ==="
-cargo fmt --manifest-path slint-experiment/Cargo.toml --all -- --check
-cargo check --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host \
-  --manifest-path slint-experiment/Cargo.toml
-if $full; then
-  cargo clippy --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host --tests \
-    --manifest-path slint-experiment/Cargo.toml -- -D warnings
-  cargo test --locked --bin slint-replay --manifest-path slint-experiment/Cargo.toml
+if [[ $part == all || $part == slint-tests ]]; then
+  echo "=== macOS Slint tests ==="
+  if $full; then
+    cargo test --locked --bin slint-replay --manifest-path slint-experiment/Cargo.toml
+  fi
+  # Resolve Cargo metadata and compile the selected tests once. The two
+  # interaction targets use Slint's headless testing backend.
+  guards=(
+    audio_settings_guard
+    codex_copy_guard
+    design_guard
+    i18n_guard
+    icon_guard
+    lock_chip_geometry_guard
+    lock_chip_layout_guard
+    lock_mode_menu_guard
+    lock_mode_menu_interaction
+    macos_app_packaging_guard
+    macos_capture_watchdog_guard
+    macos_global_hotkeys_guard
+    macos_popups_guard
+    macos_settings_guard
+    macos_text_ask_guard
+    macos_tile_manager_guard
+    macos_ui_callbacks_guard
+    mlx_lifecycle_guard
+    native_lifecycle_guard
+    native_macos_status_guard
+    native_macos_window_guard
+    native_screen_guard
+    overlay_bar_geometry
+    rc3_regression_guard
+    settings_download_lifecycle
+    settings_provider_geometry
+    settings_reset_guard
+    tera_tts_layout_guard
+    tile_player_layout_guard
+    tray_guard
+    tts_speech_policy_guard
+    version_guard
+  )
+  targets=()
+  for guard in "${guards[@]}"; do targets+=(--test "$guard"); done
+  cargo test --locked --lib --bin overlay-host --manifest-path slint-experiment/Cargo.toml "${targets[@]}"
 fi
-# Resolve Cargo metadata and compile the selected tests once. The two
-# interaction targets use Slint's headless testing backend.
-guards=(
-  audio_settings_guard
-  codex_copy_guard
-  design_guard
-  i18n_guard
-  icon_guard
-  lock_chip_geometry_guard
-  lock_chip_layout_guard
-  lock_mode_menu_guard
-  lock_mode_menu_interaction
-  macos_app_packaging_guard
-  macos_capture_watchdog_guard
-  macos_global_hotkeys_guard
-  macos_popups_guard
-  macos_settings_guard
-  macos_text_ask_guard
-  macos_tile_manager_guard
-  macos_ui_callbacks_guard
-  mlx_lifecycle_guard
-  native_lifecycle_guard
-  native_macos_status_guard
-  native_macos_window_guard
-  native_screen_guard
-  overlay_bar_geometry
-  rc3_regression_guard
-  settings_download_lifecycle
-  settings_provider_geometry
-  settings_reset_guard
-  tera_tts_layout_guard
-  tile_player_layout_guard
-  tray_guard
-  tts_speech_policy_guard
-  version_guard
-)
-targets=()
-for guard in "${guards[@]}"; do targets+=(--test "$guard"); done
-cargo test --locked --lib --bin overlay-host --manifest-path slint-experiment/Cargo.toml "${targets[@]}"
 
-echo "=== macOS MLX sidecar (locked) ==="
-test -f suflyor-mlx/Package.resolved
-swift test --package-path suflyor-mlx --jobs 2 --disable-automatic-resolution
-swift build --package-path suflyor-mlx -c release --jobs 2 --disable-automatic-resolution
-mlx_metallib="$(suflyor-mlx/Scripts/build-metallib.sh release)"
-test -s "$mlx_metallib"
-
-echo "=== macOS TTS sidecar ==="
-cargo fmt --manifest-path suflyor-tts/Cargo.toml --all -- --check
-if $full; then
-  cargo clippy --locked --manifest-path suflyor-tts/Cargo.toml --all-targets -- -D warnings
+if [[ $part == all || $part == mlx ]]; then
+  echo "=== macOS MLX sidecar (locked) ==="
+  test -f suflyor-mlx/Package.resolved
+  swift test --package-path suflyor-mlx --jobs 2 --disable-automatic-resolution
+  swift build --package-path suflyor-mlx -c release --jobs 2 --disable-automatic-resolution
+  mlx_metallib="$(suflyor-mlx/Scripts/build-metallib.sh release)"
+  test -s "$mlx_metallib"
 fi
-cargo test --locked --manifest-path suflyor-tts/Cargo.toml
 
-echo "=== macOS WSOLA sidecar ==="
-cargo fmt --manifest-path suflyor-wsola/Cargo.toml --all -- --check
-if $full; then
-  cargo clippy --locked --manifest-path suflyor-wsola/Cargo.toml --all-targets -- -D warnings
+if [[ $part == all || $part == rust-checks ]]; then
+  echo "=== macOS TTS sidecar ==="
+  cargo fmt --manifest-path suflyor-tts/Cargo.toml --all -- --check
+  if $full; then
+    cargo clippy --locked --manifest-path suflyor-tts/Cargo.toml --all-targets -- -D warnings
+  fi
+  cargo test --locked --manifest-path suflyor-tts/Cargo.toml
+
+  echo "=== macOS WSOLA sidecar ==="
+  cargo fmt --manifest-path suflyor-wsola/Cargo.toml --all -- --check
+  if $full; then
+    cargo clippy --locked --manifest-path suflyor-wsola/Cargo.toml --all-targets -- -D warnings
+  fi
+  cargo test --locked --manifest-path suflyor-wsola/Cargo.toml
+
+  echo "=== macOS TeraTTS sidecar ==="
+  cargo fmt --manifest-path suflyor-teratts/Cargo.toml --all -- --check
+  if $full; then
+    cargo clippy --locked --manifest-path suflyor-teratts/Cargo.toml --all-targets -- -D warnings
+  fi
+  cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
 fi
-cargo test --locked --manifest-path suflyor-wsola/Cargo.toml
 
-echo "=== macOS TeraTTS sidecar ==="
-cargo fmt --manifest-path suflyor-teratts/Cargo.toml --all -- --check
-if $full; then
-  cargo clippy --locked --manifest-path suflyor-teratts/Cargo.toml --all-targets -- -D warnings
-fi
-cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
-
-echo "All macOS compile-seam layers green."
+echo "macOS compile-seam gate passed ($part)."

@@ -51,21 +51,7 @@ fn main() {
 }
 
 #[cfg(windows)]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::all
-)]
-mod ui {
-    slint::include_modules!();
-}
-
-#[cfg(windows)]
-use ui::OverlaySpike;
+use slint_replay::ui::OverlaySpike;
 
 #[cfg(windows)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {

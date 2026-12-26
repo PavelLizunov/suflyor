@@ -62,7 +62,9 @@ jobs:
     timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_BUILD_JOBS: "2"
+      # Public standard runners have four cores. Packaging builds one
+      # release binary at a time. Keep the separate test job's memory cap.
+      CARGO_BUILD_JOBS: "4"
     steps:
       - uses: actions/checkout@v4
 

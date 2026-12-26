@@ -66,14 +66,11 @@ pub mod screen;
 mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+    use crate::ui;
     use i_slint_backend_testing::ElementHandle;
     use slint::{ComponentHandle, LogicalSize};
     use std::cell::Cell;
     use std::rc::Rc;
-
-    mod ui {
-        slint::include_modules!();
-    }
 
     fn assert_bootstrap(bar: &ui::OverlayBarWindow, message: &str, quit_label: &str) {
         bar.set_bootstrap_mode(true);
