@@ -16,6 +16,14 @@ Column {
   readonly property bool failed: win ? win.prop("stt-gigaam-install-failed", false) : false
   readonly property bool cancelled: win ? win.prop("stt-gigaam-install-cancelled", false) : false
   readonly property bool installed: win ? win.prop("stt-gigaam-installed", false) : false
+  readonly property string keyAddress: win ? win.prop("stt-whisper-key-address", "") : ""
+  readonly property bool hasWhisperKey: keyAddress !== "" && keyAddress === whisperUrl.text
+  function editWhisper(name, value) {
+    if (!win || !service) return
+    service.client.set(win.winId, name, value)
+    if (win.prop("stt-test-result", "") !== "")
+      service.client.set(win.winId, "stt-test-result", "")
+  }
   readonly property string modelAction: !installed ? "Download / Resume"
     : selectedModel === activeModel ? "Check files" : "Use this model"
   height: implicitHeight
@@ -162,52 +170,58 @@ Column {
       spacing: Style.space(6)
       C.SettingsFieldRow {
         C.SettingsLineEdit {
+          id: whisperUrl
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           placeholderText: root.service ? root.service.tr("whisper-server URL — http://127.0.0.1:8081/v1", []) : ""
           text: root.win ? root.win.prop("stt-whisper-url-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "stt-whisper-url-input", text)
+          onTextEdited: root.editWhisper("stt-whisper-url-input", text)
         }
         C.SettingsButton {
           compact: true
           iconName: "check"
           text: root.service ? root.service.tr("Save", []) : ""
-          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-url-save", [root.win.prop("stt-whisper-url-input", "")])
+          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-url-save", [whisperUrl.text])
         }
       }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
+          id: whisperKey
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           password: true
-          placeholderText: root.service ? root.service.tr("whisper-server bearer token (optional)", []) : ""
+          placeholderText: root.service ? root.service.tr(root.hasWhisperKey ? "Saved token for this address" : "whisper-server bearer token (optional)", []) : ""
           text: root.win ? root.win.prop("stt-whisper-bearer-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "stt-whisper-bearer-input", text)
+          onTextEdited: root.editWhisper("stt-whisper-bearer-input", text)
+        }
+        C.SettingsButton {
+          compact: true
+          visible: root.hasWhisperKey && whisperKey.text === ""
+          text: root.service ? root.service.tr("Delete", []) : ""
+          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [""])
         }
         C.SettingsButton {
           compact: true
           iconName: "check"
           text: root.service ? root.service.tr("Save", []) : ""
-          onClicked: {
-            if (!root.win || !root.service) return
-            root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [root.win.prop("stt-whisper-bearer-input", "")])
-            root.service.client.set(root.win.winId, "stt-whisper-bearer-input", "")
-          }
+          enabled: whisperKey.text !== ""
+          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-bearer-save", [whisperKey.text])
         }
       }
       C.SettingsFieldRow {
         C.SettingsLineEdit {
+          id: whisperModel
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           placeholderText: root.service ? root.service.tr("Server model id (advanced) — e.g. whisper-large-v3-turbo", []) : ""
           text: root.win ? root.win.prop("stt-whisper-model-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "stt-whisper-model-input", text)
+          onTextEdited: root.editWhisper("stt-whisper-model-input", text)
         }
         C.SettingsButton {
           compact: true
           iconName: "check"
           text: root.service ? root.service.tr("Save", []) : ""
-          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-model-save", [root.win.prop("stt-whisper-model-input", "")])
+          onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "stt-whisper-model-save", [whisperModel.text])
         }
       }
     }

@@ -17,10 +17,10 @@
 //! `overlay_backend` config + stt helpers). That is intentional for the move;
 //! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
-use overlay_backend::local_ai::GigaamV4Precision;
+use overlay_backend::{config::Config, local_ai::GigaamV4Precision};
 use std::path::{Path, PathBuf};
 use std::sync::{
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
     Arc,
 };
 
@@ -196,6 +196,139 @@ fn update_cloud_model<E>(
     Ok(())
 }
 
+pub(super) fn language_index(language: Option<&str>) -> i32 {
+    match language {
+        Some("ru") => 1,
+        Some("en") => 2,
+        _ => 0,
+    }
+}
+
+fn update_language(
+    config: &mut Config,
+    index: i32,
+    save: impl FnOnce(&Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut next = config.clone();
+    next.stt_language = match index {
+        0 => None,
+        1 => Some("ru".into()),
+        2 => Some("en".into()),
+        _ => anyhow::bail!("invalid recognition language"),
+    };
+    save(&next)?;
+    *config = next;
+    Ok(())
+}
+
+fn save_failed(ru: bool) -> SharedString {
+    if ru {
+        "Не удалось сохранить настройки распознавания. Попробуйте ещё раз."
+    } else {
+        "Could not save speech recognition settings. Please try again."
+    }
+    .into()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WhisperField {
+    Address,
+    Key,
+    Model,
+}
+
+// Whisper appends the operation to the configured base path. Never carry a
+// saved key to a different port, scheme, host or path, even on loopback.
+fn same_whisper_address(left: &str, right: &str) -> bool {
+    left.trim().trim_end_matches('/') == right.trim().trim_end_matches('/')
+}
+
+fn save_whisper(
+    config: &mut Config,
+    field: WhisperField,
+    address: &str,
+    value: &str,
+    save: impl FnOnce(&Config) -> anyhow::Result<()>,
+) -> Result<bool, SharedString> {
+    let ru = config.ui_is_ru();
+    if field == WhisperField::Key && !value.is_empty() && value.trim().is_empty() {
+        return Err(if ru {
+            "Введите ключ или нажмите «Удалить»."
+        } else {
+            "Enter a token or choose Delete."
+        }
+        .into());
+    }
+    let value = value.trim();
+    let changed = !same_whisper_address(address, &config.stt_whisper_url);
+    if field == WhisperField::Address && address.trim() != value
+        || field != WhisperField::Address && changed
+    {
+        return Err(if ru {
+            "Сначала сохраните адрес сервера Whisper."
+        } else {
+            "Save the Whisper server address first."
+        }
+        .into());
+    }
+    if field != WhisperField::Model
+        && !value.is_empty()
+        && overlay_backend::ai::normalize_compatible_base_url(address).is_err()
+    {
+        return Err(if ru {
+            "Проверьте адрес сервера Whisper."
+        } else {
+            "Check the Whisper server address."
+        }
+        .into());
+    }
+    let mut next = config.clone();
+    match field {
+        WhisperField::Address => {
+            next.stt_whisper_url = value.to_owned();
+            if changed {
+                next.stt_whisper_bearer.clear();
+            }
+        }
+        WhisperField::Key => next.stt_whisper_bearer = value.to_owned(),
+        WhisperField::Model => next.stt_whisper_model = value.to_owned(),
+    }
+    save(&next).map_err(|_| save_failed(ru))?;
+    *config = next;
+    Ok(changed)
+}
+
+// Only publish the associated address. In particular the remote UI mirrors
+// every property and must never receive a previously saved credential.
+fn refresh_whisper_key(w: &SettingsWindow, config: &Config) {
+    w.set_stt_whisper_bearer_input(SharedString::default());
+    w.set_stt_whisper_key_address(if config.stt_whisper_bearer.is_empty() {
+        SharedString::default()
+    } else {
+        config.stt_whisper_url.as_str().into()
+    });
+}
+
+pub(super) fn populate_whisper(w: &SettingsWindow, config: &Config) {
+    w.set_stt_whisper_url_input(config.stt_whisper_url.as_str().into());
+    w.set_stt_whisper_model_input(config.stt_whisper_model.as_str().into());
+    refresh_whisper_key(w, config);
+}
+
+fn test_matches_editor(w: &SettingsWindow, config: &Config) -> bool {
+    if w.get_stt_provider_index() != stt_provider_index(&config.stt_provider) {
+        return false;
+    }
+    if config.stt_provider != "whisper" {
+        return true;
+    }
+    same_whisper_address(
+        w.get_stt_whisper_url_input().as_str(),
+        &config.stt_whisper_url,
+    ) && w.get_stt_whisper_bearer_input().is_empty()
+        && w.get_stt_whisper_model_input().trim() == config.stt_whisper_model.trim()
+}
+
 /// Wire the STT tab, sharing a single cancellable job across the wizard and Settings.
 pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
     let gigaam_cancel = Arc::new(AtomicBool::new(false));
@@ -347,10 +480,18 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_stt_gigaam_gpu_changed(move |on| {
+            let Some(w) = weak.upgrade() else { return };
             let mut c = cfg_c.write();
-            c.stt_gigaam_gpu = on;
-            let _ = overlay_backend::config::save(&c);
+            let previous = std::mem::replace(&mut c.stt_gigaam_gpu, on);
+            if overlay_backend::config::save(&c).is_err() {
+                c.stt_gigaam_gpu = previous;
+                w.set_stt_gigaam_gpu(previous);
+                w.set_stt_test_result(save_failed(c.ui_is_ru()));
+                return;
+            }
+            w.set_stt_test_result(SharedString::default());
             // Apply immediately for the next model load. An active live session
             // keeps its current shared handle until that session stops.
             overlay_backend::stt::configure_gigaam_accelerator(on);
@@ -358,13 +499,13 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         });
     }
 
-    // Phase E6 v27 — STT (Groq) connection test. Same off-thread
-    // pattern; hits the Groq /models endpoint with the saved key.
+    // A test is for one saved backend and one editor state. A delayed
+    // response must not endorse another address or replace a save error.
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let attempts = Arc::new(AtomicU64::new(0));
         win.on_stt_test_clicked(move || {
-            let ru = cfg_c.read().ui_is_ru();
             let Some(w) = weak.upgrade() else { return };
             if w.get_stt_gigaam_installing()
                 || (w.get_stt_provider_index() == 1
@@ -372,12 +513,29 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             {
                 return;
             }
-            w.set_stt_test_result(SharedString::from(if ru {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
+            let (ru, backend) = {
+                let c = cfg_c.read();
+                let ru = c.ui_is_ru();
+                if !test_matches_editor(&w, &c) {
+                    w.set_stt_test_result(
+                        if ru {
+                            "Сначала сохраните изменения в настройках распознавания."
+                        } else {
+                            "Save your speech recognition changes before testing."
+                        }
+                        .into(),
+                    );
+                    return;
+                }
+                (ru, c.stt_backend())
+            };
+            let checking = if ru {
                 "Проверка…"
             } else {
                 "Checking…"
-            }));
-            let backend = cfg_c.read().stt_backend();
+            };
+            w.set_stt_test_result(checking.into());
             let local_model = matches!(
                 backend,
                 overlay_backend::config::SttBackendCfg::Gigaam { .. }
@@ -391,6 +549,8 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                 None => super::status_copy::GigaamAction::Download,
             };
             let weak_res = w.as_weak();
+            let attempts = attempts.clone();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
                 let msg = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -423,7 +583,17 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
-                        w.set_stt_test_result(SharedString::from(msg));
+                        if attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_stt_test_result().as_str() != checking
+                        {
+                            return;
+                        }
+                        let c = shared.read();
+                        if backend == c.stt_backend() && test_matches_editor(&w, &c) {
+                            w.set_stt_test_result(msg.into());
+                        } else {
+                            w.set_stt_test_result(SharedString::default());
+                        }
                     }
                 });
             });
@@ -435,7 +605,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_stt_provider_changed(move |idx| {
-            if idx < 0 {
+            if !(0..=2).contains(&idx) {
                 return;
             }
             let provider = stt_provider_from_index(idx);
@@ -457,6 +627,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             if overlay_backend::config::save(&c).is_err() {
                 c.stt_provider = previous;
                 w.set_stt_provider_index(stt_provider_index(&c.stt_provider));
+                w.set_stt_test_result(save_failed(c.ui_is_ru()));
                 log::warn!("Could not save STT provider");
                 return;
             }
@@ -473,15 +644,13 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         let weak = win.as_weak();
         win.on_stt_cloud_model_changed(move |idx| {
             let mut c = cfg_c.write();
-            if let Err(e) = update_cloud_model(&mut c, idx, overlay_backend::config::save) {
-                let prev_idx = cloud_model_index(&c.stt_model);
-                drop(c);
-                eprintln!("[overlay-host] stt_model save failed: {e:#}");
-                if let Some(w) = weak.upgrade() {
-                    w.set_stt_cloud_model_index(prev_idx);
-                }
+            let Some(w) = weak.upgrade() else { return };
+            if update_cloud_model(&mut c, idx, overlay_backend::config::save).is_err() {
+                w.set_stt_cloud_model_index(cloud_model_index(&c.stt_model));
+                w.set_stt_test_result(save_failed(c.ui_is_ru()));
                 return;
             }
+            w.set_stt_test_result(SharedString::default());
             diag!("stt_model -> {}", cloud_model_from_index(idx));
         });
     }
@@ -489,60 +658,79 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
         // Recognition language (stt_language): 0=auto, 1=ru, 2=en. None = let the
         // engine auto-detect per phrase (Whisper/Groq); a forced language pins it.
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_stt_language_changed(move |idx| {
-            let lang = match idx {
-                1 => Some("ru".to_string()),
-                2 => Some("en".to_string()),
-                _ => None,
+            let Some(w) = weak.upgrade() else { return };
+            let mut c = cfg_c.write();
+            if update_language(&mut c, idx, overlay_backend::config::save).is_err() {
+                w.set_stt_language_index(language_index(c.stt_language.as_deref()));
+                w.set_stt_test_result(save_failed(c.ui_is_ru()));
+                return;
+            }
+            w.set_stt_test_result(SharedString::default());
+            diag!(
+                "stt_language -> {}",
+                c.stt_language.as_deref().unwrap_or("auto")
+            );
+        });
+    }
+    let save_field = |field: WhisperField| {
+        let weak = win.as_weak();
+        let shared = cfg.clone();
+        move |value: SharedString| {
+            let Some(w) = weak.upgrade() else { return };
+            let address = w.get_stt_whisper_url_input();
+            let mut c = shared.write();
+            if (field == WhisperField::Key && value != w.get_stt_whisper_bearer_input())
+                || (field == WhisperField::Model && value != w.get_stt_whisper_model_input())
+            {
+                w.set_stt_test_result(save_failed(c.ui_is_ru()));
+                return;
+            }
+            let had_key =
+                !c.stt_whisper_bearer.is_empty() || !w.get_stt_whisper_bearer_input().is_empty();
+            let changed = match save_whisper(
+                &mut c,
+                field,
+                address.as_str(),
+                value.as_str(),
+                overlay_backend::config::save,
+            ) {
+                Ok(changed) => changed,
+                Err(message) => {
+                    w.set_stt_test_result(message);
+                    return;
+                }
             };
-            let mut c = cfg_c.write();
-            c.stt_language = lang.clone();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] stt_language save failed: {e:#}");
-                return;
+            match field {
+                WhisperField::Address => {
+                    w.set_stt_whisper_url_input(c.stt_whisper_url.as_str().into());
+                    if changed {
+                        refresh_whisper_key(&w, &c);
+                    } else if !c.stt_whisper_bearer.is_empty() {
+                        w.set_stt_whisper_key_address(c.stt_whisper_url.as_str().into());
+                    }
+                }
+                WhisperField::Key => refresh_whisper_key(&w, &c),
+                WhisperField::Model => {
+                    w.set_stt_whisper_model_input(c.stt_whisper_model.as_str().into())
+                }
             }
-            diag!("stt_language -> {}", lang.as_deref().unwrap_or("auto"));
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_stt_whisper_url_save(move |v| {
-            let trimmed = v.trim().to_string();
-            let mut c = cfg_c.write();
-            c.stt_whisper_url = trimmed.clone();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] stt_whisper_url save failed: {e:#}");
-                return;
-            }
-            diag!("stt_whisper_url saved ({} chars)", trimmed.len());
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_stt_whisper_bearer_save(move |v| {
-            let trimmed = v.trim().to_string();
-            let mut c = cfg_c.write();
-            c.stt_whisper_bearer = trimmed.clone();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] stt_whisper_bearer save failed: {e:#}");
-                return;
-            }
-            diag!("stt_whisper_bearer saved ({} chars)", trimmed.len());
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_stt_whisper_model_save(move |v| {
-            let trimmed = v.trim().to_string();
-            let mut c = cfg_c.write();
-            c.stt_whisper_model = trimmed.clone();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] stt_whisper_model save failed: {e:#}");
-                return;
-            }
-            diag!("stt_whisper_model saved ({} chars)", trimmed.len());
-        });
-    }
+            let message = if changed && had_key {
+                if c.ui_is_ru() {
+                    "Адрес сохранён. Введите ключ нового сервера, если он нужен."
+                } else {
+                    "Address saved. Enter a token if the new server needs one."
+                }
+            } else {
+                ""
+            };
+            w.set_stt_test_result(message.into());
+        }
+    };
+    win.on_stt_whisper_url_save(save_field(WhisperField::Address));
+    win.on_stt_whisper_bearer_save(save_field(WhisperField::Key));
+    win.on_stt_whisper_model_save(save_field(WhisperField::Model));
 }
 
 #[cfg(test)]
@@ -619,5 +807,111 @@ mod tests {
 
         assert_eq!(result, Err("disk full"));
         assert_eq!(config.stt_model, "whisper-large-v3-turbo");
+    }
+
+    #[test]
+    fn rejected_language_cannot_leak_into_a_later_save() {
+        let mut config = Config {
+            stt_language: Some("ru".into()),
+            ..Default::default()
+        };
+        assert!(update_language(&mut config, 2, |next| {
+            assert_eq!(next.stt_language.as_deref(), Some("en"));
+            anyhow::bail!("read-only");
+        })
+        .is_err());
+        assert!(update_language(&mut config, -1, |_| panic!("unexpected write")).is_err());
+        assert_eq!(language_index(config.stt_language.as_deref()), 1);
+        update_cloud_model(&mut config, 1, |next| {
+            assert_eq!(next.stt_language.as_deref(), Some("ru"));
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+        update_language(&mut config, 0, |_| Ok(())).unwrap();
+        assert_eq!(config.stt_language, None);
+    }
+
+    const ORIGINAL: &str = "https://speech.invalid:8080/first/v1";
+
+    fn saved_whisper() -> Config {
+        Config {
+            stt_provider: "whisper".into(),
+            stt_whisper_url: ORIGINAL.into(),
+            stt_whisper_bearer: "first-fixture".into(),
+            stt_whisper_model: "first-model".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn whisper_rebind_never_persists_the_previous_key_at_a_new_destination() {
+        for address in [
+            "http://speech.invalid:8080/first/v1",
+            "https://second.invalid:8080/first/v1",
+            "https://speech.invalid:8081/first/v1",
+            "https://speech.invalid:8080/second/v1",
+            "",
+        ] {
+            let mut c = saved_whisper();
+            assert!(
+                save_whisper(&mut c, WhisperField::Address, address, address, |next| {
+                    assert_eq!(next.stt_whisper_url, address);
+                    assert!(next.stt_whisper_bearer.is_empty());
+                    Ok(())
+                })
+                .unwrap()
+            );
+            assert!(c.stt_whisper_bearer.is_empty());
+            assert_eq!(c.stt_whisper_model, "first-model");
+            let result = save_whisper(&mut c, WhisperField::Key, address, "second-fixture", |_| {
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), !address.is_empty());
+            if !address.is_empty() {
+                assert_eq!(c.stt_whisper_bearer, "second-fixture");
+                save_whisper(&mut c, WhisperField::Key, address, "", |_| Ok(())).unwrap();
+                assert!(c.stt_whisper_bearer.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn whisper_keeps_the_key_for_a_trailing_slash_and_refuses_ambiguous_edits() {
+        let mut c = saved_whisper();
+        let slash = format!(" {ORIGINAL}/  ");
+        assert!(!save_whisper(&mut c, WhisperField::Address, &slash, &slash, |_| Ok(())).unwrap());
+        for (field, address, value) in [
+            (WhisperField::Address, "file:///tmp", "file:///tmp"),
+            (WhisperField::Address, ORIGINAL, "https://other.invalid"),
+            (WhisperField::Key, "https://other.invalid", "new-fixture"),
+            (WhisperField::Model, "https://other.invalid", "new-model"),
+            (WhisperField::Key, ORIGINAL, "  "),
+        ] {
+            assert!(save_whisper(&mut c, field, address, value, |_| panic!(
+                "unexpected write"
+            ))
+            .is_err());
+        }
+        assert_eq!(c.stt_whisper_url, slash.trim());
+        assert_eq!(c.stt_whisper_bearer, "first-fixture");
+    }
+
+    #[test]
+    fn failed_whisper_save_preserves_every_field_in_memory() {
+        let mut c = saved_whisper();
+        let new_address = "https://second.invalid/v1";
+        for (field, address, value) in [
+            (WhisperField::Address, new_address, new_address),
+            (WhisperField::Key, ORIGINAL, "new-fixture"),
+            (WhisperField::Key, ORIGINAL, ""),
+            (WhisperField::Model, ORIGINAL, "new-model"),
+        ] {
+            let error = save_whisper(&mut c, field, address, value, |_| {
+                anyhow::bail!("disk full")
+            })
+            .unwrap_err();
+            assert_eq!(error, save_failed(c.ui_is_ru()));
+            assert_eq!(c.stt_backend(), saved_whisper().stt_backend());
+        }
     }
 }

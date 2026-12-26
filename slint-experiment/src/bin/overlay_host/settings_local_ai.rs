@@ -588,9 +588,8 @@ pub(crate) fn wire_local_ai(
                                 w.set_stt_provider_index(super::settings_stt::stt_provider_index(
                                     &c.stt_provider,
                                 ));
-                                w.set_stt_whisper_url_input(SharedString::from(
-                                    c.stt_whisper_url.as_str(),
-                                ));
+                                super::settings_stt::populate_whisper(&w, &c);
+                                w.set_stt_test_result(SharedString::default());
                                 w.set_stt_gigaam_dir_input(SharedString::from(gigaam_dir));
                             }
                             if let Some(o) = overlay_done.upgrade() {
@@ -3360,6 +3359,7 @@ fn install_routes_unchanged(
 ) -> bool {
     c.stt_provider == before.stt_provider
         && c.stt_whisper_url == before.stt_whisper_url
+        && c.stt_whisper_bearer == before.stt_whisper_bearer
         && c.stt_whisper_model == before.stt_whisper_model
         && c.stt_gigaam_dir == before.stt_gigaam_dir
         && vision_route_unchanged(c, before)
@@ -3412,6 +3412,9 @@ fn projector_activation_requires_the_same_managed_26b_route() {
     current = before.clone();
     assert!(install_routes_unchanged(&current, &before));
     current.stt_whisper_url = "http://127.0.0.1:19005".into();
+    assert!(!install_routes_unchanged(&current, &before));
+    current = before.clone();
+    current.stt_whisper_bearer = "changed-during-install".into();
     assert!(!install_routes_unchanged(&current, &before));
     current = before.clone();
     current.deep_lock = true;

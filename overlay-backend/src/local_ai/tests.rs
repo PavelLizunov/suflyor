@@ -1669,6 +1669,7 @@ fn apply_result_sets_local_and_keeps_secrets() {
     let mut cfg = crate::config::Config {
         groq_api_key: "gsk_secret".to_string(),
         ai_bearer: "bridge_secret".to_string(),
+        stt_whisper_bearer: "fixture-for-external-whisper".into(),
         ai_local_prep_model: "stale-prep-model".to_string(),
         ai_local_quality: true,
         // a prior cloud setting — apply_result switches F8 to local on a
@@ -1685,6 +1686,7 @@ fn apply_result_sets_local_and_keeps_secrets() {
     assert!(cfg.ai_local_prep_model.is_empty());
     assert_eq!(cfg.stt_provider, "whisper");
     assert_eq!(cfg.stt_whisper_url, WHISPER_BASE_URL);
+    assert!(cfg.stt_whisper_bearer.is_empty());
     assert_eq!(cfg.stt_gigaam_dir, "C:\\root\\gigaam-v3");
     // secrets preserved
     assert_eq!(cfg.groq_api_key, "gsk_secret");

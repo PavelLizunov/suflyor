@@ -798,17 +798,23 @@ pub(crate) fn open_settings(
         // forgotten" guarantee as stealth; previously only tiles + Settings were
         // re-skinned live (the others kept their construction-time scheme).
         let registry_scheme = registry.clone();
+        let settings = win.as_weak();
         win.on_color_scheme_selected(move |idx| {
             let scheme = clamp_scheme(idx);
+            let Some(w) = settings.upgrade() else { return };
             // Persist first so a crash mid-repaint still survives the choice.
             {
                 let mut c = cfg_scheme.write();
+                let previous = c.color_scheme;
                 c.color_scheme = scheme;
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] color_scheme save failed: {e:#}");
+                if overlay_backend::config::save(&c).is_err() {
+                    c.color_scheme = previous;
+                    w.set_color_scheme_index(clamp_scheme(previous));
+                    log::warn!("Could not save the colour scheme");
                     return;
                 }
             }
+            w.set_color_scheme_index(scheme);
             // Future windows (tiles, palette) read this at construction.
             set_global_scheme(scheme);
             // Re-skin all currently-live windows: bar inline, the rest via registry.
@@ -2376,11 +2382,9 @@ pub(crate) fn populate_token_status(
         win.set_stt_provider_index(stt_provider_index(&c.stt_provider));
     }
     // Recognition language (stt_language): None=auto → 0, "ru" → 1, "en" → 2.
-    win.set_stt_language_index(match c.stt_language.as_deref() {
-        Some("ru") => 1,
-        Some("en") => 2,
-        _ => 0,
-    });
+    win.set_stt_language_index(super::settings_stt::language_index(
+        c.stt_language.as_deref(),
+    ));
     // Cloud recognition model (stt_model): turbo → 0, large-v3 → 1.
     win.set_stt_cloud_model_index(cloud_model_index(&c.stt_model));
     if !win.get_stt_gigaam_installing() {
@@ -2392,9 +2396,7 @@ pub(crate) fn populate_token_status(
         super::settings_stt::populate_gigaam_model(win, &c);
     }
     win.set_stt_gigaam_gpu(c.stt_gigaam_gpu);
-    win.set_stt_whisper_url_input(SharedString::from(c.stt_whisper_url.clone()));
-    win.set_stt_whisper_bearer_input(SharedString::from(c.stt_whisper_bearer.clone()));
-    win.set_stt_whisper_model_input(SharedString::from(c.stt_whisper_model.clone()));
+    super::settings_stt::populate_whisper(win, &c);
     // Phase E6 v38 — reflect the saved interface language in the
     // Interface-tab dropdown (0=Русский, 1=English).
     win.set_ui_language_index(if c.ui_language == "en" { 1 } else { 0 });

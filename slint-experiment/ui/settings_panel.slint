@@ -32,6 +32,24 @@ export { DarkCheck }
 
 export enum ProfileTask { idle, recording, transcribing, structuring }
 
+// Selecting a row writes ComboBox.current-index and breaks a one-way
+// binding. A two-way binding would overwrite the committed profile before
+// Rust can validate the edit. Reconcile after selection and on list changes.
+component HostComboBox inherits SettingsComboBox {
+    in property <int> host-index;
+    current-index: root.host-index;
+    function sync-selection() {
+        root.current-index = root.host-index;
+        root.current-value = root.host-index >= 0 && root.host-index < root.model.length
+            ? root.model[root.host-index] : "";
+    }
+    changed host-index => { root.sync-selection(); }
+    changed model => { root.sync-selection(); }
+    changed current-index => {
+        if root.current-index != root.host-index { root.sync-selection(); }
+    }
+}
+
 // The native ComboBox clamps its index to zero on a model reset. Row zero
 // represents the prompt, while model-index addresses only advertised IDs.
 component OptionalModelPicker inherits SettingsComboBox {
@@ -732,6 +750,9 @@ export component SettingsWindow inherits Window {
     in-out property <bool> stt-gigaam-gpu: true;
     in-out property <string> stt-whisper-url-input: "";
     in-out property <string> stt-whisper-bearer-input: "";
+    in property <string> stt-whisper-key-address: "";
+    private property <bool> whisper-has-key: root.stt-whisper-key-address != ""
+        && root.stt-whisper-key-address == root.stt-whisper-url-input;
     in-out property <string> stt-whisper-model-input: "";
     callback ai-bridge-test-clicked();
     callback stt-test-clicked();
@@ -1528,9 +1549,9 @@ export component SettingsWindow inherits Window {
                             }
                             SettingsRow {
                                 label: @tr("Colour scheme");
-                                SettingsComboBox {
+                                HostComboBox {
                                     model: ["Glacier", "Graphite", "Obsidian", "Light Frost"];
-                                    current-index: root.color-scheme-index;
+                                    host-index: root.color-scheme-index;
                                     horizontal-stretch: 1;
                                     selected => { root.color-scheme-selected(self.current-index); }
                                 }
@@ -2381,9 +2402,9 @@ export component SettingsWindow inherits Window {
                         }
                         SettingsCard {
                             title: @tr("Speaker detection");
-                        if root.diar-nemotron-supported : SettingsComboBox {
+                        if root.diar-nemotron-supported : HostComboBox {
                             model: [@tr("NVIDIA Nemotron 3"), @tr("Pyannote + WeSpeaker")];
-                            current-index: root.diar-use-nemotron ? 0 : 1;
+                            host-index: root.diar-use-nemotron ? 0 : 1;
                             enabled: !root.diar-installing;
                             selected => { root.diar-engine-selected(self.current-index == 0); }
                         }
@@ -2668,10 +2689,10 @@ export component SettingsWindow inherits Window {
                             font-weight: 700;
                             color: Theme.text-secondary;
                         }
-                        if root.profile-names.length > 0 : SettingsComboBox {
+                        if root.profile-names.length > 0 : HostComboBox {
                             accessible-label: @tr("Profile:");
                             model: root.profile-names;
-                            current-index: root.active-profile-index;
+                            host-index: root.active-profile-index;
                             enabled: root.profile-ready;
                             selected => { root.profile-selected(self.current-index); }
                         }
@@ -3211,12 +3232,12 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            SettingsComboBox {
+                            HostComboBox {
                                 model: [
                                     @tr("LFM2.5-8B-A1B MLX 4-bit"),
                                     @tr("Gemma 4 26B-A4B VLM 2.6-bit (Text + Vision)")
                                 ];
-                                current-index: root.mlx-text-model-index;
+                                host-index: root.mlx-text-model-index;
                                 selected => {
                                     root.mlx-text-model-index = self.current-index;
                                     root.mlx-text-model-changed(self.current-index);
@@ -3348,9 +3369,9 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                SettingsComboBox {
+                                HostComboBox {
                                     model: root.ai-models;
-                                    current-index: root.ai-model-index;
+                                    host-index: root.ai-model-index;
                                     horizontal-stretch: 1;
                                     selected => {
                                         root.ai-model-index = self.current-index;
@@ -3622,9 +3643,9 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                SettingsComboBox {
+                                HostComboBox {
                                     model: root.codex-model-labels;
-                                    current-index: root.codex-model-index;
+                                    host-index: root.codex-model-index;
                                     enabled: !root.codex-auth-busy && !root.codex-models-busy;
                                     horizontal-stretch: 1;
                                     selected => {
@@ -3643,9 +3664,9 @@ export component SettingsWindow inherits Window {
                                 font-size: Metrics.font-label;
                                 color: Theme.text-secondary;
                             }
-                            SettingsComboBox {
+                            HostComboBox {
                                 model: root.codex-reasoning-labels;
-                                current-index: root.codex-reasoning-index;
+                                host-index: root.codex-reasoning-index;
                                 enabled: !root.codex-auth-busy && !root.codex-models-busy && root.codex-reasoning-labels.length > 0;
                                 selected => {
                                     root.codex-reasoning-index = self.current-index;
@@ -4044,9 +4065,9 @@ export component SettingsWindow inherits Window {
                                 }
                                 HorizontalLayout {
                                     spacing: 6px;
-                                    SettingsComboBox {
+                                    HostComboBox {
                                         model: root.ai-local-models;
-                                        current-index: root.ai-local-model-index;
+                                        host-index: root.ai-local-model-index;
                                         horizontal-stretch: 1;
                                         selected => {
                                             root.ai-local-model-index = self.current-index;
@@ -4234,12 +4255,12 @@ export component SettingsWindow inherits Window {
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
                             }
-                            SettingsComboBox {
+                            HostComboBox {
                                 model: [
                                     @tr("Qwen3.5-2B MLX 4-bit (Vision)"),
                                     @tr("Gemma 4 26B-A4B VLM 2.6-bit (Vision)")
                                 ];
-                                current-index: root.mlx-vision-model-index;
+                                host-index: root.mlx-vision-model-index;
                                 selected => {
                                     root.mlx-vision-model-index = self.current-index;
                                     root.mlx-vision-model-changed(self.current-index);
@@ -4466,9 +4487,9 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 spacing: 6px;
-                                SettingsComboBox {
+                                HostComboBox {
                                     model: root.codex-vision-model-labels;
-                                    current-index: root.codex-vision-model-index;
+                                    host-index: root.codex-vision-model-index;
                                     enabled: !root.codex-auth-busy && !root.codex-models-busy && root.codex-vision-model-labels.length > 0;
                                     horizontal-stretch: 1;
                                     selected => {
@@ -4734,11 +4755,11 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        SettingsComboBox {
+                        HostComboBox {
                             model: Platform.is-macos
                                 ? [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("External Whisper (whisper-server)")]
                                 : [@tr("Cloud (Groq Whisper)"), @tr("Local GigaAM"), @tr("Local Whisper (whisper.cpp)")];
-                            current-index: root.stt-provider-index;
+                            host-index: root.stt-provider-index;
                             enabled: !root.stt-gigaam-installing;
                             selected => {
                                 // Write the index back so the conditional engine
@@ -4779,9 +4800,9 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        SettingsComboBox {
+                        HostComboBox {
                             model: [@tr("Auto-detect"), @tr("Russian"), @tr("English")];
-                            current-index: root.stt-language-index;
+                            host-index: root.stt-language-index;
                             selected => {
                                 root.stt-language-index = self.current-index;
                                 root.stt-language-changed(self.current-index);
@@ -4794,22 +4815,22 @@ export component SettingsWindow inherits Window {
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
-                        if root.stt-provider-index == 0 : SettingsComboBox {
+                        if root.stt-provider-index == 0 : HostComboBox {
                             model: [@tr("Fast — recommended (whisper-large-v3-turbo)"), @tr("More accurate — slower (whisper-large-v3)")];
-                            current-index: root.stt-cloud-model-index;
+                            host-index: root.stt-cloud-model-index;
                             selected => {
                                 root.stt-cloud-model-index = self.current-index;
                                 root.stt-cloud-model-changed(self.current-index);
                             }
                         }
-                        if root.stt-provider-index == 1 : SettingsComboBox {
+                        if root.stt-provider-index == 1 : HostComboBox {
                             accessible-label: @tr("GigaAM model");
                             model: [
                                 @tr("GigaAM v3 INT8 (214 MiB)"),
                                 @tr("GigaAM v4 INT8 (231 MiB)"),
                                 @tr("GigaAM v4 INT4 (145 MiB)")
                             ];
-                            current-index: root.stt-gigaam-model-index;
+                            host-index: root.stt-gigaam-model-index;
                             enabled: !root.stt-gigaam-installing;
                             selected => { root.stt-gigaam-model-changed(self.current-index); }
                         }
@@ -4909,6 +4930,7 @@ export component SettingsWindow inherits Window {
                             SettingsLineEdit {
                                 placeholder-text: @tr("whisper-server URL — http://127.0.0.1:8081/v1");
                                 text <=> root.stt-whisper-url-input;
+                                edited => { root.stt-test-result = ""; }
                                 horizontal-stretch: 1;
                             }
                             Button {
@@ -4921,18 +4943,22 @@ export component SettingsWindow inherits Window {
                         if root.stt-provider-index == 2 : HorizontalLayout {
                             spacing: 6px;
                             SettingsLineEdit {
-                                placeholder-text: @tr("whisper-server bearer token (optional)");
+                                placeholder-text: root.whisper-has-key ? @tr("Saved token for this address")
+                                    : @tr("whisper-server bearer token (optional)");
                                 input-type: password;
                                 text <=> root.stt-whisper-bearer-input;
+                                edited => { root.stt-test-result = ""; }
                                 horizontal-stretch: 1;
+                            }
+                            if root.whisper-has-key && root.stt-whisper-bearer-input == "" : Button {
+                                text: @tr("Delete");
+                                clicked => { root.stt-whisper-bearer-save(""); }
                             }
                             Button {
                                 text: @tr("Save");
+                                enabled: root.stt-whisper-bearer-input != "";
                                 clicked => {
                                     root.stt-whisper-bearer-save(root.stt-whisper-bearer-input);
-                                    // Clear the secret from the field after Save
-                                    // (matches ai-bearer / groq / local-bearer).
-                                    root.stt-whisper-bearer-input = "";
                                 }
                             }
                         }
@@ -4941,6 +4967,7 @@ export component SettingsWindow inherits Window {
                             SettingsLineEdit {
                                 placeholder-text: @tr("Server model id (advanced) — e.g. whisper-large-v3-turbo");
                                 text <=> root.stt-whisper-model-input;
+                                edited => { root.stt-test-result = ""; }
                                 horizontal-stretch: 1;
                             }
                             Button {

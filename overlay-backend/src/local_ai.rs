@@ -442,6 +442,8 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
     if cfg.stt_provider != "subscription" {
         cfg.stt_provider = "whisper".to_string();
         cfg.stt_whisper_url = WHISPER_BASE_URL.to_string();
+        // The bundled server never needs the previous server's credential.
+        cfg.stt_whisper_bearer.clear();
         cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
         cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
     }

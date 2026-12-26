@@ -4992,6 +4992,7 @@ struct SettingsWindowProps {
     stt_provider_index: i32,
     stt_test_result: slint::SharedString,
     stt_whisper_bearer_input: slint::SharedString,
+    stt_whisper_key_address: slint::SharedString,
     stt_whisper_model_input: slint::SharedString,
     stt_whisper_url_input: slint::SharedString,
     suppress_tiles: bool,
@@ -5549,6 +5550,8 @@ impl Default for SettingsWindowProps {
             stt_test_result: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             stt_whisper_bearer_input: <slint::SharedString>::from_json(&serde_json::json!(""))
+                .unwrap_or_default(),
+            stt_whisper_key_address: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             stt_whisper_model_input: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
@@ -8364,6 +8367,15 @@ impl SettingsWindow {
     }
     pub fn get_stt_whisper_bearer_input(&self) -> slint::SharedString {
         self.0.props.borrow().stt_whisper_bearer_input.clone()
+    }
+    pub fn set_stt_whisper_key_address(&self, value: slint::SharedString) {
+        self.0
+            .base
+            .send_prop("stt-whisper-key-address", value.to_json());
+        self.0.props.borrow_mut().stt_whisper_key_address = value;
+    }
+    pub fn get_stt_whisper_key_address(&self) -> slint::SharedString {
+        self.0.props.borrow().stt_whisper_key_address.clone()
     }
     pub fn set_stt_whisper_model_input(&self, value: slint::SharedString) {
         self.0
@@ -12311,6 +12323,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert(
             "stt-whisper-bearer-input".into(),
             p.stt_whisper_bearer_input.to_json(),
+        );
+        m.insert(
+            "stt-whisper-key-address".into(),
+            p.stt_whisper_key_address.to_json(),
         );
         m.insert(
             "stt-whisper-model-input".into(),

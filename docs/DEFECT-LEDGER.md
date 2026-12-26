@@ -8,6 +8,18 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-214 Switching Whisper servers can forward a key to the wrong service   Severity: **P0**   Status: Candidate
+
+On `3abf9396`, switch the address of an authenticated Whisper server to another loopback test server. The saved settings still contain the first server's test key. The connection check at the new address receives it. The local setup path can also replace the address without clearing the key. Scope each key to its saved address, reject key edits for an unsaved address, and ignore stale connection results. Use only synthetic credentials for this test.
+
+### D-213 Failed speech settings can be silently committed by a later save   Severity: **P1**   Status: Candidate
+
+On `3abf9396`, deny a settings write. Select the cloud service from Whisper and change recognition from Russian to English. Both selectors show unsaved choices. Saving the provider after storage recovers also writes the previously rejected language. Keep the previous configuration on failure, restore the selectors and show a warning.
+
+### D-212 Profile selector can show the wrong owner of the notes   Severity: **P1**   Status: Candidate
+
+On `3abf9396` in both languages, start in profile A. Deny a switch to B, select C successfully, move it to the trash and restore it. The picker displays B while the editor and configuration point to A or C. Adding D after selecting A also leaves the label on A, even after reopening. Keep the displayed name synchronized with the committed selection and the refreshed list, including a rejected switch.
+
 ### D-211 A failed speed change affects the next read   Severity: **P1**   Status: Candidate
 
 On `b9497aa9`, refuse a settings write while selecting 1.5x instead of 1.0x. The window shows 1.5x without a warning even after reopening and the in-memory setting differs from disk. Only publish a speed after a successful write. Restore the previous preset and report a failed write. A later successful choice must clear that warning.

@@ -6831,6 +6831,13 @@
             "prim": "string"
           }
         },
+        "stt-whisper-key-address": {
+          "default": "",
+          "dir": "in",
+          "type": {
+            "prim": "string"
+          }
+        },
         "stt-whisper-model-input": {
           "default": "",
           "dir": "in-out",
