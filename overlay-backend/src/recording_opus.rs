@@ -294,6 +294,40 @@ mod tests {
     }
 
     #[test]
+    fn quiet_mic_noise_is_compressed_without_losing_time_or_a_low_level_signal() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("mic.opus");
+        let mut writer = Writer::create(&path)?;
+        let mut seed = 0x51a1_0ce5_u32;
+        let mut pcm = [0; FRAME];
+        let rate = SAMPLE_RATE as usize;
+        // One minute of reproducible low-level background noise, interrupted
+        // by a quiet, voiced harmonic signal. Go through the real input path.
+        for frame in 0..60 * rate / FRAME {
+            for (i, sample) in pcm.iter_mut().enumerate() {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *sample = (seed >> 25) as i16 - 64;
+                let index = frame * FRAME + i;
+                if (30 * rate..31 * rate).contains(&index) {
+                    let phase = (index % 80) as f32 * std::f32::consts::TAU / 80.0;
+                    *sample += (850.0 * phase.sin() + 340.0 * (2.0 * phase).sin()) as i16;
+                }
+            }
+            writer.write(&pcm)?;
+        }
+        writer.finish()?;
+        let bytes = std::fs::metadata(&path)?.len();
+        eprintln!("60 s synthetic quiet mic with 1 s voiced signal, Opus {bytes} bytes");
+        assert!(bytes < (60 * rate * 2 / 5) as u64);
+        let mut reader = Reader::open(&path)?;
+        let decoded = reader.read_chunk(61 * rate)?;
+        assert_eq!(decoded.len(), 60 * rate);
+        let voiced = &decoded[30 * rate..31 * rate];
+        assert!(voiced.iter().filter(|s| s.unsigned_abs() > 250).count() > rate / 8);
+        Ok(())
+    }
+
+    #[test]
     fn cached_silence_keeps_partial_frames_and_speech_on_both_edges() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("system.opus");

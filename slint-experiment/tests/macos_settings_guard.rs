@@ -211,7 +211,24 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .unwrap()
         .0;
     assert!(local.contains("c.ai_provider != \"local\""));
-    assert!(download.contains("apply_download_result(&mut c, &res)"));
+    let prepare = local
+        .split_once("let installed = overlay_backend::local_ai::install(")
+        .unwrap()
+        .1
+        .split_once("if download_only {")
+        .unwrap()
+        .1
+        .split_once("let stale = !install_routes_unchanged(")
+        .unwrap()
+        .0;
+    let apply_download = prepare
+        .find("apply_download_result(&mut next, &res)")
+        .unwrap();
+    let save = prepare.find("config::save(&next).is_ok()").unwrap();
+    let publish = prepare.find("*c = next;").unwrap();
+    assert!(apply_download < save && save < publish);
+    assert!(prepare.contains("Err(ActivationFailure::Save)"));
+    assert!(!prepare.contains("apply_result("));
     assert!(download.contains("w.set_managed_local_server("));
     let now = local
         .split_once("pub(crate) fn refresh_now_answering(")
@@ -227,7 +244,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         "res.servers",
     ] {
         assert!(
-            !download.contains(forbidden),
+            !download.contains(forbidden) && !prepare.contains(forbidden),
             "download-only completion touches {forbidden}"
         );
     }
