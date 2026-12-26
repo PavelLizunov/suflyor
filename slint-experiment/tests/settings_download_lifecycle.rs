@@ -2,10 +2,7 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use slint::ComponentHandle;
-
-mod ui {
-    slint::include_modules!();
-}
+use slint_replay::ui;
 
 #[test]
 fn retained_windows_cannot_be_revealed_after_close_by_native_setup() {

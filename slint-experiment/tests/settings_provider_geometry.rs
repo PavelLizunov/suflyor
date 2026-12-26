@@ -5,10 +5,7 @@ use i_slint_backend_testing::ElementHandle;
 use slint::{
     ComponentHandle, LogicalPosition, LogicalSize, Model, ModelRc, SharedString, VecModel,
 };
-
-mod ui {
-    slint::include_modules!();
-}
+use slint_replay::ui;
 
 fn scroll(win: &ui::SettingsWindow, width: f32, delta: f32) {
     win.window()

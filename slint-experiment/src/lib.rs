@@ -24,5 +24,21 @@ pub mod slint_session;
 pub mod tray;
 pub mod win32;
 
+/// Share the generated components across the host, demos and headless tests.
+/// Match build.rs: a remote-only host uses its own window API instead.
+#[cfg(any(not(feature = "remote-ui"), feature = "demo-binaries"))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::pedantic,
+    clippy::nursery,
+    clippy::all
+)]
+pub mod ui {
+    slint::include_modules!();
+}
+
 #[cfg(test)]
 mod calendar_dependency_tests;

@@ -3,18 +3,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[cfg(not(feature = "remote-ui"))]
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::all
-)]
-mod ui {
-    slint::include_modules!();
-}
+use slint_replay::ui;
 
 // The Omarchy plugin build: the same window API, drawn by the Omarchy shell.
 #[cfg(feature = "remote-ui")]
