@@ -1,0 +1,853 @@
+Файл	Вид	Строк	Группы чтения	Частей	SHA-256	Байт
+.agents/AGENTS.md	Документ или лицензия	21	47a	1	448c1dc422539a59e256c4edaab4837fb598f2bfbbbc81f088a284dad3d9b4f1	1851
+.agents/skills/slint-mcp-ui-audit/SKILL.md	Документ или лицензия	169	47a	1	360a15ddfe6b2582c4b3b96144bad210895fecdd2286ea95d5cbfefbeebb1fe2	10040
+.agents/skills/slint-mcp-ui-audit/agents/openai.yaml	Настройки и сборка	4	35	1	b467bbcf3b98e1ebdf69a3b1c35f92eb7c07b094c83e42858d6f3a78d1c138c2	231
+.agents/skills/source-command-release/SKILL.md	Документ или лицензия	53	47a	1	00331d6fa7052a2ea7b2413b423180d4935127be6e14ad392e479e163cc6a56c	2242
+.claude/AUTONOMOUS_RULES.md	Документ или лицензия	147	47a	2	8952002ac302fff1ede0ea577396fc28484a338c47ddd671a76caee38224480a	6411
+.claude/commands/auto-stop.md	Документ или лицензия	25	47a	1	42d56c2dd5635bf42a8fbc6c7ad2ee1645c2616ef860cd338c8a72b7daf19d7f	921
+.claude/commands/auto.md	Документ или лицензия	44	47a	1	7caa022fcd7e53e80e0430f6fa2f9db2ff56d6bf92f55608d759ec51ff1756f9	1769
+.claude/commands/release.md	Документ или лицензия	42	47a	1	9cddc0d7c8c378c544383dde0132b5e4362f6d17a9b15ef23f13e6922bc8ae84	2042
+.claude/hooks/banned-phrases.ps1	Исходник или тест	101	35	1	ab450e0a0563237cdd2eb65585d04cc0fc2e2714cdecc2ce22138ab9a5998fc1	3190
+.claude/hooks/block-asks.ps1	Исходник или тест	50	35	1	9715366e71ce7f8300dc4475d9097871601f51ffa5f198274db3bb7cefa98626	1905
+.claude/hooks/git-gate.ps1	Исходник или тест	241	35	1	035a9f9e6824e4032aa09d723364b95f073bf5fcfbe91b786e937d096043e9aa	12468
+.claude/hooks/plan-progress-check.ps1	Исходник или тест	63	35	2	985bddce5a0072e0ab0ef3a8a99acbffaa789c707040d6b93aee80f36dbc14b5	1971
+.claude/hooks/stop-guard.ps1	Исходник или тест	130	35	1	7db907d80a332e8ffccc2371334c2e0c4de6af112da2ca8a78297c5da95e6c9a	4618
+.claude/settings.json	Настройки и сборка	65	35	1	9acde3fc05886c28bee469c9163e4bf5100e739103f9effe5477ac0943be9a04	1873
+.gitattributes	Настройки и сборка	28	35	1	f768ba7acbf1159fae2aba46bc31ddc2d5978a9d0a020e0cef6278ea6bf84fde	770
+.githooks/pre-commit	Исходник или тест	6	35	1	b957513d8e9923b846759b497d54754e6abeba9709a30078097b69ca260857e3	363
+.githooks/pre-push	Исходник или тест	7	35	1	1c77cb1ca29d1840d565c15ad14dda9776eb359c81ac9b96a86a67cbf2346644	323
+.github/AGENTS.md	Документ или лицензия	67	47a	1	8f948f86da346ccda90f7ceb53454d7db426858008934a0d9bd11117b4ce843e	4666
+.github/dependabot.yml	Настройки и сборка	55	35	1	d006a4352660ae2c82efbfd84e43876344b5217f31becac278322feb7c2c4ee9	1869
+.github/scripts/is-docs-only.sh	Исходник или тест	55	35	1	09917b0d8654ee6f2d775bb92e4b197a0b44b9643abdc5d043f5b56fb0c898e3	2176
+.github/scripts/test-docs-only-detection.sh	Исходник или тест	117	35	1	057bc9c0a558486f319f2f50e7194b90974973d2e961dda662391875a069bbbf	3951
+.github/scripts/test-gate-logic.sh	Исходник или тест	103	35	2	c530abc15eb35f9352c3f0517d1713b966ee939b5a9d34a1059b154744e5896d	5713
+.github/scripts/test-release-docs.ps1	Исходник или тест	49	35	1	8ab89e12233ac126de89fc412399946a7791f1cafe90c33c25acc673ff544d5d	2644
+.github/scripts/test-tls-root-policy.sh	Исходник или тест	32	35	1	d604e8f846fa6fb40d58d840dfbfce90f6b3d672765d62264bed8895064936e6	1247
+.github/workflows/ci.yml	Настройки и сборка	279	35	2	2e8bb4d91cffaeba15dc651895b6f24dbcb143f8c07e8c1ae7f52194a901a6ae	11670
+.github/workflows/docs-after-release.yml	Настройки и сборка	96	35	1	ad6304edae35209f70f7f05a347ae27d40c3fe35e016767c0270e8994819a888	3926
+.github/workflows/omarchy-plugin.yml	Настройки и сборка	61	35	1	aacd5cfe3c66c163bcc262a8d9371267c65d37d2c6cb4925673d4b7cd6515d36	2394
+.github/workflows/package-windows.yml	Настройки и сборка	58	35	1	f1c26656588a4d28336ef8261636f54e51f2e88e28cb022c9eb48ff45430a150	1938
+.github/workflows/security.yml	Настройки и сборка	100	35	1	79de6a9eb19a826f5c9ac76b810837c60c13d587057cf948a91cb506156dfd00	4075
+.gitignore	Настройки и сборка	62	35	1	a4b17d16db1144abd3c6746be78fb01c0a07ee7273d982033e4659072117458d	1369
+.gitleaks.toml	Настройки и сборка	29	35	1	dd38a6cc94edb104ac99a5935c9df2246ea34e3ef9f04cae765f82e69c08163d	1193
+.jules/sentinel.md	Документ или лицензия	39	47a	1	acc42628316048010161977996c6c045442172de4f906afc2140bbba2a7be342	6559
+.vscode/extensions.json	Настройки и сборка	3	35	1	05d24c9e40651c57086b046f628eab7cd2cdf9787496bdede7e84ccde75e510f	68
+AGENTS.md	Документ или лицензия	224	47a	2	4c8cc17c74168c84b42b54f488a6dcf3cf99b460da9cf1c6145883ac8d76ebd1	13402
+CLAUDE.md	Документ или лицензия	333	47a	2	c118a8c14c7461d9f9547cebb55ab58f931a163f18a006828125dde7a707fa8b	18752
+CONTRIBUTING.md	Документ или лицензия	144	47a	1	b0bb3d579a1fa7bb9792932b0daba26eff845d82a8ac6928789a713593f5ce9e	6968
+LICENSE	Документ или лицензия	674	47a	3	3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986	35149
+NIGHT_RUN_PLAN.md	Документ или лицензия	1429	47a	8	54f44ff01eaaabccf614fe5524caee5b52c8fa4543797030692b95fdf660f285	143432
+README.md	Документ или лицензия	165	47a	1	cf9a4e12a3a1686fb8861404e69f6859e07aa9875f912b2c151fb73a9af61580	6991
+RELEASE_CHECKLIST.md	Документ или лицензия	87	47a	1	2a621255d54813efc73981f6723fef56a5183156c4f6b76c27d88546e18ce46a	2745
+SECURITY.md	Документ или лицензия	41	47a	1	8769df30449aaa6ee6c3730bcd934dd377e2ab3513e48ca7a2487f8e07dd4968	1779
+UPGRADING.md	Документ или лицензия	65	47a	1	d41591afed4a05a021e76c4c4873501da0719872a924a4d280fa294c31b45a5c	2597
+deny.toml	Настройки и сборка	62	35	2	d61c79712056d67c0aadcca19667c767f7b70a83c1eb8e41717876d123870ef3	2902
+docs/ADR-001-stack.md	Документ или лицензия	115	47b	1	8ce0019649a34537f1b60a7a7166c7957515ebb763a96f5ea96f432821b984fe	5495
+docs/ADR-002-license.md	Документ или лицензия	79	47c	1	e8281f2a993ba3ed3abb0432c731d4fa8ca869d5eb3b051a6a9f760e5159cbc5	3149
+docs/ADR-003-local-model-harness.md	Документ или лицензия	269	47d	1	87645f3e072823bd83d30f08aa278e8626a7403d894534fef8efff8e5dc86837	16244
+docs/AGENTS.md	Документ или лицензия	97	47c	1	bf5c98530e345ca75bc9eb16aafce2ebd388e8d498a89c05081db65ecb6db29a	9104
+docs/AGENT_TASKS.md	Документ или лицензия	51	47b	1	bdc7a126290ae5b7609efad79dd532ab38e917a477c24d410bf0520b0d72baa6	3096
+docs/CODEX_HANDOFF.md	Документ или лицензия	504	47b	2	cd1929fd9d4d6755feb1e07b20a0ea4fc1616259ec4cc9a6093d582effe8df77	28811
+docs/DEFECT-LEDGER.md	Документ или лицензия	692	47c	8	c2d8d269d120a717d31c50614996b4994fcaf75b40fbf4e74768a78a36dddb0a	145845
+docs/GUIDE.md	Документ или лицензия	223	47d	2	c5ab9b28f18548647020c29875bcbc96833b9ebd3073d3e144217b5ec3706b4d	17909
+docs/HANDOFF-OMARCHY-2026-10-22.md	Документ или лицензия	820	47d	4	da291badd4a3f60cdff7357a77a267accd0533e933f86ab88852dc40090ceea4	52033
+docs/HISTORY-INDEX.md	Документ или лицензия	163	47b	2	db4be598472ac20b7693164b442023256978ec86bbef4eb7f5607a6424966c02	13317
+docs/KICKOFF-SLINT-MIGRATION.md	Документ или лицензия	140	47b	1	cd6ae23e9c86c6a006dd709242a71f4f3847b0fe126a6b16bf7c63f3d01a38fe	7945
+docs/MIGRATION-PLAN-SLINT.md	Документ или лицензия	281	47c	1	43c188ec05b1657d64c7363e51a118d7744addf1e7a2f1579af6d37221647910	12544
+docs/OMARCHY-PLUGIN-DESIGN.md	Документ или лицензия	168	47b	2	a9d9605ec39bbc12d219501c42b01aa90d6ecf5a251fd53e713d4c7f87d0caf6	11199
+docs/PHASE-7-CUT-PLAN.md	Документ или лицензия	179	47b	1	bd0615aeef463d570a834f4647694c0c48508ce3e61b9a08f551ba2e5aac5e30	8639
+docs/PHASE-B2-RUNTIME-PORT-PLAN.md	Документ или лицензия	244	47c	2	f80bfe618c204c79024f67ce6026fe9703c64924345ef786ffb8ce795896490b	11017
+docs/PILOT-REPORT-SLINT.md	Документ или лицензия	405	47d	2	967cc2a96bd1c5af7654ce6f60e1537cc8fad65b44c49558519aebd2235aa425	25414
+docs/REVIEW_AGENT_PROMPT.md	Документ или лицензия	136	47b	2	244b54c6fddedfcc87938b69a99478900a343664c64b12b7dcdadc25ed3e55b7	6354
+docs/SETTINGS_POLISH_PLAN.md	Документ или лицензия	197	47c	1	a5a1c85cf1afe2077b00440a2daf0557d9be9fcfb19427f4a2113bd2c1ec7e5b	8227
+docs/ai-connections.md	Документ или лицензия	54	47b	1	477fb82ceb10bf4e5c904012ff79c05fc35743d037d91848954d2b11b5c601c1	3164
+docs/architecture.md	Документ или лицензия	200	47b	1	ab00e2c32a43f6873baa3991b6ec49a19b031120c95384dc84a715d6edbf1f97	11901
+docs/archive-panel-fixes.md	Документ или лицензия	133	47c	2	0fc5cadedd0902ce45a94c8a9681193e6668faf6c1a7b30f16fdaa590a015f30	9632
+docs/archive-panel-test-report.html	Ручная проверка HTML	317	39	2	d484d434680fe7bb384640f31f4b90c6ecdaaacc9de61399bcc4fa3027236994	23705
+docs/audit-2026-08-31-macos-live-latency/README.md	Документ или лицензия	91	47b	2	9036701163018e76f1ae06ede92e5ff574d8fad11d52c25463bbdedd040e7953	7717
+docs/audit-2026-08-31-macos-live-latency/after-en-loading-full.png	Двоичный ресурс	—	Без разбора содержимого	0	b8ba71444bf375f507855ba6480282c21405dcac494cead5aa13997289576276	38632
+docs/audit-2026-08-31-macos-live-latency/after-en-perf-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	3a98265fe277289beba504d683a1e34d5b4069dd77eebf3d6a92bd6c57468d9b	24751
+docs/audit-2026-08-31-macos-live-latency/after-en-perf-full.png	Двоичный ресурс	—	Без разбора содержимого	0	d4582ee4e7bb39f31ba96ab7b9b8d3888f4427b9d17f6837ab9f2b78cbb8cc74	44387
+docs/audit-2026-08-31-macos-live-latency/after-en-ready-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	dd4343dc9da5ddfa98d7ec32d9f45d0e8998f55c9a8dde42b5979b9aed7bea43	22129
+docs/audit-2026-08-31-macos-live-latency/after-en-ready-full.png	Двоичный ресурс	—	Без разбора содержимого	0	4d10297c785fdd088e64db55f27a11acbb07aa17a9b5a31455aca5e49911c80a	40202
+docs/audit-2026-08-31-macos-live-latency/after-ru-loading-full.png	Двоичный ресурс	—	Без разбора содержимого	0	9c4617cba1fd46458de2edd9b5ffcea576a5cbec4f91e9cf37be002cabe5c5ec	40877
+docs/audit-2026-08-31-macos-live-latency/after-ru-perf-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	f2cd0542cc0384a7e3e32892f513e3f07d5884589cc9203590a5ee0b22181d8f	25612
+docs/audit-2026-08-31-macos-live-latency/after-ru-perf-full.png	Двоичный ресурс	—	Без разбора содержимого	0	2fe6d7025ca2d993cd56aa456dc2870e78fc74905e53652b35492d3490f21686	45063
+docs/audit-2026-08-31-macos-live-latency/after-ru-ready-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	edc63006df0065d3d7b9c08c97a0eed14e43ae299816d1b12b1f1319505d4b70	23638
+docs/audit-2026-08-31-macos-live-latency/after-ru-ready-full.png	Двоичный ресурс	—	Без разбора содержимого	0	1d430d1012f8dc04f8c4261c8b535a6e8e2d312f4a81399e48e5cccdafece647	43054
+docs/audit-2026-08-31-macos-live-latency/before-en-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	5c2bf52bdd2fabc8cce77bbf53f394557c31d01cb7c54dcce905e9d1cffd48ad	21084
+docs/audit-2026-08-31-macos-live-latency/before-en-full.png	Двоичный ресурс	—	Без разбора содержимого	0	ddbc70cc4f5d9f5acf6315a0d0c35ebfdc3556b553127a3aee38ba4ef9d40e13	35980
+docs/audit-2026-08-31-macos-live-latency/before-ru-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	92b03218c8bbb8f1be9d0b585e78efc550acd47a39a984f7c035b0a402bffda7	22038
+docs/audit-2026-08-31-macos-live-latency/before-ru-full.png	Двоичный ресурс	—	Без разбора содержимого	0	39ef4cafe5c09ddcc3aec7f8aa56c371fbd13fc6e1ed88cc99f4127155963d09	36913
+docs/audit-2026-08-31-macos-live-latency/followup-after-en-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	5cc917d3783b64a88589b1501c79e94efaffb07edaa31c710e8ef31b4e3f629f	22299
+docs/audit-2026-08-31-macos-live-latency/followup-after-en-full.png	Двоичный ресурс	—	Без разбора содержимого	0	7c613c9dadbfdb48b0efd89fc40d6f7fc0a1539c3b9ab77de84de420b7418189	39597
+docs/audit-2026-08-31-macos-live-latency/followup-after-ru-compact.png	Двоичный ресурс	—	Без разбора содержимого	0	7a53ebef82c1c73768f8cd6f0f50a8bb8f3238d06e0a39da7065a00364a39f5e	23802
+docs/audit-2026-08-31-macos-live-latency/followup-after-ru-full.png	Двоичный ресурс	—	Без разбора содержимого	0	ba7df8d4d72011596ecefacf0c9aa3661d97a5e4399564b4c42d4fe354de344d	41803
+docs/audit-2026-09-14-windows-audio-devices/README.md	Документ или лицензия	201	47b	1	ab8b1f9047ed07c8137119af51622aa306e9253b83a64e6d69fed8a07ed2f9c3	11824
+docs/audit-2026-09-14-windows-audio-devices/after-audio-en-bottom.png	Двоичный ресурс	—	Без разбора содержимого	0	38c52ccd969a7dd279b407d3de7e7bf3b9ad3e2e45c88446e8460e70c51ea875	137682
+docs/audit-2026-09-14-windows-audio-devices/after-audio-en.png	Двоичный ресурс	—	Без разбора содержимого	0	e73781605a942de792844c6bfc38df91456947c35c9c4c899b8ce03cf4ee4735	133070
+docs/audit-2026-09-14-windows-audio-devices/before-audio-en.png	Двоичный ресурс	—	Без разбора содержимого	0	54f58530090a16b26964d7bb445dc892ddbaffe7d6eed743d1481385f70932b9	122867
+docs/audit-2026-09-14-windows-audio-devices/checklist.md	Документ или лицензия	53	47b	2	42a7e48edcda039895c03c09eaf380f8b28f070fa723468f13885356eafdd567	4559
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-default.png	Двоичный ресурс	—	Без разбора содержимого	0	af12f2ecfb40e182a56064805e2bb7e26adc404b700c5ac227bbd81d614bf33c	137375
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-empty.png	Двоичный ресурс	—	Без разбора содержимого	0	86a78d74cc80d9f78e1ed3e804ca8650974374105d3883e257ef2dec1a5152d4	145536
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-error.png	Двоичный ресурс	—	Без разбора содержимого	0	46a1e48ffbf2113747d89bc767d0e8c9affe8098b480cc7b7a2f86e9e5faffcb	136148
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-loading.png	Двоичный ресурс	—	Без разбора содержимого	0	bfa003a85845dce599a9d06c6f93a92565bdb4f6d726f7e5478c61033d04de58	129383
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-missing.png	Двоичный ресурс	—	Без разбора содержимого	0	58ccbf534c7546639a0e2f42d91dacaf67c06cd4162a47af349f898b54b50d4b	142183
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-save-error.png	Двоичный ресурс	—	Без разбора содержимого	0	d153f6334a60d2427422f48512b880fdff9d3120673d62185ce77738ec5967d7	145322
+docs/audit-2026-09-14-windows-audio-devices/fixture-en-selected.png	Двоичный ресурс	—	Без разбора содержимого	0	7c7c7196c53fd3b6f4a3c0b9c10c828de255b9a23a398e3c47926d45b41f73fa	131188
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-default.png	Двоичный ресурс	—	Без разбора содержимого	0	306a27dff0266ace90c41056e1a8cdf2dfec8e953c6584fa6660bf37e3b3b59d	144542
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-empty.png	Двоичный ресурс	—	Без разбора содержимого	0	b57ebc309773dc54c1a3b1a71a6d529137576584d4c20f40bc516530295110b2	159621
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-error.png	Двоичный ресурс	—	Без разбора содержимого	0	c07acf44830ceaf5086826b3edcd9b1fa59eafb8dd34d948cf827d52a79a70b5	149688
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-loading.png	Двоичный ресурс	—	Без разбора содержимого	0	0432be4b5fdfcdfa98ea234c5b3a8a01fa0d69f01cd28b9845ff042a61b30836	139980
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-min-bottom.png	Двоичный ресурс	—	Без разбора содержимого	0	88edd766e6f6a90b62584ce80b0530d98ed83dd90ec57a3e3bba3323236492f9	63842
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-min-top.png	Двоичный ресурс	—	Без разбора содержимого	0	969bec3553e818cbd0923ce3d8c1e9b96b4aeda30cb66ab0a10e85fcb9b76a05	69956
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-missing.png	Двоичный ресурс	—	Без разбора содержимого	0	2deacb9ce0d14bc7e34ed52c351e7280ed3a76a79227bd068ca9b0eb5d1e5a3a	155376
+docs/audit-2026-09-14-windows-audio-devices/fixture-ru-save-error.png	Двоичный ресурс	—	Без разбора содержимого	0	3c86ff01dfc9b4c4e5b7236cd4bea4f0b33fc03d15de3c52c2491ae0174f8152	158928
+docs/audit-2026-09-14-windows-audio-devices/security-review.md	Документ или лицензия	52	47b	1	a6734e298ebb83b560fe4488f91fca209238fc954729cacfc1429d30f65cbaff	3071
+docs/audit-2026-10-21-omarchy/README.md	Документ или лицензия	393	47b	2	58b430e5992db929726eb7b32b08d4bde5cfb91e01a14fe3bf1faec57efaaf0c	26618
+docs/audit-grok/wave1_worker1_persistence.md	Документ или лицензия	140	47b	2	18fe40c30557586b1aaad41c8cbc1a0c18583b249413e0b682490a2e9ff74115	24476
+docs/audit-grok/wave1_worker2_memory.md	Документ или лицензия	39	47b	2	c6edc6c75175c9c92beb500d04f29adf3e8ee9a9a367d7af93a5383e59b57dff	12752
+docs/audit-grok/wave1_worker3_config.md	Документ или лицензия	54	47b	1	ffe5011e1544b5564fe3daebb7aa22c4b811209546e1f5186fc398ec10cdef57	13552
+docs/audit-grok/wave2_worker1_audio.md	Документ или лицензия	44	47b	2	a821f06c1300ae5371404d9fedb9629841f28c5e7743fa5e4e6d6dbc5c8e9972	12405
+docs/audit-grok/wave2_worker2_stt.md	Документ или лицензия	21	47b	1	2cc20edc05f8b9711f2b9468e8cb389bf8025cf1186e3c9f1294071ec44a4578	10586
+docs/audit-grok/wave2_worker3_tts.md	Документ или лицензия	24	47b	2	3778ce87b504d8099beaf495e03d641ee2f925de7a78b3d04126857948515bbe	10889
+docs/audit-grok/wave2_worker4_local_ai.md	Документ или лицензия	58	47b	1	db9bcf9a6428a0f16f522840ff546150de52e13ef7f572f2b7f7c1e3cd870119	13550
+docs/audit-grok/wave3_worker1_bridge.md	Документ или лицензия	41	47b	2	975463b206ebf62b6137ed6d6091e25ebc365f203d8c6f9fa1ad7b7f26f532ac	11832
+docs/audit-grok/wave3_worker2_window.md	Документ или лицензия	54	47b	2	e131412b3195df66605cd5751056789766a41541af9fce3b11c329f7e67b84b6	14673
+docs/audit-grok/wave3_worker3_tile.md	Документ или лицензия	38	47b	1	4ff5c80a34f32527c71a628b5211f8e7cff7eea68a7e41dc001fbcfffdadd6c8	9626
+docs/audit-grok/wave3_worker4_settings.md	Документ или лицензия	53	47b	1	f64f80441cc577cd5f3bb704c6f840289d4673824360fa07abc312570e120974	11740
+docs/audit-grok/wave4_worker1_privacy.md	Документ или лицензия	24	47b	2	3f988d054758f3180dea4645e8f827397487f2d1f4384c5f979cbe83e2f06940	7469
+docs/audit-grok/wave4_worker2_installers.md	Документ или лицензия	21	47b	1	0eb6aa6d4393275101aafa9b85fd849383c44c742f3696b735638b8c289bb8e9	9685
+docs/audit-grok/wave4_worker3_cicd.md	Документ или лицензия	63	47b	2	f1a075fc5a1052d80a116b89cd627154b5a99a3ebcca32dc8d63ae063c3c0c1c	12454
+docs/codex-subscription-provider.md	Документ или лицензия	46	47d	1	18ab29fccac41566530d618ba011c8ad581f81ba359f485ebbb93076a6c6d45c	2432
+docs/design-review-2026-06-20.md	Документ или лицензия	233	47c	2	546f1bbacf1335db7f433da1577208db1c114edd8ca84dce9afda65d5070638d	19184
+docs/design-system-adoption-map.md	Документ или лицензия	62	47d	1	63a7357cca9864e5d03151e93ee0b23df3643d0aaa86d68d14215c8957a73dc8	3910
+docs/design-system.md	Документ или лицензия	32	47d	1	4b419bbe30404712fbcf4ebd3a3d37852409bb083b29946d6b33ffa169a7880a	1551
+docs/diarization-architecture.md	Документ или лицензия	284	47d	2	eecb97dcfceb16082467d001baca36886ea04ce8de43a284c323d91764cf532a	24416
+docs/feature-requests.md	Документ или лицензия	501	47c	3	4acab9897c7db7d6eb343f81832e267a0c16d3de7538a0507cf5406cd09414aa	45523
+docs/first-run-wizard-and-readiness-dashboard-concept.md	Документ или лицензия	425	47d	2	4b17739a89a9957feb1f0c9ae425c7fffaee33b833deca46b458ef1e56aeec9d	13673
+docs/first-run-wizard-implementation-plan.md	Документ или лицензия	494	47c	2	f2442fd97d4b27734a0b33e6d309bbb0edadf4a71796dff268e8486d81d6e3ed	29446
+docs/goal-grok-codebase-audit.md	Документ или лицензия	133	47d	2	ba99a84ce72ceca085cf2f424ac3ae43580c7add116995c9fb3ef72e5c500b4f	9323
+docs/goal-hermes-integration-2026-07-09.md	Документ или лицензия	98	47d	1	080b5b038687fc1146832cd44783febc758ab4e1ed43b16753ea063d1b5534ab	8266
+docs/goal-omarchy-port.md	Документ или лицензия	109	47d	1	0aede511dbfaf9e5e321f550ad6f8b48f7cc367176e428e4cd5312420d98a052	7231
+docs/goal-strata-vision.md	Документ или лицензия	56	47d	2	fe3f1bdc7a422af964f7896499c73def139afa6e708f93c0ccd5ffe2acc76ce8	3548
+docs/goal-tester-tz-2026-07-02.md	Документ или лицензия	68	47c	1	54eb3089569220acb8609ee1cac6a5d2a2b1b28c414e8e1ba608f1e59cde7448	6983
+docs/goal-text-selection-2026-07-03.md	Документ или лицензия	115	47d	1	18c97ca45bc3f5ea9e5cf7d03af311c7a715bf3ed840898efdd4a981355e3af3	10461
+docs/goal-windows-audio-devices.md	Документ или лицензия	36	47c	2	1617c4ba772a1568d0856d69f378406e84e11eac768ce9dab65739481b387a0a	2108
+docs/local-whisper-options.md	Документ или лицензия	153	47c	1	b2a37a1f9f81b60c7cf76ef61cdf52dc43493844a349ad35b48e29d2d73efd70	7829
+docs/macos-install.md	Документ или лицензия	110	47d	1	4a8a045ab3c88de9fabeeb8fc39c25abafa61fab31edecc6802ac3fe579c3bdc	6882
+docs/memory-architecture.md	Документ или лицензия	164	47b	1	fd29e06c36be8edd5cd4ac8cfe46185f155a1ecb058128e3e5a8021b3a0dcbc9	12932
+docs/memory-phase1-recovery-spec.md	Документ или лицензия	67	47d	2	ab9980f98fb26e472935406d0e4dc75b0f2662ee0ee57c8fdd26bd850681967e	3991
+docs/onboarding-plan-v0220.md	Документ или лицензия	55	47c	1	cbff2a024247eb7cad21b67c9ec105786dcac713b26fed7169842b3485be145a	10368
+docs/overlay-host-modularization-plan.md	Документ или лицензия	756	47d	2	b7756afa3c48a99e3ac91046b2b88dbf774f7d3154dfed671d2ce2724ddb3b2a	23473
+docs/personal-memory-and-session-store-architecture.md	Документ или лицензия	439	47c	2	8f987ecdb0a251e570ff9b7064bcb10dd89aff2b178f64c7ce254052ddcfa756	17048
+docs/read-aloud-plan.md	Документ или лицензия	85	47b	2	0627ab4581303906fb636a120e29667351439ad638ad1d7cd8c5ff20cd2063d7	5406
+docs/read-aloud-status.md	Документ или лицензия	130	47b	1	5b49330f9e5c1a9fe8b2daacfd5b56cd99d2dc051804c1a390f8dd00c1094f81	9279
+docs/redesign-glacier-plan.md	Документ или лицензия	98	47b	2	bbae7441eaaebe30099359e4953140252e349abcd2aa40c31d0fbf46824e66c2	13509
+docs/reference-shots/quality-2026-07-10/00-overlay-bar.png	Двоичный ресурс	—	Без разбора содержимого	0	ad1f47908ca33e5eaea96f6fbb5136f55951ed87067738487be8eb361248e6fb	14191
+docs/reference-shots/quality-2026-07-10/01-profile-context.png	Двоичный ресурс	—	Без разбора содержимого	0	cc93b1dd1cd30b4889cc7b90eccfa280f5b34b81b06e4c9b606a9bef2968da7e	58121
+docs/reference-shots/quality-2026-07-10/02-coaching.png	Двоичный ресурс	—	Без разбора содержимого	0	835e1a29784a5e0c91b2c20807bbffdd180336ef6e040c76d3ffc86347930198	63457
+docs/reference-shots/quality-2026-07-10/03-components.png	Двоичный ресурс	—	Без разбора содержимого	0	2a43a43672de4bfa9b0f740af834a3709a4565951650c6def864905ec3fa17ba	67761
+docs/reference-shots/quality-2026-07-10/04-ai-bridge.png	Двоичный ресурс	—	Без разбора содержимого	0	255f452a5780052c6a46c8c2ea6525b62cbf289cec2adc11ccad4d32bbe2ddb9	81202
+docs/reference-shots/quality-2026-07-10/05-stt.png	Двоичный ресурс	—	Без разбора содержимого	0	6f537109b82aab804cc61109810c399c709fcbf5bdb923def7c464b22d0888c5	59768
+docs/reference-shots/quality-2026-07-10/06-tts.png	Двоичный ресурс	—	Без разбора содержимого	0	d4d25478e821ebdfca12d18a4411be314f2d620cb4d43397f8f24b2a8fe6e2f8	45650
+docs/reference-shots/quality-2026-07-10/07-auto-tiles.png	Двоичный ресурс	—	Без разбора содержимого	0	59526d671d1bc7c6f6be15bef9f75bdd8be6a96344548dae5e817cca94912bbb	89503
+docs/reference-shots/quality-2026-07-10/08-knowledge-base.png	Двоичный ресурс	—	Без разбора содержимого	0	380339bda379334824dcb64168d0defb619ced579310c90b76386633a6e6864c	55437
+docs/reference-shots/quality-2026-07-10/09-hermes.png	Двоичный ресурс	—	Без разбора содержимого	0	c9e8a23841b260c9020e25c9e3f675793107572c1197c333488bd91ed5e9224d	83706
+docs/reference-shots/quality-2026-07-10/10-audio.png	Двоичный ресурс	—	Без разбора содержимого	0	6c937bf3c6cd764afc60ae9821e6b8fac76d7ba62d7169d36c5a2fa4f1edb3ba	76822
+docs/reference-shots/quality-2026-07-10/11-interface.png	Двоичный ресурс	—	Без разбора содержимого	0	bc66268b2478193f3bdd4de922b5b3ac630816286c01a5d4214a6e5033711494	55747
+docs/reference-shots/quality-2026-07-10/12-hotkeys.png	Двоичный ресурс	—	Без разбора содержимого	0	5745458dc753e9cb81cb3cb78342ee2be28ad7f1824533e9734d82a92eab7854	68474
+docs/reference-shots/quality-2026-07-10/13-privacy.png	Двоичный ресурс	—	Без разбора содержимого	0	41ca9e5b649ced7ad7138ea0db1f43be199376c7c5bb511621a4e396e6ea3619	67510
+docs/reference-shots/quality-2026-07-10/14-updates.png	Двоичный ресурс	—	Без разбора содержимого	0	3fdcfd75e4c3e792aefe64c1d504de5c7d10c38291e5329ad127d80d16eba8c7	75759
+docs/reference-shots/quality-2026-07-10/15-diagnostics.png	Двоичный ресурс	—	Без разбора содержимого	0	a215c9305058fa66b51fa48be31ffc440455d3ea2d335737ffd9c7e01193f13c	68622
+docs/reference-shots/quality-2026-07-10/16-memory.png	Двоичный ресурс	—	Без разбора содержимого	0	82a31f389816ab1f741cc4a5e8dea58fa62f09460f0355c1435eba70b7c55017	55875
+docs/reference-shots/quality-2026-07-10/17-archive-empty.png	Двоичный ресурс	—	Без разбора содержимого	0	cafc3baa560ccf510840d6de6989a1b592efc21b1d0af7acfaa317430e43150c	15302
+docs/reference-shots/quality-2026-07-10/18-tile-error-state.png	Двоичный ресурс	—	Без разбора содержимого	0	cd71a48e82844674c900e13f3a922203e3490e1cc56588d6439a9cae7d2d5328	21056
+docs/regression-checklist.md	Документ или лицензия	136	47b	1	1e19f45584e49b706ac09adcbe32dda3bb55242c4cbb0e30fc5abdf2063e6068	10523
+docs/release-evidence-v0.38.1-rc.14/README.md	Документ или лицензия	36	47b	1	16f147319b6a8eb68b373220edc373ae564dfed67a9a23a613524d1502a96f7f	3529
+docs/release-evidence-v0.38.1-rc.15/README.md	Документ или лицензия	75	47b	2	15f1863a4bb12d65a52bbdf9c01fd9edfe4bf2470081784f74c05e301dfbbc6d	4373
+docs/release-evidence-v0.38.1/README.md	Документ или лицензия	102	47b	1	7184b0f6355802c5a1349641a52aff643b08c26555ea9196b4a3d3a691b07b75	5829
+docs/release-notes-v0.38.0.md	Документ или лицензия	24	47b	1	21069fccbfc25e6a5adcab1ec93e12e09a0e659ddbe12a43e88b334ba273f3f2	1783
+docs/release-notes-v0.38.1-rc.1.md	Документ или лицензия	23	47b	1	81cdadba0668451bfc9d615ceea62f41d0a6c4a80dd6704c8705d9486feaf266	1515
+docs/release-notes-v0.38.1-rc.10.md	Документ или лицензия	28	47b	1	08502bd545f2571b574f082aaf7f48e5992814a05660a42871bba2ebd97f8d0a	1778
+docs/release-notes-v0.38.1-rc.11.md	Документ или лицензия	34	47b	1	38ca339d0a9306e289f7cbf5824d4fe91077921371bb9d024445a4823d877df2	2428
+docs/release-notes-v0.38.1-rc.12.md	Документ или лицензия	36	47b	1	0816b62d3796e3efd9487ea4a00bd966efef3dcb8cd2157d0f3e5cdfa312e59d	2398
+docs/release-notes-v0.38.1-rc.14.md	Документ или лицензия	20	47b	1	2c4818faa47cb5cbedf5db381e11a69082c3bd27cbf607b6f974da93fc6b3572	1918
+docs/release-notes-v0.38.1-rc.15.md	Документ или лицензия	40	47b	2	5e80de88e17e457594ebb9d3649b178cdead0c803e7fc2526ab9f1e40c21c2b6	2338
+docs/release-notes-v0.38.1-rc.2.md	Документ или лицензия	21	47b	1	9e008a65eb4fb19f33ef343be3eb9f4b0dec5b97baf70144e361967a28d5a433	1327
+docs/release-notes-v0.38.1-rc.3.md	Документ или лицензия	19	47b	1	78a1e5d0eac695c7c9e523bcabc3bff9817058536706b2c36caa27a1ee9bac82	1449
+docs/release-notes-v0.38.1-rc.4.md	Документ или лицензия	32	47b	1	64e2099bf8f5d72cdc2350b8ea352d11b7be4934e604968a0ffc7bea9c235785	2054
+docs/release-notes-v0.38.1-rc.5.md	Документ или лицензия	28	47b	1	4e890dc373bae3fd27e6130ab56f04c22c0b5cf400524ce6fc8c6f17eb6e33e5	1985
+docs/release-notes-v0.38.1-rc.7.md	Документ или лицензия	33	47b	1	3254773934f0165b58da2f0c03c4f4603528310a241129d99a2866698415a077	2441
+docs/release-notes-v0.38.1-rc.8.md	Документ или лицензия	21	47b	1	1130a709429931f33a2f1f2e90ef81af54392e337a809c7c8d2d2bbacde4bd43	929
+docs/release-notes-v0.38.1-rc.9.md	Документ или лицензия	40	47b	1	df3ff207d73939c612ffd612be6c4dd8dbf17086cb3a5fc71b16032d740ac61d	2530
+docs/release-notes-v0.38.1.md	Документ или лицензия	60	47b	1	45893256ea407efa20a387968133a8707b34cabadc907b3357ef0ccdb498ee98	3434
+docs/release-notes-v0.39.0.md	Документ или лицензия	63	47b	2	47ddc8e3e6ce7e059d65e5202dac47c97b57d1fe201f93d8c04f3b0b53d7b149	3798
+docs/retest-hermes-v0.33.0.html	Ручная проверка HTML	177	39	2	86afb4688227fb4aa928290a7248081c6d0beab5e6a79faf1aafd70e1acf4644	21230
+docs/retest-template.html	Ручная проверка HTML	107	39	1	126c813d61e76f71f2e7198d3c113c80b76c57f262637d0621c0f6efdeacd0a7	6956
+docs/retest-v0.38.0.html	Ручная проверка HTML	18	39	1	288c41047495d29804218184cea42219fe37557c872816500ffd9f74787dd86d	1814
+docs/retest-v0.38.1-rc.1-macos-mlx.html	Ручная проверка HTML	37	39	1	4f8cd67210bf0c73f1ec76ff3226b6e911ee175313b4d5e85bc2438008ea4400	9049
+docs/retest-v0.38.1-rc.13-local-download.html	Ручная проверка HTML	112	39	2	9a0c473e686f08bdd8ee29d0bd783c15a5b7fed83fb9db4efdb07e72c9778d30	9472
+docs/retest-v0.38.1-rc.14-settings-geometry.html	Ручная проверка HTML	126	39	1	2e8123051d0bd82a8b257132bf96542fe9bdafec9edcacdcd78d98bc0f686299	9209
+docs/retest-v0.38.1-rc.15-strata-vision.html	Ручная проверка HTML	111	39	2	e24db7cf742225dfcda7b0327efd38b56370e7b4bd675a2dadd22bea80645c34	9770
+docs/retest-v0.38.1-rc.2-astra-icons.html	Ручная проверка HTML	20	39	1	cf688704527280f1064609d3ec938673c1fdc3d32dee66f62b0d3d06e0c2d9c2	5354
+docs/retest-v0.38.1-rc.2-macos-stt.html	Ручная проверка HTML	32	39	1	6585973dec613a2d49f046949991376476aee6af777ba26a7579a3a1078350b0	8724
+docs/retest-v0.38.1-rc.3-windows-audio.html	Ручная проверка HTML	127	39	2	94a8a85d56a534cd6c4c5a37d26572060a8e48fd12e21c013e49eed5beb4a29d	10676
+docs/retest-v0.38.1-stable.html	Ручная проверка HTML	113	39	1	bb62d52dcd2e08693a5ecd52e751695b74c310b1b71a4f2a4cb713c46e2f16fd	11605
+docs/scout-report-v0.8.2.md	Документ или лицензия	80	47c	2	2e6a240728a338e293b89dcfaf8fe123be0efdac48731a5b2938aa7ebae404f9	5286
+docs/screen-capture-vision-plan.md	Документ или лицензия	208	47a	2	3bea6e60dcde62532826d2b1b2784abd19b012dc5cc96b5c043906cab03ebbfc	12534
+docs/screenshots/tile.png	Двоичный ресурс	—	Без разбора содержимого	0	73687bc24ceca2cb2a667a9165809dbfa22c417d73487d8ae7c3958108a79836	122667
+docs/security-audit-2026-05-26.md	Документ или лицензия	102	47c	1	800d1a3d0475119023187499c2f78d40818421e3c901c98bed837f8b0e626b38	6036
+docs/server-settings-import-plan.md	Документ или лицензия	223	47c	1	0fe0abb0168be07d9ec8b796bc615abe85ea9935c0e6639c5b51cca12b5c22d3	7778
+docs/showcase/overlay-bar-glacier.png	Двоичный ресурс	—	Без разбора содержимого	0	e4479f1807cabd70f663773514144e0f933b1ea8bb403288be63318e4360bb28	32108
+docs/showcase/overlay-bar-graphite.png	Двоичный ресурс	—	Без разбора содержимого	0	1fcbb5c76f9b46c8701842193daed1822e26279652424d4ef5e5c5c3443aa997	31448
+docs/showcase/overlay-bar-light-frost.png	Двоичный ресурс	—	Без разбора содержимого	0	070acf1fda1a146918ee82155d2f52f1ae8f3a801a9293cd9e76325e984f3e5d	34801
+docs/showcase/overlay-bar-obsidian.png	Двоичный ресурс	—	Без разбора содержимого	0	00e0f3bb961917f1e4b9757c9ffc9fdb95b790bb1fb6b9600215c35210ec4b44	32169
+docs/showcase/session-archive.png	Двоичный ресурс	—	Без разбора содержимого	0	695983431119d7298cc89249894a284446af20bc1ce31ae4b01add1f68d80e97	26697
+docs/showcase/settings-interface.png	Двоичный ресурс	—	Без разбора содержимого	0	f4b3f2dde9d46b550595c25ac4405d823497c8e5c504737dfed4c36efd3a8ed0	82941
+docs/showcase/settings-stt-cloud.png	Двоичный ресурс	—	Без разбора содержимого	0	79abcf13631c1dd75feeb9af4fae64e43ec01c515a226ce89ec34ec4dfc8a791	105683
+docs/showcase/setup-wizard.png	Двоичный ресурс	—	Без разбора содержимого	0	39a930690459f5ce53a477f1abdee083e18e918b5734010ed27a75cfd14b76e3	47545
+docs/showcase/tile-answer.png	Двоичный ресурс	—	Без разбора содержимого	0	563464305d318eb67651cac7178793f6a3e21cdbb5f16d12e38116d340c3c8c7	28376
+docs/slint-design-system-and-safe-redesign-plan.md	Документ или лицензия	353	47a	2	b6180ba1afc1546bc3b050a5f8335cdc540fdee9cc1c92606d10a2859298a372	22169
+docs/slint-surface-audit.md	Документ или лицензия	79	47d	1	9e9887444fc54cb040a192c11e94fd7fe38928c2e17531bb7878b47657ddd26b	8415
+docs/state-and-plan.md	Документ или лицензия	285	47d	3	200fba6643a1e57518deab848d4eb9d5b516e68d58105a927932a05bbd620b47	32003
+docs/winbrat-recovery.md	Документ или лицензия	109	47c	2	3df13864fe85ace76557ddf3862746bcbf05269188cbd197011e5a6fa642c4d7	4779
+experiments/AGENTS.md	Документ или лицензия	39	47d	1	3671077d741525bc0cd63788b99bef558448521e6675d14985e99f298c200879	3530
+experiments/macos-gate0a/Cargo.lock	Версии зависимостей	6467	44a, 44b	14	6ef2df5e3bd2b2fb7d33a2ca8854ae6264db558c980a470329a582d43974e9f5	159946
+experiments/macos-gate0a/Cargo.toml	Настройки и сборка	21	37	1	255ad394f084559efe62d94b9fdb633b91b38dd11dba9d4c94d19ccf512a4fc7	359
+experiments/macos-gate0a/Info.plist	Настройки и сборка	26	37	1	ee563454415e7fe7288df4189c907d5713db209ab88d2faaf7bd3ed0f1e4a2d1	817
+experiments/macos-gate0a/README.md	Документ или лицензия	51	47d	1	22f60c351c9b333655fe7c2908491d41ced17f6a893427b0a575f1fd3a2ebee6	2295
+experiments/macos-gate0a/build.rs	Исходник или тест	18	37	1	50af7cc657ed4ad4f6504544a2d4d89ddb54ea46ead8c6fc24a3942f216255d0	692
+experiments/macos-gate0a/scripts/build-app.sh	Исходник или тест	23	37	1	8fabe0d50948751fb8c52d2482be61372cdcfe4b5f10c15aabab99b4eb8ea1ea	702
+experiments/macos-gate0a/src/appkit.m	Исходник или тест	151	37	1	e7ce4f62ba60a4f2dd6c9d1bf95386d5e49684a30542c5dfe4050b3cbd437497	4983
+experiments/macos-gate0a/src/main.rs	Исходник или тест	222	37	1	969d92263bf751ed8b0b433db1e8efddb79dd7f8e405ca6c18d92ede4645f6eb	6830
+experiments/macos-gate0a/ui/gate0a.slint	Исходник или тест	257	37	2	73c965f284ebfc64c3b356aecad065630e1777c04a5f3a44dda25908240ec7fd	7308
+experiments/macos-gate0b/Cargo.lock	Версии зависимостей	6465	44b, 44c	14	853de527b2c957d9035728cbe07e3e99e63604df3ee3fe804dd810fbd98c095f	159902
+experiments/macos-gate0b/Cargo.toml	Настройки и сборка	20	37	1	c677bba91f6a94223611a63d9f3221bf126a136df731d7462d040307aa8817a8	282
+experiments/macos-gate0b/Info.plist	Настройки и сборка	30	37	1	128d59562bd8bb755ea95f8a2df23409d07154fc2c27ba9ebacb2d14062b9127	1134
+experiments/macos-gate0b/README.md	Документ или лицензия	45	47d	1	b6e78f3e0298e598b70d1a04a4736101432e57de7c4aac599c34f147d808882f	2125
+experiments/macos-gate0b/build.rs	Исходник или тест	30	37	1	40e7d3377d7fa3f5bbbd00d1ab4f4e50c03040ea87c13c008e6407c7e231cc33	993
+experiments/macos-gate0b/entitlements.plist	Настройки и сборка	8	37	1	d70ae7a3f925e53536fe56d205e4bab9bc1df03495738bf8dfdb6cb6dbb53c7d	253
+experiments/macos-gate0b/scripts/build-app.sh	Исходник или тест	24	37	1	455a5464f5fc73c855ca716f4c389e7248aff98643cd70c3afdb4bb980ffc2ac	781
+experiments/macos-gate0b/scripts/check.sh	Исходник или тест	11	37	1	fefe2ca04c045e1b938a5377598c7c4fdfb651f6e7b0e8ddeb1a4366e3114102	388
+experiments/macos-gate0b/src/capture.m	Исходник или тест	548	37	2	5f1926af0a05a3232632813bd74c761381f794369a31ac9e4bbc1789ff2846e1	20425
+experiments/macos-gate0b/src/main.rs	Исходник или тест	281	37	2	777747b9bab72f4686ea5c4253e23cda080cdc3c716d1cebe44a8215072d9018	9625
+experiments/macos-gate0b/ui/gate0b.slint	Исходник или тест	197	37	1	ce933a2b2f8c2449f6b575d82eec3a0280afbe5c8a7e6cb1ead0c4ce6ba4ec95	5995
+integrations/hermes-plugin/README.md	Документ или лицензия	117	47d	2	2cb123c1abaa38dba94f7807125a1dbf93e3dd5e4555be723eee54a6242dac69	5553
+integrations/hermes-plugin/suflyor/__init__.py	Исходник или тест	272	38	1	fab3c25c6cae24031079fcd4cc1f26b91bf910cc21a948e043f7002008462909	11927
+integrations/hermes-plugin/suflyor/plugin.yaml	Настройки и сборка	16	38	1	886a9625c2581eed1d57f7d071330a492baa45246c4922bf7c03296392f73640	793
+integrations/hermes-plugin/tests/test_limits.py	Исходник или тест	61	38	1	a13491086447c9dc176e671bdbc1b2ba445bec276f19a5aef209d34a37dfbbc4	1991
+omarchy-plugin/AGENTS.md	Документ или лицензия	59	47d	1	c2f951924e094c422d9bb409eceb52f8bd9b9bae6cd866be93b0114ec7a57f5c	3280
+omarchy-plugin/AuxLayer.qml	Исходник или тест	88	29	1	464a46d41bf10c387962d2d9663662fa73e3c0b023de8a294ff87f5c2f0a44f7	3871
+omarchy-plugin/BarPanel.qml	Исходник или тест	605	29	2	1bbc87a3a86bd591e2fcaf2ae22e8f6c32b601c82bc827e84ada951b01c2384b	27870
+omarchy-plugin/BarWidget.qml	Исходник или тест	232	29	2	f9b956d0ffa7af76f4530ab07ff1b2cb880fce04379bb1f7d486da5b056c4ea3	8850
+omarchy-plugin/CapturePanel.qml	Исходник или тест	134	29	1	0133ea32e14334a11b5cd4ec8ea6f303dd801d27eaa24c4e41954e30996a0f3e	6377
+omarchy-plugin/DragGrip.qml	Исходник или тест	22	29	1	51bbffc2e0fda6119facdac853a01bb8e45b8a81e853653505cb7983a731fa9b	634
+omarchy-plugin/README.md	Документ или лицензия	162	47d	1	f207dc0c6a9975fabc3e82a5bcecfb97f5d07430e28d64af333ac5e0f12ec965	9759
+omarchy-plugin/RemoteClient.qml	Исходник или тест	227	29	1	281ce87465dfe2e57610a3029b3bd07be3fcd53fe5bc3d74af1882c865e3d174	7114
+omarchy-plugin/RemoteWindow.qml	Исходник или тест	37	29	1	1fa217190f0a5c369ba1359f94430cf4fccfcfc0a13a6f88ddcfb60245277852	919
+omarchy-plugin/Service.qml	Исходник или тест	180	29	2	30f21e52381e9ed8f6d38741a9d4795437900949007bf44078c5c86faa7ea9a9	6829
+omarchy-plugin/SettingsLayer.qml	Исходник или тест	81	29	1	c82f2ff7d2c0be8ade59a3d8b028e5ca9c50c7dd54a346b59d1856f954811a4b	3394
+omarchy-plugin/SettingsView.qml	Исходник или тест	238	29	2	1247a34f365e9771cf69abaf026ecd680c8c2f19269864f1f3133b6da78a9585	9685
+omarchy-plugin/TileLayer.qml	Исходник или тест	142	29	1	00772a79545c4a595713d1699a0600231905713da8210862d01ecac3219e130d	5366
+omarchy-plugin/TileView.qml	Исходник или тест	247	29	1	362dc637fc13bca207fdecb22dc096c6e05578f09bd093edddc9f1a93c76ae6b	9987
+omarchy-plugin/WindowDrag.qml	Исходник или тест	21	29	1	1bb0eb7e4263fc44df9716f92a497294f7c31637faa25b095e4c332c163a27aa	713
+omarchy-plugin/bar/ActionButton.qml	Исходник или тест	45	29	1	157e8a751e84595c76aeafecb9a3ec645e8118a3ee384ef51adb6b096b29ab0d	1407
+omarchy-plugin/bar/ButtonsRow.qml	Исходник или тест	10	29	1	265d021afc61df3a912d8a19d990e8768aa00d383fb6ddeaf394d6f9e1ac910a	260
+omarchy-plugin/bar/RecordButton.qml	Исходник или тест	150	29	2	c21f230cf24d7ba83ad4172f4cf0fb05b91b620b66e2710d05683f00c6dbc0ad	4392
+omarchy-plugin/bar/ToggleRow.qml	Исходник или тест	90	29	1	4affd2cc542ae964744256973213b0c09ab1e5bdd5d506fa2014531cee0857e3	3104
+omarchy-plugin/bar/qmldir	Настройки и сборка	4	29	1	d83b88e90e0b27e767c90ef3ef43649a0f0121bf69f13a83645c93e5e089825e	126
+omarchy-plugin/icons/ActionButton.qml	Исходник или тест	85	29	1	8a96855021c8e532b7ac128f7ec14f4fcbd0ecdb6b2c8bc0a751c083f857a022	3440
+omarchy-plugin/icons/ProjectIcon.qml	Исходник или тест	34	29	1	2b4de092fbebf72787cb6340ef79815934376e6b8620c171b6039072ee5ad559	1686
+omarchy-plugin/icons/SuflyorMark.qml	Исходник или тест	12	29	1	6b7fa5a9701d4d66c4fd367d2ec1b99b445a3bb62b504d7abfdb7998042526a9	348
+omarchy-plugin/icons/ai.svg	Текстовый ресурс	1	29	1	a0b3dad1e6a8594de296276708ddc283f5da96f764fe21d1cf2908eadc0eedf5	289
+omarchy-plugin/icons/archive.svg	Текстовый ресурс	1	29	1	945640745f4a0eb2924c7dd0e6330045e0ca14ae756635d213d42463daa0e372	283
+omarchy-plugin/icons/arrow-up.svg	Текстовый ресурс	1	29	1	ab8306556794c47fa9290f2ef4ba71179f4645badcf01778114f60b2d36f0c49	193
+omarchy-plugin/icons/audio.svg	Текстовый ресурс	1	29	1	00de56aee47ae8bde7a40d1c3a81f198b91d904ea2d39d830534eb6fc7cd19a9	220
+omarchy-plugin/icons/brain.svg	Текстовый ресурс	1	29	1	999183e44db1a462863e3ad8e5b98a84d7dcde57d1a66d1dfc103da99b877e3e	421
+omarchy-plugin/icons/brand-head.svg	Текстовый ресурс	132	29	2	20ba3f21833fdc28bab2e4602ca93f34b90c51476c5aae0e4b74c6c16ed69561	9370
+omarchy-plugin/icons/brand-penguin.svg	Текстовый ресурс	95	29	1	4b67dad73a1a0ad90bc1a2a6f76c9279ed69d9c0b44cc93d6d45e89d11992701	6612
+omarchy-plugin/icons/bubble.svg	Текстовый ресурс	1	29	1	04cd461196ea4be72e0dd7066a767e98412c64a12fedd94a4adb1a139abf9538	285
+omarchy-plugin/icons/camera.svg	Текстовый ресурс	1	29	1	26e6fb39e569dce3c359224bc7a6cb86d1c21e718ee93cd519374582548459cb	317
+omarchy-plugin/icons/check.svg	Текстовый ресурс	1	29	1	99aadd07113e91d9ffa7c9c237451d9c6f222c5a91c56729861350231ccff1a3	195
+omarchy-plugin/icons/coach.svg	Текстовый ресурс	1	29	1	0de7499b6f69672838dded3ed555ba6288b8346130e459bacbf5eddbda5f6e26	262
+omarchy-plugin/icons/copy.svg	Текстовый ресурс	1	29	1	22d505685dffabc214e5dabe530f01226a2f989600330d6977e8e5249d4694a4	294
+omarchy-plugin/icons/diag.svg	Текстовый ресурс	1	29	1	c7a6161c91c5245765cce371381550baf07fd31ed50d674df881accdfa201307	270
+omarchy-plugin/icons/flame.svg	Текстовый ресурс	1	29	1	08c64b9a426e14e289f6bb4e650c312485a225afbf45777af7fdd728d90379d8	258
+omarchy-plugin/icons/gear.svg	Текстовый ресурс	1	29	1	cc42d1b9c1a7657e146b5884b7879aedd0786a5fcbacd24ca074e551b3a39dcb	325
+omarchy-plugin/icons/grip.svg	Текстовый ресурс	1	29	1	23224b48dd2b4a65500337539ccacfb9cabe216f83160c66601e05a477ce5cd4	231
+omarchy-plugin/icons/kb.svg	Текстовый ресурс	1	29	1	8d6216ab51665469cbfbefde7048b46386e95c46afda701fc21d16546e3b9414	264
+omarchy-plugin/icons/knowledge.svg	Текстовый ресурс	1	29	1	85a710f20344fa0ce228864934036037717279489525d7e5dee5fe5c28a47e65	271
+omarchy-plugin/icons/lock.svg	Текстовый ресурс	1	29	1	493bd9879f6a574320b1ce342aeeb40bd95437fe03ade5d2fa682f50f5649db5	257
+omarchy-plugin/icons/maximize.svg	Текстовый ресурс	1	29	1	70c152c5bfb424d9c925361ab73ab8a2351259a848a57c9347bda2092e7cefa7	209
+omarchy-plugin/icons/mic.svg	Текстовый ресурс	1	29	1	414e0f0226cc98588769bb86e691fc9d17533ade8c88ca7a687b63e1a1c49d30	265
+omarchy-plugin/icons/micslash.svg	Текстовый ресурс	1	29	1	082bae7bbbf03670c5770144b29abbca27b4f63c3a3d6a6ba0d1df82b6c92971	315
+omarchy-plugin/icons/minimize.svg	Текстовый ресурс	1	29	1	3100e0cbec5265c1f5e0125a49146e2bae08e556d5b22b40e0d5ed21aafaf62c	182
+omarchy-plugin/icons/monitor.svg	Текстовый ресурс	1	29	1	d974ea6273e3ca3dbff28e5d79bb4236a207eb1527b1ed8aec8dba220e8a3aac	244
+omarchy-plugin/icons/more.svg	Текстовый ресурс	1	29	1	0d46905868640a880374d9618d6a0f418f8a4013a8d0327f3975a77c10f4cdd8	202
+omarchy-plugin/icons/pause.svg	Текстовый ресурс	1	29	1	27f23d2c64a551bb564b115673fe0ac90c68b407263fd6ca1d1d3c63df046129	188
+omarchy-plugin/icons/pencil.svg	Текстовый ресурс	1	29	1	a21b9f1f8557f8ed4e8e392d66759dd6c92ca467811cdf71c57f2490ceffc97e	217
+omarchy-plugin/icons/play.svg	Текстовый ресурс	1	29	1	b29966403885963ed7c9f3a38cdbbbf6a08827166cbac79aa87e53865f647d70	193
+omarchy-plugin/icons/plus.svg	Текстовый ресурс	1	29	1	90cef26325c7080a38bd4250ae1f5395f3eec4362431095ed01c805b2ed46d4e	188
+omarchy-plugin/icons/qmldir	Настройки и сборка	3	29	1	e66b84c83c7533aaedd7ee62978adf3a43643351abcc2f4904c2d19175431096	98
+omarchy-plugin/icons/refresh.svg	Текстовый ресурс	1	29	1	99895b0c845b67a2c94b3baac488ad1d5ed6a70af83eb5086885d319da09f042	248
+omarchy-plugin/icons/restart.svg	Текстовый ресурс	1	29	1	d183e971ea99e41c691228e4d6fcc86a96ae5df840df4655a68076681ad715f0	209
+omarchy-plugin/icons/restore.svg	Текстовый ресурс	1	29	1	f7f595c5804e7e8a4d2d123acfd2fb7408ed31bf5fb5f7dcc4b22b077c8146fd	257
+omarchy-plugin/icons/seek-back.svg	Текстовый ресурс	1	29	1	a6ac10c8a06ab1f6401d8b9fac6b0af983e8287f4f45d128ad526e78b248907c	221
+omarchy-plugin/icons/seek-forward.svg	Текстовый ресурс	1	29	1	44b877b26d028323d523919da2f3247b18262e6bf8cb2136895694d73b70c3d7	223
+omarchy-plugin/icons/select-text.svg	Текстовый ресурс	1	29	1	f3c6ca141966a58429158c0b9c019edb58fddfa8b14937edcbdb01aa1a41e719	241
+omarchy-plugin/icons/session-start.svg	Текстовый ресурс	1	29	1	3a407399c21c9aed52c5aa6ebbf7dcab2e8c94436b617a9692ad3138686b71f9	263
+omarchy-plugin/icons/sos.svg	Текстовый ресурс	1	29	1	7080da67a8a2d90e47f6d895ffba8caae22e81c7abb6e2f9360e9f8d4a50fd54	299
+omarchy-plugin/icons/speed.svg	Текстовый ресурс	1	29	1	65eb73e373454d2da462e0696e4c20a2525ffe68925650638bc6a1fe3d916708	226
+omarchy-plugin/icons/star.svg	Текстовый ресурс	1	29	1	53b4926c8b5900c2bc76f9d98ccae9a7006049a903a654245dbd5e30a3c0adf2	257
+omarchy-plugin/icons/stealth.svg	Текстовый ресурс	1	29	1	ded7993ddde47cd77de791392eda0215803db0e3511b181beafe4f73593c2bb6	278
+omarchy-plugin/icons/stop.svg	Текстовый ресурс	1	29	1	5512077855d01bd72b08c62da502939a988f3d314625ef50a9429f0c68dc6cc1	213
+omarchy-plugin/icons/stt.svg	Текстовый ресурс	1	29	1	a1a912247bc5b5e9906fe705cf14cff7b3029d1911240cf2984e8cd87efdbdbf	299
+omarchy-plugin/icons/summary.svg	Текстовый ресурс	1	29	1	6a819c8644e39f7f9f2358852913b0b99cdbdf60197680e3c692e7131b09570e	337
+omarchy-plugin/icons/system-audio.svg	Текстовый ресурс	1	29	1	6086e22f8c5bce6341944664ec6123db1592c9c74d9c2adb2070351b61cb5674	244
+omarchy-plugin/icons/tiles.svg	Текстовый ресурс	1	29	1	eeef8ee80e61487d1c46ef156afb0e39cd4d05255e209f5f9ef5ed8fd8031edd	366
+omarchy-plugin/icons/trash.svg	Текстовый ресурс	1	29	1	43ae55cf86c08078419583f9974dab3ab7e6de37356056cd8e7280a53abd59e2	260
+omarchy-plugin/icons/tray.svg	Текстовый ресурс	1	29	1	231967097cdd960c2e2c489cb7f97caf5c8cb67fa0bb504b4ef823cf7577dad7	278
+omarchy-plugin/icons/unlock.svg	Текстовый ресурс	1	29	1	c8d683371a0873c3d2e4d64fe8d75f64531b6aa875cb88d01946eaa3f791c8c8	260
+omarchy-plugin/icons/update.svg	Текстовый ресурс	1	29	1	1681fa2780f1c95021e055fa2ad6a3402edc846203b327a17b4e4896e6d7cede	249
+omarchy-plugin/icons/user.svg	Текстовый ресурс	1	29	1	1ef4f57044b4f49a5c490e6eb5bea538a442d102e2f0c9a0e6465fd4a8de4f24	231
+omarchy-plugin/icons/voice.svg	Текстовый ресурс	1	29	1	58fc253f68b5a904ac0e54c829de09f6c32f46071855b64c9dd720ad396ca5af	276
+omarchy-plugin/icons/x.svg	Текстовый ресурс	1	29	1	1e309867d76f3cdd65ed88fd2cc2ba9478b15197ecd73d25af4f2ce6b056f3db	194
+omarchy-plugin/locales/plugin.ru.json	Текстовый ресурс	37	41	1	559a5e7fe2646673e898f7997ca257d346a9896a2fcf43c377591d1a311493a7	5004
+omarchy-plugin/locales/ru.json	Текстовый ресурс	757	41	5	f241afcdcf10477be26f95fb1c2ac158e53471deef806b894b90984ba6376675	84209
+omarchy-plugin/manifest.json	Настройки и сборка	22	29	1	29a4c5d9ece2c1757abf73b3dcf7ede89e1696afca80879e281cebe2653ce97a	745
+omarchy-plugin/settings/TabAiProviders.qml	Исходник или тест	785	30	3	b974503bea10cd7c696e3a263d5787a7a2a1d2cc2188e3376b8c00adbc63d1a8	42658
+omarchy-plugin/settings/TabAudio.qml	Исходник или тест	231	30	1	0b131ec275d25b2ac67963da13e1c10cf4b8b241aaec034a3c9e9eca7e6cb806	10626
+omarchy-plugin/settings/TabAutoTiles.qml	Исходник или тест	96	30	1	2a8063c5bc3b61a55f015e001dd4f30c42bff5cf944d17b5102fd2062bea6eab	4139
+omarchy-plugin/settings/TabCoaching.qml	Исходник или тест	45	30	2	7234224ddc9a17f76ea35de699ff0e23712bb5d4ee941c783ed4d8097a504621	1774
+omarchy-plugin/settings/TabComponents.qml	Исходник или тест	185	30	1	f4ab5be9f7b85e6da46e7028a1ffb0329388f9081d8ae472bc2be8d4ce0cc5ad	7573
+omarchy-plugin/settings/TabDiagnostics.qml	Исходник или тест	148	30	1	75f2c3f17a9ab36f525f21932170daba998f81c7545deba41e66d2f01860d11e	7142
+omarchy-plugin/settings/TabHermes.qml	Исходник или тест	186	30	2	304106cf80fb6ac84b70707a3a32e5cf40ad277dbfa9ec336c1c488d8be6ea65	8486
+omarchy-plugin/settings/TabHotkeys.qml	Исходник или тест	91	30	1	0c678ea6d8c3a9e15713a4ba991a23361db22b578fe193f2ccd3b5c4dda82f67	3618
+omarchy-plugin/settings/TabInterface.qml	Исходник или тест	92	30	1	6ffe298bfb1a063428e690331bb77a5f98b544870322c962a5e143900af0f298	3756
+omarchy-plugin/settings/TabKnowledge.qml	Исходник или тест	27	30	1	b3a2b42e920c4b784f8b31ca069dd985de9714a6c52695701c664e4a779a8e93	866
+omarchy-plugin/settings/TabMemory.qml	Исходник или тест	219	30	2	50cff7eeaaf3dfe63c298db92ac9700caf16b43fdff640e4493eb0d9cff86d34	9401
+omarchy-plugin/settings/TabProfile.qml	Исходник или тест	132	30	1	4b9cb721e6936aa666e9542cc633c8d9d080b71cc0ec131842dd91bfc918a033	5532
+omarchy-plugin/settings/TabScreenshots.qml	Исходник или тест	301	30	2	89aef35c5c081bb567d1e2ba469c9e4727b28ae363554d55bbbbc5702772e697	15503
+omarchy-plugin/settings/TabStealth.qml	Исходник или тест	65	30	1	f41ab89c8b1459be9183a6b69aff22b2202bc09f59529f521e62cdd1fad0d39f	2964
+omarchy-plugin/settings/TabStt.qml	Исходник или тест	229	30	1	82168c66d9f1c8fb1c9c3128431acc1610fd99865d46efde182cffbc1347d716	10930
+omarchy-plugin/settings/TabTts.qml	Исходник или тест	168	30	2	d68b09ef0b8dd7be50bb3ff04fa1b7e1bc95d93f3a9495dfbf3d861bbc886afe	7813
+omarchy-plugin/settings/TabUpdates.qml	Исходник или тест	136	30	1	b5ccee23a18faf4a11ee5ec8acde3bae84027f00031031cae01af4d5c3aba06c	6020
+omarchy-plugin/settings/controls/BrandHeaderMark.qml	Исходник или тест	17	30	1	7c5e60acdbf854164635019fbe874ebc3e6e77cb06c2497815f8f4c0fc018df4	392
+omarchy-plugin/settings/controls/DarkCheck.qml	Исходник или тест	54	30	1	c1df6617bb7b93c8cc1ae44644ecf0900a822b804d4b03a30163cc81b817466e	1957
+omarchy-plugin/settings/controls/IconSlot.qml	Исходник или тест	25	30	1	15208a3566a9728f16f4d6572a0d2254b05692c86ff96bbd5aec9afdc63e15cc	674
+omarchy-plugin/settings/controls/LocalModelRow.qml	Исходник или тест	80	30	1	fa15b0cd4bbe1e6d19cfdadfbd8e73db9979698d7855d101762d1cb483d1df0a	2474
+omarchy-plugin/settings/controls/NavGroupHeader.qml	Исходник или тест	11	30	1	00f02600d9b14a30e72d64ac4e8523941d6bd8757083f1c9372d79f02078ca11	240
+omarchy-plugin/settings/controls/NavItem.qml	Исходник или тест	22	30	2	6ad150b7d8e8d6f86a17ab8a8e91e3a352f0f75092b43a41d13066a78d998d83	582
+omarchy-plugin/settings/controls/SectionTitle.qml	Исходник или тест	10	30	1	47fa250b6a2c350d5f464ee228744a5af45747db1d6d2676ecb7dc3694530aeb	260
+omarchy-plugin/settings/controls/SettingsButton.qml	Исходник или тест	26	30	1	e344bb191a454ff77811cdc24d7537023958fe1f141673105c68d9519bc1b236	812
+omarchy-plugin/settings/controls/SettingsButtonsRow.qml	Исходник или тест	11	30	1	44ba1576a031df4c94edd04bad163b11de3a0f81b9bbd154721924d36afe772a	359
+omarchy-plugin/settings/controls/SettingsCaption.qml	Исходник или тест	16	30	1	c007cf2cf338a95de3c5ca67b14315b93601a0eae70d0211029931e27b443147	586
+omarchy-plugin/settings/controls/SettingsCard.qml	Исходник или тест	35	30	1	b1ee33b0a7515334d2aa3766d7fc2f699ae2b6985943716fa11565a22a7074d9	941
+omarchy-plugin/settings/controls/SettingsComboBox.qml	Исходник или тест	28	30	1	49454378b15771ee82004039b6cfcd8d4531719ed391c265c8c66b40238f28ea	1186
+omarchy-plugin/settings/controls/SettingsDangerButton.qml	Исходник или тест	7	30	1	280b59863f5ff88d16e063c8e711410506d837657981cfbe515bf2509b768736	205
+omarchy-plugin/settings/controls/SettingsFieldRow.qml	Исходник или тест	11	30	1	d6ab7f2ac15037e0cf6e6b577221dad0d8cb3b620d0eb9f6677be540233a8572	345
+omarchy-plugin/settings/controls/SettingsLineEdit.qml	Исходник или тест	16	30	1	ab4188c41c0e3bbd3594024011255a7fe25ebe6affb1b790d1f9b15bf2213aea	646
+omarchy-plugin/settings/controls/SettingsRow.qml	Исходник или тест	34	30	1	9e7b464abd2ac07aa2dfc8b098f496d7e19eb2d2cddc8f6ab98ebe1aead0afa9	1003
+omarchy-plugin/settings/controls/SettingsSeparator.qml	Исходник или тест	4	30	1	b75f421c636c8277bc3b0be7d83e6ee100c47a33a8ffd949e10fa114925c787c	118
+omarchy-plugin/settings/controls/SettingsSlider.qml	Исходник или тест	33	30	1	7b1be87675fad1a7c550bf7367342c77ec4fefacb7774f57482a67f28aff4fb5	1319
+omarchy-plugin/settings/controls/SettingsTextEdit.qml	Исходник или тест	40	30	1	5a2c77e96aab5b614ad21e334470aa0ace54d5f147a134b91af5b2d13ebaf7a2	1719
+omarchy-plugin/settings/controls/StatusLine.qml	Исходник или тест	12	30	1	ec14c1840645c5e66f169aca17c0ff626393e4f62dd2f37d783b58d3802609c4	549
+omarchy-plugin/settings/controls/SuflyorDownloadProgress.qml	Исходник или тест	21	30	1	a38f992ac51e0e212f31cf9f2f177b2a9756eae68c54dfd74cf474296c6ad7e5	578
+omarchy-plugin/settings/controls/WrapBlock.qml	Исходник или тест	11	30	1	ad2dde675cb57ba90bdb9f472928c5544f05b3bd8075083b0b88b79a64c93b04	339
+omarchy-plugin/settings/controls/brand-head.svg	Текстовый ресурс	132	30	2	20ba3f21833fdc28bab2e4602ca93f34b90c51476c5aae0e4b74c6c16ed69561	9370
+omarchy-plugin/settings/controls/qmldir	Настройки и сборка	22	30	1	0a03df8f96b80fbd2206ed14e32980bcd9467e3fba28e39275f0e713baed768b	830
+omarchy-plugin/settings/qmldir	Настройки и сборка	17	30	1	c69bbd0c52f6d94d650d0393013e1156858dc0e6b94e03af122db795abbad12a	530
+omarchy-plugin/tile/ActionButton.qml	Исходник или тест	18	29	1	d93a94eae4053a31c6f7cba611c018046339e3c330aab503dcdacafe0013f5f1	452
+omarchy-plugin/tile/FollowupRow.qml	Исходник или тест	109	29	1	40bbdbcc73da2d9740ad8d39c291c87555b6b62b5b285070c8f4c137a8f21959	3978
+omarchy-plugin/tile/Header.qml	Исходник или тест	168	29	1	279b5ce673a996adc56b9ba8e5a005832c495db7ec65373fb52f32169cf35044	6729
+omarchy-plugin/tile/Label.qml	Исходник или тест	10	29	1	ea102ad0397b3892ae3cb2bd3c2164d357ce68befa5c1dd3891dc380ba655fec	226
+omarchy-plugin/tile/MarkdownBlocks.qml	Исходник или тест	151	29	2	b650d14884fa8d36f4ad3abd88e532f00d1a6e41e73157eb6ebfbcce117c0c68	6101
+omarchy-plugin/tile/MemoryPanel.qml	Исходник или тест	68	29	1	57e9e6bca0b22128380dd7435c6864f26cba49315b3c4edb81e90782b86d36b9	2275
+omarchy-plugin/tile/Player.qml	Исходник или тест	60	29	1	aef713ec1da091555bf23b4835a4e0826b38fc32155703451d11569f044e8d7a	2087
+omarchy-plugin/tile/SelectableText.qml	Исходник или тест	99	29	1	cfe34121fab60999aace31431c9b9a18b146ede2b7b7416aa583dee585f1d820	3472
+omarchy-plugin/tile/TermPanel.qml	Исходник или тест	82	29	1	5b8cb52b3b9c02579e86b41845ca79cf856cdd93b98c9e1309405c0ce48dd4e3	2887
+omarchy-plugin/tile/TermRows.qml	Исходник или тест	40	29	1	fe1da6ba76d57521cf6f675ce3aa8c9c43d958b85d3044b2e3e21103e012798b	1085
+omarchy-plugin/tile/qmldir	Настройки и сборка	10	29	1	ce344f2e5b9e4932751b50ba6bccfcc313bd4534080ab99e08a61252246bce32	292
+omarchy-plugin/views/ArchiveView.qml	Исходник или тест	173	31	1	a71df2530138b94b44579332bbc63fa8ec016809f535de47a89ea353ba09e075	7206
+omarchy-plugin/views/HelpView.qml	Исходник или тест	141	31	1	c37b3f700510c89e1fe7b8efc71ecd11be98d55a7313e5f352684b566bbe13e3	9437
+omarchy-plugin/views/PaletteView.qml	Исходник или тест	155	31	2	403b867d8b5883aacfaf209678c1935f6b63426f2867d0bfcd58073697666734	6060
+omarchy-plugin/views/RecoverOfferView.qml	Исходник или тест	92	31	1	7fd9c15438ec33b073088f78dded46d84b892871699f619c00cb5a34c6e75d6f	3025
+omarchy-plugin/views/TextAskView.qml	Исходник или тест	54	31	1	774844a8961578424b4708a0ee83312f6058549a2140ad35593448affa5068f6	1742
+omarchy-plugin/views/TranscriptView.qml	Исходник или тест	235	31	1	e794f92319239ef9e77f58a6e73e7a538e0618704b96104f19207e67594a7550	9555
+omarchy-plugin/views/WizardView.qml	Исходник или тест	382	31	2	f3294a1d1697ab5ce607cc6793f3a92c770c6b8d0ebe1973b79198191985ed60	17102
+omarchy-plugin/views/archive/Action.qml	Исходник или тест	16	31	1	59c88a8d3ffcf32fbb3b7a47494879c423ebb1952aa3fa3d89ae45c8b4bab85f	417
+omarchy-plugin/views/archive/Confirmation.qml	Исходник или тест	69	31	1	7d065fa7b1133ce5ca8e9dafcc0d727558270384d372041ce3c1bd5d6ba3ee31	2256
+omarchy-plugin/views/archive/Diarization.qml	Исходник или тест	164	31	2	1abc1a9d363ef97c49396ae79462e5917e27ce2b08bcefb22ddffc49a3ef6ca9	6606
+omarchy-plugin/views/archive/Header.qml	Исходник или тест	46	31	1	abe8a223bb8ab8d2fadcac095c514d8c0093807d72a4abce2fd9cf4d6e943d55	1292
+omarchy-plugin/views/archive/IconAction.qml	Исходник или тест	16	31	1	d34cbbb26d053bb5634ef06ac68e00532624ef3786cac772bfc9e4d2ea6e627b	420
+omarchy-plugin/views/archive/SessionRow.qml	Исходник или тест	146	31	1	c5bbcf1085e911d45ddae7c9d1cf3f4fe6866ba9ba8b519fb613480719a0919e	5577
+omarchy-plugin/views/archive/TranscriptMemory.qml	Исходник или тест	54	31	1	78bad8ca02e25d9a313ccf4cc7b326b2344048532a89c2556d28380e6e67fa33	1981
+omarchy-plugin/views/archive/TranscriptPlayer.qml	Исходник или тест	66	31	1	011b73ca68dbe7d585c5eabf0c9490e002541c5598dc96f99f9fe10ae56ecd4c	2410
+omarchy-plugin/views/archive/TranscriptRow.qml	Исходник или тест	99	31	2	9299cde55f714701efb0567e77840ebc68ceb2af9d4945b47d3a74802debb78f	3999
+omarchy-plugin/views/archive/qmldir	Настройки и сборка	9	31	1	f82f80fd02e1b79312d3707fe05e7a24e598d174d49cc856c16f3104763f809c	290
+omarchy-plugin/views/qmldir	Настройки и сборка	7	31	1	be350a103dbe2933923aa8f238bd1ebd9fb54bc3d84c477b024350fe519d7bb2	232
+omarchy-plugin/views/small/Action.qml	Исходник или тест	17	31	1	9be0b5fc02dd4d888685bda9e944f3103e251b8e6f56b57dc75131dc62b70efc	414
+omarchy-plugin/views/small/Input.qml	Исходник или тест	16	31	1	dff42952e3d08462e3293dd98c3ffe1932aea95049507ab0d71193977eb71081	579
+omarchy-plugin/views/small/ModeOption.qml	Исходник или тест	49	31	1	01a80df23d56c8138fdecec884a42d11aec954f19b09ad1abc1dbb84ae889853	1570
+omarchy-plugin/views/small/ReferenceRow.qml	Исходник или тест	48	31	1	8488d059326931b9b60f3d05bc588330b74e9f258a279629203235ee4004c970	1721
+omarchy-plugin/views/small/Surface.qml	Исходник или тест	108	31	1	9609fc7eed0faa8be98a178deaf5c11b13be799979aa6d8b4207a22b7f7a4807	3435
+omarchy-plugin/views/small/qmldir	Настройки и сборка	5	31	1	6278bbe0c7ec07b796bdb733b1f7dea7a746f8d153cdcee76b9515049c1d21e4	130
+overlay-backend/AGENTS.md	Документ или лицензия	57	47d	2	de6905c0440123e14d9610b407308c19cd615cf0f79b5251903a21314e184b8a	9093
+overlay-backend/Cargo.toml	Настройки и сборка	161	15	1	96443d60038247c40821685f062dbe0d87ce5df37367df2a4bfd9a8e08f7fd1d	7644
+overlay-backend/assets/diag-chime.s16	Двоичный ресурс	—	Без разбора содержимого	0	f2419af358480c94e5cc081a52bff590c5d3003f67c8cd1b30dc298a2f06ac31	388080
+overlay-backend/assets/gigaam-v3-vocab.txt	Текстовый ресурс	257	40	1	142de7570b3de5b3035ce111a89c228e80e6085273731d944093ddf24fa539cd	2007
+overlay-backend/build.rs	Исходник или тест	64	15	1	5c0b0d8ea3c8f5a996f22f8630a8b9f83f2346ce02c1cf8c6fc7bfb238a56dca	2221
+overlay-backend/examples/ai_probe.rs	Исходник или тест	58	13	1	a3c1749aef6420e02c35026758d41bd193c6fd7b9b55947d82e0b68beb46b890	2400
+overlay-backend/examples/audio_capture_probe.rs	Исходник или тест	259	13	1	ec8268f02da312b50055e514b24b284aaa35a6b4dabc55a1b20689c386274de8	9794
+overlay-backend/examples/stt_double.rs	Исходник или тест	40	13	1	00f565474d6ec6c0465f8641e7c1250d30091745e34dd532a346e05ca22fecbb	1462
+overlay-backend/examples/stt_macos_lifecycle_probe.rs	Исходник или тест	206	13	2	fae9e1b2c6715850050ce930f511831c35893a319a743a02c64bcc16494f6aa5	7436
+overlay-backend/examples/stt_macos_probe.rs	Исходник или тест	118	13	1	f86735865fa66995e87882912ca523af9e1bce1e056f3620d9b4b27ee73e8c75	4321
+overlay-backend/knowledge/AGENTS.md	Документ или лицензия	50	47d	1	c615f934a9ff4d3f0d603bc7d368ef5afcafe45e39a3cbc6bd4d618f96f766c7	2885
+overlay-backend/knowledge/commands.md	Встроенная база	1197	40	3	4c688bdcf5d4984420672531b3646ab4f26af3888767efc89479b8218a24ad28	42126
+overlay-backend/knowledge/glossary.md	Встроенная база	3926	40	10	ef9d87f8b1c46349acd4483a19acfd4e6d454b98141086344e701ef42471b594	138250
+overlay-backend/knowledge/patterns.md	Встроенная база	1066	40	3	971bfb69e3feafdbe00c5623ca1c4e2b9932216e39f1fa2a640816dcbdca7fb0	44338
+overlay-backend/migrations/0001_session_catalog.sql	Исходник или тест	42	05	1	a0dd31e6b66809e03c341f7edac00f1562f99c97fb5dbfb83607be08b22d7237	2098
+overlay-backend/migrations/0002_fts.sql	Исходник или тест	32	05	1	c521523944e9c3c1ea06914483c94e9237d65c0e0beab86f05cc9b1d8e07a7b4	1508
+overlay-backend/migrations/0003_memory.sql	Исходник или тест	38	05	1	828d7dddb38c0fcabc0daf03b754caa398f6eeaad9175c157360174c4eda0d9f	2129
+overlay-backend/migrations/0004_utterance_audio_ms.sql	Исходник или тест	10	05	1	7f0edfd8a307a582fadaef5c056089c9dc0e2c02572870a871e7c6ec6ff8f7ae	759
+overlay-backend/migrations/0005_memory_v2.sql	Исходник или тест	23	05	1	c2a1c9c87ea2045064705ce4ea2fde6762dff5839a07804a883800519c0e027a	1498
+overlay-backend/migrations/0006_diarization.sql	Исходник или тест	25	05	1	4dbe17d5f02055bc990d6ec07c980bcd244dfd249a25f02b41f26f069dec1e55	1581
+overlay-backend/native/macos/mic_capture.m	Исходник или тест	355	02	1	2559e3f49140b76bc80d6714d0d32d44b9d7210ddbce8f1b5ee1c463f5485d49	11945
+overlay-backend/native/macos/process_memory.c	Исходник или тест	17	02	1	6b470e396a5f4094674e7a76722b9b50687473f6bdbd5a608cc5a83def177ac8	455
+overlay-backend/native/macos/system_capture.m	Исходник или тест	463	02	2	c07b43302198256ab879d418f82e8693e7eeed75249c5ad664d951542c6e41a0	16353
+overlay-backend/src/ai/agent.rs	Исходник или тест	485	08	2	aa5c156817c562953e65e7b1830b2a1c80492db5f8312322d05753ad27f1a772	18789
+overlay-backend/src/ai/benchmark.rs	Исходник или тест	324	08	1	b3d0a150274adc57438f566708495f96f3c5529b577f976779bf6d8907831e79	12703
+overlay-backend/src/ai/completion.rs	Исходник или тест	359	08	2	48058d553f00a9f4ad68d5e5008387db462d9b537fe199b3c962ee21a78641fe	10836
+overlay-backend/src/ai/control.rs	Исходник или тест	161	08	1	fde21d2a26585b61bc8feacc7110655d24b472f3ee57b9385fd20cccd8ffeaf4	5415
+overlay-backend/src/ai/inspect.rs	Исходник или тест	262	08	2	4655876a0296e48323499b3c42f332f9e0e7ac62a500803a6b6df76829b68ff4	9259
+overlay-backend/src/ai/local_server.rs	Исходник или тест	406	08	2	a660fb466425d5e53327ffb9804fb5b41ef70b0ea5d0c611feab9a4e75729742	13832
+overlay-backend/src/ai/mod.rs	Исходник или тест	33	08	1	bd012cf70194e42abd37adcdf812a9097ff916220b018328751c4ef7af147f4a	923
+overlay-backend/src/ai/pricing.rs	Исходник или тест	60	08	1	88696cfb2d339096197191837dc24d8b842a0f27db469a4429653242be6ee23f	2847
+overlay-backend/src/ai/prompt.rs	Исходник или тест	207	08	1	0f84ebfa9480e27f8f3311b171e356109ccae1c6413bce0c70db2a7ed6089c82	10005
+overlay-backend/src/ai/provider.rs	Исходник или тест	518	08	2	412cbe5c471ae25cc4a596aa84fddb99a440ee0d8bf4c6461869c64cdddd35ac	18126
+overlay-backend/src/ai/queue.rs	Исходник или тест	479	08	2	f22b28bcef39f9e0031b479f64d5ffbdcad30a2e5d67e91748281b2bee89c8c6	15796
+overlay-backend/src/ai/stream.rs	Исходник или тест	479	08	2	9ea357967fd85f532c02bee09526cdc60f656089bbfd6a74653dd7faa11f52ab	16346
+overlay-backend/src/ai/tests.rs	Исходник или тест	1362	08	4	157f0919ac34372b6dc2c5a99ba4b3a812a62d3c5b93cc9aa374779a5be953e7	50975
+overlay-backend/src/ai/tools.rs	Исходник или тест	738	08	3	48ef8566364f740f6d4bc9ca6a37b1ce1fcee047bece852aa8d66e0b993d0f18	26585
+overlay-backend/src/ai/tps.rs	Исходник или тест	282	08	1	6a1f4061a4e7c7531cb91b3273007b1fef16a83db2a0caf3f8cc871cd817d260	9097
+overlay-backend/src/ai/types.rs	Исходник или тест	122	08	1	711e69fa6e0cb1065f9afae54ab6da976438f3eabec744ea6f7f8ee260834d77	3743
+overlay-backend/src/audio.rs	Исходник или тест	996	02	3	0e5ccea2b5dcdfa7d2c2b76baa416649fbf46c9441b467bf5dfaf25234e51560	37609
+overlay-backend/src/audio_linux.rs	Исходник или тест	713	02	3	7075f9b411f185b099b7fdafa2956fed9e231eb4f839832c542f43888e667260	23153
+overlay-backend/src/audio_macos.rs	Исходник или тест	1309	02	3	3fd971cb1f2d0e8b3aabf37a7073d0218084b92144353b89c70ca7832c2ef22a	51291
+overlay-backend/src/audio_metrics.rs	Исходник или тест	191	02	2	4f77e37692bfef724e1ad77a85ec69193d1cd334596695f01c266844cb582c0a	6861
+overlay-backend/src/audio_route.rs	Исходник или тест	434	02	2	d9cc37bafef62f6dca925578aaa817fdf5f85c811e78b15af94e4d18dabf27f4	13374
+overlay-backend/src/audio_unavailable.rs	Исходник или тест	160	02	1	9530de34b0ec11b859d679be6911e72eaf639bab2a823eb99a2c517842d66fac	5115
+overlay-backend/src/bridge.rs	Исходник или тест	798	12	2	35ff46f5fc19678fbd9bb911f5f6eceb4850caa6c211273631f21319c9f63b23	29919
+overlay-backend/src/capabilities.rs	Исходник или тест	185	15	1	8de0c01992f39da4e14254d7b415914aa1c038cf1976132d56a2c5e771381118	6013
+overlay-backend/src/codex_subscription.rs	Исходник или тест	2071	12	5	9580e3623168a5c3ffcdd93ed595b4eff5a779a665f726425c67becf38b510c5	71660
+overlay-backend/src/components.rs	Исходник или тест	177	15	2	000672c64f7a8892c0f8e8c9bc4b9a2932211a3c44251b4f83737c4d6c419fe2	6338
+overlay-backend/src/config.rs	Исходник или тест	2188	03	6	f8c113baf13d1d06b0e5d7c8dd47b09503dfb9e4e75ac766057bcbed3ef0247e	100752
+overlay-backend/src/config/repair.rs	Исходник или тест	183	03	1	e5240dc0990c8641a2310b2fa538ede9e62721beca5e836d0970c02c91e445a2	6435
+overlay-backend/src/config/snippets.rs	Исходник или тест	1067	03	6	f01f01c84ad5ed89ae6cb4d9dbcf26aa3efb94a7d569fd7038d4647e93ff5a2f	102175
+overlay-backend/src/config/tests.rs	Исходник или тест	2079	03	5	7a4e00402a2d426edaa581755733d2a8550ec772ccb9b6d89a963ef16f2d7ee7	80414
+overlay-backend/src/conspect.rs	Исходник или тест	805	04	2	30f7ae96066affdeaa36d30dae370a246008af9c3caa36385c1856d122567392	32065
+overlay-backend/src/credentials.rs	Исходник или тест	282	12	2	ca55678cf2413befb067551ccee562d09821cd1f5419769fa161172a6b1340d2	9300
+overlay-backend/src/deep_lock.rs	Исходник или тест	468	15	2	1b9a581362d3c3811c28052979a2e0e282a80b81537241899aa9033b82812cb8	18914
+overlay-backend/src/diar_install.rs	Исходник или тест	691	10	2	0cc3287eab0d9a16e1d69ea32f78131dcca18054c4e4cf3a34dfa85f5ca22aef	28837
+overlay-backend/src/diarize.rs	Исходник или тест	754	10	3	acd1c2c5e0c24486aacca891a0afa7aa76642a5db540573fa2f978ad60cbd8ae	28985
+overlay-backend/src/download.rs	Исходник или тест	167	15	1	912208601356da967192a54ca96a504bf181065b82a7509f71fa1757ec30ed08	5665
+overlay-backend/src/events.rs	Исходник или тест	391	09	1	40a609f57951c34e6a341f1baf6f8d458cf8f9da72bfe834d7c890bcbf7b3615	15372
+overlay-backend/src/external_connections.rs	Исходник или тест	485	12	2	9ca9e57d4f1485d403fab3ae6d9ea8e5e179ab670c623b4ecc6d6d6114fb94a0	15842
+overlay-backend/src/health.rs	Исходник или тест	246	15	2	c3159b8bcf222426bbf5d18f8db24846ed18f2001c14df26912d5f9a651adf1a	10707
+overlay-backend/src/hermes_install.rs	Исходник или тест	929	12	3	951b1e8ec6e6275d94aee40d42a2168bce0ef8ab6cc3f66e203b75b379af39c0	34170
+overlay-backend/src/http_log.rs	Исходник или тест	47	12	1	24332ecc983ef4e9a4b1ac4d6b154e1be3ff4c13a693ffc6ff67a265b6546ec0	2028
+overlay-backend/src/journal/mod.rs	Исходник или тест	16	04	1	ffc5bd5ad41b0725b27e94ef357c2174cff7527f1c937a327639ed71925af0c6	297
+overlay-backend/src/journal/recovery.rs	Исходник или тест	176	04	2	8074495ca00ce9bf62704ed9342b3b105ca59c56d8a175249a6cc59734977bb7	5653
+overlay-backend/src/journal/retention.rs	Исходник или тест	101	04	1	5a4dd372f2adbfe73703bdf505fee40df35e3c7a4b01567465e4d0ad8c65b550	3142
+overlay-backend/src/journal/tests.rs	Исходник или тест	1072	04	3	29b8b213c481817d884d0ef9398b0f6cd1bded4700120a13be4beda5ba6506da	36226
+overlay-backend/src/journal/time.rs	Исходник или тест	93	04	1	264d5c4098ff1d24b7a0aad36efa4f82d55c3fc820971518f09e9a3dc309585b	3441
+overlay-backend/src/journal/types.rs	Исходник или тест	98	04	1	2099b41152f8cf9f4b8e3fc4255ee7e1471c188be89d89b2ab61640af447d6f3	2584
+overlay-backend/src/journal/writer.rs	Исходник или тест	328	04	2	f3d35cbb2ce0fecf533b71d85f0f32c3a16f4f78023f7e63e85db56a1628e0ec	11655
+overlay-backend/src/kb.rs	Исходник или тест	503	15	2	7ef2885d4691c727d40a021cfb33642c9671a7dcea32ae76e4b73de089e3102a	19547
+overlay-backend/src/lib.rs	Исходник или тест	70	15	1	ba550c41e0b8b745c93a5fa1786ff6168b8da8338e1ea2705e0360f4210cc1f1	1974
+overlay-backend/src/local_ai.rs	Исходник или тест	4210	06	9	b5242c235a7c5fd25f0ea4aad7d85997cd8b7a6958919b2df7626174a74948ad	163836
+overlay-backend/src/local_ai/hardware_profile.rs	Исходник или тест	408	07	1	47b7e178a0f90c9aac5aa41c2234d671ffa661efafae875ccabd17590ced6f63	13293
+overlay-backend/src/local_ai/model_choice.rs	Исходник или тест	375	07	2	6209051e034427d248d05795f080929ac9e9dfee9591388692359f133b5916b4	11216
+overlay-backend/src/local_ai/model_state.rs	Исходник или тест	543	07	2	a9ce0dd85ff6aeb75694d175551d87f15e476ed17e0e7f6b3504b5590d4283a1	22042
+overlay-backend/src/local_ai/running.rs	Исходник или тест	193	07	2	a7cdd1070aa96537567f5a3f95d52af25bf21bfd6e34494788c268f2fd6e6a6c	6793
+overlay-backend/src/local_ai/strata.rs	Исходник или тест	1314	07	3	16421847879301fbd889a078b8807dd95b860b331b15008d0f832f47f2c0626e	47837
+overlay-backend/src/local_ai/strata_updates.rs	Исходник или тест	204	07	2	3e19567330acc4eb5fcd0e166327a3adc14a76c375316c9336a949b26d9d2cca	7316
+overlay-backend/src/local_ai/strata_vision.rs	Исходник или тест	333	07	1	8d9876c2116b5adb461c414ab6881b582e9bf927354c304daa9cc0df786f0558	11986
+overlay-backend/src/local_ai/tests.rs	Исходник или тест	2206	07	6	3074b1e5d695faa2651b8c7743a7d20937cf6829d3d176cb321b49ff243d0797	80107
+overlay-backend/src/memory/AGENTS.md	Документ или лицензия	98	47d	1	e11061f4afa54b8861feddf3da8635e4228c8f7a58ef77feb4fb1a1c93eb923b	9278
+overlay-backend/src/memory/candidates.rs	Исходник или тест	301	05	2	e1dcd8052ad1af9bb1dfbf964124206c2b6e7502665eb29e9fb049bfe43f5294	11807
+overlay-backend/src/memory/context_builder.rs	Исходник или тест	357	05	1	9e2e3fb142c5c8ebf04f9d0062ea26a2c624dfca169f430baede53b8dc21d53c	15030
+overlay-backend/src/memory/mod.rs	Исходник или тест	26	05	1	a62a4ae4d865c1de57a05c3a8f80d829ffeece133d2395de4b6bcfef0ede7921	1309
+overlay-backend/src/memory/normalize.rs	Исходник или тест	957	05	4	bf95ee6062b93db785d081331ca95e0054055568d89eff8880555ade9e92c5b0	46226
+overlay-backend/src/memory/summary_ref.rs	Исходник или тест	284	05	1	15c3539f89f9ec6bf2f97fdd8e36d86d98634d1c16a1ac3bf7beb27e531f8cf4	12424
+overlay-backend/src/mlx_install.rs	Исходник или тест	990	14	3	93cbbd707ab4bc4f60ce40a0091aa3dfe56628c5315c486ead0df7c910bdea39	33658
+overlay-backend/src/mlx_runtime.rs	Исходник или тест	744	14	2	a29ba745d1acd2ddafe42eeebc59d30e7225a2c41b255bdf9a8c5cbc5374e7e2	23541
+overlay-backend/src/nemotron_diar.rs	Исходник или тест	458	10	2	6dba487f2b165a6991247d45efe1e610b870b97d2b038fcab8a230e8d1aeaa20	14400
+overlay-backend/src/ocr.rs	Исходник или тест	363	15	2	339e7bc611f569c87416e2ec93edf5d5ebf5d618a68d9fe58da267031e26c83a	14665
+overlay-backend/src/ocr_install.rs	Исходник или тест	127	15	1	da34445eda8f83e81111607ae94350f0ddc457445c9e10e6ceb22e56d0d96cb0	5443
+overlay-backend/src/paths.rs	Исходник или тест	305	15	1	211a9f58a1746b133270c7cdb6f76b42ab526830b888f157748ad417bf10b9d4	12071
+overlay-backend/src/persistence/AGENTS.md	Документ или лицензия	42	47d	1	e317d79b406bc6ea14abf9c0e011df847907861bce5bafe8e799967d87efa934	4947
+overlay-backend/src/persistence/indexer.rs	Исходник или тест	482	05	3	2bfe46d9e7347877861f5a44e6fc5d255eff6a21267fd9260e7456b32cc0550e	19625
+overlay-backend/src/persistence/maintenance.rs	Исходник или тест	673	05	2	42b94fd9db6bc8ef9ca7b2141c3787b6ccf260167468ed7306af4176f85de10d	27374
+overlay-backend/src/persistence/migrations.rs	Исходник или тест	53	05	1	f1d77cbf80e16d596d8674b5209d8b2529ca7e21615c8bfb29bf8c42e7e6fa3b	2402
+overlay-backend/src/persistence/mod.rs	Исходник или тест	78	05	1	1e8063ff9682cfac09720ac4fb760ee3860ac13cb08245961746ff54975de959	4022
+overlay-backend/src/persistence/models.rs	Исходник или тест	173	05	2	fd122ce51e65d077a153045faae4aa9dd698003317f7bd7d3eec654c0e91ecbf	6970
+overlay-backend/src/persistence/sqlite_store.rs	Исходник или тест	1403	05	4	a846917c7e77a12f3216ee309b0f4ea7a3711f37c2a87c78cb5508ac2313a5b5	56219
+overlay-backend/src/re_transcribe.rs	Исходник или тест	468	04	2	4a89a7cbc5e6c7bd545a80bb1a2221de0491a18b1288358913c23e4b7bbc8269	19357
+overlay-backend/src/recorder.rs	Исходник или тест	1353	04	4	67022f06bcde538fc2a46026ad65ba1dfef9c26fd2106049ae95ffc10152139d	56988
+overlay-backend/src/runtime.rs	Исходник или тест	1928	09	5	c689b9fd4a8930de3086f30a8f6ecd0dce44ff6b258f7d50f4d70ceeea43ba17	74946
+overlay-backend/src/runtime/summary_plan.rs	Исходник или тест	468	09	3	3dbf85d212392a6d30b009ef0982f195dc909c044080b3766bdc3fca36473fb7	24217
+overlay-backend/src/runtime/terms.rs	Исходник или тест	169	09	1	7c5f3f6f7bd3a571d58599fa488876833385e8c1025d4957a1e1f3047594f851	6878
+overlay-backend/src/runtime/tests.rs	Исходник или тест	1296	09	4	220f5e8a519126430e3da5cf8a37d6954cd9febb305fb12c6a76b71cbe9494e3	47693
+overlay-backend/src/runtime/trigger_detect.rs	Исходник или тест	774	09	3	74510a023cf4f46e4a49132201875e50dba9f11a7e7e8376cde1308ec850fc8a	35274
+overlay-backend/src/session_admin.rs	Исходник или тест	146	04	1	b106022b166e16de97775fa74720b5392737fac6b093ed290bb84cec63865d0b	6030
+overlay-backend/src/session_audio.rs	Исходник или тест	421	04	2	314da465c2cbc7177b1def5d414efb5d1fe8a65be454f7fcb7bc3fba0696434f	17450
+overlay-backend/src/session_names.rs	Исходник или тест	181	04	2	2791614082bbcfd5179a95d666bc45c513d4656e86328091be7c7f3284458eb7	6374
+overlay-backend/src/stt.rs	Исходник или тест	1731	10	4	0a82472c12633b0d25a1a4ed2502b45a8ca7e8577c0e38f38952ec32269535cf	72146
+overlay-backend/src/summary_source.rs	Исходник или тест	171	04	1	d0cc62f27e9752670ca39e966391336af62bf03d3738eb7809d2111bfb20e562	6690
+overlay-backend/src/teratts_install.rs	Исходник или тест	932	11	2	c5be263c665f4653a9ac5bdd11f54f217805940244705d3abf466f7f8a0077eb	36172
+overlay-backend/src/tests.rs	Исходник или тест	1904	13	5	27ae7713e3896514ed8206d05a7189daf733799e478267cc72968b6d5cca6a0a	69340
+overlay-backend/src/text.rs	Исходник или тест	23	10	1	52cd5973ac43b78968b4d2960c80a01f6ec64d832c2c3a777ff3e0e9e542510b	734
+overlay-backend/src/tts.rs	Исходник или тест	2219	11	6	d1b559b5a6ac7cd63a70a6d0105408db0530a1ff0cbd0b4200c993a401318e40	81738
+overlay-backend/src/tts_install.rs	Исходник или тест	248	11	2	4ff9a6825411fba999affaea86e7a29e85c38950ceac38cbcdabcb2146f43ee6	9409
+overlay-backend/src/tts_normalize.rs	Исходник или тест	395	10	2	a623d3d443ff1601ccf7f83ecdaab1246474822a552daaab3a33a5060dc9e4fa	11730
+overlay-backend/src/update.rs	Исходник или тест	388	15	2	1fe4aa345972632bf4db826d5c75b5f71a97d9734d84fe3c46cd085a5d951271	15276
+overlay-backend/src/vision.rs	Исходник или тест	459	15	2	d1ecacf1d3ab208c926ee5da5f8805d1132e264faa6557b79fb8029f82738d32	24596
+overlay-backend/tests/ai_eval.rs	Исходник или тест	114	13	1	cfdb3a71d9d9833777d328e3f8a3ce51bb72a5fbc34af0f8d0038a030d1378fe	5113
+overlay-backend/tests/archive_cycle.rs	Исходник или тест	181	13	2	31c95ac4ad4fdad457b61419c121a99368efbaaa5ce3a70ef2974793822fda5d	9541
+overlay-backend/tests/hermes_plugin_smoke.rs	Исходник или тест	59	13	1	bd6f16942ddbc5cd6b8b54172c3eab070f86ec11fe6f23522e8a976a7ab7dc6d	2760
+overlay-backend/tests/linux_speech_acceptance.rs	Исходник или тест	135	13	1	faad1f116035d55f3785a52cf07b14f9f10e7f2f33b18a079804cd2e84d94011	5023
+overlay-backend/tests/no_window_guard.rs	Исходник или тест	72	13	1	e57899f0cb02b0bd84f7637154727d578733f78cdb099f416ae7ac1ea728d295	2636
+scripts/AGENTS.md	Документ или лицензия	127	47d	2	9eb4a19ad371595bad0515650f9c251ebab3b3505d7072e920dd23d5cc044809	11518
+scripts/README.md	Документ или лицензия	65	47d	1	fee6d5e3de099471c732dd1229c991acdfebce7ffd6e195cf8eb6b24aaf895b9	3031
+scripts/build-hyprland-capture.sh	Исходник или тест	67	36	1	05f50fb8638d90a770b8cd6a2294cd738e47e5481126ba07c6366cb85bec7737	3740
+scripts/build-slint-release.ps1	Исходник или тест	148	36	1	073cf9875072190f0cfc5241b5c6dc848ffdc108ae3aa1fb4236ba6a5edff3b9	7244
+scripts/capture-reference-shots.ps1	Исходник или тест	335	37	2	e7056ff83f21a672c7aa535455718cee36307333450f2ca0820bce6571dd5083	16685
+scripts/check-linux-port.sh	Исходник или тест	18	36	1	c2af980a406619b68ce1efbdfe6cfa927a6a76bab5323eb31951e88b164334e9	1224
+scripts/ci.ps1	Исходник или тест	137	35	1	2e477b641f34e7beef123dbdacd5d18f2a1957346963b1f362c0a9b7da794ed3	6022
+scripts/find_overlay_windows.ps1	Исходник или тест	48	37	1	b19e32f8118882e8e2e902e2a7ca02709ebf0d61a4f020c5c3434d4425e52e23	1946
+scripts/gen_icon.ps1	Исходник или тест	107	37	1	89f27e95762b3268d7061010241a2c4d8209cb86377cdf47b73ddb29e8aeae11	4102
+scripts/get_hwnd_rect.ps1	Исходник или тест	35	37	1	6b950335f0b43cfca69fab293f112e0785cc41654b3d2c8e2487c8d380a87434	1704
+scripts/get_tile_rect.ps1	Исходник или тест	35	37	2	884906533d9b4720a5af027b137dbf0ad6b9cd763c7ad554b3e8fbd41a564a55	1598
+scripts/git-gate-macos.sh	Исходник или тест	123	35	1	d0e8b79ed7484d5ac0ef78122f86b05f9faf0f69762c8132e886cb64a82b7e6e	4379
+scripts/git-gate-native.ps1	Исходник или тест	210	35	2	419eb17365257f41ca906496baa9ecb748ec67211d8c7ccfc3461018239a160c	7402
+scripts/hyprland-capture/0001-clean-monitor-capture.patch	Исходник или тест	325	36	2	cd3f36f0be080968cb729b977621f22c68e2f8d53564b1e38853c69be7ccaa6a	14447
+scripts/hyprland-capture/LICENSE.hyprland	Документ или лицензия	29	47d	1	e01df754903af0ab26babb317b5f5a62dd95f770b733c5275414dd3245d00ae7	1521
+scripts/hyprland-capture/README.md	Документ или лицензия	110	47d	1	31775a8a6cb7a9843ee34387bf6639953fc6ae776e9efc8f953876af3f231e1a	5709
+scripts/hyprland-capture/session.sh	Исходник или тест	69	36	1	e82d49da924899f4d130f48b6d528a6b0ea9daf73b267084a5cd1e811fb88110	2480
+scripts/install-linux.sh	Исходник или тест	143	36	1	91fdd4777523476c35562c0b397593f2cc92590ba27eb72695a9e2e4674c03ba	6815
+scripts/install-omarchy-plugin.sh	Исходник или тест	119	36	2	eebd593585299d64deb69c6000895182494eb6d067d2fb4733a6ea7c7321e115	5315
+scripts/list_overlay_windows.ps1	Исходник или тест	31	37	1	f820459313fa2681338dbd955b5b6296e73f0a767c773bde9b211157724a3a27	1598
+scripts/macos-mcp-interactive-qa.py	Исходник или тест	176	37	1	2f50fc36b4a7d82eb4b6cde84ef0ef0cf0d3c9678a429f5eaf24203f4b4cfc89	5093
+scripts/post-release-cleanup.ps1	Исходник или тест	255	35	1	381410f5d7281486701d45778715a64e515cdcfc94a13f07d95ead86fc8c726e	10803
+scripts/probe_bar.ps1	Исходник или тест	38	37	1	567d34690e6f54168f0db11848a10ee8116e6803fdb614f1992525688071c5a2	1900
+scripts/qwen-parallel-audit.ps1	Исходник или тест	284	35	2	c26323242621d04592577d622d4ed833ab2a62b15ca8ef22f6aafe01d21d50ce	12875
+scripts/screenshot_region.ps1	Исходник или тест	10	37	1	3b82fdfafb9f22b0351b424b571ff84145bafd9c74f693f882e3be4b36b4b214	534
+scripts/set_opacity.ps1	Исходник или тест	8	37	1	c0f05282ade1ce9cc0de92d2e1ad9bce0169b2cfacea90e1350d186e18b4c2ec	433
+scripts/setup-linux-speech-cuda.py	Исходник или тест	118	36	1	5f23abf04f98962af5faf0ebaee171e95c6bc67a10d4ff45159ab057cd1c319f	6350
+scripts/setup-local-ai.ps1	Исходник или тест	254	36	2	16548a1e642dd135ec76288e3c58e88e81194b622e9472e35c93f6c2a47865b6	13627
+scripts/setup-windows-nemotron.ps1	Исходник или тест	37	36	1	6ebcae1dccfff12bb2c97997d5788a82b273adef645c3b1315aff32f05c7a3d7	2268
+scripts/sim_click.ps1	Исходник или тест	34	37	1	4f055da112c7b6d10aa726f443bd6b74ebe8b84de94aa144c3ef24a85ad213ba	1180
+scripts/slint-installer.nsi	Исходник или тест	139	36	1	e9367b558a64a7bff66338bd9a017d268dd6f9c7b41c480cb8ae7d5bac36e662	7366
+scripts/slint_mcp.py	Исходник или тест	460	37	2	8c03310ad3cea13a0845eab6d5795afa96aad99e7940424f89439ed271e54070	19000
+scripts/stage-directml.ps1	Исходник или тест	30	36	1	db8547148536b4a1781bb825023e7c9adcfa227315b7676f8229f442f9aaf2a4	1276
+scripts/stop-installed-suflyor.ps1	Исходник или тест	48	36	1	4c15ce3302fcaed44c97a4ea25b70dcc72c953623a677417956ad32573649f49	1439
+scripts/suflyor-hyprland.lua	Исходник или тест	35	36	1	0905d7fc77570eb7b79156a5585dfb4dc133ebf279ec2c3b17e43cea197568f4	1109
+scripts/sync-release-docs.ps1	Исходник или тест	32	35	1	205aeab55e7be28473c9aa408a1f4fbfdc8a5b6f35a8f37a24b8934f923ca0ba	1114
+slint-experiment/AGENTS.md	Документ или лицензия	78	47d	2	10af880836b5060f2bc3f8beaa02d8cd1836ae77142be8f3b9d11cb3b125082f	5959
+slint-experiment/Cargo.lock	Версии зависимостей	7973	45a, 45b	17	8a4fb7309117e7eacb78d014e12028d96902d42a6bddd9e727d552a39b3d0309	195830
+slint-experiment/Cargo.toml	Настройки и сборка	204	25	1	ded4625fdabfcf625c69e10ac614d44d6d0558e6fd515e8d71b13f8a48ad874b	8878
+slint-experiment/assets/AGENTS.md	Документ или лицензия	34	47d	1	03deaf5f9cf2b3cca8832af9d3297ceccaec0b12404e0bb757b633e6dd79050e	2230
+slint-experiment/assets/brand-head.svg	Текстовый ресурс	132	41	1	20ba3f21833fdc28bab2e4602ca93f34b90c51476c5aae0e4b74c6c16ed69561	9370
+slint-experiment/assets/brand-mark-light.png	Двоичный ресурс	—	Без разбора содержимого	0	81c2341787707caac04d335846141e9c228b83a85c9e4d832d48a2533212842e	310215
+slint-experiment/assets/brand-mark.png	Двоичный ресурс	—	Без разбора содержимого	0	548aaf303046ec4dcb8703fce2e7b1888a01c7e81aacc0d96ab5d6669a0672f7	1444325
+slint-experiment/assets/brand-penguin.svg	Текстовый ресурс	95	41	1	4b67dad73a1a0ad90bc1a2a6f76c9279ed69d9c0b44cc93d6d45e89d11992701	6612
+slint-experiment/assets/icon-source.png	Двоичный ресурс	—	Без разбора содержимого	0	922c100c82e9a3749b951f7765d6b0da5f2130c2c30c2fa5899e728ce5018d4a	338144
+slint-experiment/assets/icon.ico	Двоичный ресурс	—	Без разбора содержимого	0	d5a6fb81357864f85a42791a0c1a3fd2ad30f1e9b4d67be98d7e8e743c851d81	48057
+slint-experiment/assets/icon.png	Двоичный ресурс	—	Без разбора содержимого	0	9989f4bcbcce44c5df56ca91d67d6e5927a2c7cd78881d3d9b46f9fec525b4a6	28828
+slint-experiment/assets/icon.svg	Текстовый ресурс	310	41	2	8d5f5dd672fef7c1a0f035d0faae7231fa3cf80551891702969bbbcccacf949d	21828
+slint-experiment/assets/icons/README.md	Документ или лицензия	6	47d	1	cdf651ad1c754f8ebe87df98748eac7bb808fdca48a7220475a98522da3bb258	293
+slint-experiment/assets/icons/ai.svg	Текстовый ресурс	1	41	1	a0b3dad1e6a8594de296276708ddc283f5da96f764fe21d1cf2908eadc0eedf5	289
+slint-experiment/assets/icons/archive.svg	Текстовый ресурс	1	41	1	945640745f4a0eb2924c7dd0e6330045e0ca14ae756635d213d42463daa0e372	283
+slint-experiment/assets/icons/arrow-up.svg	Текстовый ресурс	1	41	1	ab8306556794c47fa9290f2ef4ba71179f4645badcf01778114f60b2d36f0c49	193
+slint-experiment/assets/icons/audio.svg	Текстовый ресурс	1	41	1	00de56aee47ae8bde7a40d1c3a81f198b91d904ea2d39d830534eb6fc7cd19a9	220
+slint-experiment/assets/icons/brain.svg	Текстовый ресурс	1	41	1	999183e44db1a462863e3ad8e5b98a84d7dcde57d1a66d1dfc103da99b877e3e	421
+slint-experiment/assets/icons/bubble.svg	Текстовый ресурс	1	41	1	04cd461196ea4be72e0dd7066a767e98412c64a12fedd94a4adb1a139abf9538	285
+slint-experiment/assets/icons/camera.svg	Текстовый ресурс	1	41	1	26e6fb39e569dce3c359224bc7a6cb86d1c21e718ee93cd519374582548459cb	317
+slint-experiment/assets/icons/check.svg	Текстовый ресурс	1	41	1	99aadd07113e91d9ffa7c9c237451d9c6f222c5a91c56729861350231ccff1a3	195
+slint-experiment/assets/icons/coach.svg	Текстовый ресурс	1	41	1	0de7499b6f69672838dded3ed555ba6288b8346130e459bacbf5eddbda5f6e26	262
+slint-experiment/assets/icons/copy.svg	Текстовый ресурс	1	41	1	22d505685dffabc214e5dabe530f01226a2f989600330d6977e8e5249d4694a4	294
+slint-experiment/assets/icons/diag.svg	Текстовый ресурс	1	41	1	c7a6161c91c5245765cce371381550baf07fd31ed50d674df881accdfa201307	270
+slint-experiment/assets/icons/flame.svg	Текстовый ресурс	1	41	1	08c64b9a426e14e289f6bb4e650c312485a225afbf45777af7fdd728d90379d8	258
+slint-experiment/assets/icons/gear.svg	Текстовый ресурс	1	41	1	cc42d1b9c1a7657e146b5884b7879aedd0786a5fcbacd24ca074e551b3a39dcb	325
+slint-experiment/assets/icons/grip.svg	Текстовый ресурс	1	41	1	23224b48dd2b4a65500337539ccacfb9cabe216f83160c66601e05a477ce5cd4	231
+slint-experiment/assets/icons/kb.svg	Текстовый ресурс	1	41	1	8d6216ab51665469cbfbefde7048b46386e95c46afda701fc21d16546e3b9414	264
+slint-experiment/assets/icons/knowledge.svg	Текстовый ресурс	1	41	1	85a710f20344fa0ce228864934036037717279489525d7e5dee5fe5c28a47e65	271
+slint-experiment/assets/icons/lock.svg	Текстовый ресурс	1	41	1	493bd9879f6a574320b1ce342aeeb40bd95437fe03ade5d2fa682f50f5649db5	257
+slint-experiment/assets/icons/maximize.svg	Текстовый ресурс	1	41	1	70c152c5bfb424d9c925361ab73ab8a2351259a848a57c9347bda2092e7cefa7	209
+slint-experiment/assets/icons/mic.svg	Текстовый ресурс	1	41	1	414e0f0226cc98588769bb86e691fc9d17533ade8c88ca7a687b63e1a1c49d30	265
+slint-experiment/assets/icons/micslash.svg	Текстовый ресурс	1	41	1	082bae7bbbf03670c5770144b29abbca27b4f63c3a3d6a6ba0d1df82b6c92971	315
+slint-experiment/assets/icons/minimize.svg	Текстовый ресурс	1	41	1	3100e0cbec5265c1f5e0125a49146e2bae08e556d5b22b40e0d5ed21aafaf62c	182
+slint-experiment/assets/icons/monitor.svg	Текстовый ресурс	1	41	1	d974ea6273e3ca3dbff28e5d79bb4236a207eb1527b1ed8aec8dba220e8a3aac	244
+slint-experiment/assets/icons/more.svg	Текстовый ресурс	1	41	1	0d46905868640a880374d9618d6a0f418f8a4013a8d0327f3975a77c10f4cdd8	202
+slint-experiment/assets/icons/pause.svg	Текстовый ресурс	1	41	1	27f23d2c64a551bb564b115673fe0ac90c68b407263fd6ca1d1d3c63df046129	188
+slint-experiment/assets/icons/pencil.svg	Текстовый ресурс	1	41	1	a21b9f1f8557f8ed4e8e392d66759dd6c92ca467811cdf71c57f2490ceffc97e	217
+slint-experiment/assets/icons/play.svg	Текстовый ресурс	1	41	1	b29966403885963ed7c9f3a38cdbbbf6a08827166cbac79aa87e53865f647d70	193
+slint-experiment/assets/icons/plus.svg	Текстовый ресурс	1	41	1	90cef26325c7080a38bd4250ae1f5395f3eec4362431095ed01c805b2ed46d4e	188
+slint-experiment/assets/icons/refresh.svg	Текстовый ресурс	1	41	1	99895b0c845b67a2c94b3baac488ad1d5ed6a70af83eb5086885d319da09f042	248
+slint-experiment/assets/icons/restart.svg	Текстовый ресурс	1	41	1	d183e971ea99e41c691228e4d6fcc86a96ae5df840df4655a68076681ad715f0	209
+slint-experiment/assets/icons/restore.svg	Текстовый ресурс	1	41	1	f7f595c5804e7e8a4d2d123acfd2fb7408ed31bf5fb5f7dcc4b22b077c8146fd	257
+slint-experiment/assets/icons/seek-back.svg	Текстовый ресурс	1	41	1	a6ac10c8a06ab1f6401d8b9fac6b0af983e8287f4f45d128ad526e78b248907c	221
+slint-experiment/assets/icons/seek-forward.svg	Текстовый ресурс	1	41	1	44b877b26d028323d523919da2f3247b18262e6bf8cb2136895694d73b70c3d7	223
+slint-experiment/assets/icons/select-text.svg	Текстовый ресурс	1	41	1	f3c6ca141966a58429158c0b9c019edb58fddfa8b14937edcbdb01aa1a41e719	241
+slint-experiment/assets/icons/session-start.svg	Текстовый ресурс	1	41	1	3a407399c21c9aed52c5aa6ebbf7dcab2e8c94436b617a9692ad3138686b71f9	263
+slint-experiment/assets/icons/sos.svg	Текстовый ресурс	1	41	1	7080da67a8a2d90e47f6d895ffba8caae22e81c7abb6e2f9360e9f8d4a50fd54	299
+slint-experiment/assets/icons/speed.svg	Текстовый ресурс	1	41	1	65eb73e373454d2da462e0696e4c20a2525ffe68925650638bc6a1fe3d916708	226
+slint-experiment/assets/icons/star.svg	Текстовый ресурс	1	41	1	53b4926c8b5900c2bc76f9d98ccae9a7006049a903a654245dbd5e30a3c0adf2	257
+slint-experiment/assets/icons/stealth.svg	Текстовый ресурс	1	41	1	ded7993ddde47cd77de791392eda0215803db0e3511b181beafe4f73593c2bb6	278
+slint-experiment/assets/icons/stop.svg	Текстовый ресурс	1	41	1	5512077855d01bd72b08c62da502939a988f3d314625ef50a9429f0c68dc6cc1	213
+slint-experiment/assets/icons/stt.svg	Текстовый ресурс	1	41	1	a1a912247bc5b5e9906fe705cf14cff7b3029d1911240cf2984e8cd87efdbdbf	299
+slint-experiment/assets/icons/summary.svg	Текстовый ресурс	1	41	1	6a819c8644e39f7f9f2358852913b0b99cdbdf60197680e3c692e7131b09570e	337
+slint-experiment/assets/icons/system-audio.svg	Текстовый ресурс	1	41	1	6086e22f8c5bce6341944664ec6123db1592c9c74d9c2adb2070351b61cb5674	244
+slint-experiment/assets/icons/tiles.svg	Текстовый ресурс	1	41	1	eeef8ee80e61487d1c46ef156afb0e39cd4d05255e209f5f9ef5ed8fd8031edd	366
+slint-experiment/assets/icons/trash.svg	Текстовый ресурс	1	41	1	43ae55cf86c08078419583f9974dab3ab7e6de37356056cd8e7280a53abd59e2	260
+slint-experiment/assets/icons/tray.svg	Текстовый ресурс	1	41	1	231967097cdd960c2e2c489cb7f97caf5c8cb67fa0bb504b4ef823cf7577dad7	278
+slint-experiment/assets/icons/unlock.svg	Текстовый ресурс	1	41	1	c8d683371a0873c3d2e4d64fe8d75f64531b6aa875cb88d01946eaa3f791c8c8	260
+slint-experiment/assets/icons/update.svg	Текстовый ресурс	1	41	1	1681fa2780f1c95021e055fa2ad6a3402edc846203b327a17b4e4896e6d7cede	249
+slint-experiment/assets/icons/user.svg	Текстовый ресурс	1	41	1	1ef4f57044b4f49a5c490e6eb5bea538a442d102e2f0c9a0e6465fd4a8de4f24	231
+slint-experiment/assets/icons/voice.svg	Текстовый ресурс	1	41	1	58fc253f68b5a904ac0e54c829de09f6c32f46071855b64c9dd720ad396ca5af	276
+slint-experiment/assets/icons/x.svg	Текстовый ресурс	1	41	1	1e309867d76f3cdd65ed88fd2cc2ba9478b15197ecd73d25af4f2ce6b056f3db	194
+slint-experiment/build.rs	Исходник или тест	82	25	1	3e95e75c49c373d5b0a5f181863ebe2a1cb926c1b5881ac73ebcaa98ac3d4819	4359
+slint-experiment/macos/Info.plist	Настройки и сборка	36	25	1	9a64d98a8f6cdb62a1e7183252007c7967ed88fedca6eed5ba4df7e8d454a690	1278
+slint-experiment/macos/entitlements.plist	Настройки и сборка	8	25	1	d70ae7a3f925e53536fe56d205e4bab9bc1df03495738bf8dfdb6cb6dbb53c7d	253
+slint-experiment/scripts/build-macos-app.sh	Исходник или тест	239	36	2	0707de3ea306cbe2d81e274ac3da447f2e092a2df35ec78d40e9a3c4bf1ad1b6	9348
+slint-experiment/scripts/build-macos-dmg.sh	Исходник или тест	127	36	1	eab26957987c1226ac3f8f10f354de19dbe1ff52ae688cd135a3d4e65e2e6b74	4232
+slint-experiment/scripts/capture_primary.ps1	Исходник или тест	24	37	1	e2499709e0872aa345d7789b7081a7d0c145c187304476aa4bd60b6c53279986	988
+slint-experiment/scripts/capture_window.ps1	Исходник или тест	49	37	1	36b67233d646d01f05336b0f8fdb3c3156271d3cbf24b584a51f5fe3022bbf36	2262
+slint-experiment/scripts/click_at.ps1	Исходник или тест	25	37	1	784def9e21dcdd7e0ea3dc5d4d21da315daeca4efc3a08390dfff121c10b3df3	1065
+slint-experiment/scripts/hold_at.ps1	Исходник или тест	22	37	1	25dd619117dcd26cc03a22f168fee669c98dfc0b7c22d244f9100c758b44804c	940
+slint-experiment/scripts/send_key.ps1	Исходник или тест	18	37	1	e5d53e7e085d7191e3d6322c06d102d18ea09b83e8b7b5b430da799b458c5965	724
+slint-experiment/scripts/type_text.ps1	Исходник или тест	5	37	2	ba56c13a1825c06ddb17de66ebd77077b2ca417e3b3ffdf8187c957b2a52fc1b	223
+slint-experiment/src/app_state.rs	Исходник или тест	547	25	3	0d976445bc8a73275236d0ee6e6725701ac5efbdbb1f4a2cc166a6386885952f	24163
+slint-experiment/src/bin/markdown_spike.rs	Исходник или тест	247	25	1	2ed1ad9d409da94d11a1b5f30795568bf429af1ac49d7409a03c4cf62a0d1f8a	8402
+slint-experiment/src/bin/overlay_host.rs	Исходник или тест	31	23	1	87a31b6c0c0c83d126ec64b94a6ab3f9679f42488cccb9c2a09bbdee7bb17ca9	850
+slint-experiment/src/bin/overlay_host/AGENTS.md	Документ или лицензия	209	47d	2	554a831baa7ba2dc768fc4d677f80e339a4fd294929f6224491d58114eabce3e	16363
+slint-experiment/src/bin/overlay_host/app_bootstrap.rs	Исходник или тест	73	23	1	d6d4766381f00c69846b3556425b4b53fcedf79fb51fa0b9ba94fd2a86dc9969	2499
+slint-experiment/src/bin/overlay_host/aux_windows.rs	Исходник или тест	83	17	1	30cc101fbd7bd2b2f6ee8e5e7171bbfad686bb6beefbfc9b856aa43f55689974	3947
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	Исходник или тест	1586	17	4	a41ee3e8f1d580903d28aa0cfa7fc83efc6c57b0670be3e4d8edea5f9de73107	65924
+slint-experiment/src/bin/overlay_host/aux_windows/help_palette.rs	Исходник или тест	270	17	2	c6495709cc5e7501db70d4a9600cff316dc897c3ad03875f5d558a627f587716	9858
+slint-experiment/src/bin/overlay_host/aux_windows/text_ask.rs	Исходник или тест	197	17	1	1a3273f718745baf459a5182d42ce1471585b91f07bfe482daf7a3edee1148b1	7449
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	Исходник или тест	1602	17	5	ac29259f06c49616fd9d4b7dabea0b05a35f9821b474519e90b3e484df461aa7	70030
+slint-experiment/src/bin/overlay_host/bar_tray.rs	Исходник или тест	584	22	2	b11a69cb90d8ab0d7a17f24936ccabdfa62cda2cd4c05e467b9ce32c0bb7017a	25577
+slint-experiment/src/bin/overlay_host/capture_watchdog.rs	Исходник или тест	155	22	1	b209835dde350ba332177100105225db2cda36143b4a93f6119249426518cfff	4775
+slint-experiment/src/bin/overlay_host/diagnostics.rs	Исходник или тест	1500	20	4	83bac5e604315755656a7c33bc938ee9b5ae629de7d430539d2f3388217da6ca	69855
+slint-experiment/src/bin/overlay_host/hotkeys.rs	Исходник или тест	337	22	2	7a978e79f8fcce0e1a9dc5d630fdd9cba8e0f37a47d4e0321effb4be1c096d29	14932
+slint-experiment/src/bin/overlay_host/kbd_shortcuts.rs	Исходник или тест	153	22	1	dddacb4b1424f2524f09efae00b4ed65757b530000efa440876f9d9af9ff83a6	6824
+slint-experiment/src/bin/overlay_host/local_watchdog.rs	Исходник или тест	125	23	1	dcff5b7d90b44c95bef873b1aa0e1fdf4b389fcdb09e447f44135577c20d6e1c	4773
+slint-experiment/src/bin/overlay_host/mlx_lifecycle.rs	Исходник или тест	240	23	1	add18505ef46b15ebcdab01a78c491f4c724ff793155ac760eeaa7ce2c04bf4b	8876
+slint-experiment/src/bin/overlay_host/read_aloud.rs	Исходник или тест	272	23	2	41e395a1cd18f8cea7f59e01caca8fee027d06cd16f352fe6adb66d20cfc01cf	10267
+slint-experiment/src/bin/overlay_host/recovery.rs	Исходник или тест	465	23	2	fe4768f23461fff7580ef1c834f48376782f9abc7ed73d892d765a7d7d064b23	20964
+slint-experiment/src/bin/overlay_host/settings_ai.rs	Исходник или тест	2038	18	5	6f801ec93ea9c1ba4c96ab89691d4a99b5f5883b306cbde97bb12c2a5094e110	88081
+slint-experiment/src/bin/overlay_host/settings_audio.rs	Исходник или тест	500	20	2	c364624bd4720d8aa5c06c94378e74f752ffe3e28802dde809d204130d71c0c6	18270
+slint-experiment/src/bin/overlay_host/settings_controller.rs	Исходник или тест	2600	19	7	72de46d70f14dba4414cc14a21bfae4199dffac9178e6fee476defd2cf091842	119747
+slint-experiment/src/bin/overlay_host/settings_dialogs.rs	Исходник или тест	98	19	1	e2faaafba63297e16db1ba4a8eee70972455175de6d05fb5855519c522d38030	3324
+slint-experiment/src/bin/overlay_host/settings_hermes.rs	Исходник или тест	694	19	2	798ea59a05e4439e86f993208603f2f1e5c6fa3e611c4fceda41d734792695fc	30098
+slint-experiment/src/bin/overlay_host/settings_import_export.rs	Исходник или тест	363	19	2	4ed6264ebcbafacaa2174bba1eb6bab4f6e72dc6fded644957bfe109c9c9f145	19026
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	Исходник или тест	3125	18	9	34d3de151c11445926f86aa105a18b4c2dd2eaa249083108ee19d14e37eec33f	152771
+slint-experiment/src/bin/overlay_host/settings_memory.rs	Исходник или тест	429	19	2	57549496816e3154f68ceb0aa4e711ee2ac5b343dfd20b47906a9089a04b55aa	19259
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	Исходник или тест	334	19	2	1b4807016c748c583b846f75790e151e7ad21d49a3904c80d25e9d2701ebb051	12688
+slint-experiment/src/bin/overlay_host/settings_model_speed.rs	Исходник или тест	161	18	1	7bc4bca3e9d9a7a60841638caf9b430d291f47123dcebdb025336b3030c346f2	8954
+slint-experiment/src/bin/overlay_host/settings_strata_updates.rs	Исходник или тест	185	18	2	b181013cde94ddb4a47f979a71f41eac489431c882f6539a82cb5b9f1730ae86	8350
+slint-experiment/src/bin/overlay_host/settings_strata_vision.rs	Исходник или тест	135	18	1	594c15c20b43abc429797420038b15e7666381dda63c18609bb37fda7de03819	8263
+slint-experiment/src/bin/overlay_host/settings_stt.rs	Исходник или тест	455	20	2	d35f28b0cffa5498bbc8d82d3deaec4f404ad3b4f8426788e8689f2073dc06d5	19138
+slint-experiment/src/bin/overlay_host/settings_updates.rs	Исходник или тест	387	20	2	be337eb593ce6a1f5374675514b8dcc14eb6e0978aafb9fd9af5de4e26434cea	20964
+slint-experiment/src/bin/overlay_host/settings_vision.rs	Исходник или тест	479	20	2	ee0a8fe1ad2e27d3faae3dd3541ff2741c473b93b4fae0537292494d1dab43b9	20871
+slint-experiment/src/bin/overlay_host/settings_voice.rs	Исходник или тест	477	20	2	63e3e8b22c0ba42b58dba64d86115d0beba2013472811c16fd19a926bbd2e58c	21350
+slint-experiment/src/bin/overlay_host/status_copy.rs	Исходник или тест	526	20	3	45d586cc528827fccd311c20ecd5f8a25f122ca082d3d25f920d4e456a57ff84	21654
+slint-experiment/src/bin/overlay_host/tile_ask.rs	Исходник или тест	926	21	2	b0adde9d6d7281e0c1bf36d3a9068d0f70b4294a2963b6efa97a22f8fa2954e9	37699
+slint-experiment/src/bin/overlay_host/tile_controller.rs	Исходник или тест	1348	21	4	1a168290b7236af4f120c26a8f13af9d30c9bbb5cd6123f408dfdedd0b375819	62187
+slint-experiment/src/bin/overlay_host/tile_copy.rs	Исходник или тест	1386	22	4	8cd3e049f7920e75855c23b75abe880fcfc1d25365db8e27a391f6b1e70c327e	58004
+slint-experiment/src/bin/overlay_host/tile_cost.rs	Исходник или тест	64	21	1	6de21c760101b1c224fc26a5d38d406e7e69e607dee34c2a3b65b8933f89978b	2880
+slint-experiment/src/bin/overlay_host/tile_followup.rs	Исходник или тест	1034	21	3	415077a0d2441894859700ce6f34219d9603d2af650ce4a3e14aaecdaaa1d89e	46165
+slint-experiment/src/bin/overlay_host/tile_ptt.rs	Исходник или тест	536	21	2	dfe4a2aa5334aa22809bfea0767a04ac860b2f4019526904a61b24d7b530a451	21439
+slint-experiment/src/bin/overlay_host/tile_routes.rs	Исходник или тест	185	21	2	70e1f96f9c3f4bb8955ba71000bb662f4e565f9b9f3e6eedb32efdaf87004ace	7774
+slint-experiment/src/bin/overlay_host/tile_terms.rs	Исходник или тест	296	21	1	446a24b38ad9da8949f2ea94c1a54a0dd35babb03569f7bdb08b7d983bd16235	11770
+slint-experiment/src/bin/overlay_host/tile_text.rs	Исходник или тест	230	21	2	da8174829e0d4834725f5599e95747023c5834544625c00721ea418651c96a99	8222
+slint-experiment/src/bin/overlay_host/tile_window.rs	Исходник или тест	529	22	3	66759d3b6d93071ed8d73f99245a6e14c4480001d8a99fd1d196427043a74639	25413
+slint-experiment/src/bin/overlay_host/transcript_player.rs	Исходник или тест	588	17	2	02d79834aa9b4d5f537253cc52ad37eb2abb2fd8a307c325892560d7ecc8e6e3	22971
+slint-experiment/src/bin/overlay_host/vision_capture.rs	Исходник или тест	1093	22	3	d1bfd7d5c6ddd7cfdd1efeb1e71aafd5438f70ea39b0d9ccc99a504e14a1e131	48249
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	Исходник или тест	754	22	3	a799d0886dc2f1d0a52ffc6c86584e016d135054591f5945917cf0b9ab678f9c	36041
+slint-experiment/src/bin/overlay_host/wizard.rs	Исходник или тест	558	20	2	b5cb0ec89d9f4babef5441005a350cd99461fe95350f8b53f75b18028b5c8b33	24479
+slint-experiment/src/bin/overlay_host_windows.rs	Исходник или тест	5438	16	14	f2ffa98b33486ad94f0d888af04451253808682eef863eaa77e15f2bee12ea3b	271495
+slint-experiment/src/bin/overlay_spike.rs	Исходник или тест	213	25	1	35d8ffc1b9a7160ab8823980d75cfebc1d6ba95b129054b97b353ab3df06f802	8422
+slint-experiment/src/capture.rs	Исходник или тест	235	25	2	1b2c75b28d0be2a787f29a68d34a9ab1a84163c1a63ba36b469a61cb2e086fb4	8483
+slint-experiment/src/lib.rs	Исходник или тест	25	25	1	87d629045dc674d222a79f761b01bba7018e31ba79c9a334e459bcee7a9f7af2	800
+slint-experiment/src/lock_menu.rs	Исходник или тест	166	25	1	077d661963e4cd7cc8fb6e2623e1f771baf1fe2627a2d8e2efb0fb1830b8fa31	5166
+slint-experiment/src/logging.rs	Исходник или тест	169	25	2	dc70ffb4fc6e090b7d1373c849242835f07f77b4c3047cc6d9132590fe2dbb43	7137
+slint-experiment/src/main.rs	Исходник или тест	469	25	2	7e11c707a4d233a0fbbd3b4d28e3b113ec03de04b151c922db3edb3e987ee13f	17961
+slint-experiment/src/markdown.rs	Исходник или тест	946	25	3	775f89997c095985a226af171e1fc6b4eba10327d68da146194f995a085913e7	35628
+slint-experiment/src/math_display.rs	Исходник или тест	827	25	2	e4b862ea73fafbc706915d2505c74180da5d719918580008724bd45c8d4acdba	27377
+slint-experiment/src/native/AGENTS.md	Документ или лицензия	117	47d	1	62951329b996bec45ee47116a14825dc7ee8ff813a84419ed3ecebce0f447d7c	10157
+slint-experiment/src/native/linux/clipboard.rs	Исходник или тест	78	24	1	73edf7df8275f39d0e7e3d14088939ec79f0e055f45a351e3fe235b1c0f8f6ff	2180
+slint-experiment/src/native/linux/desktop.rs	Исходник или тест	372	24	1	925e68308d4fa70c5af7767f78a7acb61658bcc2fdc69bbe578d0c14dcc8fe35	12798
+slint-experiment/src/native/linux/displays.rs	Исходник или тест	39	24	1	fa1848058e5d379bd3cd61d1b834f7b32d101657837e0d212a655e64cf70ffbe	1352
+slint-experiment/src/native/linux/screen.rs	Исходник или тест	604	24	3	6f38189be5f292f1077d9774e4d45e7123bdd48844c487ad7fa7ca4489a125af	20932
+slint-experiment/src/native/linux/status.rs	Исходник или тест	84	24	1	34c1bbc0bb1209935eaf31fddd388a3b65fb3c3095bfcc26b03ca255a6a0e794	2679
+slint-experiment/src/native/linux/window.rs	Исходник или тест	464	24	2	b1328fd76e09be4e922b2414ea644f4e5b01135fa8f17941bfad1e9dc054c367	16579
+slint-experiment/src/native/macos/clipboard.m	Исходник или тест	70	24	1	9188517cc39bb67484baee5131dd7666ed2726891440f596119f32de51d653e0	2367
+slint-experiment/src/native/macos/clipboard.rs	Исходник или тест	58	24	1	2bd952cca85d6b92475b2c7bd0f4fca32f7c48b59939146a13279265acbece7f	1936
+slint-experiment/src/native/macos/lifecycle.rs	Исходник или тест	64	24	1	8bf3fd269eaf6e0d92d0184e91ea30e63eec80d85568825c425f7748cffd1181	2257
+slint-experiment/src/native/macos/screen.m	Исходник или тест	344	24	2	afbb694cab8bcb6b821e6b03ab601aac51054979d4b239ebd2532a9405a1a939	11159
+slint-experiment/src/native/macos/screen.rs	Исходник или тест	267	24	1	803120db025daff34a1aeef86f009621b3eea0e4663c3ee87a20792b34669efb	8069
+slint-experiment/src/native/macos/status.m	Исходник или тест	117	24	2	b5c9498350553470f409c2eeda4bcca678216dfd8b34f0bfbeec82ee163e8de6	3927
+slint-experiment/src/native/macos/status.rs	Исходник или тест	56	24	1	c1a258d36b6f93b56395e0f5e8ea61c354fb2f030a899cf8db1751a4bab3591e	1648
+slint-experiment/src/native/macos/window.m	Исходник или тест	80	24	1	e7b33d369b516e43c112ccf8521644c9d34310a546a8970c4fa82eac12778f97	2839
+slint-experiment/src/native/macos/window.rs	Исходник или тест	104	24	1	df4ac3c15c25aa405b2febf3f5a174a8c7f41f99cb21b62083a093024788f585	3582
+slint-experiment/src/native/mod.rs	Исходник или тест	136	24	1	1f26aeb9637277678ebc58249aa1564d062af9f4deae7dac01d492392f6461ed	4208
+slint-experiment/src/native/remote/window.rs	Исходник или тест	141	24	2	ae433d67d200c762c4e1d04c8ccebda2b80166d10fc4b70c81aa3cfbea62409e	5020
+slint-experiment/src/native/windows/clipboard.rs	Исходник или тест	23	24	1	e4566e0c54c5641b825a32c1b233c6df11fd7b307b9e8fe1ba05f4d59a1e28a3	721
+slint-experiment/src/native/windows/lifecycle.rs	Исходник или тест	56	24	1	cf3af28540aadec179db9d6969750aa29e355773d8808f697cddc0e56dda9abe	2536
+slint-experiment/src/native/windows/screen.rs	Исходник или тест	87	24	1	e6300be2792f3d2f8e0cb69f50e04bd573ccadb470d822c5640fa9ab301f71c4	3392
+slint-experiment/src/remote_ui/generated.rs	Сгенерированный Rust	16678	46a, 46b, 46c, 46d	39	d1a6f8f80948cc0df043b87b63f22498a12d7e7f5f72bbc160d90f8ec39bcd58	722470
+slint-experiment/src/remote_ui/mod.rs	Исходник или тест	773	32	2	ea11e84d771a63e88b414709522e88c35cd4059a3e30c5d8929804dc953c19a9	25180
+slint-experiment/src/remote_ui/pure.rs	Исходник или тест	33	32	1	bacf757952e879d3e2a121cc8c1f2d9962bc0b74b89b90bc7f0920e1812ef0f4	1238
+slint-experiment/src/remote_ui/tests.rs	Исходник или тест	139	32	1	108b879494cf070f80762e5884c9ee77846f8a128eb17c088e20a29e720cbc40	5007
+slint-experiment/src/replay_backend.rs	Исходник или тест	372	25	2	adddd504e1c370046ca75ba4c788738d1568d30742a01b93d289957e9875d4a1	14028
+slint-experiment/src/runtime_state.rs	Исходник или тест	392	25	2	03709f1450249efb30dbcca3f61e25f5dc1bda92954ec6e164503ed0170095ab	17022
+slint-experiment/src/session_namer.rs	Исходник или тест	359	25	2	24ce872982e6feba9b8205274cfdf14abe76cd7139c91e9b63182501dd1a6d9a	14022
+slint-experiment/src/slint_events.rs	Исходник или тест	262	23	2	3a66ea7fcff421ad0755898535b17e590a2368d66540ce8b788783b4f0d6b4f2	9493
+slint-experiment/src/slint_session.rs	Исходник или тест	2834	23	7	9fa790bea8bd9069ad0d1214d1f27895079df26cc0db21fdc9acc61bac366ca5	115773
+slint-experiment/src/tray.rs	Исходник или тест	689	25	2	33baab90e70c4c87c8a255e0b86a4c04c581b29ed93d5a40cee3457f164d3843	25216
+slint-experiment/src/win32.rs	Исходник или тест	1554	24	5	afa736c6079ea014d85ef749256933dbc46bc1e7ace52a0d9f45082ac18bf7a8	60828
+slint-experiment/tests/AGENTS.md	Документ или лицензия	102	47d	2	f54d02609cc2cf9d9b1f2beea7841271bb32e7ba13674e2f6640564414f53872	7825
+slint-experiment/tests/audio_settings_guard.rs	Исходник или тест	45	01	1	c63f1fe2157ede732b442814cfc10ebf2acd027f57d5c8c109a94c30041d9299	2037
+slint-experiment/tests/codex_copy_guard.rs	Исходник или тест	208	01	1	8a412bf5c3e617c78aac622aa132adcc068c57a3cb0e51d51ec06f8923411740	8910
+slint-experiment/tests/design_guard.rs	Исходник или тест	188	01	1	66bc1f244ac5b51f61c2003d8055555b56c1230c44ae0588c8bddaa3af15e532	6957
+slint-experiment/tests/i18n_guard.rs	Исходник или тест	396	01	2	31e7ba8ca88556ce0472e12ada8daa2ca7e9193ab4fb3e190e72a101bc5a4a27	13703
+slint-experiment/tests/icon_guard.rs	Исходник или тест	197	01	2	2b4654671e113b7d2d33ced222287bc611d2825c059fe397537146e1ca69e492	6106
+slint-experiment/tests/linux_platform.rs	Исходник или тест	123	01	1	12a2134d313fd9fa723b073e8cc22b046a69f93a8e7eadac9b8ced7db23a52a1	6369
+slint-experiment/tests/lock_chip_geometry_guard.rs	Исходник или тест	29	01	1	54622dae23f43b1d85801ccd33090bd8f25667ce0e7c926cfdff9c3ac4b3a238	1279
+slint-experiment/tests/lock_chip_layout_guard.rs	Исходник или тест	22	01	1	d6aa6bec9ff229a75155c77af4ab0919f70710616469af0217111d234bf5ce0d	811
+slint-experiment/tests/lock_mode_menu_guard.rs	Исходник или тест	30	01	1	193cd4f123790df5fc8fb5b449d46e6331ff04c830fc1eb2b1e8115fd8dfa445	1424
+slint-experiment/tests/lock_mode_menu_interaction.rs	Исходник или тест	56	01	1	2970807d4c51792d465400699820978c18bbc4dc5d12756aa790fa65579cb41f	1863
+slint-experiment/tests/macos_app_packaging_guard.rs	Исходник или тест	355	01	2	f9d4fcc933f5310ab8f65753580b7c3e66657b9971ff1097cb4d2be4dc2010ff	15121
+slint-experiment/tests/macos_capture_watchdog_guard.rs	Исходник или тест	134	01	1	8d19ff4a487ed78f29b314359bf60f106e699520ca737134d93abee2b75c8888	5579
+slint-experiment/tests/macos_global_hotkeys_guard.rs	Исходник или тест	42	01	1	7e268a68149a0a35a189afaa763e3b0a98fe66160d04918d7527d7b191e8efb1	1308
+slint-experiment/tests/macos_popups_guard.rs	Исходник или тест	42	01	2	6455c5a72f7a429444bce3e72fbffe05ee70630823f54ca085cd6c6f5fa7a53a	1624
+slint-experiment/tests/macos_settings_guard.rs	Исходник или тест	457	01	2	00e54f3ee9c320fd35aca3f2e2040c5526554b955c7a273322911ce3300d428d	19921
+slint-experiment/tests/macos_text_ask_guard.rs	Исходник или тест	72	01	1	5608836419fd5baae5d7da3ce4f3a606241b0331197e28fc3eb6416481131bf7	2801
+slint-experiment/tests/macos_tile_manager_guard.rs	Исходник или тест	22	01	1	bc4d2c2017a4262c80435c4e65662327e6d209f0b7e43b8d89311a7a837e095d	920
+slint-experiment/tests/macos_ui_callbacks_guard.rs	Исходник или тест	32	01	1	c8d9abca1a0814f925e1bd994f53a74b327a7ab8e4da8acd6b4a1a7d337b8028	1132
+slint-experiment/tests/mlx_lifecycle_guard.rs	Исходник или тест	91	01	1	8bbc6d5fec148ae4aae9ff98042c0db0bc5518adad3723a2db323e9ad6256edc	4141
+slint-experiment/tests/native_lifecycle_guard.rs	Исходник или тест	57	01	1	6a7dc55352566f23c5cc248fd9d70a6a26c5b0100cbd7eb1182e009709057e4b	2588
+slint-experiment/tests/native_macos_status_guard.rs	Исходник или тест	103	01	1	3b14d66f6a1c8d069cc7399d383e3f68028e988a197d696901671061f9f251cc	4461
+slint-experiment/tests/native_macos_window_guard.rs	Исходник или тест	105	01	2	744156c389d9122249ab345189ac24d135467f557ded1ad2751f70cc231caa73	5981
+slint-experiment/tests/native_screen_guard.rs	Исходник или тест	115	01	1	04c0e9f1226a728e2bc26b5ed32ea702af5d6a4d9f42914b1ea50cccbdaf725e	5603
+slint-experiment/tests/overlay_bar_geometry.rs	Исходник или тест	265	01	1	66d5bc20275d5d9e7fbc34bfd360996ce00c4a9ff66b57386428235654771225	9229
+slint-experiment/tests/rc3_regression_guard.rs	Исходник или тест	45	01	2	02517bf3f601faa465598f77825b1143ca087949995a77b8b2771cff63ddea82	2060
+slint-experiment/tests/settings_download_lifecycle.rs	Исходник или тест	140	01	1	44e78db7f19eec5838a738967e5ff4ade194590bd88080aec0748a386cdc024d	5614
+slint-experiment/tests/settings_provider_geometry.rs	Исходник или тест	132	01	1	c978c9047a9ba9be003de0503d1fe26b5e6e052e0b4e3c018571b6bf6707ff05	7108
+slint-experiment/tests/settings_reset_guard.rs	Исходник или тест	409	01	2	37594dbe767e7c3c545bfce041cec26bce3b0217084db6e43cccb655b6aadbb1	16058
+slint-experiment/tests/tera_tts_layout_guard.rs	Исходник или тест	58	01	1	bc69d30cc2c6b05291357d31e48bbf6afbb774e00ae0368869601c8ba984718f	2284
+slint-experiment/tests/tile_player_layout_guard.rs	Исходник или тест	69	01	1	29ad84e352eec2e5d432a476993d160ed0268b26009db4ef7a49ccc40f5a46ca	2937
+slint-experiment/tests/tray_guard.rs	Исходник или тест	313	01	2	8e2338f5ab9c83ad0a7485b2232742f8d5f938a49f4a00893cb5289b3d0d0a6c	12123
+slint-experiment/tests/tts_speech_policy_guard.rs	Исходник или тест	85	01	1	597bf20b2e69a8526657597220b8d55929699297cdd5db34c6b773afa7946600	3593
+slint-experiment/tests/version_guard.rs	Исходник или тест	78	01	1	b3e583211e3b43059807b037eefcaccc130e46c7c4fefe36f2bcbc336bffd3fb	3217
+slint-experiment/translations/AGENTS.md	Документ или лицензия	90	47d	1	4b7ca27c9a1618fe9059f5b18911ee3038b10c620c371796cf56a74aaf42933d	4521
+slint-experiment/translations/ru/LC_MESSAGES/slint-replay.po	Текстовый ресурс	2372	41	6	04d03cd7eb6ae065675cd15a311c76ffc269915e8345952fa2e1129dfa8f47c0	96614
+slint-experiment/ui/AGENTS.md	Документ или лицензия	58	47d	1	f374eaee405f288cb592aa912b60a379af0fbd8f74a5ce40219ebc50d8c99595	5081
+slint-experiment/ui/archive.slint	Исходник или тест	700	28	2	c693e04d142316bc3b0fece5d33c1fa769f43dcfa9abbaab60835db28b24ec0e	37151
+slint-experiment/ui/capture_overlay.slint	Исходник или тест	267	26	1	0c73cd97534cfb19272c458e8ab1ce1e001917b1e39f439ce0bc886d64652dc3	9746
+slint-experiment/ui/controls.slint	Исходник или тест	232	26	2	1afc8d3b6d6088a65fe637cfbee1fbd20fe5c2a49b21ee51287cdd5868994b45	9339
+slint-experiment/ui/help.slint	Исходник или тест	363	28	2	649ff0869797803f652c8b16f0544052d5ebe7a578f73a75e0d9225fa08b974a	17849
+slint-experiment/ui/index.slint	Исходник или тест	53	26	1	9ad189fd1e66f81ebb447a16b86965f9b57228cff07a4593e31ce2071064169e	2499
+slint-experiment/ui/lock_mode_menu.slint	Исходник или тест	58	26	1	4c7865b5a76fe83839f96eda3681087256c12b530884472ea46ddcc569a71ea3	2029
+slint-experiment/ui/macos_ai_setup.slint	Исходник или тест	152	28	2	1997d8efa50b82881bfe18e22e8d74d2040c268e25c225f4ea489ac1226e7e91	6113
+slint-experiment/ui/markdown_spike.slint	Исходник или тест	148	26	1	1e30f95e232b0d24b0085125d577274a04964eb790e8bbc40c4d6a0ec45fc131	5388
+slint-experiment/ui/metrics.slint	Исходник или тест	93	26	1	5e6b5ba8219239a4ce191d92b9231f86d7a6d73be7da2999851df1b2339237e7	7270
+slint-experiment/ui/overlay_bar.slint	Исходник или тест	1562	26	5	0bfaa6a560c2be73037a3d6519b230a67083b0366a6a88e9ac119eee3dfe0bcc	74458
+slint-experiment/ui/overlay_spike.slint	Исходник или тест	56	26	1	b257d8b6ba604040c38c2103eb41d9f0245da827b64a59df726c80fdc100d265	1896
+slint-experiment/ui/palette.slint	Исходник или тест	252	28	1	ff3a994d562474675f34482a8dea3554b5ecad8e4b8803108b8cbfd7f651639f	12112
+slint-experiment/ui/platform.slint	Исходник или тест	4	26	1	4c36bfccb47996487deef41ba3245cc4b312f996779815a569bd77d0dc9a388c	115
+slint-experiment/ui/recover_offer.slint	Исходник или тест	158	28	2	b61a17c715e388681c6a3822b2a24c83255015517d1ef9a19690b28d684a71d6	6579
+slint-experiment/ui/remote_host.slint	Исходник или тест	4	26	1	0a95dd407c50d1bdca1fe57ecb9802db186ab753a65d152be3c42acc7da9528c	273
+slint-experiment/ui/replay.slint	Исходник или тест	225	26	2	5fcd088c7ffd1018d1b272fd7b0902735de7aad9df3d8e8a98022eebdcd484a2	7922
+slint-experiment/ui/settings_controls.slint	Исходник или тест	334	27	1	7270bb4f4094f92d546e78f4a6db77cfd82db29d398a1ffed49123c9f992d8b4	11141
+slint-experiment/ui/settings_panel.slint	Исходник или тест	4549	27	15	d39b8d2c07885faeb7dd0f29b21242dd38028ae0983469b6fd3b0fda67176eeb	285181
+slint-experiment/ui/text_ask.slint	Исходник или тест	126	28	1	51748baf5a830a6953309fa40a38304e8073e8330beb0d1e421cf5e2963bf355	5339
+slint-experiment/ui/theme.slint	Исходник или тест	91	26	1	39bf851387861c96b39b7108815cc0c8e195498165c5623311a06d7392b770aa	5963
+slint-experiment/ui/tile.slint	Исходник или тест	1328	26	5	016cc7194dc86603b0511c2d9ab09a1fab50bb8ae64d19d5a2dd05a14f366d24	68682
+slint-experiment/ui/transcript.slint	Исходник или тест	1011	28	4	ae21e38fef448c517f08d5f2fa604954856225ed943e1a25c84a84a26aaeaf6e	54799
+slint-experiment/ui/tray_menu.slint	Исходник или тест	105	26	1	a152a1f3c6b02610749e4b805d6804da6bfc85f2022b362f3fa6de5935622354	3605
+slint-experiment/ui/wizard.slint	Исходник или тест	438	28	2	588c52c0a7d4758a8544599a01d99719011273e3664e6328af339d086229bc12	23674
+suflyor-mlx/.gitignore	Настройки и сборка	2	14	1	acc718146d21aae829cba1761475e05de39d73209d83af2ab8487a74843cead0	18
+suflyor-mlx/Package.resolved	Версии зависимостей	303	44c, 44d	2	44fbf5f0eb5cf322be5f3c06dba220f0320cb06c78a000e97943c936def08c69	9303
+suflyor-mlx/Package.swift	Исходник или тест	31	14	1	ac9aef7c79743eacc40a393880260b87c1c3a6b5bb5ac810c8d17e9e8f4759ac	1260
+suflyor-mlx/README.md	Документ или лицензия	22	47d	1	485a8aa9325aaf71773f23a2623297e448c7d3d02069243f1ccabee659f9ff05	1072
+suflyor-mlx/Scripts/build-metallib.sh	Исходник или тест	102	14	1	ddcbf21fa073a1bddbbc0e5308cfcd2230101d9045083a7c422d30d6b35bb494	3172
+suflyor-mlx/Sources/SuflyorMLX/main.swift	Исходник или тест	41	14	1	99a75eaedee2c53de4f3aa00d4d5f3142a78165ffdf67ef9500745939dfc9744	1383
+suflyor-mlx/Sources/SuflyorMLXCore/Protocol.swift	Исходник или тест	247	14	2	4ec6c540652efe2b5cf2c629a9d8fdf9b0a45ee4c465d769d1000aeabecde166	8702
+suflyor-mlx/Sources/SuflyorMLXCore/Server.swift	Исходник или тест	516	14	2	f9897d889d59b232a9d2a9257c253ae26d6aa8391c6bc18bf765aba2a078e1c9	19909
+suflyor-mlx/Tests/SuflyorMLXCoreTests/ProtocolTests.swift	Исходник или тест	249	14	2	949d9eb84b4bc097510a4e5e936ee7c356fa9cdaa01b997950bdc0bcb331d387	10829
+suflyor-teratts/AGENTS.md	Документ или лицензия	63	47d	1	75c43e7bc64779e201e8ee456513544a020aa682945f2a4daf8244e76270ea29	6029
+suflyor-teratts/Cargo.lock	Версии зависимостей	1694	44d	4	db85bdc845c5b6f49b658fedd6a0883e17bd248ca202d89eddf9ef4be1ae2aa5	44246
+suflyor-teratts/Cargo.toml	Настройки и сборка	45	34	1	ed100fbe49383bf2daa1a7ebf04d803ced46e8d1dc74ad597e08b1d9d7d59913	1221
+suflyor-teratts/NOTICE.md	Документ или лицензия	73	47d	2	299942c7bf1c7da9d81f1b02f21dc887a929636c8a6a3a6f8cd11f605c00f048	3575
+suflyor-teratts/manifest/teratts-v2.json	Текстовый ресурс	142	34	1	2a4a6eaf7a8b238c8dd1a74a971cbb0d1ffd73771135cb009b2627190bb4898c	4492
+suflyor-teratts/src/chunk.rs	Исходник или тест	107	34	1	2a85349ad4cfa116f4c369cefb0cb49446fca66126d43b3c0bd7b17aa8fde9a3	3026
+suflyor-teratts/src/indexer.rs	Исходник или тест	125	34	1	959bdb6c544f497c2bfb92a612d2c95ce396f12a97df316bf70c12f6bfe2f122	3923
+suflyor-teratts/src/main.rs	Исходник или тест	1178	34	4	76be4f963e91482403447d071dceae3b5c79fd60ca057314e9c062e658c7bb73	40595
+suflyor-teratts/src/manifest.rs	Исходник или тест	243	34	1	2e2e5d809cc51e7a74db8ec781da2b5830f746b065e279101e8ac3e1c6737834	8712
+suflyor-teratts/src/npy.rs	Исходник или тест	211	34	2	0abecd0dd66841513b2cf75289af6c6fac5fef06aa09ecddacbd86291477782f	7176
+suflyor-teratts/src/num2words.rs	Исходник или тест	424	34	2	106c51b4c3faff3655bd017581c0dd12149dfbb8937f16e5f54e2143c1d30dcd	12749
+suflyor-teratts/src/playback.rs	Исходник или тест	470	33	1	793777a18c3dabac70a412ddca6a214cd811dac38b3c3c3a8033febc09a52100	14906
+suflyor-teratts/src/playback_macos.rs	Исходник или тест	636	33	3	7aaab989e493b11f137a95b398d88df5788c0acc96329b4825a0e909d270d1a7	20125
+suflyor-teratts/src/protocol.rs	Исходник или тест	332	34	1	0535d3876c6f96b0552fed195b5d57f451423a5e7c4deb58fdb31e8aa8e34d9e	10996
+suflyor-teratts/src/rng.rs	Исходник или тест	94	34	1	673444022636b19df9216a0ba8b121c24fd49903d1b8a6a503dfccce1eddee00	2826
+suflyor-teratts/src/tera.rs	Исходник или тест	605	34	3	f3a1ef28207fac0c695cc219da9eabeeaf22f6f6f73cc4e2f5b0d59343f56fbf	25096
+suflyor-teratts/src/textnorm.rs	Исходник или тест	480	34	2	3dd42fb7a605fc9c682f1c186ccd7b383b822cad926fb16d8527cb0d142cc47f	17246
+suflyor-tts/AGENTS.md	Документ или лицензия	60	47d	1	6a6ffdcebf9df310ca007bce49c12026c567e2172da8d4c0cab4c6fa8ee40f82	5705
+suflyor-tts/Cargo.lock	Версии зависимостей	1822	44d	5	12dd240ccee2b85096a66b9888fde6fb4d1881cb4a56e6359ec6628552113f21	46888
+suflyor-tts/Cargo.toml	Настройки и сборка	43	33	1	73a3a8da97fcf3e98b2cc1ffebf80b31de77db5b37b05f8a71237bf64ec8f4c0	1333
+suflyor-tts/src/accelerator.rs	Исходник или тест	9	33	1	704c5d2beba9da7d74e973d7af28b17a081d092f9f9673ebe0fcacbfbc3708ae	217
+suflyor-tts/src/diar.rs	Исходник или тест	378	33	2	9bbe9a0aff082f0ebaacf40770984381cd004ff880d334f214e1b9148a7c67f5	13065
+suflyor-tts/src/engine.rs	Исходник или тест	321	33	1	1171ef63025ad3c60f2da1c16feb47847c77c519602658f66b4c086c9f2de1f4	10531
+suflyor-tts/src/main.rs	Исходник или тест	437	33	2	8a981f0f24cd678d37cad998cbd756eb11cb1c1c63291dd14bdfe23a5f06eac5	15627
+suflyor-tts/src/playback.rs	Исходник или тест	472	33	2	f3ebe790dcdcb0ae03d6ce4bf5fca020338e814e1ae7f1b6ed3ff403b247c5d4	15002
+suflyor-tts/src/playback_macos.rs	Исходник или тест	613	33	2	ee7a19d936110851dd054ccfc9907d83b5681b08322ad18e1e53983a32b4db68	19227
+suflyor-tts/src/playback_unavailable.rs	Исходник или тест	52	33	2	f8982721ae4cbe8fa5ae6411ccd0d6ba55dd5c573c5d2b1b33ded56564fd6b58	1297
+suflyor-wsola/AGENTS.md	Документ или лицензия	39	47d	1	645a34e72378099148203b639f5de08dc21f61cfaacf51bfe1ef46025144fd88	4038
+suflyor-wsola/Cargo.lock	Версии зависимостей	82	44d	1	579981e1f40dc811e9366e1a41aed43e3c476005222336d1eefcd74e51451efa	2050
+suflyor-wsola/Cargo.toml	Настройки и сборка	11	33	1	a5c84178eb35f0fc1733186257e33304e60497c652c7b67c932b7577d8021e5a	269
+suflyor-wsola/LICENSE	Документ или лицензия	21	47d	1	e6bd72d6698d626c4c2dea9c989427b8ed116ecafa4d3a1f8a6077e22a4ef237	1070
+suflyor-wsola/LICENSE.upstream-MIT	Документ или лицензия	21	47d	1	471032deb6a74b81ebbcf821f2324642462e7ee008cbca256be3854f89e562c4	1067
+suflyor-wsola/NOTICE	Документ или лицензия	5	47d	1	34176b1aa90e0107495b14742f28d4c0ddf800df063ff666d943fd16aed55976	231
+suflyor-wsola/src/error.rs	Исходник или тест	43	33	1	be04634703f1cfa65df7245f9c7bb273ff6e9ba983ababacecdfbb412385d926	1220
+suflyor-wsola/src/lib.rs	Исходник или тест	14	33	1	273e8ef7fefd732e847f329cab91bacf5f9d5a0f0ec2236925c0803b83c7c159	402
+suflyor-wsola/src/stream.rs	Исходник или тест	105	33	1	11f440a929388bbda2417b5cc53f5a679bbc7f784efdcf92f4442083350c0098	4086
+suflyor-wsola/src/wsola.rs	Исходник или тест	1018	33	3	38ca2f723395fc7ff42e0b471be1c366e0293b896048b55846e022458a464176	37071
+suflyor-wsola/tests/speech_contract.rs	Исходник или тест	47	33	1	7cc15e0be35a34c696218662f5e15b178cba0215fdc3a8b186e95ddb0da55fc5	1573
+tests/live-corpus/README.md	Инструкция к тесту	147	38	2	3d71e03ca0bd98442d6983ee98ae72dfb35f94a75e9e404de1af9811c91efb56	6095
+tests/live-corpus/cases/001-devops-sysadmin-1h/ground-truth.json	Тестовые данные	173	38	1	a5b650c25cb0d8c99b5a4340e9ea4edaf9f6a89c2546a7032d35f60ddc24305f	7381
+tests/live-corpus/cases/example/ground-truth.json	Тестовые данные	55	38	1	91e33ae114137e0ca204eceb89d69275fd1d828efac526815922735d07be1cff	1710
+tests/live-corpus/cases/raw/QqF0656aBPc.srt	Тестовые данные	5887	43a, 43b	13	c978787c8d9f93cba914dc3186631f8cbed98c55f532c4f4b470cefd95e4cf70	139500
+tests/live-corpus/cases/raw/QqF0656aBPc/transcript.json	Тестовые данные	7362	43b, 43c	16	d2cecd3b19f5015a9983fc0a37847c64733207a1506d15a6e3d67ea58222a1ef	204803
+tests/live-corpus/cases/raw/QqF0656aBPc/transcript.txt	Тестовые данные	1472	43c	6	acd70d8c44ad347df4ea8afdec95a35b62c8de1f26daa5a694cc5ff65905df45	103808
+tests/live-corpus/cases/raw/manifest.json	Тестовые данные	12	43c	1	d310c0676c21807ed1de315b3ca8d622bb99b9850856563b9af13bca1aadd362	167
+tests/live-corpus/cases/raw/manifest/transcript.json	Тестовые данные	1	43c	1	4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945	2
+tests/live-corpus/cases/raw/manifest/transcript.txt	Тестовые данные	0	43c	1	e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855	0
+tests/live-corpus/tools/fetch-transcripts.py	Исходник или тест	278	38	2	e53d7a4fa0fa49c7da696c63d0b4e40bcecc820d2b0caff43ce3e3389e3a834b	10285
+tools/remote-ui/generate.py	Исходник или тест	339	32	2	c8275439157bbee4efc9a5b38a6e829932cb223f3458cd8f73e858fae957f5f5	15118
+tools/remote-ui/po2json.py	Исходник или тест	61	32	1	e36f77add4712cd52fb3e920f267f21a3fb09312ca764a69e7006021de4fbf77	2024
+tools/remote-ui/preview/AuxFixture.qml	Исходник или тест	69	31	1	bec2483bb523b4e522bf7c65720f094ae531676efe87922079341956b030684a	5876
+tools/remote-ui/preview/BarFixture.qml	Исходник или тест	44	31	2	f60782df01c4d92828c0f1cecd77bf35e9b4148e044f3f43cec8b705fe8f0244	2229
+tools/remote-ui/preview/BrandFixture.qml	Исходник или тест	133	31	1	fd8a81a6e709b42d424451ef46bf5f8bad178f26f0f08efb46da9077d0afe1e2	3664
+tools/remote-ui/preview/FakeService.qml	Исходник или тест	51	31	1	9debab3f3765b0d78e20aceba05e5a918ad9d7f3933715ecc5fb32c92b531230	2003
+tools/remote-ui/preview/SettingsFixture.qml	Исходник или тест	35	31	1	e294df8001062c4c6cdf9463ad7c2d07272d44bd0ebca7cc16179e44f298fe5b	1159
+tools/remote-ui/preview/TileFixture.qml	Исходник или тест	54	31	1	88f51c4bffb710cb95de32471539c68966fc946bd11bd0b85ba14635f46d0f8e	2287
+tools/remote-ui/schema.json	Настройки и сборка	7376	42a, 42b	16	7049aa2abc8910b901e962932e0f3a5a9ac5edfb3c6a3fa411a43d8b6c42f7ca	153159
+tools/remote-ui/smoke.py	Исходник или тест	92	32	2	26bc35b74b0d2cf9ecde4c5048921bab8961e874d8159bc38698caa0d3d17b0c	3267
+tools/slint-remote-schema/Cargo.lock	Версии зависимостей	906	44d	3	5d5cf453d6e86f8cd5dcb6f315cbaf01e92476ca3911e85972364aa784b162cc	23424
+tools/slint-remote-schema/Cargo.toml	Настройки и сборка	13	32	1	394c81400391118779b72af16c02db21ab391a14565a9f9dd30f861a3cace2b8	398
+tools/slint-remote-schema/src/main.rs	Исходник или тест	178	32	1	238de7731dbe95cf460af1fb8234bbbd7e9653e278d93015fad173d4f6909306	7109
