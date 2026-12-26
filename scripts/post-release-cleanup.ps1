@@ -42,37 +42,11 @@ function Read-Worktrees {
         elseif ($line -match '^HEAD ([0-9a-f]{40})$') { $current.head = $Matches[1] }
         elseif ($line -match '^branch refs/heads/(.+)$') { $current.branch = $Matches[1] }
         elseif ($line -eq 'detached') { $current.detached = $true }
+        elseif ($line -match '^locked(?: |$)') { $current.locked = $true }
     }
+    Assert-LastExit 'listing worktrees'
     if ($current.path) { $items.Add([pscustomobject]$current) }
     return $items
-}
-
-function Remove-RebuildableTargets([string]$WorktreePath) {
-    $worktreeFull = [IO.Path]::GetFullPath($WorktreePath).TrimEnd('\')
-    $candidates = [System.Collections.Generic.List[string]]::new()
-    foreach ($crate in @('slint-experiment', 'overlay-backend', 'suflyor-tts', 'suflyor-teratts', 'suflyor-wsola')) {
-        $candidates.Add((Join-Path $worktreeFull "$crate\target"))
-    }
-    foreach ($dir in @(Get-ChildItem -LiteralPath $worktreeFull -Directory -ErrorAction SilentlyContinue)) {
-        if ($dir.Name -match '^target([-.].+)?$' -or $dir.Name -match '.+-target$') {
-            $candidates.Add($dir.FullName)
-        }
-    }
-    foreach ($candidate in @($candidates | Sort-Object -Unique)) {
-        if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { continue }
-        $full = [IO.Path]::GetFullPath($candidate)
-        if (-not $full.StartsWith("$worktreeFull\", [StringComparison]::OrdinalIgnoreCase)) {
-            Say 'KEEP out-of-bounds target' $full
-            continue
-        }
-        $item = Get-Item -LiteralPath $full -Force
-        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-            Say 'KEEP reparse-point target' $full
-            continue
-        }
-        Say 'DELETE rebuildable target' $full
-        if ($Apply) { Remove-Item -LiteralPath $full -Recurse -Force }
-    }
 }
 
 function Remove-OldPrereleases([string]$Prefix = '') {
@@ -121,17 +95,25 @@ if ($deleteBranchOnMerge -ne 'true') {
 # Close only a PR whose exact head SHA is already contained in origin/master.
 # Never auto-merge open PRs during post-release cleanup: unrelated green PRs
 # (such as Dependabot or parallel feature work) must stay open for explicit review.
-$openPrs = @((& gh.exe pr list --repo $repo --state open --limit 200 --json number,isDraft,headRefOid,headRefName | ConvertFrom-Json) |
+$openPrs = @((& gh.exe pr list --repo $repo --state open --limit 1000 --json number,isDraft,headRefOid,headRefName,baseRefName,isCrossRepository | ConvertFrom-Json) |
     Where-Object { $_ -and $_.headRefOid })
+Assert-LastExit 'listing open pull requests'
+if ($openPrs.Count -ge 1000) { throw 'Open PR list may be incomplete' }
+$inUse = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($pr in $openPrs) {
     if (Git-IsAncestor $pr.headRefOid) {
         Say 'CLOSE redundant PR' "#$($pr.number) $($pr.headRefName)"
         if ($Apply) {
-            & gh.exe pr close $pr.number --repo $repo --comment 'Head commit is already contained in master; closed by post-release cleanup.'
+            $currentHead = (& gh.exe pr view $pr.number --repo $repo --json headRefOid --jq '.headRefOid').Trim()
+            Assert-LastExit 'rechecking redundant PR head'
+            if ($currentHead -cne $pr.headRefOid) { throw 'PR changed during cleanup' }
+            & gh.exe pr close $pr.number --repo $repo
             Assert-LastExit "closing PR #$($pr.number)"
         }
         continue
     }
+    [void]$inUse.Add([string]$pr.baseRefName)
+    if ($pr.isCrossRepository -eq $false) { [void]$inUse.Add([string]$pr.headRefName) }
     Say 'KEEP open PR (not contained in master; cleanup never auto-merges)' "#$($pr.number) $($pr.headRefName)"
 }
 
@@ -146,10 +128,11 @@ Remove-OldPrereleases
 
 $allPrs = @((& gh.exe pr list --repo $repo --state all --limit 500 --json number,state,mergedAt,baseRefName,headRefName,headRefOid,isCrossRepository | ConvertFrom-Json) |
     Where-Object { $_ -and $_.headRefOid })
-$mergedExact = @{}
+Assert-LastExit 'listing merged pull requests'
+$mergedExact = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($pr in $allPrs) {
     if ($pr.mergedAt -and $pr.baseRefName -ceq 'master' -and $pr.isCrossRepository -eq $false) {
-        $mergedExact["$($pr.headRefName)|$($pr.headRefOid)"] = $pr.number
+        [void]$mergedExact.Add("$($pr.headRefName)|$($pr.headRefOid)")
     }
 }
 
@@ -157,12 +140,17 @@ foreach ($pr in $allPrs) {
 # exact head SHA recorded on a merged PR. GitHub's delete_branch_on_merge repo
 # setting handles new PR branches automatically.
 $remoteRefs = @(& git.exe for-each-ref --format='%(refname)|%(objectname)' refs/remotes/origin/)
+Assert-LastExit 'listing remote branches'
 foreach ($line in $remoteRefs) {
     if ($line -notmatch '^refs/remotes/origin/(.+)\|([0-9a-f]{40})$') { continue }
     $branch = $Matches[1]
     $sha = $Matches[2]
     if ($branch -in @('HEAD', 'master')) { continue }
-    $safe = (Git-IsAncestor $sha) -or $mergedExact.ContainsKey("$branch|$sha")
+    if ($inUse.Contains($branch)) {
+        Say 'KEEP branch used by an open PR' $branch
+        continue
+    }
+    $safe = (Git-IsAncestor $sha) -or $mergedExact.Contains("$branch|$sha")
     if (-not $safe) {
         Say 'KEEP unproven remote branch' $branch
         continue
@@ -178,12 +166,17 @@ $worktrees = @(Read-Worktrees)
 if ($worktrees.Count -eq 0) { throw 'git returned no worktrees' }
 $primary = [IO.Path]::GetFullPath($worktrees[0].path).TrimEnd('\')
 $currentRoot = [IO.Path]::GetFullPath($root).TrimEnd('\')
-$keptWorktrees = [System.Collections.Generic.List[object]]::new()
+# Git removes ignored build outputs together with a clean, completed
+# worktree. Never recursively delete targets from dirty or unproven trees.
 
 foreach ($wt in $worktrees) {
     $path = [IO.Path]::GetFullPath($wt.path).TrimEnd('\')
     if ($path -eq $primary -or $path -eq $currentRoot) {
         Say 'KEEP active/primary worktree' $path
+        continue
+    }
+    if ($wt.locked -or ($wt.branch -and $inUse.Contains([string]$wt.branch))) {
+        Say 'KEEP locked or in-use worktree' $path
         continue
     }
     if (-not (Test-Path -LiteralPath $path -PathType Container)) {
@@ -192,8 +185,7 @@ foreach ($wt in $worktrees) {
     }
     $dirty = @(& git.exe -C $path status --porcelain=v1 --untracked-files=all)
     Assert-LastExit 'checking inactive worktree'
-    $branch = if ($wt.branch) { [string]$wt.branch } else { '' }
-    $safe = (Git-IsAncestor $wt.head) -or ($branch -and $mergedExact.ContainsKey("$branch|$($wt.head)"))
+    $safe = Git-IsAncestor $wt.head
     if ($safe -and $dirty.Count -eq 0) {
         Say 'REMOVE clean completed worktree' $path
         if ($Apply) {
@@ -204,14 +196,7 @@ foreach ($wt in $worktrees) {
     else {
         $reason = if ($dirty.Count -gt 0) { 'dirty/untracked' } else { 'unmerged/unproven' }
         Say "KEEP $reason worktree" $path
-        $keptWorktrees.Add($wt)
     }
-}
-
-# Targets contain no source state. They are removed from every inactive
-# worktree that could not itself be removed. Reparse points are always skipped.
-foreach ($wt in $keptWorktrees) {
-    Remove-RebuildableTargets $wt.path
 }
 
 if ($Apply) {
@@ -224,12 +209,13 @@ foreach ($wt in @(Read-Worktrees)) {
     if ($wt.branch) { $checkedOut[[string]$wt.branch] = $true }
 }
 $localRefs = @(& git.exe for-each-ref --format='%(refname:strip=2)|%(objectname)' refs/heads/)
+Assert-LastExit 'listing local branches'
 foreach ($line in $localRefs) {
     if ($line -notmatch '^(.+)\|([0-9a-f]{40})$') { continue }
     $branch = $Matches[1]
     $sha = $Matches[2]
-    if ($branch -eq 'master' -or $checkedOut.ContainsKey($branch)) { continue }
-    $safe = (Git-IsAncestor $sha) -or $mergedExact.ContainsKey("$branch|$sha")
+    if ($branch -eq 'master' -or $checkedOut.ContainsKey($branch) -or $inUse.Contains($branch)) { continue }
+    $safe = (Git-IsAncestor $sha) -or $mergedExact.Contains("$branch|$sha")
     if (-not $safe) {
         Say 'KEEP unproven local branch' $branch
         continue

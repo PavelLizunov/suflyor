@@ -248,8 +248,7 @@ pub(crate) fn verify_and_apply_macos_local(
     overlay: &slint::Weak<OverlayBarWindow>,
     draft_url: &str,
     model: &str,
-    typed_key: &str,
-    typed_key_bound_url: Option<&str>,
+    (typed_key, typed_key_bound_url): (&str, Option<&str>),
     advertised_models: Option<std::sync::Arc<Vec<String>>>,
 ) {
     let before = cfg.read().clone();
@@ -2089,7 +2088,6 @@ pub(crate) fn wire_ai_settings(
                 if let Some(w) = weak.upgrade() {
                     macos_local_draft_models(&w, &cfg_c);
                 }
-                return;
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -2162,7 +2160,6 @@ pub(crate) fn wire_ai_settings(
                 if let Some(w) = weak.upgrade() {
                     macos_local_draft_models(&w, &cfg_c);
                 }
-                return;
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -2214,12 +2211,10 @@ pub(crate) fn wire_ai_settings(
                         &overlay_m,
                         raw_url.as_str(),
                         &m,
-                        &draft_key,
-                        bound_url.as_deref(),
+                        (&draft_key, bound_url.as_deref()),
                         None,
                     );
                 }
-                return;
             }
             #[cfg(not(target_os = "macos"))]
             {
@@ -2253,7 +2248,6 @@ pub(crate) fn wire_ai_settings(
             #[cfg(target_os = "macos")]
             if let Some(w) = weak.upgrade() {
                 macos_local_draft_models(&w, &cfg_c);
-                return;
             }
             #[cfg(not(target_os = "macos"))]
             fetch_models(weak.clone(), cfg_c.clone(), ModelTarget::Local);
@@ -3496,6 +3490,7 @@ mod model_picker_tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
     fn local_draft_isolates_bearer_keys_and_vision_between_servers_a_and_b() {
         use super::{resolve_local_draft_endpoint, settings_server};
         use overlay_backend::config::{Config, LocalServerOwnership};
@@ -3613,6 +3608,7 @@ mod model_picker_tests {
     }
 
     #[test]
+    #[allow(clippy::expect_used)]
     fn reattaching_external_server_on_basalt_port_clears_managed_recipe() {
         use super::{resolve_local_draft_endpoint, settings_server};
         use overlay_backend::config::{Config, LocalServerOwnership};

@@ -189,7 +189,7 @@ fn dispatch(row: &Binding) -> Option<&'static str> {
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn next_event() -> Option<&'static str> {
-    while let Some(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv().ok() {
+    while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv() {
         if event.state != global_hotkey::HotKeyState::Pressed {
             continue;
         }

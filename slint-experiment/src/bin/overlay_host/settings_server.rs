@@ -816,7 +816,6 @@ pub(super) fn wire(
             #[cfg(target_os = "macos")]
             {
                 super::on_macos_local_draft_edited(&w, source_changed);
-                return;
             }
             #[cfg(not(target_os = "macos"))]
             {

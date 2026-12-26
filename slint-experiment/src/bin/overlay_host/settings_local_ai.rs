@@ -4676,8 +4676,7 @@ pub(crate) fn wire_macos_local_discovery(
                         &overlay,
                         &base_url,
                         &model,
-                        "",
-                        None,
+                        ("", None),
                         Some(models),
                     );
                 }

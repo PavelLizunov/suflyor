@@ -19,7 +19,8 @@ fn canonical_runtime_registers_and_polls_all_product_hotkeys() {
     assert!(host.contains("hotkey_poll.start("));
     assert!(host.contains("TimerMode::Repeated"));
     assert!(host.contains("hotkeys::next_event()"));
-    assert!(hotkeys.contains("global_hotkey::GlobalHotKeyEvent::receiver().try_recv().ok()"));
+    assert!(hotkeys
+        .contains("while let Ok(event) = global_hotkey::GlobalHotKeyEvent::receiver().try_recv()"));
     assert!(host.contains("open_text_ask("));
 
     let bindings = read("src/bin/overlay_host/hotkeys/bindings.rs");

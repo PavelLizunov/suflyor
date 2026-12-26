@@ -25,7 +25,9 @@ flock -n "$plugin_lock" || { printf 'Another plugin update is in progress.\n' >&
 if [[ "$action" = uninstall ]]; then
     # The shell's plugin registry notices the removed directory; suflyord exits
     # with its socket gone from the next shell start.
-    pkill -x suflyord 2>/dev/null || true
+    if [[ -x "$prefix/suflyord" && ! -L "$prefix/suflyord" ]]; then
+        "$prefix/suflyord" --command quit 2>/dev/null || true
+    fi
     rm -rf "$plugin_dir"
     for name in suflyord suflyor-tts suflyor-teratts; do rm -f "$prefix/$name"; done
     rmdir "$prefix" 2>/dev/null || true
@@ -73,15 +75,24 @@ fi
 mkdir -p "$prefix"
 bin_stage=$(mktemp -d "$prefix/.update.XXXXXXXX")
 ui_stage=
-declare -a sources=() destinations=()
+declare -a sources=() destinations=() staged_ids=()
 committed=0
 finish_install() {
     local status=$? i src dst failed=0
     trap - EXIT INT TERM HUP
     if (( ! committed )); then
-        for ((i=${#sources[@]} - 1; i>=0; --i)); do
+        for ((i=${#staged_ids[@]} - 1; i>=0; --i)); do
             src=${sources[i]}
             dst=${destinations[i]}
+            # A signal can arrive after the kernel renamed a file but before
+            # mv returned. Undo only the swaps which actually took place.
+            if [[ "$(stat -c '%d:%i' -- "$src" 2>/dev/null)" == "${staged_ids[i]}" ]]; then
+                continue
+            fi
+            if [[ "$(stat -c '%d:%i' -- "$dst" 2>/dev/null)" != "${staged_ids[i]}" ]]; then
+                failed=1
+                continue
+            fi
             if [[ -e "$src" || -L "$src" ]]; then
                 mv --exchange -T -- "$src" "$dst" || failed=1
             else
@@ -124,7 +135,11 @@ import json, sys
 from pathlib import Path
 p = Path(sys.argv[1])
 m = json.loads(p.read_text())
-if not m.get("entryPoints") or not all((p.parent / sys.argv[2] / v).is_file() for v in m["entryPoints"].values()):
+base = p.parent / sys.argv[2]
+def valid(name):
+    relative = Path(name)
+    return not relative.is_absolute() and ".." not in relative.parts and (base / relative).is_file()
+if not m.get("entryPoints") or not all(valid(v) for v in m["entryPoints"].values()):
     raise SystemExit("Incomplete plugin entry points")
 m["entryPoints"] = {key: f"{sys.argv[2]}/{value}" for key, value in m["entryPoints"].items()}
 p.write_text(json.dumps(m, indent=2) + "\n")
@@ -137,14 +152,20 @@ chmod 0755 "$staging/bin/suflyord"
 cp -R "$staging/bin" "$staging/$ui_name/bin"
 
 publish() {
-    local src=$1 dst=$2
-    if [[ -e "$dst" || -L "$dst" ]]; then
+    local src=$1 dst=$2 identity
+    if [[ -L "$dst" ]]; then
+        printf 'Refusing to replace a symbolic link: %s\n' "$dst" >&2
+        return 1
+    fi
+    identity=$(stat -c '%d:%i' -- "$src")
+    sources+=("$src")
+    destinations+=("$dst")
+    staged_ids+=("$identity")
+    if [[ -e "$dst" ]]; then
         mv --exchange -T -- "$src" "$dst"
     else
         mv -T -- "$src" "$dst"
     fi
-    sources+=("$src")
-    destinations+=("$dst")
 }
 for name in speech-gpu nemotron suflyor-tts suflyor-teratts suflyord; do
     if [[ -e "$bin_stage/$name" ]]; then publish "$bin_stage/$name" "$prefix/$name"; fi
