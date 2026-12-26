@@ -199,12 +199,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
-    # Keep the two Swift configurations independent. The release lane
-    # builds Metal against its own locked MLX checkout.
+    # Swift tests, release and Metal use one locked package checkout.
+    # Keep the two Cargo profiles off each other's critical path.
     strategy:
       fail-fast: false
       matrix:
-        part: [slint-tests, rust-checks, mlx-tests, mlx-release]
+        part: [slint-tests, rust-checks, mlx]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -218,23 +218,48 @@ jobs:
           swift package --version
 
       - name: Install Rust (1.97.1 + rustfmt + clippy)
-        if: startsWith(matrix.part, 'mlx-') == false
+        if: matrix.part != 'mlx'
         uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
-        if: startsWith(matrix.part, 'mlx-') == false
+        if: matrix.part != 'mlx'
         with:
           key: ${{ matrix.part }}
           workspaces: |
             overlay-backend
             slint-experiment
 
+      # Use an exact match only. Even on a hit, run the Swift tests,
+      # release build and Metal validation against the current checkout.
+      - name: Identify SwiftPM inputs
+        id: mlx
+        if: matrix.part == 'mlx'
+        shell: bash
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-build-version)"
+          xcode="$(xcodebuild -version | shasum -a 256)"
+          tree="$(git rev-parse HEAD:suflyor-mlx)"
+          echo "key=mlx-v1-$RUNNER_ARCH-$sdk-${xcode%% *}-$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: swift-cache
+        if: matrix.part == 'mlx'
+        with:
+          path: suflyor-mlx/.build
+          key: ${{ steps.mlx.outputs.key }}
+
       - name: macOS compile-seam gate
         env:
           PART: ${{ matrix.part }}
         run: bash scripts/git-gate-macos.sh --part "$PART"
+
+      # A pull request's cache is invisible to every other branch.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.part == 'mlx' && github.event_name != 'pull_request' && steps.swift-cache.outputs.cache-hit != 'true'
+        with:
+          path: suflyor-mlx/.build
+          key: ${{ steps.mlx.outputs.key }}
 
   # Manual runs can add private PipeWire and Wayland fixtures. Physical
   # devices, Hyprland shortcuts and screen capture still need the Omarchy worker.

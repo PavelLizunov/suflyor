@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Fast fmt/compile/unit/static-guard checks by default; Clippy for stable --full.
 usage() {
-  echo "usage: $0 [--full] [--part rust-checks|slint-tests|mlx-tests|mlx-release]" >&2
+  echo "usage: $0 [--full] [--part rust-checks|slint-tests|mlx]" >&2
   exit 1
 }
 
@@ -17,7 +17,7 @@ esac
 if (($#)); then
   [[ $# == 2 && $1 == --part ]] || usage
   case "$2" in
-    rust-checks|slint-tests|mlx-tests|mlx-release) part="$2" ;;
+    rust-checks|slint-tests|mlx) part="$2" ;;
     *) usage ;;
   esac
 fi
@@ -127,15 +127,10 @@ if [[ $part == all || $part == slint-tests ]]; then
   cargo test --locked --lib --bin overlay-host --manifest-path slint-experiment/Cargo.toml "${targets[@]}"
 fi
 
-if [[ $part == all || $part == mlx-tests ]]; then
-  echo "=== macOS MLX tests (locked) ==="
+if [[ $part == all || $part == mlx ]]; then
+  echo "=== macOS MLX sidecar (locked) ==="
   test -f suflyor-mlx/Package.resolved
   swift test --package-path suflyor-mlx --jobs 2 --disable-automatic-resolution
-fi
-
-if [[ $part == all || $part == mlx-release ]]; then
-  echo "=== macOS MLX release and Metal library (locked) ==="
-  test -f suflyor-mlx/Package.resolved
   swift build --package-path suflyor-mlx -c release --jobs 2 --disable-automatic-resolution
   mlx_metallib="$(suflyor-mlx/Scripts/build-metallib.sh release)"
   test -s "$mlx_metallib"
@@ -164,4 +159,8 @@ if [[ $part == all || $part == rust-checks ]]; then
   cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
 fi
 
-echo "macOS compile-seam gate passed ($part)."
+if [[ $part == all ]]; then
+  echo "All macOS compile-seam layers green."
+else
+  echo "macOS compile-seam gate passed ($part)."
+fi
