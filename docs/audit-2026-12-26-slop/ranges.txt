@@ -1,0 +1,830 @@
+Файл от корня проекта	С	По	Строк	Номер	Вид	Риск	Действие
+.claude/hooks/plan-progress-check.ps1	18	18	1	35.13	Код без рабочего входа	Низкий	Убрать без замены
+.github/workflows/ci.yml	129	129	1	01.10	Повтор логики	Средний	Упростить
+.gitignore	16	16	1	35.18	Повтор логики	Низкий	Убрать без замены
+.gitignore	18	18	1	35.18	Повтор логики	Низкий	Убрать без замены
+.gitignore	21	21	1	35.18	Повтор логики	Низкий	Убрать без замены
+experiments/macos-gate0a/ui/gate0a.slint	177	185	9	37.01	Повтор логики	Средний	Упростить
+experiments/macos-gate0b/src/capture.m	492	493	2	37.03	Лишние условия и операции	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	21	21	1	37.02	Обёртки без своей логики	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	57	57	1	37.03	Лишние условия и операции	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	180	180	1	37.03	Лишние условия и операции	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	186	186	1	37.03	Лишние условия и операции	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	189	189	1	37.03	Лишние условия и операции	Низкий	Упростить
+experiments/macos-gate0b/src/main.rs	278	281	4	37.02	Обёртки без своей логики	Низкий	Упростить
+omarchy-plugin/BarWidget.qml	49	70	22	29.05	Повтор логики	Низкий	Упростить
+omarchy-plugin/SettingsLayer.qml	43	62	20	29.08	Повтор логики	Средний	Упростить
+omarchy-plugin/SettingsView.qml	16	16	1	29.10	Код без рабочего входа	Низкий	Убрать без замены
+omarchy-plugin/SettingsView.qml	32	32	1	29.07	Повтор логики	Средний	Упростить
+omarchy-plugin/SettingsView.qml	36	36	1	29.07	Повтор логики	Средний	Упростить
+omarchy-plugin/bar/RecordButton.qml	49	55	7	29.06	Повтор логики	Низкий	Упростить
+omarchy-plugin/bar/ToggleRow.qml	80	89	10	29.06	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/TabAiProviders.qml	51	51	1	29.07	Повтор логики	Средний	Упростить
+omarchy-plugin/settings/TabAiProviders.qml	69	87	19	29.07	Повтор логики	Средний	Упростить
+omarchy-plugin/settings/TabAiProviders.qml	562	562	1	30.18	Лишние условия и операции	Низкий	Убрать без замены
+omarchy-plugin/settings/TabScreenshots.qml	231	231	1	30.18	Лишние условия и операции	Низкий	Убрать без замены
+omarchy-plugin/settings/TabTts.qml	104	114	11	30.06	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/LocalModelRow.qml	66	78	13	30.07	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/SettingsButtonsRow.qml	2	3	2	30.05	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/SettingsButtonsRow.qml	7	11	5	30.05	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/SettingsComboBox.qml	19	19	1	30.08	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/SettingsComboBox.qml	24	26	3	30.08	Повтор логики	Низкий	Упростить
+omarchy-plugin/settings/controls/SuflyorDownloadProgress.qml	10	10	1	30.07	Повтор логики	Низкий	Упростить
+omarchy-plugin/views/HelpView.qml	20	25	6	30.10	Повтор логики	Средний	Упростить
+omarchy-plugin/views/HelpView.qml	47	63	17	30.10	Повтор логики	Средний	Упростить
+omarchy-plugin/views/archive/Diarization.qml	14	15	2	31.14	Лишние и устаревшие комментарии	Низкий	Упростить
+omarchy-plugin/views/small/Surface.qml	6	7	2	31.12	Повтор логики	Средний	Упростить
+omarchy-plugin/views/small/Surface.qml	66	98	33	31.12	Повтор логики	Средний	Упростить
+overlay-backend/Cargo.toml	70	74	5	15.01	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/Cargo.toml	99	103	5	15.02	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/Cargo.toml	143	146	4	15.03	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/Cargo.toml	150	151	2	15.04	Повтор логики	Низкий	Убрать без замены
+overlay-backend/build.rs	1	4	4	15.05	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/build.rs	54	58	5	15.06	Лишние условия и операции	Низкий	Упростить
+overlay-backend/build.rs	60	64	5	15.06	Лишние условия и операции	Низкий	Упростить
+overlay-backend/examples/stt_double.rs	1	4	4	13.07	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/examples/stt_macos_lifecycle_probe.rs	171	171	1	13.08	Повтор логики	Низкий	Упростить
+overlay-backend/examples/stt_macos_probe.rs	29	49	21	13.08	Повтор логики	Низкий	Упростить
+overlay-backend/examples/stt_macos_probe.rs	75	75	1	13.08	Повтор логики	Низкий	Упростить
+overlay-backend/native/macos/system_capture.m	341	343	3	02.25	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/ai/completion.rs	184	192	9	08.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/completion.rs	194	194	1	08.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/completion.rs	196	199	4	08.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/prompt.rs	162	162	1	08.25	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/prompt.rs	185	185	1	08.25	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/prompt.rs	187	191	5	08.25	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/prompt.rs	195	203	9	08.25	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/ai/tests.rs	537	555	19	08.22	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tests.rs	877	877	1	08.22	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tests.rs	896	896	1	08.22	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	294	294	1	08.19	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	304	304	1	08.19	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	380	387	8	08.21	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	528	530	3	08.19	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	602	602	1	08.20	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	606	618	13	08.20	Повтор логики	Низкий	Упростить
+overlay-backend/src/ai/tools.rs	730	731	2	08.20	Повтор логики	Низкий	Упростить
+overlay-backend/src/audio.rs	183	191	9	02.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/audio.rs	202	210	9	02.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/audio.rs	224	224	1	02.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/audio.rs	277	277	1	02.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/audio.rs	593	601	9	02.13	Повтор логики	Низкий	Упростить
+overlay-backend/src/audio.rs	616	616	1	02.29	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/audio.rs	771	785	15	02.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/audio.rs	801	809	9	02.13	Повтор логики	Низкий	Упростить
+overlay-backend/src/audio_linux.rs	6	6	1	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_linux.rs	17	17	1	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_linux.rs	21	46	26	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	7	9	3	02.27	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/audio_macos.rs	29	32	4	02.31	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/audio_macos.rs	36	36	1	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	45	46	2	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	75	106	32	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	386	388	3	02.31	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/audio_macos.rs	527	527	1	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	535	535	1	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	544	544	1	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	553	559	7	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	566	573	8	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	579	584	6	02.24	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/audio_macos.rs	605	625	21	02.10	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	939	975	37	02.16	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	985	1006	22	02.11	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	1013	1018	6	02.11	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	1228	1235	8	02.12	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	1237	1242	6	02.12	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	1251	1259	9	02.12	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_macos.rs	1275	1308	34	02.12	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_metrics.rs	54	55	2	02.26	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/audio_metrics.rs	61	62	2	02.26	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/audio_metrics.rs	66	66	1	02.26	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/audio_metrics.rs	78	78	1	02.26	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/audio_metrics.rs	114	115	2	02.26	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/audio_unavailable.rs	12	12	1	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_unavailable.rs	20	53	34	02.09	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_unavailable.rs	90	110	21	02.10	Повтор логики	Средний	Упростить
+overlay-backend/src/audio_unavailable.rs	152	159	8	02.12	Повтор логики	Средний	Упростить
+overlay-backend/src/bridge.rs	245	246	2	12.04	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/bridge.rs	552	555	4	12.06	Повтор логики	Низкий	Упростить
+overlay-backend/src/codex_subscription.rs	494	494	1	12.09	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/codex_subscription.rs	632	633	2	12.10	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/codex_subscription.rs	1106	1106	1	12.10	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/codex_subscription.rs	1112	1112	1	12.10	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/codex_subscription.rs	1384	1385	2	12.11	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/codex_subscription.rs	1689	1689	1	12.10	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/config.rs	14	17	4	03.30	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/config.rs	36	36	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	57	57	1	03.13	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	64	64	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	83	83	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	85	85	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	95	95	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	98	98	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	102	102	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	116	116	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	120	120	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	124	124	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	127	127	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	131	131	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	138	138	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	147	147	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	151	151	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	153	153	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	159	159	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	178	178	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	180	180	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	182	182	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	187	187	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	189	189	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	191	191	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	198	198	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	206	206	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	215	215	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	218	220	3	03.13	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	221	221	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	225	225	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	261	261	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	298	298	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	323	323	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	367	367	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	378	379	2	03.11	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	416	416	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	432	432	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	443	443	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	450	450	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	464	466	3	03.09	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	505	505	1	03.18	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/config.rs	509	511	3	03.09	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	783	787	5	03.27	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	902	906	5	03.27	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config.rs	1222	1223	2	03.08	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/config.rs	1569	1573	5	03.10	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/config.rs	2108	2111	4	03.12	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/config/repair.rs	70	72	3	03.07	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/config/tests.rs	1468	1479	12	03.20	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/config/tests.rs	1915	1917	3	03.29	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config/tests.rs	1919	1919	1	03.29	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config/tests.rs	1929	1931	3	03.29	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/config/tests.rs	1939	1939	1	03.26	Повтор логики	Низкий	Упростить
+overlay-backend/src/config/tests.rs	1947	1955	9	03.26	Повтор логики	Низкий	Упростить
+overlay-backend/src/conspect.rs	356	357	2	04.40	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/conspect.rs	374	382	9	04.02	Повтор логики	Средний	Упростить
+overlay-backend/src/conspect.rs	400	414	15	04.01	Повтор логики	Низкий	Упростить
+overlay-backend/src/credentials.rs	121	121	1	12.18	Повтор логики	Средний	Упростить
+overlay-backend/src/credentials.rs	159	164	6	12.18	Повтор логики	Средний	Упростить
+overlay-backend/src/credentials.rs	166	192	27	12.18	Повтор логики	Средний	Упростить
+overlay-backend/src/credentials.rs	237	237	1	12.19	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/credentials.rs	260	263	4	12.18	Повтор логики	Средний	Упростить
+overlay-backend/src/deep_lock.rs	3	14	12	15.11	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/deep_lock.rs	16	16	1	15.11	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/deep_lock.rs	59	60	2	15.11	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/deep_lock.rs	298	298	1	15.14	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/diar_install.rs	33	33	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	35	35	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	37	37	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	41	42	2	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	48	48	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	198	198	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	279	280	2	10.30	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/diar_install.rs	581	582	2	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diar_install.rs	584	584	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/diarize.rs	417	419	3	10.21	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/diarize.rs	558	560	3	10.20	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/download.rs	19	20	2	15.15	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/download.rs	98	98	1	15.15	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/events.rs	73	79	7	09.23	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/health.rs	15	16	2	15.17	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/health.rs	18	19	2	15.17	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/health.rs	222	235	14	15.19	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/hermes_install.rs	308	310	3	12.29	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/hermes_install.rs	333	334	2	12.29	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/hermes_install.rs	411	418	8	12.30	Повтор логики	Низкий	Упростить
+overlay-backend/src/hermes_install.rs	581	582	2	12.29	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	59	59	1	04.08	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	62	62	1	04.07	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	81	81	1	04.08	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	87	98	12	04.07	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	139	139	1	04.08	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/recovery.rs	161	161	1	04.07	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	5	6	2	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	8	8	1	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	10	10	1	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	20	34	15	04.06	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/journal/tests.rs	91	93	3	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	95	113	19	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	117	120	4	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	146	146	1	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	151	153	3	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	182	182	1	04.11	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/journal/tests.rs	183	183	1	04.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/journal/tests.rs	186	195	10	04.05	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/journal/tests.rs	765	774	10	04.10	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/journal/tests.rs	776	782	7	04.10	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/journal/tests.rs	784	792	9	04.10	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/kb.rs	5	7	3	15.20	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/kb.rs	121	129	9	15.22	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/kb.rs	138	148	11	15.21	Повтор логики	Низкий	Упростить
+overlay-backend/src/kb.rs	162	163	2	15.20	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/kb.rs	268	269	2	15.23	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/kb.rs	365	369	5	15.27	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/kb.rs	478	485	8	15.26	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/lib.rs	1	5	5	15.07	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/lib.rs	10	12	3	15.08	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/lib.rs	16	18	3	15.08	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai.rs	791	792	2	06.22	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	803	803	1	06.22	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	1278	1289	12	06.29	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai.rs	1697	1704	8	06.30	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai.rs	2413	2425	13	06.22	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	2468	2474	7	06.26	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai.rs	3075	3075	1	06.23	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	3077	3080	4	06.23	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	3091	3094	4	06.23	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	3120	3124	5	06.27	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai.rs	3133	3134	2	06.21	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	3154	3166	13	06.21	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai.rs	3271	3272	2	06.27	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai.rs	3894	3928	35	06.20	Повтор логики	Высокий	Упростить
+overlay-backend/src/local_ai/hardware_profile.rs	335	335	1	07.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/local_ai/hardware_profile.rs	344	352	9	07.12	Повтор логики	Низкий	Упростить
+overlay-backend/src/local_ai/hardware_profile.rs	391	391	1	07.13	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/local_ai/hardware_profile.rs	395	397	3	07.13	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/local_ai/model_choice.rs	108	108	1	07.16	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai/model_choice.rs	110	110	1	07.16	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai/model_choice.rs	242	242	1	07.14	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/local_ai/model_state.rs	162	168	7	07.47	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai/model_state.rs	205	219	15	07.37	Повтор логики	Средний	Упростить
+overlay-backend/src/local_ai/model_state.rs	309	310	2	07.42	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai/model_state.rs	313	315	3	07.38	Повтор логики	Низкий	Упростить
+overlay-backend/src/local_ai/model_state.rs	397	401	5	07.23	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai/running.rs	8	8	1	07.18	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai/running.rs	111	112	2	07.40	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai/running.rs	117	117	1	07.18	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai/running.rs	161	161	1	07.18	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/local_ai/strata.rs	125	136	12	07.20	Повтор логики	Низкий	Упростить
+overlay-backend/src/local_ai/strata.rs	1103	1104	2	07.21	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/local_ai/strata_updates.rs	139	139	1	07.19	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/local_ai/tests.rs	1824	1830	7	07.30	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/local_ai/tests.rs	1833	1844	12	07.29	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/local_ai/tests.rs	1960	1964	5	07.33	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/local_ai/tests.rs	1997	2005	9	07.32	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/local_ai/tests.rs	2124	2127	4	07.39	Повтор логики	Низкий	Упростить
+overlay-backend/src/memory/candidates.rs	138	141	4	05.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/memory/candidates.rs	165	165	1	05.11	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/memory/candidates.rs	169	169	1	05.11	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/memory/candidates.rs	248	248	1	05.12	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/memory/context_builder.rs	30	30	1	05.13	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/memory/context_builder.rs	164	165	2	05.44	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/memory/mod.rs	8	14	7	05.16	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/memory/summary_ref.rs	168	170	3	05.44	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/memory/summary_ref.rs	197	211	15	05.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/mlx_install.rs	289	289	1	14.13	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/mlx_install.rs	293	303	11	14.13	Обёртки без своей логики	Низкий	Упростить
+overlay-backend/src/mlx_install.rs	334	334	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	339	348	10	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	500	501	2	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	506	506	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	510	510	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	528	541	14	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	811	811	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	834	834	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_install.rs	924	924	1	14.16	Повтор логики	Средний	Упростить
+overlay-backend/src/mlx_runtime.rs	183	185	3	14.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/mlx_runtime.rs	190	199	10	14.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/nemotron_diar.rs	26	42	17	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/nemotron_diar.rs	120	120	1	10.14	Повтор логики	Низкий	Упростить
+overlay-backend/src/nemotron_diar.rs	422	422	1	10.16	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/ocr.rs	27	34	8	15.29	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/ocr.rs	274	282	9	15.32	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/persistence/maintenance.rs	6	10	5	05.29	Лишние и устаревшие комментарии	Средний	Упростить
+overlay-backend/src/persistence/maintenance.rs	245	246	2	05.30	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/persistence/maintenance.rs	476	480	5	05.40	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/maintenance.rs	488	488	1	05.40	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/maintenance.rs	518	518	1	05.40	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/migrations.rs	31	32	2	05.43	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/persistence/migrations.rs	36	36	1	05.43	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/persistence/migrations.rs	50	50	1	05.43	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/persistence/migrations.rs	52	52	1	05.43	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/persistence/mod.rs	21	22	2	05.46	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/persistence/mod.rs	73	74	2	05.44	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	41	41	1	05.37	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	48	51	4	05.37	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	194	198	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	381	385	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	400	404	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	430	434	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	489	493	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	508	512	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	632	636	5	05.41	Повтор логики	Низкий	Упростить
+overlay-backend/src/persistence/sqlite_store.rs	822	830	9	05.34	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/persistence/sqlite_store.rs	960	969	10	05.39	Повтор логики	Низкий	Упростить
+overlay-backend/src/re_transcribe.rs	197	199	3	04.36	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/re_transcribe.rs	357	367	11	04.30	Повтор логики	Низкий	Упростить
+overlay-backend/src/re_transcribe.rs	415	425	11	04.30	Повтор логики	Низкий	Упростить
+overlay-backend/src/recorder.rs	95	95	1	04.33	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/recorder.rs	229	237	9	04.33	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/recorder.rs	330	332	3	04.39	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/recorder.rs	384	384	1	04.33	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/recorder.rs	439	439	1	04.33	Лишние условия и операции	Средний	Упростить
+overlay-backend/src/recorder.rs	495	497	3	04.38	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/recorder.rs	547	548	2	04.38	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/recorder.rs	625	634	10	04.32	Повтор логики	Средний	Упростить
+overlay-backend/src/recorder.rs	646	653	8	04.32	Повтор логики	Средний	Упростить
+overlay-backend/src/recorder.rs	795	799	5	04.31	Повтор логики	Низкий	Упростить
+overlay-backend/src/recorder.rs	1034	1046	13	04.30	Повтор логики	Низкий	Упростить
+overlay-backend/src/recorder.rs	1092	1102	11	04.30	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	3	7	5	09.25	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/runtime.rs	24	28	5	09.25	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/runtime.rs	181	184	4	09.16	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	211	214	4	09.16	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	914	923	10	09.17	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	1003	1004	2	09.26	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/runtime.rs	1380	1383	4	09.16	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	1418	1424	7	09.25	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/runtime.rs	1436	1439	4	09.16	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime.rs	1546	1549	4	09.16	Повтор логики	Низкий	Упростить
+overlay-backend/src/runtime/summary_plan.rs	92	94	3	09.26	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/runtime/tests.rs	541	554	14	09.14	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/runtime/tests.rs	983	1001	19	09.15	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/runtime/trigger_detect.rs	460	463	4	09.19	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/runtime/trigger_detect.rs	588	590	3	09.20	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/session_audio.rs	4	6	3	04.37	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/session_audio.rs	10	12	3	04.37	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/session_audio.rs	229	232	4	04.37	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/session_audio.rs	415	415	1	04.34	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	429	445	17	10.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/stt.rs	499	499	1	10.10	Код без рабочего входа	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	666	666	1	10.10	Код без рабочего входа	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	671	672	2	10.28	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/stt.rs	703	705	3	10.17	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	856	877	22	10.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/stt.rs	882	883	2	10.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/stt.rs	886	887	2	10.15	Повтор логики	Низкий	Упростить
+overlay-backend/src/stt.rs	1145	1145	1	10.19	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	1215	1227	13	10.18	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/stt.rs	1425	1432	8	10.27	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/teratts_install.rs	227	229	3	11.15	Лишние условия и операции	Низкий	Убрать без замены
+overlay-backend/src/teratts_install.rs	704	707	4	11.09	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/teratts_install.rs	709	720	12	11.09	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/teratts_install.rs	804	805	2	11.11	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/tests.rs	1	1904	1904	13.01	Код без рабочего входа	Низкий	Убрать без замены
+overlay-backend/src/tts.rs	969	969	1	11.17	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	977	977	1	11.17	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	996	1018	23	11.17	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	1186	1186	1	11.16	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/tts.rs	1195	1197	3	11.16	Лишние условия и операции	Низкий	Упростить
+overlay-backend/src/tts.rs	1215	1215	1	11.17	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	1222	1222	1	11.17	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	1298	1300	3	11.18	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	1317	1334	18	11.18	Повтор логики	Средний	Упростить
+overlay-backend/src/tts.rs	1626	1626	1	11.19	Повтор логики	Низкий	Упростить
+overlay-backend/src/tts.rs	1637	1642	6	11.19	Повтор логики	Низкий	Упростить
+overlay-backend/src/tts.rs	1644	1644	1	11.19	Повтор логики	Низкий	Упростить
+overlay-backend/src/tts.rs	1719	1723	5	11.12	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/tts.rs	1773	1783	11	11.13	Слабые или повторные тесты	Низкий	Убрать без замены
+overlay-backend/src/tts_install.rs	99	99	1	11.19	Повтор логики	Низкий	Упростить
+overlay-backend/src/update.rs	6	8	3	15.35	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/update.rs	242	246	5	15.38	Повтор логики	Низкий	Упростить
+overlay-backend/src/vision.rs	185	185	1	15.39	Повтор логики	Низкий	Упростить
+overlay-backend/src/vision.rs	190	203	14	15.39	Повтор логики	Низкий	Упростить
+overlay-backend/src/vision.rs	206	209	4	15.40	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+overlay-backend/src/vision.rs	225	229	5	15.41	Лишние и устаревшие комментарии	Низкий	Упростить
+overlay-backend/src/vision.rs	413	417	5	15.43	Слабые или повторные тесты	Низкий	Убрать без замены
+scripts/build-slint-release.ps1	9	13	5	36.20	Лишние и устаревшие комментарии	Низкий	Упростить
+scripts/find_overlay_windows.ps1	1	1	1	37.06	Код без рабочего входа	Низкий	Убрать без замены
+scripts/find_overlay_windows.ps1	18	18	1	37.06	Код без рабочего входа	Низкий	Убрать без замены
+scripts/get_hwnd_rect.ps1	11	11	1	37.07	Код без рабочего входа	Низкий	Убрать без замены
+scripts/get_tile_rect.ps1	6	6	1	37.07	Код без рабочего входа	Низкий	Убрать без замены
+scripts/git-gate-macos.sh	67	67	1	01.10	Повтор логики	Средний	Упростить
+scripts/git-gate-native.ps1	175	175	1	01.10	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	22	35	14	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	39	41	3	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	49	58	10	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	69	78	10	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	81	101	21	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	119	126	8	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	133	140	8	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	147	154	8	37.12	Повтор логики	Средний	Упростить
+scripts/macos-mcp-interactive-qa.py	161	168	8	37.12	Повтор логики	Средний	Упростить
+scripts/post-release-cleanup.ps1	44	44	1	35.17	Код без рабочего входа	Низкий	Убрать без замены
+scripts/sim_click.ps1	16	16	1	37.07	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/scripts/build-macos-app.sh	125	130	6	36.18	Повтор логики	Средний	Упростить
+slint-experiment/src/app_state.rs	8	11	4	25.05	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/app_state.rs	539	544	6	25.07	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/bin/markdown_spike.rs	191	191	1	25.09	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/markdown_spike.rs	193	195	3	25.09	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/app_bootstrap.rs	7	7	1	23.01	Код без рабочего входа	Средний	Упростить
+slint-experiment/src/bin/overlay_host/app_bootstrap.rs	68	68	1	23.01	Код без рабочего входа	Средний	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows.rs	1	9	9	17.18	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows.rs	11	15	5	17.18	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	379	381	3	17.15	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	840	861	22	17.35	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	864	870	7	17.36	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	911	920	10	17.14	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	963	964	2	17.15	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	1059	1059	1	17.15	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	1062	1064	3	17.15	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	1208	1209	2	17.15	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/archive.rs	1309	1328	20	17.13	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/aux_windows/help_palette.rs	109	112	4	17.16	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/aux_windows/help_palette.rs	135	154	20	17.35	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/help_palette.rs	184	186	3	17.17	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/help_palette.rs	203	209	7	17.38	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/text_ask.rs	142	161	20	17.35	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/text_ask.rs	166	172	7	17.36	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	44	51	8	17.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	200	204	5	22.16	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	247	248	2	17.33	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	811	812	2	17.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	882	882	1	17.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1343	1343	1	17.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1406	1410	5	17.37	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1412	1423	12	17.37	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1445	1466	22	17.35	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1468	1470	3	17.36	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/aux_windows/transcript.rs	1532	1532	1	17.34	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/bar_tray.rs	63	63	1	22.01	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/bar_tray.rs	243	243	1	22.03	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/bar_tray.rs	250	254	5	22.03	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/diagnostics.rs	13	18	6	20.26	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/diagnostics.rs	668	676	9	20.20	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/diagnostics.rs	715	723	9	20.20	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/diagnostics.rs	730	732	3	20.26	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/mlx_lifecycle.rs	189	194	6	23.06	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/recovery.rs	28	29	2	23.10	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/recovery.rs	216	217	2	23.10	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1	33	33	18.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	39	42	4	18.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	611	626	16	18.02	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	629	635	7	18.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1114	1114	1	18.04	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1154	1154	1	18.04	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1170	1170	1	18.04	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1172	1174	3	18.04	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1253	1256	4	18.03	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1264	1267	4	18.03	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_ai.rs	1995	1995	1	18.06	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1	29	29	19.30	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	40	46	7	19.30	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	199	207	9	19.40	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	361	365	5	19.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	548	552	5	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	558	559	2	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	567	568	2	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	570	570	1	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	697	702	6	19.40	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	749	752	4	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	874	879	6	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	981	985	5	19.43	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	988	1007	20	19.43	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1146	1152	7	19.41	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1508	1509	2	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1511	1511	1	19.31	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1723	1723	1	19.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1756	1756	1	19.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1760	1761	2	19.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	1771	1777	7	19.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_controller.rs	2122	2122	1	19.37	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_controller.rs	2310	2310	1	19.39	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_controller.rs	2382	2382	1	19.38	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_controller.rs	2424	2424	1	19.38	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_hermes.rs	4	6	3	19.34	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_import_export.rs	1	28	28	19.33	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_import_export.rs	40	47	8	19.33	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1	16	16	18.17	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	27	29	3	18.17	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	123	129	7	18.17	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	180	183	4	18.18	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	651	653	3	18.19	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	722	725	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	775	781	7	18.29	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1081	1084	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1099	1105	7	18.29	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1111	1114	4	18.30	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1116	1121	6	18.30	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1132	1137	6	18.23	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1155	1160	6	18.32	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1165	1165	1	18.32	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1180	1180	1	18.25	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1233	1236	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1246	1250	5	18.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1343	1346	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1352	1356	5	18.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1362	1389	28	18.31	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1401	1407	7	18.29	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1531	1534	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1543	1547	5	18.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1554	1580	27	18.31	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1584	1590	7	18.29	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	1674	1688	15	18.22	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2095	2101	7	18.21	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2765	2768	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2774	2778	5	18.33	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2779	2783	5	18.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2882	2885	4	18.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2907	2911	5	18.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2926	2932	7	18.29	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2939	2946	8	18.30	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	2952	2966	15	18.20	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	3034	3039	6	18.30	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_local_ai.rs	3107	3109	3	18.26	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	1	1	1	14.18	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	26	31	6	14.17	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	66	68	3	19.42	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	291	295	5	14.17	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/settings_mlx.rs	305	309	5	14.17	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/settings_strata_updates.rs	52	59	8	18.33	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_strata_vision.rs	56	56	1	18.33	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/settings_stt.rs	22	25	4	20.27	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_stt.rs	380	405	26	20.22	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/settings_vision.rs	18	21	4	20.27	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/settings_vision.rs	177	226	50	20.21	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/status_copy.rs	24	24	1	20.24	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/status_copy.rs	26	26	1	20.24	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/status_copy.rs	28	31	4	20.24	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	192	208	17	21.30	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	211	225	15	21.30	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	333	333	1	21.44	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	350	350	1	21.44	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	458	496	39	22.22	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	581	581	1	21.44	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ask.rs	781	782	2	21.34	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_controller.rs	2	7	6	21.38	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	20	22	3	21.38	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	27	34	8	21.38	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	36	45	10	21.38	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	51	55	5	21.38	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	113	114	2	21.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	530	531	2	21.42	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	598	604	7	21.36	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	697	701	5	21.42	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	800	800	1	21.36	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	1289	1289	1	21.36	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_controller.rs	1310	1310	1	21.36	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_copy.rs	81	84	4	22.10	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_copy.rs	454	458	5	22.15	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_copy.rs	500	503	4	22.16	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_copy.rs	531	537	7	22.15	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_copy.rs	726	726	1	22.17	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_copy.rs	831	831	1	22.18	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_copy.rs	1281	1282	2	22.19	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_copy.rs	1318	1319	2	22.19	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_followup.rs	202	202	1	21.43	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	213	214	2	21.43	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	442	446	5	21.40	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_followup.rs	478	478	1	21.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	488	488	1	21.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	608	609	2	21.34	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_followup.rs	702	714	13	21.32	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	731	731	1	21.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	736	736	1	21.35	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	758	767	10	21.32	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	854	855	2	21.33	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_followup.rs	856	856	1	21.34	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_followup.rs	857	894	38	21.33	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/tile_ptt.rs	74	80	7	21.39	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ptt.rs	413	430	18	21.31	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/tile_ptt.rs	457	457	1	21.34	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/tile_routes.rs	24	26	3	21.41	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/transcript_player.rs	12	13	2	17.40	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/transcript_player.rs	124	125	2	17.40	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/transcript_player.rs	209	210	2	17.40	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/transcript_player.rs	211	211	1	17.41	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host/transcript_player.rs	239	240	2	17.40	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/transcript_player.rs	420	421	2	17.40	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/vision_capture.rs	546	554	9	22.24	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/vision_capture.rs	670	706	37	22.22	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/vision_capture.rs	838	842	5	22.24	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/vision_capture.rs	994	995	2	22.24	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	352	363	12	22.25	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	395	403	9	22.25	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	507	507	1	22.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	510	539	30	22.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	701	701	1	22.27	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/window_lifecycle.rs	705	710	6	22.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	17	20	4	20.28	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	22	24	3	20.28	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	272	329	58	20.18	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	353	359	7	20.19	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	361	364	4	20.19	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	366	374	9	20.19	Повтор логики	Средний	Упростить
+slint-experiment/src/bin/overlay_host/wizard.rs	538	547	10	20.23	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	59	66	8	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	96	102	7	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	116	119	4	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	130	148	19	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	167	177	11	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	226	242	17	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	348	354	7	16.01	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	413	420	8	16.02	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host_windows.rs	511	511	1	23.01	Код без рабочего входа	Средний	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	525	526	2	16.34	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1278	1282	5	16.18	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1283	1290	8	16.19	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1323	1327	5	16.18	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1441	1445	5	16.18	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1465	1469	5	16.18	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1559	1564	6	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	1625	1627	3	16.07	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host_windows.rs	1705	1709	5	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2067	2069	3	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2211	2212	2	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2213	2222	10	16.13	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2262	2264	3	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2288	2292	5	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2647	2649	3	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2651	2651	1	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2749	2755	7	16.08	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	2987	2987	1	16.17	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3021	3021	1	16.17	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3043	3044	2	16.17	Код без рабочего входа	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3122	3124	3	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3444	3447	4	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3455	3456	2	22.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3464	3468	5	22.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3491	3492	2	22.28	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3734	3743	10	16.13	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3781	3790	10	16.13	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	3833	3842	10	16.13	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4030	4031	2	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4060	4065	6	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4399	4403	5	16.22	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4489	4491	3	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4682	4689	8	16.19	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	4906	4906	1	16.31	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host_windows.rs	4908	4909	2	16.31	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/src/bin/overlay_host_windows.rs	5013	5022	10	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	5353	5356	4	16.33	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_host_windows.rs	5365	5370	6	16.32	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/bin/overlay_spike.rs	25	26	2	25.08	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_spike.rs	81	81	1	25.08	Повтор логики	Низкий	Упростить
+slint-experiment/src/bin/overlay_spike.rs	199	213	15	25.08	Повтор логики	Низкий	Упростить
+slint-experiment/src/main.rs	151	152	2	25.17	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/main.rs	156	156	1	25.17	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/main.rs	160	160	1	25.17	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/markdown.rs	270	272	3	25.20	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/markdown.rs	497	497	1	25.20	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/markdown.rs	519	523	5	25.20	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/native/linux/desktop.rs	192	193	2	24.17	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/native/linux/screen.rs	320	322	3	24.03	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/native/linux/screen.rs	358	360	3	24.04	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/native/linux/screen.rs	406	408	3	24.03	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/native/linux/screen.rs	413	415	3	24.03	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/native/linux/window.rs	134	136	3	24.05	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/src/native/macos/status.rs	3	3	1	24.10	Повтор логики	Низкий	Упростить
+slint-experiment/src/native/macos/status.rs	21	28	8	24.10	Повтор логики	Низкий	Упростить
+slint-experiment/src/native/macos/window.rs	19	19	1	24.10	Повтор логики	Низкий	Упростить
+slint-experiment/src/remote_ui/mod.rs	337	340	4	32.01	Обёртки без своей логики	Низкий	Упростить
+slint-experiment/src/remote_ui/mod.rs	511	512	2	32.02	Повтор логики	Низкий	Упростить
+slint-experiment/src/replay_backend.rs	3	17	15	25.24	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/replay_backend.rs	157	159	3	25.25	Обёртки без своей логики	Низкий	Упростить
+slint-experiment/src/replay_backend.rs	174	174	1	25.25	Обёртки без своей логики	Низкий	Упростить
+slint-experiment/src/slint_events.rs	13	14	2	23.14	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/slint_events.rs	56	62	7	23.14	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/slint_session.rs	64	71	8	23.16	Повтор логики	Низкий	Упростить
+slint-experiment/src/slint_session.rs	79	79	1	23.16	Повтор логики	Низкий	Упростить
+slint-experiment/src/slint_session.rs	468	476	9	23.20	Повтор логики	Средний	Упростить
+slint-experiment/src/slint_session.rs	513	521	9	23.20	Повтор логики	Средний	Упростить
+slint-experiment/src/slint_session.rs	907	907	1	23.22	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/slint_session.rs	915	917	3	23.22	Лишние условия и операции	Низкий	Упростить
+slint-experiment/src/slint_session.rs	1431	1434	4	23.26	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/src/slint_session.rs	1809	1809	1	23.26	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/src/slint_session.rs	2008	2010	3	23.33	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/slint_session.rs	2116	2118	3	23.31	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/slint_session.rs	2199	2199	1	23.28	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/slint_session.rs	2553	2559	7	23.32	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/src/tray.rs	353	358	6	25.33	Повтор логики	Низкий	Упростить
+slint-experiment/src/tray.rs	376	381	6	25.33	Повтор логики	Низкий	Упростить
+slint-experiment/src/win32.rs	414	417	4	24.12	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/src/win32.rs	1043	1043	1	24.13	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/win32.rs	1071	1071	1	24.13	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/win32.rs	1075	1075	1	24.13	Слабые или повторные тесты	Низкий	Убрать без замены
+slint-experiment/src/win32.rs	1088	1110	23	24.16	Повтор логики	Низкий	Упростить
+slint-experiment/src/win32.rs	1192	1197	6	24.14	Повтор логики	Низкий	Упростить
+slint-experiment/src/win32.rs	1488	1488	1	24.15	Повтор логики	Низкий	Упростить
+slint-experiment/src/win32.rs	1492	1495	4	24.15	Повтор логики	Низкий	Упростить
+slint-experiment/tests/linux_platform.rs	10	10	1	01.12	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/tests/lock_chip_layout_guard.rs	1	22	22	01.10	Повтор логики	Средний	Упростить
+slint-experiment/tests/macos_app_packaging_guard.rs	144	144	1	36.18	Повтор логики	Средний	Упростить
+slint-experiment/tests/settings_download_lifecycle.rs	64	65	2	22.22	Повтор логики	Средний	Упростить
+slint-experiment/tests/settings_download_lifecycle.rs	67	67	1	22.22	Повтор логики	Средний	Упростить
+slint-experiment/tests/settings_download_lifecycle.rs	75	78	4	22.22	Повтор логики	Средний	Упростить
+slint-experiment/tests/settings_download_lifecycle.rs	89	95	7	22.22	Повтор логики	Средний	Упростить
+slint-experiment/ui/capture_overlay.slint	170	174	5	26.16	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/capture_overlay.slint	185	185	1	26.15	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/help.slint	7	26	20	28.03	Повтор логики	Низкий	Упростить
+slint-experiment/ui/index.slint	29	33	5	26.18	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/metrics.slint	84	84	1	26.05	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/metrics.slint	91	92	2	26.05	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	117	119	3	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	201	201	1	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	207	208	2	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	210	210	1	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	314	316	3	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	397	399	3	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	414	414	1	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	807	807	1	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	935	935	1	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	937	938	2	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	1030	1033	4	26.17	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	1086	1088	3	26.20	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/overlay_bar.slint	1096	1116	21	26.12	Повтор логики	Низкий	Упростить
+slint-experiment/ui/overlay_bar.slint	1312	1312	1	26.09	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	1333	1341	9	26.11	Повтор логики	Средний	Упростить
+slint-experiment/ui/overlay_bar.slint	1343	1351	9	26.11	Повтор логики	Средний	Упростить
+slint-experiment/ui/overlay_bar.slint	1353	1365	13	26.11	Повтор логики	Средний	Упростить
+slint-experiment/ui/overlay_bar.slint	1367	1377	11	26.11	Повтор логики	Средний	Упростить
+slint-experiment/ui/overlay_bar.slint	1385	1385	1	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	1387	1388	2	26.04	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/overlay_bar.slint	1437	1446	10	26.13	Повтор логики	Средний	Упростить
+slint-experiment/ui/overlay_bar.slint	1540	1558	19	26.13	Повтор логики	Средний	Упростить
+slint-experiment/ui/palette.slint	5	6	2	28.04	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/palette.slint	131	133	3	28.04	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/settings_controls.slint	29	44	16	26.08	Повтор логики	Низкий	Упростить
+slint-experiment/ui/settings_controls.slint	319	321	3	27.25	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/settings_panel.slint	3	17	15	27.27	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/settings_panel.slint	25	25	1	26.08	Повтор логики	Низкий	Упростить
+slint-experiment/ui/settings_panel.slint	437	442	6	27.21	Повтор логики	Средний	Упростить
+slint-experiment/ui/settings_panel.slint	847	847	1	27.25	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/settings_panel.slint	2096	2103	8	27.22	Повтор логики	Низкий	Упростить
+slint-experiment/ui/settings_panel.slint	2455	2490	36	27.21	Повтор логики	Средний	Упростить
+slint-experiment/ui/settings_panel.slint	2905	2930	26	27.20	Повтор логики	Низкий	Упростить
+slint-experiment/ui/settings_panel.slint	3068	3068	1	27.08	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/ui/settings_panel.slint	3536	3536	1	27.11	Лишние условия и операции	Низкий	Убрать без замены
+slint-experiment/ui/settings_panel.slint	3591	3608	18	27.24	Повтор логики	Средний	Упростить
+slint-experiment/ui/text_ask.slint	20	38	19	28.02	Код без рабочего входа	Низкий	Убрать без замены
+slint-experiment/ui/tile.slint	482	488	7	26.19	Лишние и устаревшие комментарии	Низкий	Убрать без замены
+slint-experiment/ui/tile.slint	677	678	2	26.07	Повтор логики	Низкий	Убрать без замены
+slint-experiment/ui/tile.slint	792	811	20	26.14	Повтор логики	Низкий	Упростить
+slint-experiment/ui/transcript.slint	654	657	4	28.05	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/transcript.slint	660	664	5	28.05	Лишние и устаревшие комментарии	Низкий	Упростить
+slint-experiment/ui/transcript.slint	809	811	3	28.05	Лишние и устаревшие комментарии	Низкий	Упростить
+suflyor-teratts/src/chunk.rs	7	11	5	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/chunk.rs	13	32	20	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/chunk.rs	34	39	6	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/chunk.rs	41	54	14	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/chunk.rs	56	59	4	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/chunk.rs	67	72	6	34.01	Повтор логики	Средний	Упростить
+suflyor-teratts/src/main.rs	124	126	3	34.21	Лишние и устаревшие комментарии	Низкий	Упростить
+suflyor-teratts/src/main.rs	345	353	9	34.05	Повтор логики	Средний	Упростить
+suflyor-teratts/src/main.rs	373	381	9	34.05	Повтор логики	Средний	Упростить
+suflyor-teratts/src/main.rs	430	430	1	34.21	Лишние и устаревшие комментарии	Низкий	Упростить
+suflyor-teratts/src/main.rs	489	491	3	34.20	Лишние и устаревшие комментарии	Низкий	Упростить
+suflyor-teratts/src/manifest.rs	44	66	23	34.03	Повтор логики	Средний	Упростить
+suflyor-teratts/src/manifest.rs	84	95	12	34.03	Повтор логики	Средний	Упростить
+suflyor-teratts/src/playback.rs	17	17	1	33.02	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	19	25	7	33.02	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	27	40	14	33.02	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	44	49	6	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	52	55	4	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	57	127	71	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	163	195	33	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	198	205	8	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	207	317	111	33.02	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	319	350	32	33.02	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	352	356	5	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	358	385	28	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback.rs	387	426	40	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	31	35	5	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	37	37	1	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	40	43	4	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	60	61	2	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	76	133	58	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	180	180	1	33.06	Лишние условия и операции	Низкий	Убрать без замены
+suflyor-teratts/src/playback_macos.rs	216	248	33	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	251	258	8	33.03	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	260	264	5	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	266	293	28	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	295	333	39	33.01	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	335	379	45	33.04	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	381	391	11	33.04	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	393	417	25	33.05	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	429	448	20	33.05	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	460	474	15	33.05	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/playback_macos.rs	476	484	9	33.05	Повтор логики	Высокий	Упростить
+suflyor-teratts/src/protocol.rs	313	314	2	34.19	Слабые или повторные тесты	Низкий	Убрать без замены
+suflyor-teratts/src/tera.rs	369	372	4	34.06	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/tera.rs	401	407	7	34.06	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/tera.rs	412	412	1	34.06	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/textnorm.rs	136	140	5	34.04	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/textnorm.rs	142	169	28	34.04	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/textnorm.rs	177	200	24	34.04	Повтор логики	Низкий	Упростить
+suflyor-teratts/src/textnorm.rs	222	222	1	34.04	Повтор логики	Низкий	Упростить
+suflyor-tts/src/main.rs	147	148	2	33.15	Лишние и устаревшие комментарии	Низкий	Упростить
+suflyor-tts/src/playback_macos.rs	31	35	5	33.03	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	37	37	1	33.03	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	40	43	4	33.01	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	60	61	2	33.01	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	63	120	58	33.01	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	167	167	1	33.06	Лишние условия и операции	Низкий	Убрать без замены
+suflyor-tts/src/playback_macos.rs	203	235	33	33.03	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	238	245	8	33.03	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	247	251	5	33.01	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	253	280	28	33.01	Повтор логики	Высокий	Упростить
+suflyor-tts/src/playback_macos.rs	282	320	39	33.01	Повтор логики	Высокий	Упростить
+suflyor-wsola/src/wsola.rs	236	240	5	33.17	Лишние условия и операции	Низкий	Убрать без замены
+suflyor-wsola/src/wsola.rs	446	446	1	33.18	Лишние условия и операции	Низкий	Убрать без замены
+suflyor-wsola/src/wsola.rs	954	954	1	33.18	Лишние условия и операции	Низкий	Убрать без замены
+suflyor-wsola/src/wsola.rs	973	974	2	33.18	Лишние условия и операции	Низкий	Убрать без замены
+tools/remote-ui/generate.py	162	162	1	32.01	Обёртки без своей логики	Низкий	Упростить
+tools/remote-ui/generate.py	203	203	1	32.05	Лишние условия и операции	Низкий	Убрать без замены
