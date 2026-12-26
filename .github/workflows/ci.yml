@@ -106,6 +106,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-latest
+    # The required gate consumes the result of the entire rust matrix.
+    # Report independent failures even when another suite fails first.
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [slint, backend, ui-mcp]
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -113,6 +119,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Verify the native gate classifier on staged changes
+        if: matrix.suite == 'backend'
         run: python .github/scripts/test-native-gate.py
 
       - name: Install Rust (1.97.1 + rustfmt + clippy)
@@ -124,27 +131,30 @@ jobs:
       # their build-script state, so suflyor-tts deliberately builds fresh.
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: |
-            overlay-backend
-            slint-experiment
+          key: ${{ matrix.suite }}
+          workspaces: ${{ matrix.suite == 'backend' && 'overlay-backend' || 'slint-experiment' }}
 
       # ---- overlay-backend (shared logic) ----
       - name: backend fmt --check
+        if: matrix.suite == 'backend'
         run: cargo fmt --manifest-path overlay-backend/Cargo.toml --all -- --check
       - name: backend clippy -D warnings
-        if: needs.changes.outputs.full == 'true'
+        if: needs.changes.outputs.full == 'true' && matrix.suite == 'backend'
         run: cargo clippy --manifest-path overlay-backend/Cargo.toml --all-targets -- -D warnings
       - name: backend test (full suite, incl. tests/)
+        if: matrix.suite == 'backend'
         run: cargo test --manifest-path overlay-backend/Cargo.toml
 
       # ---- slint-experiment (overlay-host binary + UI) ----
       - name: slint fmt --check
+        if: matrix.suite == 'slint'
         run: cargo fmt --manifest-path slint-experiment/Cargo.toml --all -- --check
+      # On full runs Clippy and ui-mcp share check-mode dependencies.
       - name: slint clippy -D warnings
-        if: needs.changes.outputs.full == 'true'
+        if: needs.changes.outputs.full == 'true' && matrix.suite == 'ui-mcp'
         run: cargo clippy --manifest-path slint-experiment/Cargo.toml --all-targets -- -D warnings
       - name: slint test (unit tests and the static guards of scripts/git-gate-native.ps1)
-        if: needs.changes.outputs.full != 'true'
+        if: needs.changes.outputs.full != 'true' && matrix.suite == 'slint'
         run: >-
           cargo test --locked --manifest-path slint-experiment/Cargo.toml --lib --bin overlay-host
           --test audio_settings_guard
@@ -167,18 +177,19 @@ jobs:
           --test tray_guard
           --test version_guard
       - name: slint test (full suite, incl. i18n + reset + version guards)
-        if: needs.changes.outputs.full == 'true'
+        if: needs.changes.outputs.full == 'true' && matrix.suite == 'slint'
         run: cargo test --manifest-path slint-experiment/Cargo.toml
       # QA-only rot guard: default builds intentionally omit the embedded MCP
       # server, so this path needs its own fast compile check. Not a release feature.
       - name: slint ui-mcp feature check (QA rot guard)
+        if: matrix.suite == 'ui-mcp'
         run: cargo check --locked --manifest-path slint-experiment/Cargo.toml --bin overlay-host --features ui-mcp
 
       - name: Interactive Windows audio settings in two languages
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
+        if: ${{ matrix.suite == 'ui-mcp' && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         run: python .github/scripts/test-windows-audio-ui.py
       - name: Check Windows downloads against the current public releases
-        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
+        if: ${{ matrix.suite == 'backend' && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.desktop_fixtures }}
         run: |
           cargo test --manifest-path overlay-backend/Cargo.toml --lib live_pick_llama_is_blackwell_capable -- --ignored |
             Tee-Object -Variable result
@@ -188,11 +199,13 @@ jobs:
       # ---- suflyor-tts (read-aloud sidecar — SHIPPED in the installer) ----
       # It declares deny-lints that were never enforced; gate it like the rest.
       - name: tts fmt --check
+        if: matrix.suite == 'backend'
         run: cargo fmt --manifest-path suflyor-tts/Cargo.toml --all -- --check
       - name: tts clippy -D warnings
-        if: needs.changes.outputs.full == 'true'
+        if: needs.changes.outputs.full == 'true' && matrix.suite == 'backend'
         run: cargo clippy --manifest-path suflyor-tts/Cargo.toml --all-targets -- -D warnings
       - name: tts test
+        if: matrix.suite == 'backend'
         run: cargo test --manifest-path suflyor-tts/Cargo.toml
 
   macos:
