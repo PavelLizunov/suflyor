@@ -613,9 +613,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 "set"
             }
         );
-        // E10.3 — log the resolved AI + STT stack (which engine + which
-        // endpoint) so the log shows what is actually used. The tester could
-        // not tell from logs whether AI was local/cloud or on which port.
+        // The speech URL and model directory may contain private details.
+        // Record the selected engine and route without echoing either one.
         let ai_desc = format!("{} model={}", c.ai_provider, active_ai.model);
         let stt_desc = match c.stt_provider.as_str() {
             "gigaam" => format!(
@@ -624,10 +623,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if c.stt_gigaam_dir.is_empty() {
                     "(unset)"
                 } else {
-                    c.stt_gigaam_dir.as_str()
+                    "set"
                 }
             ),
-            "whisper" => format!("Whisper {}", c.stt_whisper_url),
+            "whisper" if overlay_backend::local_ai::is_managed_whisper_config(&c) => {
+                "Whisper managed".into()
+            }
+            "whisper" if c.stt_whisper_url.trim().is_empty() => "Whisper unset".into(),
+            "whisper" => "Whisper external".into(),
             "subscription" => "cloud subscription".into(),
             _ => "cloud Groq".to_string(),
         };
@@ -1139,10 +1142,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             //
             // One-time best-effort STT launch. Whisper has not shown llama's
             // dies-on-boot fragility; ensure_servers skips it if it already answers.
-            let want_whisper = {
-                let c = cfg_w.read();
-                c.stt_provider == "whisper" && c.stt_whisper_url.contains(":8081")
-            };
+            let want_whisper = overlay_backend::local_ai::is_managed_whisper_config(&cfg_w.read());
             if want_whisper {
                 let started = overlay_backend::local_ai::ensure_servers(
                     &root,

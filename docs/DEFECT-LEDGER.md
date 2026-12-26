@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-216 Startup diagnostics include the speech address or model directory   Severity: P2   Status: Candidate
+
+On `85a66c11`, starting the host with a custom Whisper or GigaAM configuration inserts the full server address or folder into the local startup log. An older configuration can even contain a URL with credentials. Log the backend and configuration state only. Verify on a synthetic profile without printing any URL or directory.
+
+### D-215 An external speech service can start the bundled Whisper process   Severity: P1   Status: Candidate
+
+On `85a66c11`, the host checks for a port substring when deciding whether to launch or restore Whisper. With the bundled model installed, a remote endpoint on that port or an unrelated URL containing that text can load a second local model at startup or when switching answer models. Require the local API route and an unauthenticated configuration. The bundled process uses no token.
+
 ### D-214 Switching Whisper servers can forward a key to the wrong service   Severity: **P0**   Status: Candidate
 
 On `3abf9396`, switch the address of an authenticated Whisper server to another loopback test server. The saved settings still contain the first server's test key. The connection check at the new address receives it. The local setup path can also replace the address without clearing the key. Scope each key to its saved address, reject key edits for an unsaved address, and ignore stale connection results. Use only synthetic credentials for this test.

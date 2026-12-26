@@ -431,9 +431,7 @@ pub(crate) fn wire_local_ai(
                         !download_only
                             && overlay_backend::local_ai::is_managed_llama_config(&c)
                             && overlay_backend::local_ai::base_model_present(&opts.root),
-                        !download_only
-                            && c.stt_provider == "whisper"
-                            && c.stt_whisper_url.contains(":8081"),
+                        !download_only && overlay_backend::local_ai::is_managed_whisper_config(&c),
                         overlay_backend::local_ai::ManagedLlamaChoice::from_config(
                             &c.ai_local_model,
                             c.ai_local_quality,
@@ -651,7 +649,7 @@ pub(crate) fn wire_local_ai(
                         if restore_whisper && {
                             let live = cfg_t.read();
                             !live.deep_lock
-                                && live.stt_provider == before_install.stt_provider
+                                && overlay_backend::local_ai::is_managed_whisper_config(&live)
                                 && live.stt_whisper_url == before_install.stt_whisper_url
                         } {
                             restored_servers.extend(overlay_backend::local_ai::ensure_servers(
@@ -995,7 +993,7 @@ pub(crate) fn wire_local_ai(
                                 )
                             },
                         ),
-                        c.stt_provider == "whisper" && c.stt_whisper_url.contains(":8081"),
+                        overlay_backend::local_ai::is_managed_whisper_config(c),
                     )
                 };
                 // Backend frees :8080 owner-aware, relaunches with the chosen
@@ -1353,7 +1351,7 @@ pub(crate) fn wire_local_ai(
                             &c.ai_local_custom_gguf,
                             previous_context,
                         ),
-                        c.stt_provider == "whisper" && c.stt_whisper_url.contains(":8081"),
+                        overlay_backend::local_ai::is_managed_whisper_config(c),
                     )
                 };
                 let target = previous.with_context(target_context);

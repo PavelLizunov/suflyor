@@ -20,6 +20,15 @@ pub fn is_managed_llama_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, LLAMA_PORT)
 }
 
+/// The bundled speech server is mounted on loopback /v1 and uses no
+/// authentication. Never launch it for a remote server sharing its port.
+#[must_use]
+pub fn is_managed_whisper_config(cfg: &crate::config::Config) -> bool {
+    cfg.stt_provider == "whisper"
+        && cfg.stt_whisper_bearer.is_empty()
+        && is_loopback_v1_on_port(&cfg.stt_whisper_url, super::WHISPER_PORT)
+}
+
 #[must_use]
 pub fn is_managed_basalt_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, BASALT_PORT)

@@ -1007,6 +1007,39 @@ fn managed_endpoint_accepts_ipv4_hostname_and_ipv6_loopback_only() {
 }
 
 #[test]
+fn whisper_autostart_requires_the_bundled_unauthenticated_route() {
+    let mut cfg = crate::config::Config {
+        stt_provider: "whisper".into(),
+        ..Default::default()
+    };
+    for address in [
+        WHISPER_BASE_URL,
+        "http://localhost:8081/v1/",
+        "http://[::1]:8081/v1",
+    ] {
+        cfg.stt_whisper_url = address.into();
+        assert!(is_managed_whisper_config(&cfg));
+    }
+    for address in [
+        "http://speech.invalid:8081/v1",
+        "http://localhost:8081/tenant/v1",
+        "http://localhost:8081/v1?model=custom",
+        "https://localhost:8081/v1",
+        "http://localhost:9090/host:8081/v1",
+        "http://localhost:8080/v1",
+    ] {
+        cfg.stt_whisper_url = address.into();
+        assert!(!is_managed_whisper_config(&cfg));
+    }
+    cfg.stt_whisper_url = WHISPER_BASE_URL.into();
+    cfg.stt_whisper_bearer = "external-fixture".into();
+    assert!(!is_managed_whisper_config(&cfg));
+    cfg.stt_whisper_bearer.clear();
+    cfg.stt_provider = "cloud".into();
+    assert!(!is_managed_whisper_config(&cfg));
+}
+
+#[test]
 fn strict_readiness_rejects_http_errors_wrong_model_and_malformed_choices() {
     let models = r#"{"data":[{"id":"gemma-26"}]}"#;
     let completion = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
