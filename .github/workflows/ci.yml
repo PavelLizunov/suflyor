@@ -139,9 +139,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.suite }}
-          workspaces: |
-            ${{ matrix.suite == 'backend' && 'overlay-backend' || 'slint-experiment' }}
-            ${{ matrix.suite == 'backend' && 'suflyor-teratts' || '' }}
+          workspaces: ${{ matrix.suite == 'backend' && fromJSON('"overlay-backend\nsuflyor-teratts"') || 'slint-experiment' }}
 
       # ---- overlay-backend (shared logic) ----
       - name: backend fmt --check
@@ -243,6 +241,13 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
+    # Swift tests, release and Metal use one locked package checkout.
+    # Keep the two Cargo profiles off each other's critical path.
+    strategy:
+      fail-fast: false
+      matrix:
+        # Packaging needs all checks to succeed on the machine building the DMG.
+        part: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.package_macos && '["all"]' || '["slint-tests","rust-checks","mlx"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -256,35 +261,68 @@ jobs:
           swift package --version
 
       - name: Install Rust (1.97.1 + rustfmt + clippy)
+        if: matrix.part != 'mlx'
         uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
         with:
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@v2
+        if: matrix.part != 'mlx'
         with:
+          key: ${{ matrix.part }}
           workspaces: |
             overlay-backend
             slint-experiment
 
+      # Use an exact match only. Even on a hit, run the Swift tests,
+      # release build and Metal validation against the current checkout.
+      - name: Identify SwiftPM inputs
+        id: mlx
+        if: matrix.part == 'mlx' || matrix.part == 'all'
+        shell: bash
+        run: |
+          sdk="$(xcrun --sdk macosx --show-sdk-build-version)"
+          xcode="$(xcodebuild -version | shasum -a 256)"
+          tree="$(git rev-parse HEAD:suflyor-mlx)"
+          echo "key=mlx-v1-$RUNNER_ARCH-$sdk-${xcode%% *}-$tree" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: swift-cache
+        if: matrix.part == 'mlx' || matrix.part == 'all'
+        with:
+          path: suflyor-mlx/.build
+          key: ${{ steps.mlx.outputs.key }}
+
       - name: macOS compile-seam gate
         env:
+          PART: ${{ matrix.part }}
           FULL_GATE: ${{ needs.changes.outputs.full }}
         run: |
+          set --
+          if [ "$PART" != all ]; then
+            set -- --part "$PART"
+          fi
           if [ "$FULL_GATE" = "true" ]; then
-            bash scripts/git-gate-macos.sh --full
+            bash scripts/git-gate-macos.sh --full "$@"
           else
-            bash scripts/git-gate-macos.sh
+            bash scripts/git-gate-macos.sh "$@"
           fi
 
+      # A pull request's cache is invisible to every other branch.
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: (matrix.part == 'mlx' || matrix.part == 'all') && github.event_name != 'pull_request' && steps.swift-cache.outputs.cache-hit != 'true'
+        with:
+          path: suflyor-mlx/.build
+          key: ${{ steps.mlx.outputs.key }}
+
       - name: Package and verify the macOS release
-        if: github.event_name == 'workflow_dispatch' && inputs.package_macos
+        if: matrix.part == 'all' && github.event_name == 'workflow_dispatch' && inputs.package_macos
         run: |
           bash slint-experiment/scripts/build-macos-dmg.sh
           cd slint-experiment/target/bundle
           shasum -a 256 Suflyor-*-macos-arm64.dmg > SHA256SUMS.txt
 
       - name: Upload the verified disk image
-        if: github.event_name == 'workflow_dispatch' && inputs.package_macos
+        if: matrix.part == 'all' && github.event_name == 'workflow_dispatch' && inputs.package_macos
         uses: actions/upload-artifact@v4
         with:
           name: suflyor-macos-${{ github.sha }}
@@ -293,6 +331,7 @@ jobs:
             slint-experiment/target/bundle/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
+
 
   # Manual runs can add private PipeWire and Wayland fixtures. Physical
   # devices, Hyprland shortcuts and screen capture still need the Omarchy worker.
@@ -428,6 +467,8 @@ jobs:
         run: bash .github/scripts/test-docs-only-detection.sh
       - name: gate logic regression test
         run: bash .github/scripts/test-gate-logic.sh
+      - name: Verify macOS parts cover the local gate
+        run: bash .github/scripts/test-macos-parts.sh
       - name: release documentation guard regression test
         shell: pwsh
         run: ./.github/scripts/test-release-docs.ps1

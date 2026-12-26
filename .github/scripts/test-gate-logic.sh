@@ -130,7 +130,7 @@ t 'CI: gate needs all platforms and validate' pass grep -Fq '    needs: [changes
 t 'CI: always condition unchanged' pass grep -Fq '    if: always()' "$CI"
 macos="$ROOT/scripts/git-gate-macos.sh"
 t 'macOS: full flag' pass grep -Fq -- '--full) full=true' "$macos"
-t 'macOS: all five clippy calls guarded' pass test "$(awk '/if \$full; then/ {guard=1} /^fi$/ {guard=0} /^ *cargo clippy/ {if (!guard) bad=1; n++} END {print (!bad && n==5)}' "$macos")" -eq 1
+t 'macOS: all five clippy calls guarded' pass test "$(awk '/if \$full; then/ {guard=1} /^ *fi$/ {guard=0} /^ *cargo clippy/ {if (!guard) bad=1; n++} END {print (!bad && n==5)}' "$macos")" -eq 1
 t 'macOS: combined unit tests' pass grep -Fq 'cargo test --locked --lib --bin overlay-host' "$macos"
 
 [ "$fail" -eq 0 ] || { echo "logic tests FAILED"; exit 1; }
