@@ -21,22 +21,8 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Parser, Tag, TagEnd};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint_replay::ui::{MarkdownBlock, MarkdownSpike};
 use std::time::Duration;
-
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::all
-)]
-mod ui {
-    slint::include_modules!();
-}
-
-use ui::{MarkdownBlock, MarkdownSpike};
 
 /// Block discriminant — keep in sync with markdown_spike.slint comment.
 mod kind {
