@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-208 Archiving a small recording misstates its size and savings   Severity: P2   Status: Candidate
+
+On `3381afdc`, archiving a quiet minute of WAV audio shows a nonempty recording as 0.0 MB. The same command offers to compress Opus even though archiving preserves its bytes. Use smaller units, explain both formats and report the net size change across the selection, including files that grew.
+
 ### D-207 A screenshot test can report success for the wrong settings   Severity: P1   Status: Candidate
 
 In `b2a466df`, the test button probes the last saved server even when the editor shows another one. A late reply can also overwrite a newer result. Probe the visible draft without committing it, scope the key as on save and only display the result while the same check is still current.

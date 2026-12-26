@@ -3013,8 +3013,8 @@ msgstr "Выбрать последние"
 msgid "Clear selection"
 msgstr "Снять выделение"
 
-msgid "Compress audio"
-msgstr "Сжать звук"
+msgid "Archive audio"
+msgstr "Перенести звук в архив"
 
 msgid "Restore audio"
 msgstr "Восстановить звук"

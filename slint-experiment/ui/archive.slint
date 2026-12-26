@@ -259,7 +259,7 @@ export component ArchiveWindow inherits Window {
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
-                        Button { min-width: 0px; text: @tr("Compress audio"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(0); } }
+                        Button { min-width: 0px; text: @tr("Archive audio"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(0); } }
                         Button { min-width: 0px; text: @tr("Restore audio"); enabled: root.storage-count > 0; clicked => { root.storage-prepare(1); } }
                     }
                     HorizontalLayout {

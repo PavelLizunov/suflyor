@@ -117,7 +117,7 @@ Item {
         enabled: root.p("storage-count", 0) > 0
         Layout.fillWidth: true
         columns: width > Commons.Style.space(760) ? 4 : 2
-        Archive.Action { text: root.tr("Compress audio"); onClicked: root.prepare(0) }
+        Archive.Action { text: root.tr("Archive audio"); onClicked: root.prepare(0) }
         Archive.Action { text: root.tr("Restore audio"); onClicked: root.prepare(1) }
         Archive.Action { text: root.tr("Delete audio only"); onClicked: root.prepare(2) }
         Archive.Action { text: root.tr("Delete sessions"); onClicked: root.prepare(3) }
@@ -205,7 +205,7 @@ Item {
     title: root.tr("Manage recordings")
     explanation: root.confirmation
     destructive: root.operation >= 2
-    acceptText: root.tr(["Compress audio", "Restore audio", "Delete audio only", "Delete sessions"][root.operation] || "Confirm")
+    acceptText: root.tr(["Archive audio", "Restore audio", "Delete audio only", "Delete sessions"][root.operation] || "Confirm")
     onAccepted: root.call("storage-confirm", [true])
     onCancelled: root.call("storage-confirm", [false])
   }
