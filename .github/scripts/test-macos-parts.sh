@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Exercise the real gate on Linux without compiling anything. Compare command
+# multisets: each step of the local gate must run exactly once across CI.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$tmp/scripts" "$tmp/suflyor-mlx/Scripts"
+cp "$root/scripts/git-gate-macos.sh" "$tmp/scripts/"
+touch "$tmp/suflyor-mlx/Package.resolved"
+cat > "$tmp/suflyor-mlx/Scripts/build-metallib.sh" <<'STUB'
+#!/bin/bash
+echo "metallib $*" >> "$TRACE"
+echo "$TRACE"
+STUB
+chmod +x "$tmp/suflyor-mlx/Scripts/build-metallib.sh"
+uname() { echo arm64; }
+pgrep() { [[ ${BUSY:-} == "$2" ]]; }
+memory_pressure() { echo "System-wide memory free percentage: ${FREE:-80}%"; }
+cargo() {
+  [[ $CARGO_INCREMENTAL == 0 && $CARGO_BUILD_JOBS == 2 && $RUST_TEST_THREADS == 2 ]] || exit 2
+  echo "cargo $*" >> "$TRACE"
+  [[ ${FAIL_TEST:-} != "$1" ]]
+}
+swift() { echo "swift $*" >> "$TRACE"; }
+xcrun() {
+  echo "xcrun ${*:1:$#-2}" >> "$TRACE"
+  printf '#!/bin/bash\necho capture-test >> "$TRACE"\n' > "${!#}"
+  chmod +x "${!#}"
+}
+export -f uname pgrep memory_pressure cargo swift xcrun
+
+gate="$tmp/scripts/git-gate-macos.sh"
+parts=$(sed -n 's/^        part: \[\(.*\)\]$/\1/p' "$root/.github/workflows/ci.yml" | tr -d ',')
+[[ -n $parts ]]
+for mode in '' --full; do
+  TRACE="$tmp/local" bash "$gate" ${mode:+"$mode"}
+  for part in $parts; do
+    TRACE="$tmp/ci" bash "$gate" ${mode:+"$mode"} --part "$part"
+  done
+  diff -u <(sort "$tmp/local") <(sort "$tmp/ci")
+  rm "$tmp/local" "$tmp/ci"
+done
+
+if TRACE="$tmp/blocked" bash "$gate" --part typo 2>/dev/null; then exit 1; fi
+if FREE=39 TRACE="$tmp/blocked" bash "$gate" --part mlx 2>/dev/null; then exit 1; fi
+if BUSY=rustc TRACE="$tmp/blocked" bash "$gate" --part slint-tests 2>/dev/null; then exit 1; fi
+test ! -e "$tmp/blocked"
+if FAIL_TEST=test TRACE="$tmp/fail" bash "$gate" --part rust-checks; then exit 1; fi
+grep -q '^cargo test ' "$tmp/fail"
+echo "macOS parts cover both gate modes."
