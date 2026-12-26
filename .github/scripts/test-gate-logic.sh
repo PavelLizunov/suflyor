@@ -78,6 +78,22 @@ t 'selector: manual default fast' pass selects false true workflow_dispatch refs
 t 'selector: manual full' pass selects true true workflow_dispatch refs/heads/master true
 t 'selector: manual tag still fast' pass selects false true workflow_dispatch refs/tags/v1.2.3 false
 
+# Every command in the required Windows matrix must select a real suite.
+# A typo in a step condition would otherwise silently skip that command.
+windows="$(sed -n '/^  rust:$/,/^  [^ ]/p' "$CI")"
+t 'Windows: all suites' pass grep -Fq 'suite: [slint, backend, ui-mcp]' <<< "$windows"
+t 'Windows: independent results' pass grep -Fq 'fail-fast: false' <<< "$windows"
+t 'Windows: commands have one valid suite' pass awk -v quote="'" '
+  /^      - / {selected=0}
+  /^        if:/ && index($0, "matrix.suite == " quote) {
+    split($0, parts, "matrix.suite == " quote)
+    split(parts[2], value, quote)
+    if (value[1] ~ /^(slint|backend|ui-mcp)$/) selected++
+  }
+  /^        run:/ {if (selected != 1) bad=1; count++}
+  END {exit bad || !count}
+' <<< "$windows"
+
 # Native targeted code starts after the full-tier early exit.
 native="$ROOT/scripts/git-gate-native.ps1"
 targeted="$(awk '/^foreach \(\$crate in \$affectedCrates\)/ {copy=1} copy' "$native")"
