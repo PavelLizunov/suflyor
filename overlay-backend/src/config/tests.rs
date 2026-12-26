@@ -2910,3 +2910,19 @@ fn purge_and_clear_deleted_profiles_only_remove_trash_entries() {
     assert_eq!(c.active_profile.as_deref(), Some("Keep"));
     assert_eq!(c.meeting_context, "Live context");
 }
+
+#[test]
+fn global_shortcuts_round_trip_locally_without_entering_portable_exports() {
+    let mut cfg = parse_config_bytes(b"{}").unwrap();
+    assert!(cfg.shortcut_overrides.is_empty());
+    cfg.shortcut_overrides
+        .insert("ask".into(), "Ctrl+F10".into());
+    let saved = parse_config_bytes(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(saved.shortcut_overrides, cfg.shortcut_overrides);
+    let exported = parse_config_bytes(&portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert!(exported.shortcut_overrides.is_empty());
+    assert_eq!(
+        merge_server_settings(&saved, exported).shortcut_overrides,
+        cfg.shortcut_overrides
+    );
+}

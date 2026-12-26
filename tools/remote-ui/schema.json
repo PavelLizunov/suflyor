@@ -1286,7 +1286,31 @@
           }
         }
       },
-      "properties": {}
+      "properties": {
+        "shortcut-labels": {
+          "default": [
+            "F9",
+            "Shift+F9",
+            "F3",
+            "F6",
+            "F8",
+            "Shift+F8",
+            "Ctrl+F8",
+            "Shift+Alt+1",
+            "Shift+Alt+2",
+            "Shift+Alt+3",
+            "F4",
+            "F1",
+            "F7"
+          ],
+          "dir": "in",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        }
+      }
     },
     "LockModeMenuWindow": {
       "callbacks": {
@@ -3969,6 +3993,50 @@
             "prim": "void"
           }
         },
+        "shortcut-apply": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "shortcut-begin": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "shortcut-cancel": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "shortcut-default": {
+          "args": [],
+          "ret": {
+            "prim": "void"
+          }
+        },
+        "shortcut-input": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "stealth-changed": {
           "args": [
             {
@@ -6408,6 +6476,73 @@
           "dir": "in-out",
           "type": {
             "prim": "bool"
+          }
+        },
+        "shortcut-conflict": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "shortcut-edit": {
+          "default": -1.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "shortcut-error": {
+          "default": 0.0,
+          "dir": "in",
+          "type": {
+            "prim": "int"
+          }
+        },
+        "shortcut-labels": {
+          "default": [
+            "F9",
+            "Shift+F9",
+            "F3",
+            "F6",
+            "F8",
+            "Shift+F8",
+            "Ctrl+F8",
+            "Shift+Alt+1",
+            "Shift+Alt+2",
+            "Shift+Alt+3",
+            "F4",
+            "F1",
+            "F7"
+          ],
+          "dir": "in",
+          "type": {
+            "array": {
+              "prim": "string"
+            }
+          }
+        },
+        "shortcut-missing": {
+          "default": [],
+          "dir": "in",
+          "type": {
+            "array": {
+              "prim": "bool"
+            }
+          }
+        },
+        "shortcut-preview": {
+          "default": "",
+          "dir": "in",
+          "type": {
+            "prim": "string"
+          }
+        },
+        "shortcut-standard": {
+          "default": "",
+          "dir": "in",
+          "type": {
+            "prim": "string"
           }
         },
         "show-unavailable-models": {

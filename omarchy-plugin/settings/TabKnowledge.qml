@@ -20,7 +20,7 @@ Column {
       font.pixelSize: Style.font.body
     }
     C.SettingsButton {
-      text: root.service ? root.service.tr("Open search (F4)", []) : ""
+      text: root.service && root.win ? root.service.tr("Open search ({})", [root.win.prop("shortcut-labels", [])[10]]) : ""
       onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "kb-open-clicked", [])
     }
   }

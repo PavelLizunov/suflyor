@@ -1529,8 +1529,8 @@ pub(crate) fn wire_local_ai(
                             let ru = cfg_t.read().ui_is_ru();
                             let local = cfg_t.read().ai_provider == "local";
                             w.set_vision12b_status(SharedString::from(match (restarted, local, ru) {
-                                (true, _, true) => "Зрение 26B включено — F8 теперь работает на 26B.",
-                                (true, _, false) => "26B vision is on — F8 now uses 26B.",
+                                (true, _, true) => "Зрение 26B включено — скриншоты обрабатывает модель 26B.",
+                                (true, _, false) => "26B vision is on — screenshots now use 26B.",
                                 (false, false, true) => "Проектор 26B загружен. Выберите локальную модель, чтобы использовать зрение.",
                                 (false, false, false) => "The 26B projector is downloaded. Choose the local model to use vision.",
                                 (false, true, true) => "Проектор 26B загружен. Перезапустите приложение, чтобы включить зрение.",

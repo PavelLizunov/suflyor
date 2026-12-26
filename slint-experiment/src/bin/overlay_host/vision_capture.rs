@@ -69,16 +69,16 @@ fn ocr_failure_text(failure: &overlay_backend::ocr::OcrFailure, ui_is_ru: bool) 
     use overlay_backend::ocr::OcrFailure;
     match (failure, ui_is_ru) {
         (OcrFailure::MissingLanguageData(packages), true) => format!(
-            "Нет языковых данных для распознавания текста. Установите {packages} и снова нажмите Ctrl+F8."
+            "Нет языковых данных для распознавания текста. Установите {packages} и повторите распознавание."
         ),
         (OcrFailure::MissingLanguageData(packages), false) => format!(
-            "Text recognition has no language data. Install {packages}, then press Ctrl+F8 again."
+            "Text recognition has no language data. Install {packages}, then try again."
         ),
         (OcrFailure::TimedOut, true) => {
-            "Распознавание текста не уложилось в 60 с. Выделите область поменьше и снова нажмите Ctrl+F8.".into()
+            "Распознавание текста не уложилось в 60 с. Выделите область поменьше и повторите распознавание.".into()
         }
         (OcrFailure::TimedOut, false) => {
-            "Text recognition took longer than 60 s. Select a smaller region, then press Ctrl+F8 again.".into()
+            "Text recognition took longer than 60 s. Select a smaller region, then try again.".into()
         }
     }
 }
@@ -104,7 +104,12 @@ fn spawn_vision_notice(
     };
     if let Err(error) = events.spawn_tile_full(
         TileSpec {
-            question: "Vision (F8)".into(),
+            question: if is_ru {
+                "Скриншот"
+            } else {
+                "Screenshot"
+            }
+            .into(),
             answer: if is_ru { ru } else { en }.into(),
             source: source.into(),
             is_translation: false,
@@ -215,8 +220,8 @@ pub(crate) fn fire_f8_vision_capture(
             events,
             cfg,
             "vision_off",
-            "Скриншоты выключены. Выберите модель в Настройки > Скриншоты (F8).",
-            "Screenshots are off. Choose a model in Settings > Screenshots (F8).",
+            "Скриншоты выключены. Выберите модель в Настройки > Скриншоты.",
+            "Screenshots are off. Choose a model in Settings > Screenshots.",
         );
         diag!("[overlay-host] F8: vision off and no local OCR — notice shown");
         return;
@@ -230,8 +235,8 @@ pub(crate) fn fire_f8_vision_capture(
                 events,
                 cfg,
                 "screen_capture_restart",
-                "Доступ к записи экрана выдан. Полностью закройте и снова откройте Suflyor, затем повторите F8.",
-                "Screen Recording access was granted. Fully quit and reopen Suflyor, then try F8 again.",
+                "Доступ к записи экрана выдан. Полностью закройте и снова откройте Suflyor, затем повторите снимок экрана.",
+                "Screen Recording access was granted. Fully quit and reopen Suflyor, then try capturing again.",
             );
             return;
         }
@@ -350,8 +355,8 @@ pub(crate) fn fire_f8_vision_capture(
                 events,
                 cfg,
                 "screen_capture_failed",
-                "Не удалось получить кадр экрана. Полностью закройте и снова откройте Suflyor, затем повторите F8.",
-                "Couldn't capture the screen. Fully quit and reopen Suflyor, then try F8 again.",
+                "Не удалось получить кадр экрана. Полностью закройте и снова откройте Suflyor, затем повторите снимок экрана.",
+                "Couldn't capture the screen. Fully quit and reopen Suflyor, then try capturing again.",
             );
         };
         let Ok((frozen, vx, vy)) = frozen else {
@@ -507,16 +512,13 @@ fn vision_tile_copy(
     is_ru: bool,
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     match (mode, is_ru) {
-        (vision::VisionMode::Translate, true) => (
-            "Перевод",
-            "vision · перевод…",
-            "Shift+F8 перевод",
-            "Перевожу…",
-        ),
+        (vision::VisionMode::Translate, true) => {
+            ("Перевод", "vision · перевод…", "перевод", "Перевожу…")
+        }
         (vision::VisionMode::Translate, false) => (
             "Translation",
             "vision · translating…",
-            "Shift+F8 translate",
+            "translate",
             "Translating…",
         ),
         (vision::VisionMode::TestPractice, true) => (
@@ -531,30 +533,24 @@ fn vision_tile_copy(
             "Practice",
             "Solving question…",
         ),
-        (vision::VisionMode::Describe, true) => (
-            "Скриншот",
-            "vision · анализ…",
-            "F8 vision",
-            "Распознаю экран…",
-        ),
+        (vision::VisionMode::Describe, true) => {
+            ("Скриншот", "vision · анализ…", "vision", "Распознаю экран…")
+        }
         (vision::VisionMode::Describe, false) => (
             "Screenshot",
             "vision · analyzing…",
-            "F8 vision",
+            "vision",
             "Analyzing screen…",
         ),
         (vision::VisionMode::Ocr, true) => (
             "Текст с экрана",
             "vision · текст…",
-            "Ctrl+F8 текст",
+            "текст",
             "Распознаю текст…",
         ),
-        (vision::VisionMode::Ocr, false) => (
-            "Screen text",
-            "vision · text…",
-            "Ctrl+F8 text",
-            "Recognizing text…",
-        ),
+        (vision::VisionMode::Ocr, false) => {
+            ("Screen text", "vision · text…", "text", "Recognizing text…")
+        }
     }
 }
 
@@ -985,7 +981,7 @@ mod tests {
         let missing = OcrFailure::MissingLanguageData("tesseract-data-rus".into());
         assert_eq!(
             super::ocr_failure_text(&missing, false),
-            "Text recognition has no language data. Install tesseract-data-rus, then press Ctrl+F8 again."
+            "Text recognition has no language data. Install tesseract-data-rus, then try again."
         );
         assert!(super::ocr_failure_text(&missing, true).contains("Установите tesseract-data-rus"));
         assert!(super::ocr_failure_text(&OcrFailure::TimedOut, false).contains("smaller region"));

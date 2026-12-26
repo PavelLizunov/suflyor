@@ -425,7 +425,7 @@ export component WizardWindow inherits Window {
                                         if root.p100-can-record: Button { text: @tr("Record the verification phrase"); primary: true; clicked => { root.p100-record(); } }
                                     }
                                     if root.p100-busy || root.p100-waiting || root.p100-speech-busy || root.subscription-voice-busy: Button { text: @tr("Cancel"); clicked => { root.p100-cancel(); } }
-                                    if root.subscription-answer-names.length > 0: Text { text: @tr("Subscription answers handle text only; your F8 screenshot model stays unchanged."); wrap: word-wrap; color: Theme.text-secondary; }
+                                    if root.subscription-answer-names.length > 0: Text { text: @tr("Subscription answers handle text only. The screenshot model stays unchanged."); wrap: word-wrap; color: Theme.text-secondary; }
                                     for model[idx] in root.subscription-answer-names: Button {
                                         text: @tr("Use {} for answers", model); enabled: !root.p100-busy && !root.p100-speech-busy;
                                         clicked => { root.subscription-choice(false, idx); }

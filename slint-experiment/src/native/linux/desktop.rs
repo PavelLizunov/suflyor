@@ -202,8 +202,22 @@ pub fn close() {
     }
 }
 
+fn matches_chord(bind: &serde_json::Value, mods: u64, key: &str) -> bool {
+    bind["key"]
+        .as_str()
+        .is_some_and(|k| k.eq_ignore_ascii_case(key))
+        && bind["modmask"].as_u64() == Some(mods)
+}
+
+fn occupied(bindings: &[serde_json::Value], owner: &str, mods: u64, key: &str) -> bool {
+    bindings
+        .iter()
+        .any(|b| matches_chord(b, mods, key) && b["description"].as_str() != Some(owner))
+}
+
 fn unbind_script(bindings: &[serde_json::Value], owner: &str) -> String {
     let mut script = String::new();
+    let mut seen = std::collections::HashSet::new();
     for bind in bindings
         .iter()
         .filter(|b| b["description"].as_str() == Some(owner))
@@ -212,6 +226,14 @@ fn unbind_script(bindings: &[serde_json::Value], owner: &str) -> String {
             continue;
         };
         let mask = bind["modmask"].as_u64().unwrap_or(0);
+        // hl.unbind is chord-wide, including the release. Never remove
+        // another program's binding, even if it appeared after startup.
+        if mask & !(64 | 1 | 4 | 8) != 0
+            || occupied(bindings, owner, mask, key)
+            || !seen.insert((mask, key.to_ascii_uppercase()))
+        {
+            continue;
+        }
         let mut parts = Vec::new();
         for (bit, name) in [(64, "SUPER"), (1, "SHIFT"), (4, "CTRL"), (8, "ALT")] {
             if mask & bit != 0 {
@@ -251,7 +273,40 @@ fn binding_owner() -> Result<String, Error> {
         .into_owned())
 }
 
-pub fn install_bindings(bindings: &[(&str, &str)]) -> Result<Vec<String>, Error> {
+pub fn uninstall_binding(keys: &str) -> Result<(), Error> {
+    let owner = binding_owner()?;
+    let (mods, key) = binding_parts(keys);
+    let existing = query("binds")?;
+    let existing = existing.as_array().ok_or("invalid compositor bindings")?;
+    let owned = |b: &serde_json::Value| {
+        matches_chord(b, mods, key) && b["description"].as_str() == Some(&owner)
+    };
+    if !existing.iter().any(owned) {
+        return Ok(());
+    }
+    if occupied(existing, &owner, mods, key) {
+        return Err("shared compositor binding".into());
+    }
+    hypr(&[
+        "eval",
+        &format!("hl.unbind({});", serde_json::to_string(keys)?),
+    ])?;
+    let remaining = query("binds")?;
+    if remaining
+        .as_array()
+        .ok_or("invalid compositor bindings")?
+        .iter()
+        .any(owned)
+    {
+        return Err("compositor did not release shortcut".into());
+    }
+    Ok(())
+}
+
+pub fn install_bindings(
+    bindings: &[(String, String)],
+    replace_all: bool,
+) -> Result<Vec<String>, Error> {
     let owner = binding_owner()?;
     let binary = std::env::current_exe()?;
     let quoted = |s: &str| format!("'{}'", s.replace('\'', "'\\''"));
@@ -269,23 +324,20 @@ pub fn install_bindings(bindings: &[(&str, &str)]) -> Result<Vec<String>, Error>
     );
     let existing = query("binds")?;
     let existing = existing.as_array().ok_or("invalid compositor bindings")?;
-    let mut installed = Vec::new();
-    let mut script = String::new();
+    let mut requested = Vec::new();
+    let mut script = if replace_all {
+        unbind_script(existing, &owner)
+    } else {
+        String::new()
+    };
     for (keys, action) in bindings {
         let (mods, key) = binding_parts(keys);
-        let conflict = existing.iter().any(|bind| {
-            bind["key"]
-                .as_str()
-                .is_some_and(|k| k.eq_ignore_ascii_case(key))
-                && bind["modmask"].as_u64() == Some(mods)
-                && bind["description"].as_str() != Some(&owner)
-        });
-        if conflict {
+        if occupied(existing, &owner, mods, key) {
             continue;
         }
-        let release = action.ends_with("-up");
-        let keys = keys.strip_suffix("@release").unwrap_or(keys);
-        if !release {
+        let release = keys.ends_with("@release");
+        let keys = keys.trim_end_matches("@release");
+        if !replace_all && !release && existing.iter().any(|b| matches_chord(b, mods, key)) {
             script.push_str(&format!("hl.unbind({});", serde_json::to_string(keys)?));
         }
         let lua = format!(
@@ -297,16 +349,27 @@ pub fn install_bindings(bindings: &[(&str, &str)]) -> Result<Vec<String>, Error>
         );
         script.push_str(&lua);
         script.push(';');
-        installed.push(action.to_string());
+        requested.push((mods, key, release, action));
     }
-    if !script.is_empty()
-        && hypr(&["eval", &script])?
-            .to_ascii_lowercase()
-            .contains("error")
-    {
-        return Err("compositor bindings were rejected".into());
+    if script.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(installed)
+    hypr(&["eval", &script])?;
+    // An accepted batch may contain an unsupported key or just half of a
+    // push-to-talk pair. Report exactly what the compositor retained.
+    let actual = query("binds")?;
+    let actual = actual.as_array().ok_or("invalid compositor bindings")?;
+    Ok(requested
+        .into_iter()
+        .filter_map(|(mods, key, release, action)| {
+            let registered = actual.iter().any(|b| {
+                matches_chord(b, mods, key)
+                    && b["description"].as_str() == Some(&owner)
+                    && b["release"].as_bool().unwrap_or(false) == release
+            });
+            (registered && !occupied(actual, &owner, mods, key)).then(|| action.clone())
+        })
+        .collect())
 }
 
 fn binding_parts(keys: &str) -> (u64, &str) {
@@ -333,12 +396,13 @@ mod tests {
     fn closing_removes_only_owned_bindings_in_one_script() {
         let bindings = serde_json::json!([
             {"key": "F8", "modmask": 5, "description": "suflyor-a"},
+            {"key": "F8", "modmask": 5, "description": "suflyor-a", "release": true},
             {"key": "F9", "modmask": 0, "description": "suflyor-a"},
             {"key": "F9", "modmask": 0, "description": "someone-else"},
         ]);
         assert_eq!(
             unbind_script(bindings.as_array().unwrap(), "suflyor-a"),
-            r#"hl.unbind("SHIFT + CTRL + F8");hl.unbind("F9");"#
+            r#"hl.unbind("SHIFT + CTRL + F8");"#
         );
         assert_eq!(unbind_script(&[], "suflyor-a"), "");
     }

@@ -116,7 +116,7 @@ ColumnLayout {
     Small.Action { visible: root.p("p100-can-open-telegram", false); text: root.tr("Open Telegram"); onClicked: root.call("p100-open-telegram") }
     Small.Action { visible: root.p("p100-can-record", false); text: root.tr("Record the verification phrase"); onClicked: root.call("p100-record") }
     Small.Action { visible: root.checking || root.p("p100-waiting", false) || root.speechBusy || root.voiceBusy; text: root.tr("Cancel"); onClicked: root.call("p100-cancel") }
-    Note { text: root.p("subscription-answer-names", []).length ? root.tr("Subscription answers handle text only; your F8 screenshot model stays unchanged.") : "" }
+    Note { text: root.p("subscription-answer-names", []).length ? root.tr("Subscription answers handle text only. The screenshot model stays unchanged.") : "" }
     Repeater {
       model: root.p("subscription-answer-names", [])
       delegate: Small.Action {

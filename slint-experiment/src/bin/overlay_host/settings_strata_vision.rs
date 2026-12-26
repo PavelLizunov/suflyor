@@ -155,25 +155,25 @@ pub(crate) fn wire(
                 }
                 let cancelled = cancel.load(Ordering::Relaxed);
                 let message = match (result.is_ok(), activate, cancelled, ru) {
-                    (true, true, _, true) => "Изображение проверено. Strata включена для F8.",
-                    (true, true, _, false) => "Image input verified. Strata is enabled for F8.",
-                    (true, false, _, true) => "Энкодер скачан и проверен. F8 не изменён.",
-                    (true, false, _, false) => "Encoder downloaded and verified. F8 is unchanged.",
+                    (true, true, _, true) => "Изображение проверено. Strata включена для скриншотов.",
+                    (true, true, _, false) => "Image input verified. Strata is enabled for screenshots.",
+                    (true, false, _, true) => "Энкодер скачан и проверен. Настройки скриншотов не изменились.",
+                    (true, false, _, false) => "Encoder downloaded and verified. Screenshot settings are unchanged.",
                     (false, true, true, true) => {
-                        "Включение отменено. F8 не изменён. Энкодер остаётся на диске."
+                        "Включение отменено. Настройки скриншотов не изменились. Энкодер остаётся на диске."
                     }
                     (false, true, true, false) => {
-                        "Activation cancelled. F8 is unchanged. The encoder stays downloaded."
+                        "Activation cancelled. Screenshot settings are unchanged. The encoder stays downloaded."
                     }
                     (false, false, true, true) => {
                         "Отменено. Повторная загрузка продолжится с сохранённого места."
                     }
                     (false, false, true, false) => "Cancelled. Download again to resume.",
                     (false, true, _, true) => {
-                        "Не удалось включить Vision. Маршрут F8 не изменён. Подробности в журнале."
+                        "Не удалось включить Vision. Настройки скриншотов не изменились. Подробности в журнале."
                     }
                     (false, true, _, false) => {
-                        "Vision activation failed. F8 is unchanged. Details are in the log."
+                        "Vision activation failed. Screenshot settings are unchanged. Details are in the log."
                     }
                     (false, false, _, true) => {
                         "Загрузка не удалась. Маршруты не изменены. Повторите попытку."

@@ -6,7 +6,7 @@
 //
 //   0  Stealth          (APP)     capture-affinity toggle
 //   1  Coaching         (SESSION) post-meeting debrief toggle
-//   2  Hotkeys          (APP)     read-only global-hotkey table
+//   2  Hotkeys          (APP)     editable global shortcuts
 //   3  Interface        (APP)     language switcher → gettext
 //   4  Updates          (APP)     in-app updater
 //   6  Audio            (APP)     device dropdowns + level meter + test
@@ -20,6 +20,7 @@ import { Button, LineEdit, ScrollView, SpinBox, ComboBox, Slider, TextEdit, Pale
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Metrics } from "metrics.slint";
+import { ShortcutKey, ShortcutText } from "shortcuts.slint";
 import { CloseButton } from "controls.slint";
 import {
     IconSlot, BrandHeaderMark, DarkCheck, SettingsCard,
@@ -139,7 +140,20 @@ export component SettingsWindow inherits Window {
     // 10 is "Profile + context", the first entry of the navigation list.
     in-out property <int> active-tab: 10;
     in property <bool> simple-settings-available: false;
+    in property <[string]> shortcut-labels: ["F9", "Shift+F9", "F3", "F6", "F8", "Shift+F8", "Ctrl+F8", "Shift+Alt+1", "Shift+Alt+2", "Shift+Alt+3", "F4", "F1", "F7"];
+    in property <[bool]> shortcut-missing: [];
+    in property <int> shortcut-edit: -1;
+    in property <int> shortcut-conflict: -1;
+    in property <int> shortcut-error: 0;
+    in property <string> shortcut-preview: "";
+    in property <string> shortcut-standard: "";
+    callback shortcut-begin(int);
+    callback shortcut-input(string);
+    callback shortcut-apply();
+    callback shortcut-default();
+    callback shortcut-cancel();
     changed active-tab => {
+        if root.active-tab != 2 && root.shortcut-edit >= 0 { root.shortcut-cancel(); }
         content-scroll.viewport-y = 0;
         if root.active-tab == 4 { root.backup-status-requested(); }
     }
@@ -1037,7 +1051,7 @@ export component SettingsWindow inherits Window {
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
                 NavItem {
-                    label: @tr("Screenshots (F8)"); icon: @image-url("../assets/icons/camera.svg"); tab-index: 17;
+                    label: @tr("Screenshots"); icon: @image-url("../assets/icons/camera.svg"); tab-index: 17;
                     active: root.active-tab == 17;
                     chosen(i) => { root.active-tab = i; root.tab-selected(i); }
                 }
@@ -1195,7 +1209,7 @@ export component SettingsWindow inherits Window {
                     // Tab content
                     if root.active-tab == 18: VerticalLayout {
                         spacing: Metrics.space-md;
-                        Text { text: @tr("Once your answer model and call audio are working, press Ask on the bar (F9 by default). Read aloud is optional."); wrap: word-wrap; color: Theme.text-secondary; }
+                        Text { text: @tr("When the model and audio are ready, press Ask on the panel or use {}. Read aloud is optional.", root.shortcut-labels[0]); wrap: word-wrap; color: Theme.text-secondary; }
                         for row in root.active-rows: VerticalLayout {
                             if row.jump-tab == 11 || row.jump-tab == 12: SettingsCard {
                                 title: row.name;
@@ -1279,83 +1293,30 @@ export component SettingsWindow inherits Window {
                         }
                     }
                     if root.active-tab == 2 : VerticalLayout {
-                        spacing: 10px;
+                        spacing: Metrics.space-sm;
                         SettingsCard {
-                            // Read-only list of the registered global hotkeys (see the
-                            // GlobalHotKeyManager registrations in overlay_host.rs).
                             Text {
-                                text: @tr("Global hotkeys (work anywhere, even when the app isn't focused):");
+                                text: @tr("Select a shortcut to change it. Shortcuts work in any app.")
+                                    + (Platform.is-linux ? " " + @tr("Super is the Windows key.") : "");
                                 font-size: Metrics.font-label;
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
-                            Rectangle { background: Theme.border; height: 1px; }
-                            if Platform.is-linux : VerticalLayout {
-                                spacing: 10px;
-                                Text {
-                                    text: @tr("Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.");
-                                    font-size: Metrics.font-label;
-                                    color: Theme.text-muted;
-                                    wrap: word-wrap;
-                                }
-                                for entry in [
-                                    ["Super+F9", @tr("Hold to record a microphone question; release to send it to AI")],
-                                    ["Super+Shift+F9", @tr("Hold to record system audio; release to send it to AI")],
-                                ] : HorizontalLayout {
-                                    padding: Metrics.space-xs;
-                                    spacing: Metrics.space-md;
-                                    min-height: hold-description.preferred-height + 2 * Metrics.space-xs;
-                                    Text {
-                                        text: entry[0];
-                                        width: 116px;
-                                        font-size: Metrics.font-label;
-                                        font-weight: 700;
-                                        color: Theme.text-primary;
-                                    }
-                                    hold-description := Text {
-                                        text: entry[1];
-                                        font-size: Metrics.font-label;
-                                        color: Theme.text-secondary;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                            }
-                            for entry in [
-                                ["F9",  @tr("Ask AI now (streams the answer into a tile)")],
-                                ["Shift+F9", @tr("Ask AI escalated to the smart cloud model (one-shot; tile shows a cloud badge)")],
-                                ["F3",  @tr("Re-ask the last question with fresh context")],
-                                ["F6",  @tr("Manual tile from the last transcript line")],
-                                ["F8",  @tr("Screenshot → AI explains it")],
-                                ["Shift+F8", @tr("Screenshot → translate only (no screen description)")],
-                                ["Ctrl+F8", @tr("Screenshot → OCR the text, then read it aloud")],
-                                ["Shift+Alt+1", @tr("Read the selected text aloud")],
-                                ["Shift+Alt+2", @tr("OCR a screen region and read it aloud")],
-                                ["Shift+Alt+3", @tr("Pause / resume reading aloud")],
-                                ["F4",  @tr("Knowledge-base search (open / close)")],
-                                ["F1",  @tr("Help (open / close)")],
-                                ["F7",  @tr("Session archive (open / close)")],
-                            ] : HorizontalLayout {
-                                padding: Metrics.space-xs;
+                            Rectangle { background: Theme.border; height: Metrics.border-thin; }
+                            for chord[i] in root.shortcut-labels : HorizontalLayout {
                                 spacing: Metrics.space-md;
-                                // A description that wraps to two lines grows its row.
-                                min-height: hotkey-description.preferred-height + 2 * Metrics.space-xs;
-                                Text {
-                                    text: Platform.is-macos ? (
-                                        entry[0] == "Ctrl+F8" ? @tr("Control+F8") :
-                                        entry[0] == "Shift+Alt+1" ? @tr("Shift+Option+1") :
-                                        entry[0] == "Shift+Alt+2" ? @tr("Shift+Option+2") :
-                                        entry[0] == "Shift+Alt+3" ? @tr("Shift+Option+3") : entry[0]
-                                    ) : entry[0];
-                                    font-size: Metrics.font-label;
-                                    font-weight: 700;
-                                    color: Theme.text-primary;
-                                    // macOS chords ("Shift+Option+1") need the wider column.
-                                    width: Platform.is-macos ? 92px : 80px;
+                                min-height: max(Metrics.control-lg, description.preferred-height);
+                                ShortcutKey {
+                                    label: chord;
+                                    action: ShortcutText.actions[i];
+                                    missing: root.shortcut-missing[i];
+                                    change => { root.shortcut-begin(i); }
                                 }
-                                hotkey-description := Text {
-                                    text: entry[1];
-                                    font-size: Metrics.font-label;
-                                    color: Theme.text-secondary;
+                                description := Text {
+                                    text: ShortcutText.actions[i] + (root.shortcut-missing[i] ? " · " + @tr("Unavailable") : "");
+                                    font-size: Metrics.font-body;
+                                    color: root.shortcut-missing[i] ? Theme.warning : Theme.text-secondary;
+                                    vertical-alignment: center;
                                     wrap: word-wrap;
                                 }
                             }
@@ -1375,7 +1336,7 @@ export component SettingsWindow inherits Window {
                         for row in [
                             { label: @tr("AI (answers)"), level: root.diag-ai-level, detail: root.diag-ai-detail },
                             { label: @tr("Speech recognition (STT)"), level: root.diag-stt-level, detail: root.diag-stt-detail },
-                            { label: @tr("Screenshots (F8)"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("off") : root.diag-vision-detail },
+                            { label: @tr("Screenshots"), level: root.diag-vision-level, detail: root.diag-vision-detail == "" ? @tr("off") : root.diag-vision-detail },
                             { label: @tr("Microphone"), level: root.diag-mic-level, detail: root.diag-mic-detail == "" ? @tr("default") : root.diag-mic-detail },
                             { label: @tr("System audio"), level: root.diag-sys-level, detail: root.diag-sys-detail == "" ? @tr("default") : root.diag-sys-detail },
                             // Detail precedence is load-bearing: registering (level 3) → conflict (failed non-empty) → ok list → unavailable. Keep `failed` checked BEFORE `detail` so a conflict is never hidden behind the registered list.
@@ -1590,9 +1551,7 @@ export component SettingsWindow inherits Window {
                         SettingsCard {
                             title: @tr("Read aloud");
                         Text {
-                            text: Platform.is-macos
-                                ? @tr("Read selected text (Shift+Option+1) or a screen region (Shift+Option+2) aloud. Pause or resume with Shift+Option+3.")
-                                : @tr("Read selected text (Shift+Alt+1) or a screen region (Shift+Alt+2) aloud. Pause or resume with Shift+Alt+3.");
+                            text: @tr("Read selected text ({}) or a screen region ({}) aloud. Pause or resume with {}.", root.shortcut-labels[7], root.shortcut-labels[8], root.shortcut-labels[9]);
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -2199,7 +2158,7 @@ export component SettingsWindow inherits Window {
                         // hard-coded 100-sessions / 500 MB bound — a 10-calls-a-day
                         // user lost archive history after ~2 weeks.
                         Text {
-                            text: @tr("Logs store transcripts and AI answers for the archive (F7). The disk cap removes the oldest logs first.");
+                            text: @tr("Logs store transcripts and AI answers for the archive ({}). The disk cap removes the oldest logs first.", root.shortcut-labels[12]);
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -2692,7 +2651,7 @@ export component SettingsWindow inherits Window {
                             }
                             HorizontalLayout {
                                 Button {
-                                    text: @tr("Open search (F4)");
+                                    text: @tr("Open search ({})", root.shortcut-labels[10]);
                                     clicked => { root.kb-open-clicked(); }
                                 }
                             }
@@ -3136,7 +3095,7 @@ export component SettingsWindow inherits Window {
                             WrapBlock {
                                 spacing: Metrics.space-sm;
                                 Text {
-                                    text: @tr("Ninitux subscription provides text answers through guided setup. Screenshots (F8) stay configured independently.");
+                                    text: @tr("The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.");
                                     font-size: Metrics.font-label;
                                     color: Theme.text-secondary;
                                     wrap: word-wrap;
@@ -3211,7 +3170,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             DarkCheck {
-                                text: @tr("Use this model for screenshots (F8)");
+                                text: @tr("Use this model for screenshots ({})", root.shortcut-labels[4]);
                                 checked <=> root.server-vision;
                                 enabled: !root.server-busy;
                                 toggled(v) => { root.server-edited(false); }
@@ -3520,7 +3479,7 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             DarkCheck {
-                                text: @tr("Use for screenshots (F8)");
+                                text: @tr("Use for screenshots ({})", root.shortcut-labels[4]);
                                 checked <=> root.openai-use-for-vision;
                                 toggled(v) => { root.openai-draft-dirty = true; root.direct-apply-status = ""; }
                             }
@@ -3535,8 +3494,8 @@ export component SettingsWindow inherits Window {
                                 text: !root.openai-key-present
                                     ? @tr("Selected for answers · add an API key to activate")
                                     : (root.vision-provider-index == 4
-                                        ? @tr("Active for answers · Screenshots (F8): enabled")
-                                        : @tr("Active for answers · Screenshots (F8): separate or off"));
+                                        ? @tr("Active for answers and screenshots")
+                                        : @tr("Active for answers only. Screenshots are separate or off."));
                                 min-width: 0px;
                                 wrap: word-wrap;
                                 font-size: Metrics.font-label;
@@ -3592,7 +3551,7 @@ export component SettingsWindow inherits Window {
                                 toggled(v) => { root.ai-prompt-cache-changed(v); }
                             }
                             DarkCheck {
-                                text: @tr("Use for screenshots (F8)");
+                                text: @tr("Use for screenshots ({})", root.shortcut-labels[4]);
                                 checked <=> root.anthropic-use-for-vision;
                                 toggled(v) => { root.anthropic-draft-dirty = true; root.direct-apply-status = ""; }
                             }
@@ -3607,8 +3566,8 @@ export component SettingsWindow inherits Window {
                                 text: !root.anthropic-key-present
                                     ? @tr("Selected for answers · add an API key to activate")
                                     : (root.vision-provider-index == 5
-                                        ? @tr("Active for answers · Screenshots (F8): enabled")
-                                        : @tr("Active for answers · Screenshots (F8): separate or off"));
+                                        ? @tr("Active for answers and screenshots")
+                                        : @tr("Active for answers only. Screenshots are separate or off."));
                                 min-width: 0px;
                                 wrap: word-wrap;
                                 font-size: Metrics.font-label;
@@ -3693,7 +3652,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             DarkCheck {
-                                text: @tr("Use this model for screenshots (F8)");
+                                text: @tr("Use this model for screenshots ({})", root.shortcut-labels[4]);
                                 checked <=> root.codex-use-for-vision;
                                 enabled: root.codex-catalog-verified && root.codex-model-accepts-images && !root.codex-auth-busy && !root.codex-models-busy;
                                 toggled(v) => { root.codex-draft-dirty = true; root.direct-apply-status = ""; }
@@ -3705,7 +3664,7 @@ export component SettingsWindow inherits Window {
                                 wrap: word-wrap;
                             }
                             if root.codex-catalog-verified && !root.codex-model-accepts-images : Text {
-                                text: @tr("The selected Codex model is text-only; screenshots (F8) stay separate or off.");
+                                text: @tr("The selected Codex model only handles text. Screenshots use separate settings.");
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-muted;
                                 wrap: word-wrap;
@@ -3779,8 +3738,8 @@ export component SettingsWindow inherits Window {
                                 text: !root.codex-account-ready
                                     ? @tr("Selected for answers · sign in to ChatGPT and refresh models")
                                     : ((root.vision-provider-index == 1 || root.vision-provider-index == 6)
-                                        ? @tr("Active for answers · Screenshots (F8): enabled")
-                                        : @tr("Active for answers · Screenshots (F8): separate or off"));
+                                        ? @tr("Active for answers and screenshots")
+                                        : @tr("Active for answers only. Screenshots are separate or off."));
                                 min-width: 0px;
                                 wrap: word-wrap;
                                 font-size: Metrics.font-label;
@@ -3876,7 +3835,7 @@ export component SettingsWindow inherits Window {
                                     if root.llama-installed && root.managed-local-server && !root.ai-local-vision-available : WrapBlock {
                                         Text {
                                             text: root.ai-local-model-profile-index != 2
-                                            ? @tr("Local images need the installed 12B model and its projector. For the cloud or another server, use the Screenshots (F8) tab.")
+                                            ? @tr("Local images need the installed 12B model and its projector. To use the cloud or another server, open Screenshots.")
                                             : root.quality-vision-supported
                                             ? @tr("Vision for 26B requires its matching ~1.1 GiB projector.")
                                             : @tr("Update the local engine before installing Vision for 26B.");
@@ -4163,7 +4122,7 @@ export component SettingsWindow inherits Window {
                         spacing: 10px;
                         SettingsCard {
                         Text {
-                            text: @tr("Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them.");
+                            text: @tr("Choose a model for screenshots. You can keep text answers local and send images to a different model.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -4171,7 +4130,7 @@ export component SettingsWindow inherits Window {
                         if !Platform.is-macos && (root.strata-vision-installable || root.strata-vision-job != 0) : SettingsCard {
                             title: @tr("Add Vision to Strata");
                             Text {
-                                text: @tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8.");
+                                text: @tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA uses the GPU when available, otherwise the CPU. No second language model is needed. Downloading keeps your screenshot settings.");
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-secondary;
                                 wrap: word-wrap;
@@ -4179,8 +4138,8 @@ export component SettingsWindow inherits Window {
                             Text {
                                 text: !root.strata-vision-installable
                                     ? @tr("First install or select a compatible Strata folder in AI providers. The image helper must be present.")
-                                    : root.strata-vision-enabled && root.vision-provider-index == 1 && root.ai-provider-index == 1 && root.strata-active ? @tr("Enabled for F8")
-                                    : root.strata-vision-downloaded ? @tr("Downloaded. First use Strata for text, then enable F8.")
+                                    : root.strata-vision-enabled && root.vision-provider-index == 1 && root.ai-provider-index == 1 && root.strata-active ? @tr("Enabled for screenshots")
+                                    : root.strata-vision-downloaded ? @tr("Downloaded. Select Strata for text first, then enable screenshots.")
                                     : @tr("Not downloaded");
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-muted;
@@ -4215,7 +4174,7 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.cancel-local-ai-clicked(); }
                                 }
                                 Button {
-                                    text: @tr("Enable for F8");
+                                    text: @tr("Enable for screenshots");
                                     enabled: root.strata-vision-installable && root.strata-vision-downloaded && (!root.strata-vision-enabled || root.vision-provider-index != 1) && root.strata-active && root.ai-provider-index == 1 && root.strata-vision-job == 0 && !root.strata-busy && !root.builtin-busy;
                                     clicked => { root.strata-vision-enable(); }
                                 }
@@ -4254,7 +4213,7 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if !Platform.is-macos && root.vision-provider-index == 7 : Text {
-                            text: @tr("F8 sends the selected area to Ninitux AI. Text answers are configured separately.");
+                            text: @tr("{} sends the selected area to Ninitux AI. Text answers are configured separately.", root.shortcut-labels[4]);
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;
@@ -4538,7 +4497,7 @@ export component SettingsWindow inherits Window {
                         }
                         }
                         if root.vision-provider-index >= 1 : SettingsCard {
-                            title: @tr("F8 options");
+                            title: @tr("Screenshot options");
                             // Practice mode is for study and self-check.
                             DarkCheck {
                                 text: @tr("Practice: answer and a short review");
@@ -4548,7 +4507,7 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             DarkCheck {
-                                text: @tr("Phonetics in F8 translate mode (IPA, e.g. schedule [ˈʃedjuːl])");
+                                text: @tr("Show pronunciation in translation mode (IPA, e.g. schedule [ˈʃedjuːl])");
                                 checked <=> root.vision-phonetics;
                                 toggled(v) => {
                                     root.vision-phonetics-changed(v);
@@ -5262,6 +5221,78 @@ export component SettingsWindow inherits Window {
                     Rectangle { vertical-stretch: 1; }
                 }
             }
+            // Stay over the visible pane even when the last row was selected.
+            if root.active-tab == 2 && root.shortcut-edit >= 0 : Rectangle {
+                y: page-head.height;
+                height: parent.height - self.y - 2 * Metrics.border-thin;
+                width: parent.width - 2 * Metrics.border-thin;
+                background: Theme.bg-base;
+                TouchArea { }
+                ScrollView {
+                    VerticalLayout {
+                        alignment: start;
+                        padding: Metrics.space-lg;
+                        padding-top: 0;
+                        SettingsCard {
+                            Text {
+                                text: ShortcutText.actions[root.shortcut-edit];
+                                font-size: Metrics.font-body;
+                                font-weight: 700;
+                                color: Theme.text-primary;
+                                wrap: word-wrap;
+                            }
+                            Rectangle {
+                                min-height: max(52px, proposal.preferred-height + 2 * Metrics.space-sm);
+                                background: Theme.accent-subtle;
+                                border-radius: Metrics.radius-field;
+                                border-width: Metrics.border-thin;
+                                border-color: root.shortcut-error == 0 ? Theme.accent : Theme.warning;
+                                proposal := Text {
+                                    text: root.shortcut-preview == "" ? @tr("Press a new shortcut") : root.shortcut-preview;
+                                    x: Metrics.space-sm;
+                                    width: parent.width - 2 * self.x;
+                                    height: parent.height;
+                                    color: Theme.text-primary;
+                                    font-size: root.shortcut-preview == "" ? Metrics.font-body : Metrics.font-heading;
+                                    font-weight: 700;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    wrap: char-wrap;
+                                }
+                            }
+                            Text {
+                                text: root.shortcut-error == 1 ? @tr("Choose another shortcut. This one is reserved or unsupported.")
+                                    : root.shortcut-error == 2 ? @tr("Already used for “{}”.", ShortcutText.actions[root.shortcut-conflict])
+                                    : root.shortcut-error == 3 ? @tr("The system could not register this shortcut. Choose another one.")
+                                    : root.shortcut-error == 4 ? @tr("Could not save. The previous shortcut is unchanged.")
+                                    : root.shortcut-error == 5 ? @tr("Could not restore a shortcut. Check Diagnostics and restart the app.")
+                                    : root.shortcut-error == 6 ? @tr("Release the recording shortcut first.")
+                                    : root.shortcut-preview != "" ? @tr("Enter to save, Esc to cancel.")
+                                    : Platform.is-macos ? @tr("Use an F-key, or press a letter, number or Space with Control, Option or Command.")
+                                    : Platform.is-linux ? @tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super.")
+                                    : @tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Win.");
+                                font-size: Metrics.font-body;
+                                wrap: word-wrap;
+                                color: root.shortcut-error == 0 ? Theme.text-secondary : Theme.warning;
+                            }
+                            Button {
+                                text: @tr("Use default ({})", root.shortcut-standard);
+                                clicked => { root.shortcut-default(); }
+                            }
+                            HorizontalLayout {
+                                spacing: Metrics.space-sm;
+                                Button { text: @tr("Cancel"); clicked => { root.shortcut-cancel(); } }
+                                Button {
+                                    text: @tr("Save");
+                                    primary: true;
+                                    enabled: root.shortcut-preview != "" && root.shortcut-error != 1 && root.shortcut-error != 2;
+                                    clicked => { root.shortcut-apply(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         } // HorizontalLayout
 
@@ -5301,7 +5332,7 @@ export component SettingsWindow inherits Window {
                idx == 13 ? @tr("Diagnostics") :
                idx == 14 ? @tr("Memory") :
                idx == 16 ? @tr("Hermes") :
-               idx == 17 ? @tr("Screenshots (F8)") :
+               idx == 17 ? @tr("Screenshots") :
                "—";
     }
 }

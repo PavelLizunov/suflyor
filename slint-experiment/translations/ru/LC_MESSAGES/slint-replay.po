@@ -3078,3 +3078,180 @@ msgstr "Не удалось установить голос. Проверьте 
 
 msgid "Piper, TeraTTS, nini-work"
 msgstr "Piper, TeraTTS, nini-work"
+
+msgid "Select a shortcut to change it. Shortcuts work in any app."
+msgstr "Нажмите на сочетание, чтобы изменить его. Горячие клавиши работают в любом приложении."
+
+msgid "Super is the Windows key."
+msgstr "Super — это клавиша Windows."
+
+msgid "Unavailable"
+msgstr "Недоступно"
+
+msgid "Press a new shortcut"
+msgstr "Нажмите новое сочетание"
+
+msgid "Use an F-key, or press a letter, number or Space with Control, Option or Command."
+msgstr "Нажмите одну из клавиш F или зажмите Control, Option либо Command и нажмите букву, цифру или пробел."
+
+msgid "Use an F-key, or press a letter, number or Space with Ctrl, Alt or Win."
+msgstr "Нажмите одну из клавиш F или зажмите Ctrl, Alt либо Win и нажмите букву, цифру или пробел."
+
+msgid "Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super."
+msgstr "Нажмите одну из клавиш F или зажмите Ctrl, Alt либо Super и нажмите букву, цифру или пробел."
+
+msgid "Choose another shortcut. This one is reserved or unsupported."
+msgstr "Выберите другое сочетание. Это занято системой или не поддерживается."
+
+msgid "Already used for “{}”."
+msgstr "Уже назначено для действия «{}»."
+
+msgid "The system could not register this shortcut. Choose another one."
+msgstr "Система не приняла это сочетание. Выберите другое."
+
+msgid "Could not save. The previous shortcut is unchanged."
+msgstr "Не удалось сохранить. Прежнее сочетание осталось в силе."
+
+msgid "Could not restore a shortcut. Check Diagnostics and restart the app."
+msgstr "Не удалось вернуть сочетание. Проверьте раздел «Диагностика» и перезапустите приложение."
+
+msgid "Release the recording shortcut first."
+msgstr "Сначала отпустите клавиши записи."
+
+msgid "Use default ({})"
+msgstr "Вернуть {}"
+
+msgid "Screenshots"
+msgstr "Скриншоты"
+
+msgid "Subscription answers handle text only. The screenshot model stays unchanged."
+msgstr "Модель по подписке отвечает только на текстовые вопросы. Модель для скриншотов остаётся прежней."
+
+msgid "Enter to save, Esc to cancel."
+msgstr "Enter — сохранить, Esc — отменить."
+
+msgid "Ask AI now"
+msgstr "Задать вопрос ИИ"
+
+msgid "Ask the cloud model once"
+msgstr "Задать один вопрос облачной модели"
+
+msgid "Ask again with the latest context"
+msgstr "Повторить вопрос с учётом новых реплик"
+
+msgid "Create a tile from the last phrase"
+msgstr "Открыть плитку с последней репликой"
+
+msgid "Ask AI about a screen region"
+msgstr "Спросить ИИ о фрагменте экрана"
+
+msgid "Translate a screen region"
+msgstr "Перевести текст на экране"
+
+msgid "Recognize screen text and read it aloud"
+msgstr "Распознать текст на экране и прочитать вслух"
+
+msgid "Read a screen region aloud"
+msgstr "Прочитать текст в области экрана"
+
+msgid "Pause or resume reading"
+msgstr "Приостановить или продолжить чтение"
+
+msgid "Open or close knowledge base search"
+msgstr "Открыть или закрыть поиск по базе знаний"
+
+msgid "Open or close help"
+msgstr "Открыть или закрыть справку"
+
+msgid "Open or close the session archive"
+msgstr "Открыть или закрыть архив сессий"
+
+msgid "Show the panel"
+msgstr "Показать панель"
+
+msgid "When the model and audio are ready, press Ask on the panel or use {}. Read aloud is optional."
+msgstr "Когда модель и звук будут готовы, нажмите «Спросить» на панели или {}. Озвучку можно включить позже."
+
+msgid "Local images need the installed 12B model and its projector. To use the cloud or another server, open Screenshots."
+msgstr "Для обработки изображений на компьютере нужны модель 12B и её проектор. Облако или другой сервер можно выбрать в разделе «Скриншоты»."
+
+msgid "Choose a model for screenshots. You can keep text answers local and send images to a different model."
+msgstr "Выберите модель для скриншотов. Можно оставить текстовые ответы на компьютере, а изображения отправлять другой модели."
+
+msgid "Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA uses the GPU when available, otherwise the CPU. No second language model is needed. Downloading keeps your screenshot settings."
+msgstr "Дополнительный энкодер для Qwen3.8-Flash-Next занимает 907 МБ. Сборка с CUDA использует видеокарту, если это возможно, иначе — процессор. Вторая языковая модель не нужна. Загрузка не меняет настройки скриншотов."
+
+msgid "Downloaded. Select Strata for text first, then enable screenshots."
+msgstr "Скачано. Сначала выберите Strata для текста, затем включите скриншоты."
+
+msgid "Enabled for screenshots"
+msgstr "Включено для скриншотов"
+
+msgid "Enable for screenshots"
+msgstr "Включить для скриншотов"
+
+msgid "Send screenshots to Ninitux AI"
+msgstr "Отправлять скриншоты в Ninitux AI"
+
+msgid "Screenshot options"
+msgstr "Параметры скриншотов"
+
+msgid "Show pronunciation in translation mode (IPA, e.g. schedule [ˈʃedjuːl])"
+msgstr "Показывать произношение при переводе (МФА, например schedule [ˈʃedjuːl])"
+
+msgid "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately."
+msgstr "Мастер настройки подключает текстовые ответы по подписке Ninitux. Скриншоты настраиваются отдельно."
+
+msgid "The selected Codex model only handles text. Screenshots use separate settings."
+msgstr "Эта модель Codex работает только с текстом. Для скриншотов действуют отдельные настройки."
+
+msgid "Active for answers and screenshots"
+msgstr "Используется для ответов и скриншотов"
+
+msgid "Active for answers only. Screenshots are separate or off."
+msgstr "Используется для ответов. Скриншоты настроены отдельно или выключены."
+
+msgid "2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles."
+msgstr "2) Получите помощь: удерживайте «спросить», чтобы спросить голосом, или «захватить», чтобы отправить AI последние слова собеседника, либо нажмите {}. Ответы появляются в тайлах."
+
+msgid "3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries."
+msgstr "3) Завершите сессию и просмотрите итоги — нажмите таймер со значком остановки («Остановить сессию»), затем откройте архив сессий ({}) со стенограммами и сводками."
+
+msgid "{} sends the selected area to Ninitux AI. Text answers are configured separately."
+msgstr "По {} выделенная область отправляется в Ninitux AI. Модель для текстовых ответов выбирается отдельно."
+
+msgid "Logs store transcripts and AI answers for the archive ({}). The disk cap removes the oldest logs first."
+msgstr "Журналы хранят стенограммы и ответы AI для архива ({}). При превышении лимита места сначала удаляются старые."
+
+msgid "New tile from the last phrase (also {})"
+msgstr "Новый тайл по последней фразе (также {})"
+
+msgid "Open search ({})"
+msgstr "Поиск по базе знаний ({})"
+
+msgid "Read selected text ({}) or a screen region ({}) aloud. Pause or resume with {}."
+msgstr "Озвучивайте выделенный текст ({}) или область экрана ({}). Пауза и продолжение — {}."
+
+msgid "Screenshot a region, AI answers (also {})"
+msgstr "Скриншот области, AI отвечает (также {})"
+
+msgid "Session archive (also {})"
+msgstr "Архив сессий (также {})"
+
+msgid "{} — read the selected text aloud; {} — recognize text in a screen region and read it; {} — pause or resume. Voices are set up in Settings → TTS, text recognition is installed in Settings → Components. Compact mode keeps only the main buttons on the bar. Listening mode (the lock on the bar or Settings → Auto-tiles) keeps recording without opening tiles."
+msgstr "{} — прочитать выделенный текст вслух; {} — распознать текст в области экрана и прочитать; {} — пауза или продолжение. Голоса настраиваются в Настройках → TTS, распознавание текста ставится в Настройках → Компоненты. Компактный режим оставляет на панели только главные кнопки. Режим прослушивания (замок на панели или Настройки → Авто-тайлы) записывает, не открывая тайлов."
+
+msgid "{} — read the selected text aloud; {} — recognize a screen region with Apple Vision and read it; {} — pause/resume. Voices are configured in Settings → TTS; Apple Vision is built into macOS. Compact reader mode uses the collapse chip on the bar. Listening mode in Settings → Auto-tiles mutes automatic tiles."
+msgstr "{} — озвучить выделенный текст; {} — распознать область экрана через Apple Vision и озвучить её; {} — пауза или продолжение. Голоса настраиваются в разделе «Настройки → TTS»; Apple Vision встроен в macOS. Компактный режим чтения включается кнопкой сворачивания на панели. Режим прослушивания в разделе «Настройки → Авто-тайлы» отключает автоматические тайлы."
+
+msgid "The answer model is chosen in Settings → AI providers, the screenshot model in Settings → Screenshots ({}). Speech recognition is set up in Settings → STT."
+msgstr "Модель для ответов выбирается в Настройках → AI-провайдеры, модель для скриншотов — в Настройках → Скриншоты ({}). Распознавание речи настраивается в Настройках → STT."
+
+msgid "This help (also {})"
+msgstr "Эта справка (также {})"
+
+msgid "Use for screenshots ({})"
+msgstr "Использовать для скриншотов ({})"
+
+msgid "Use this model for screenshots ({})"
+msgstr "Использовать эту модель для скриншотов ({})"

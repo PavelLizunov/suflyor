@@ -15,28 +15,38 @@ fn canonical_runtime_registers_and_polls_all_product_hotkeys() {
     let hotkeys = read("src/bin/overlay_host/hotkeys.rs");
 
     assert!(host.contains("#[path = \"overlay_host/hotkeys.rs\"]"));
-    assert!(host.contains("} = register_hotkeys();"));
+    assert!(host.contains("register_hotkeys(&cfg);"));
     assert!(host.contains("hotkey_poll.start("));
     assert!(host.contains("TimerMode::Repeated"));
     assert!(host.contains("hotkeys::next_event()"));
     assert!(hotkeys.contains("global_hotkey::GlobalHotKeyEvent::receiver().try_recv().ok()"));
     assert!(host.contains("open_text_ask("));
 
-    for label in [
-        "F1",
-        "F3",
-        "F4",
-        "F6",
-        "F7",
-        "F8",
-        "Shift+F8",
-        "Ctrl+F8",
-        "F9",
-        "Shift+F9",
-        "Shift+Alt+1",
-        "Shift+Alt+2",
-        "Shift+Alt+3",
+    let bindings = read("src/bin/overlay_host/hotkeys/bindings.rs");
+    for (label, command) in [
+        ("F1", "f1"),
+        ("F3", "f3"),
+        ("F4", "f4"),
+        ("F6", "f6"),
+        ("F7", "f7"),
+        ("F8", "f8"),
+        ("Shift+F8", "sf8"),
+        ("Ctrl+F8", "cf8"),
+        ("F9", "f9"),
+        ("Shift+F9", "sf9"),
+        ("Shift+Alt+1", "sa1"),
+        ("Shift+Alt+2", "sa2"),
+        ("Shift+Alt+3", "sa3"),
     ] {
-        assert!(hotkeys.contains(&format!("\"{label}\"")), "missing {label}");
+        assert!(
+            bindings.contains(&format!("\"{command}\", \"{label}\"")),
+            "missing {label}"
+        );
+        assert!(
+            host.contains(&format!("command == \"{command}\"")),
+            "unreachable {command}"
+        );
     }
+    assert!(hotkeys.contains("row.active && row.chord.key.id() == event.id"));
+    assert!(hotkeys.contains("editor::preview(&win, Some(row.chord.clone()))"));
 }

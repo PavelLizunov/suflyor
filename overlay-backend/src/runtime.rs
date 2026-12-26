@@ -1491,9 +1491,9 @@ pub async fn manual_spawn_tile(
         let _ = events.spawn_tile_full(
             TileSpec {
                 question: if ui_is_ru {
-                    "Ручной запрос (F6)"
+                    "Ручной запрос"
                 } else {
-                    "Manual ask (F6)"
+                    "Manual ask"
                 }
                 .into(),
                 answer: crate::deep_lock::blocked_notice(ui_is_ru).into(),
@@ -1517,15 +1517,15 @@ pub async fn manual_spawn_tile(
         let _ = events.spawn_tile_full(
             TileSpec {
                 question: if ui_is_ru {
-                    "Ручной запрос (F6)"
+                    "Ручной запрос"
                 } else {
-                    "Manual ask (F6)"
+                    "Manual ask"
                 }
                 .into(),
                 answer: if ui_is_ru {
-                    "Стенограмма пустая — нечего спрашивать. Запустите сессию (захват аудио), дождитесь реплик и снова нажмите F6."
+                    "Стенограмма пустая — нечего спрашивать. Запустите сессию (захват аудио), дождитесь реплик и повторите запрос."
                 } else {
-                    "Transcript is empty — nothing to ask. Start a session (audio capture), wait for lines, then press F6 again."
+                    "Transcript is empty — nothing to ask. Start a session (audio capture), wait for lines, then try again."
                 }
                 .into(),
                 source: "manual_spawn".into(),

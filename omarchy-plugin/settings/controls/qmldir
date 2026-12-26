@@ -17,6 +17,7 @@ SettingsRow 1.0 SettingsRow.qml
 SettingsSeparator 1.0 SettingsSeparator.qml
 SettingsSlider 1.0 SettingsSlider.qml
 SettingsTextEdit 1.0 SettingsTextEdit.qml
+ShortcutActions 1.0 ShortcutActions.qml
 StatusLine 1.0 StatusLine.qml
 SuflyorDownloadProgress 1.0 SuflyorDownloadProgress.qml
 WrapBlock 1.0 WrapBlock.qml

@@ -1,90 +1,134 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import "controls" as C
 
-// SettingsWindow tab 2: read-only global-hotkey table, including platform chord labels.
 Column {
   id: root
   property var win: null
   property var service: null
-  readonly property bool macos: {
-    if (!service || !service.client) return false
-    var revision = service.client.globalsRev
-    return (service.client.globals || {})["Platform.is-macos"] === true
+  function p(name, fallback) { return root.win ? root.win.prop(name, fallback) : fallback }
+  function tr(text, args) { return root.service ? root.service.tr(text, args || []) : "" }
+  function call(name, args) {
+    if (root.win && root.service) root.service.client.call(root.win.winId, name, args || [])
   }
-  readonly property var entries: [
-    ["Super+F9", "Hold to record a microphone question; release to send it to AI"],
-    ["Super+Shift+F9", "Hold to record system audio; release to send it to AI"],
-    ["F9", "Ask AI now (streams the answer into a tile)"],
-    ["Shift+F9", "Ask AI escalated to the smart cloud model (one-shot; tile shows a cloud badge)"],
-    ["F3", "Re-ask the last question with fresh context"],
-    ["F6", "Manual tile from the last transcript line"],
-    ["F8", "Screenshot → AI explains it"],
-    ["Shift+F8", "Screenshot → translate only (no screen description)"],
-    ["Ctrl+F8", "Screenshot → OCR the text, then read it aloud"],
-    ["Shift+Alt+1", "Read the selected text aloud"],
-    ["Shift+Alt+2", "OCR a screen region and read it aloud"],
-    ["Shift+Alt+3", "Pause / resume reading aloud"],
-    ["F4", "Knowledge-base search (open / close)"],
-    ["F1", "Help (open / close)"],
-    ["F7", "Session archive (open / close)"]
-  ]
+  readonly property var labels: p("shortcut-labels", [])
+  readonly property var missing: p("shortcut-missing", [])
+  readonly property int editing: p("shortcut-edit", -1)
+  readonly property int errorCode: p("shortcut-error", 0)
+  readonly property string preview: p("shortcut-preview", "")
+  readonly property bool canSave: preview !== "" && errorCode !== 1 && errorCode !== 2
+  readonly property bool focusedWindow: Window.active
+  onFocusedWindowChanged: if (!focusedWindow && editing >= 0) call("shortcut-cancel")
+  onEditingChanged: if (editing >= 0) Qt.callLater(function() {
+    if (root.editing >= 0) root.forceActiveFocus()
+  })
+
+  // Qt delivers XKB scan codes on Wayland. Prefer physical key positions
+  // so a Cyrillic layout and Shift+digit produce the same chord as Slint.
+  function keyName(event) {
+    const scan = event.nativeScanCode
+    if (scan >= 10 && scan <= 19) return "1234567890"[scan - 10]
+    if (scan >= 24 && scan <= 33) return "QWERTYUIOP"[scan - 24]
+    if (scan >= 38 && scan <= 46) return "ASDFGHJKL"[scan - 38]
+    if (scan >= 52 && scan <= 58) return "ZXCVBNM"[scan - 52]
+    if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F24) return "F" + (1 + event.key - Qt.Key_F1)
+    if (event.key === Qt.Key_Space) return "Space"
+    if ((event.key >= Qt.Key_A && event.key <= Qt.Key_Z) || (event.key >= Qt.Key_0 && event.key <= Qt.Key_9))
+      return String.fromCharCode(event.key)
+    return ""
+  }
+  Keys.onPressed: function(event) {
+    if (root.editing < 0) return
+    event.accepted = true
+    if (event.isAutoRepeat) return
+    switch (event.key) {
+    case Qt.Key_Shift: case Qt.Key_Control: case Qt.Key_Alt: case Qt.Key_Meta: case Qt.Key_Super_L: case Qt.Key_Super_R: return
+    case Qt.Key_Escape: root.call("shortcut-cancel"); return
+    case Qt.Key_Return: case Qt.Key_Enter:
+      // The host validates the queued preview even if the reply is still in flight.
+      root.call("shortcut-apply")
+      return
+    }
+    const mods = event.modifiers
+    const key = root.keyName(event)
+    let chord = ""
+    if (mods & Qt.MetaModifier) chord += "Super+"
+    if (mods & Qt.ControlModifier) chord += "Ctrl+"
+    if (mods & Qt.ShiftModifier) chord += "Shift+"
+    if (mods & Qt.AltModifier) chord += "Alt+"
+    root.call("shortcut-input", [chord + key])
+  }
   height: implicitHeight
   padding: Style.space(20)
   topPadding: 0
   spacing: Style.space(10)
-
-  function chord(key) {
-    if (!root.service) return ""
-    if (root.macos) {
-      if (key === "Ctrl+F8") return root.service.tr("Control+F8", [])
-      if (key === "Shift+Alt+1") return root.service.tr("Shift+Option+1", [])
-      if (key === "Shift+Alt+2") return root.service.tr("Shift+Option+2", [])
-      if (key === "Shift+Alt+3") return root.service.tr("Shift+Option+3", [])
-    }
-    // Machine key names are literal Slint model data; still route visible text through tr.
-    return root.service.tr(key, [])
-  }
+  C.ShortcutActions { id: actions; service: root.service }
 
   C.SettingsCard {
+    visible: root.editing < 0
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Global hotkeys (work anywhere, even when the app isn't focused):", []) : ""
-      font.pixelSize: Style.font.body
-    }
-    C.SettingsCaption {
-      text: root.service ? root.service.tr("Super is the Windows key. Hold the shortcut to record, then release it to ask. If another application uses a shortcut, Suflyor leaves it unchanged; see Diagnostics.", []) : ""
+      text: root.tr("Select a shortcut to change it. Shortcuts work in any app.") + " " + root.tr("Super is the Windows key.")
     }
     C.SettingsSeparator {}
     Repeater {
-      model: root.entries
-      delegate: Item {
+      model: root.labels
+      delegate: RowLayout {
         id: entry
+        required property int index
         required property var modelData
         width: parent.width
-        implicitHeight: Math.max(chordText.implicitHeight, description.implicitHeight) + Style.space(8)
-        height: implicitHeight
-        C.SettingsCaption {
-          id: chordText
-          x: Style.space(4)
-          y: Style.space(4)
-          width: Style.space(root.macos ? 112 : 140)
-          text: root.chord(entry.modelData[0])
-          color: Commons.Color.foreground
-          font.pixelSize: Style.font.body
-          font.bold: true
+        spacing: Style.space(10)
+        C.SettingsButton {
+          text: entry.modelData.replace(/\+/g, "+\u200b")
+          Layout.fillWidth: false
+          Layout.preferredWidth: Style.space(150)
+          Accessible.name: actions.label(entry.index) + " " + entry.modelData
+          onClicked: root.call("shortcut-begin", [entry.index])
         }
         C.SettingsCaption {
-          id: description
-          x: chordText.x + chordText.width + Style.space(12)
-          y: Style.space(4)
-          width: Math.max(0, entry.width - x - Style.space(4))
-          text: root.service ? root.service.tr(entry.modelData[1], []) : ""
-          color: Commons.Color.foreground
+          Layout.fillWidth: true
+          text: actions.label(entry.index) + (root.missing[entry.index] ? " · " + root.tr("Unavailable") : "")
+          color: root.missing[entry.index] ? Commons.Color.urgent : Commons.Color.foreground
           font.pixelSize: Style.font.body
         }
+      }
+    }
+  }
+  C.SettingsCard {
+    visible: root.editing >= 0
+    width: Math.max(0, root.width - root.padding * 2)
+    C.SettingsCaption { text: actions.label(root.editing); font.bold: true }
+    C.SettingsCaption {
+      text: root.preview || root.tr("Press a new shortcut")
+      color: Commons.Color.accent
+      font.pixelSize: Style.font.title
+      font.bold: true
+    }
+    C.StatusLine {
+      text: root.errorCode === 1 ? root.tr("Choose another shortcut. This one is reserved or unsupported.")
+        : root.errorCode === 2 ? root.tr("Already used for “{}”.", [actions.label(root.p("shortcut-conflict", -1))])
+        : root.errorCode === 3 ? root.tr("The system could not register this shortcut. Choose another one.")
+        : root.errorCode === 4 ? root.tr("Could not save. The previous shortcut is unchanged.")
+        : root.errorCode === 5 ? root.tr("Could not restore a shortcut. Check Diagnostics and restart the app.")
+        : root.errorCode === 6 ? root.tr("Release the recording shortcut first.")
+        : root.preview ? root.tr("Enter to save, Esc to cancel.")
+        : root.tr("Use an F-key, or press a letter, number or Space with Ctrl, Alt or Super.")
+      tone: root.errorCode ? "warning" : "neutral"
+    }
+    C.SettingsButton {
+      text: root.tr("Use default ({})", [root.p("shortcut-standard", "")])
+      onClicked: { root.call("shortcut-default"); root.forceActiveFocus() }
+    }
+    C.SettingsButtonsRow {
+      C.SettingsButton { text: root.tr("Cancel"); onClicked: root.call("shortcut-cancel") }
+      C.SettingsButton {
+        text: root.tr("Save")
+        enabled: root.canSave
+        onClicked: { root.call("shortcut-apply"); root.forceActiveFocus() }
       }
     }
   }

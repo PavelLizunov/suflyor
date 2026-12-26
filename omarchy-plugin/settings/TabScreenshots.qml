@@ -34,12 +34,12 @@ Column {
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them.", []) : ""
+      text: root.service ? root.service.tr("Choose a model for screenshots. You can keep text answers local and send images to a different model.", []) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsButton {
       visible: root.aiProvider === 5 && root.provider !== 7
-      text: root.service ? root.service.tr("Send F8 screenshots to Ninitux AI", []) : ""
+      text: root.service ? root.service.tr("Send screenshots to Ninitux AI", []) : ""
       onClicked: if (root.win && root.service) {
         root.service.client.set(root.win.winId, "vision-provider-index", 7)
         root.service.client.call(root.win.winId, "vision-provider-changed", [7])
@@ -49,13 +49,13 @@ Column {
       visible: root.installable || root.visionJob !== 0
       title: root.service ? root.service.tr("Add Vision to Strata", []) : ""
       C.SettingsCaption {
-        text: root.service ? root.service.tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8.", []) : ""
+        text: root.service ? root.service.tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA uses the GPU when available, otherwise the CPU. No second language model is needed. Downloading keeps your screenshot settings.", []) : ""
       }
       C.StatusLine {
         text: root.service ? root.service.tr(!root.installable
           ? "First install or select a compatible Strata folder in AI providers. The image helper must be present."
-          : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for F8"
-          : root.downloaded ? "Downloaded. First use Strata for text, then enable F8."
+          : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for screenshots"
+          : root.downloaded ? "Downloaded. Select Strata for text first, then enable screenshots."
           : "Not downloaded", []) : ""
         tone: "muted"
       }
@@ -78,7 +78,7 @@ Column {
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "cancel-local-ai-clicked", [])
         }
         C.SettingsButton {
-          text: root.service ? root.service.tr("Enable for F8", []) : ""
+          text: root.service ? root.service.tr("Enable for screenshots", []) : ""
           enabled: root.installable && root.downloaded && (!root.visionEnabled || root.provider !== 1)
             && root.strataActive && root.aiProvider === 1 && root.visionJob === 0 && !root.strataBusy && !root.builtinBusy
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "strata-vision-enable", [])
@@ -100,7 +100,7 @@ Column {
     }
     C.StatusLine {
       visible: root.provider === 7
-      text: root.service ? root.service.tr("F8 sends the selected area to Ninitux AI. Text answers are configured separately.", []) : ""
+      text: root.service && root.win ? root.service.tr("{} sends the selected area to Ninitux AI. Text answers are configured separately.", [root.win.prop("shortcut-labels", [])[4]]) : ""
     }
     C.StatusLine {
       visible: !root.sameAvailable && root.provider === 1
@@ -291,7 +291,7 @@ Column {
   C.SettingsCard {
     visible: root.provider >= 1
     width: Math.max(0, root.width - root.padding * 2)
-    title: root.service ? root.service.tr("F8 options", []) : ""
+    title: root.service ? root.service.tr("Screenshot options", []) : ""
     C.DarkCheck {
       text: root.service ? root.service.tr("Practice: answer and a short review", []) : ""
       checked: root.win ? root.win.prop("vision-test-practice", false) : false
@@ -302,7 +302,7 @@ Column {
       }
     }
     C.DarkCheck {
-      text: root.service ? root.service.tr("Phonetics in F8 translate mode (IPA, e.g. schedule [ˈʃedjuːl])", []) : ""
+      text: root.service ? root.service.tr("Show pronunciation in translation mode (IPA, e.g. schedule [ˈʃedjuːl])", []) : ""
       checked: root.win ? root.win.prop("vision-phonetics", false) : false
       onToggled: function(checked) {
         if (!root.win || !root.service) return

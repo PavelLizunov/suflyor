@@ -103,8 +103,8 @@ pub(crate) fn fire_f3_reask(
         };
         if let Err(e) = events.spawn_tile_full(
             TileSpec {
-                question: title.to_string(),
-                answer: msg.to_string(),
+                question: title,
+                answer: msg,
                 source: "reask".into(),
                 is_translation: false,
                 highlights: vec![],
@@ -240,16 +240,18 @@ pub(crate) fn fire_f6_manual_spawn(
     ));
 }
 
-fn nothing_to_reask_copy(is_ru: bool) -> (&'static str, &'static str) {
+fn nothing_to_reask_copy(is_ru: bool) -> (String, String) {
+    let ask = crate::hotkeys::label("f9");
+    let reask = crate::hotkeys::label("f3");
     if is_ru {
         (
-            "Повторный вопрос (F3)",
-            "Пока нечего переспрашивать. Сначала задайте вопрос (F9) и дождитесь ответа — F3 уточнит его.",
+            format!("Повторный вопрос ({reask})"),
+            format!("Пока нечего переспрашивать. Сначала задайте вопрос ({ask}) и дождитесь ответа. Затем нажмите {reask}."),
         )
     } else {
         (
-            "Re-ask (F3)",
-            "Nothing to re-ask yet. Ask a question first (F9) and wait for the answer; F3 then refines it.",
+            format!("Re-ask ({reask})"),
+            format!("Nothing to re-ask yet. Ask a question first ({ask}) and wait for the answer. Then press {reask}."),
         )
     }
 }
@@ -320,16 +322,17 @@ impl RuntimeEvents for RememberAnswer {
     }
 }
 
-fn missing_cloud_auth_copy(is_ru: bool) -> (&'static str, &'static str) {
+fn missing_cloud_auth_copy(is_ru: bool) -> (String, String) {
+    let cloud = crate::hotkeys::label("sf9");
     if is_ru {
         (
-            "Облачный запрос (Shift+F9)",
-            "Облачный AI не настроен. Добавьте токен доступа в Настройки → AI-провайдеры и повторите Shift+F9.",
+            format!("Облачный запрос ({cloud})"),
+            format!("Облачный AI не настроен. Добавьте токен доступа в Настройки → AI-провайдеры и снова нажмите {cloud}."),
         )
     } else {
         (
-            "Cloud ask (Shift+F9)",
-            "Cloud AI is not configured. Add its access token in Settings → AI providers, then press Shift+F9 again.",
+            format!("Cloud ask ({cloud})"),
+            format!("Cloud AI is not configured. Add its access token in Settings → AI providers, then press {cloud} again."),
         )
     }
 }
@@ -478,8 +481,8 @@ fn fire_f9_ask_inner(
         };
         if let Err(e) = events.spawn_tile_full(
             TileSpec {
-                question: title.into(),
-                answer: answer.into(),
+                question: title,
+                answer,
                 source: "shift_f9".into(),
                 is_translation: false,
                 highlights: vec![],

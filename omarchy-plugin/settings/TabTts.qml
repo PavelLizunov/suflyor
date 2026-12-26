@@ -37,7 +37,7 @@ Column {
     width: Math.max(0, root.width - root.padding * 2)
     title: root.service ? root.service.tr("Read aloud", []) : ""
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Read selected text (Shift+Alt+1) or a screen region (Shift+Alt+2) aloud. Pause or resume with Shift+Alt+3.", []) : ""
+      text: root.service && root.win ? root.service.tr("Read selected text ({}) or a screen region ({}) aloud. Pause or resume with {}.", [root.win.prop("shortcut-labels", [])[7], root.win.prop("shortcut-labels", [])[8], root.win.prop("shortcut-labels", [])[9]]) : ""
       font.pixelSize: Style.font.body
     }
     C.SettingsRow {

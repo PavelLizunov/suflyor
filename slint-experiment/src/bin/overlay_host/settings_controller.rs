@@ -252,6 +252,7 @@ pub(crate) fn open_settings(
             win.set_stealth_toggle(st.stealth);
         }
     }
+    super::hotkeys::wire(&win);
     populate_token_status(&win, cfg);
     settings_semantic::wire(&win, cfg);
     open_model_source(&win, cfg);
@@ -307,6 +308,9 @@ pub(crate) fn open_settings(
         let cfg_tab = cfg.clone();
         win.on_tab_selected(move |idx| {
             let Some(w) = weak.upgrade() else { return };
+            if idx != 2 {
+                super::hotkeys::cancel(&w);
+            }
             if idx != 11 {
                 w.set_basalt_quarantine_pending(false);
             }
@@ -1203,6 +1207,7 @@ pub(crate) fn open_settings(
         super::settings_voice::byo::reset();
         super::settings_voice::zonos::on_close();
         if let Some(w) = weak_close.upgrade() {
+            super::hotkeys::cancel(&w);
             // The microphone must not keep listening behind a hidden window.
             // Stop only capture. Keep the transcript in the same unsaved draft.
             if w.get_profile_task() == ui::ProfileTask::Recording {
@@ -1649,9 +1654,9 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     };
     let vision_row = row(
         if ru {
-            "Скриншоты (F8)"
+            "Скриншоты"
         } else {
-            "Screenshots (F8)"
+            "Screenshots"
         },
         vision_ready,
         vision_detail,
@@ -1958,6 +1963,7 @@ pub(crate) fn populate_token_status(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
 ) {
+    super::hotkeys::cancel(win);
     {
         win.set_semantic_save_failed(false);
         win.set_semantic_operation_error(0);
