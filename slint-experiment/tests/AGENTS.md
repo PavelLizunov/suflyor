@@ -20,7 +20,7 @@ Tests in `tests/*.rs` fall into two primary categories:
      - `codex_copy_guard.rs`: Verifies device code UI bindings, clipboard module isolation, and accessible labels.
 
 2. **Headless Slint Window & Layout Geometry Tests (Component Integration):**
-   - Use `slint::include_modules!()` and `i_slint_backend_testing::ElementHandle` to compile Slint components headlessly and assert size, visibility, and layout behavior without spawning real OS desktop windows.
+   - Import `slint_replay::ui` to reuse the library’s generated components. Use `i_slint_backend_testing::ElementHandle` to assert size, visibility, and layout behavior without spawning real OS desktop windows.
    - *Key Examples:*
      - `overlay_bar_geometry.rs`: Sizes `OverlayBarWindow` headlessly, toggles window properties (`set_open_tiles`, `set_deep_lock`), and verifies element metric bounds (e.g. element widths at 1280px vs 1600px).
      - `lock_chip_geometry_guard.rs`, `lock_chip_layout_guard.rs`, `lock_mode_menu_guard.rs`: Verify chip layout calculations and menu bounds.

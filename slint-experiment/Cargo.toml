@@ -57,8 +57,8 @@ remote-ui = []
 cuda = ["overlay-backend/cuda"]
 
 [build-dependencies]
-# Compiles ui/*.slint into Rust at build time. include_modules!() in
-# src/main.rs pulls the generated code in.
+# Compiles ui/*.slint into Rust. The shared ui module in src/lib.rs
+# includes the generated components for the host, demos and tests.
 slint-build = "=1.19.1"
 # Embeds assets/icon.ico into the .exe (Explorer + taskbar). Best-effort:
 # build.rs ignores its error so a missing Windows SDK rc.exe never breaks
