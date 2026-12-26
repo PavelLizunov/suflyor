@@ -96,8 +96,9 @@ jobs:
           workspaces: |
             slint-experiment
             suflyor-teratts
-          key: omarchy-release-registry
-          cache-targets: false
+          # Reuse release dependencies only. rust-cache drops workspace
+          # binaries and the bundle. Sherpa still uses a fresh target below.
+          key: omarchy-release-deps-v1
       - name: Build and verify Omarchy release archive
         # The Rust cache can restore Sherpa's build-script fingerprint without
         # its native libraries. Keep this sidecar outside the cached target.

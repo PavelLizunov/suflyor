@@ -159,4 +159,8 @@ if [[ $part == all || $part == rust-checks ]]; then
   cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
 fi
 
-echo "macOS compile-seam gate passed ($part)."
+if [[ $part == all ]]; then
+  echo "All macOS compile-seam layers green."
+else
+  echo "macOS compile-seam gate passed ($part)."
+fi

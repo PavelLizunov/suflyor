@@ -15,11 +15,12 @@ echo "$TRACE"
 STUB
 chmod +x "$tmp/suflyor-mlx/Scripts/build-metallib.sh"
 uname() { echo arm64; }
-pgrep() { return 1; }
+pgrep() { [[ ${BUSY:-} == "$2" ]]; }
 memory_pressure() { echo "System-wide memory free percentage: ${FREE:-80}%"; }
 cargo() {
   [[ $CARGO_INCREMENTAL == 0 && $CARGO_BUILD_JOBS == 2 && $RUST_TEST_THREADS == 2 ]] || exit 2
   echo "cargo $*" >> "$TRACE"
+  [[ ${FAIL_TEST:-} != "$1" ]]
 }
 swift() { echo "swift $*" >> "$TRACE"; }
 xcrun() {
@@ -43,5 +44,8 @@ done
 
 if TRACE="$tmp/blocked" bash "$gate" --part typo 2>/dev/null; then exit 1; fi
 if FREE=39 TRACE="$tmp/blocked" bash "$gate" --part mlx 2>/dev/null; then exit 1; fi
+if BUSY=rustc TRACE="$tmp/blocked" bash "$gate" --part slint-tests 2>/dev/null; then exit 1; fi
 test ! -e "$tmp/blocked"
+if FAIL_TEST=test TRACE="$tmp/fail" bash "$gate" --part rust-checks; then exit 1; fi
+grep -q '^cargo test ' "$tmp/fail"
 echo "macOS parts cover both gate modes."
