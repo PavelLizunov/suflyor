@@ -118,7 +118,7 @@ fn is_safe_contained_file(path: &Path, canonical_root: Option<&Path>) -> bool {
         path_contained_in_root(path, canonical_root)
     } else if meta.file_type().is_file() {
         // Also confirm canonical path stays within root (guards parent links).
-        canonical_root.map_or(true, |root| {
+        canonical_root.is_none_or(|root| {
             std::fs::canonicalize(path)
                 .ok()
                 .is_some_and(|target| target.is_file() && target.starts_with(root))

@@ -704,7 +704,8 @@ mod managed_bearer_isolation_tests {
     }
 
     #[test]
-    fn switching_to_managed_engines_never_leaks_separate_vision_local_bearer() {
+    fn switching_to_managed_engines_never_leaks_separate_vision_local_bearer() -> anyhow::Result<()>
+    {
         let root = Path::new("/nonexistent-test-root");
         // Separate vision token inheriting external :19123 -> moving text to Strata :8090
         // must pin vision_local_base_url to :19123 so F8 never sends that token to :8090.
@@ -724,7 +725,9 @@ mod managed_bearer_isolation_tests {
         assert_eq!(cfg_move.ai_local_base_url, STRATA_BASE_URL);
         assert_eq!(cfg_move.vision_local_base_url, "http://127.0.0.1:19123/v1");
         assert_eq!(cfg_move.vision_local_bearer, "vision-secret");
-        let vep = cfg_move.vision_endpoint().expect("vision endpoint");
+        let vep = cfg_move
+            .vision_endpoint()
+            .ok_or_else(|| anyhow::anyhow!("missing pinned vision endpoint"))?;
         assert_eq!(vep.base_url, "http://127.0.0.1:19123/v1");
         assert_eq!(vep.bearer, "vision-secret");
 
@@ -782,7 +785,10 @@ mod managed_bearer_isolation_tests {
             cfg_two_step.vision_local_bearer.is_empty(),
             "two-step external :8090 -> llama -> managed Strata :8090 must clear vision bearer"
         );
-        let vep = cfg_two_step.vision_endpoint().expect("vision endpoint");
+        let vep = cfg_two_step
+            .vision_endpoint()
+            .ok_or_else(|| anyhow::anyhow!("missing managed vision endpoint"))?;
         assert!(vep.bearer.is_empty());
+        Ok(())
     }
 }
