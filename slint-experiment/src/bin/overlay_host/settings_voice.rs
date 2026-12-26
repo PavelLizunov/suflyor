@@ -135,10 +135,30 @@ pub(crate) fn tts_rate_for_preset(idx: i32) -> i32 {
 /// nearest the saved `tts_rate`, so the ComboBox reflects the stored speed on
 /// (re)open. Defaults to «1.0×» (index 1).
 pub(crate) fn preset_for_tts_rate(rate: i32) -> i32 {
-    [(-5, 0), (0, 1), (3, 2), (5, 3), (10, 4)]
+    [(-5_i32, 0), (0, 1), (3, 2), (5, 3), (10, 4)]
         .into_iter()
-        .min_by_key(|(r, _)| (r - rate).abs())
+        .min_by_key(|(r, _)| r.abs_diff(rate))
         .map_or(1, |(_, idx)| idx)
+}
+
+fn save_rate(
+    current: &mut overlay_backend::config::Config,
+    rate: i32,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut next = current.clone();
+    next.tts_rate = rate;
+    save(&next)?;
+    *current = next;
+    Ok(())
+}
+
+fn rate_save_error(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить скорость чтения. Попробуйте ещё раз."
+    } else {
+        "Could not save the reading speed. Please try again."
+    }
 }
 
 /// Wire the Read-aloud-tab Settings callbacks onto the Settings window.
@@ -288,18 +308,24 @@ pub(crate) fn wire_voice_settings(
     // Speed preset: index → integer rate; save + apply live.
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_tts_rate_changed(move |idx| {
+            let Some(w) = weak.upgrade() else { return };
             let rate = tts_rate_for_preset(idx);
-            {
+            let local = {
                 let mut c = cfg_c.write();
-                c.tts_rate = rate;
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] tts_rate save failed: {e:#}");
+                let message = rate_save_error(c.ui_is_ru());
+                if save_rate(&mut c, rate, overlay_backend::config::save).is_err() {
+                    w.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
+                    w.set_tts_test_status(message.into());
                     return;
                 }
-            }
-            let c = cfg_c.read();
-            if !byo::uses_online_voice(&c) && !c.uses_zonos_tts() {
+                if w.get_tts_test_status() == message {
+                    w.set_tts_test_status("".into());
+                }
+                !byo::uses_online_voice(&c) && !c.uses_zonos_tts()
+            };
+            if local {
                 overlay_backend::tts::set_rate(rate);
             }
             diag!("tts_rate -> {rate}");
@@ -640,14 +666,36 @@ mod tests {
     }
 
     #[test]
+    fn rejected_speed_is_not_applied_or_saved_with_a_later_edit() -> anyhow::Result<()> {
+        let mut cfg = overlay_backend::config::Config {
+            tts_rate: 0,
+            ..Default::default()
+        };
+        let rejected = save_rate(&mut cfg, 5, |draft| {
+            assert_eq!(draft.tts_rate, 5);
+            anyhow::bail!("write denied")
+        });
+        assert!(rejected.is_err());
+        assert_eq!(cfg.tts_rate, 0);
+        assert_eq!(preset_for_tts_rate(cfg.tts_rate), 1);
+        save_rate(&mut cfg, 3, |draft| {
+            assert_eq!(draft.tts_rate, 3);
+            Ok(())
+        })?;
+        assert_eq!(cfg.tts_rate, 3);
+        Ok(())
+    }
+
+    #[test]
     fn stray_index_and_rate_default_to_normal() {
         assert_eq!(tts_rate_for_preset(99), 0); // unknown preset → 1.0×
         assert_eq!(tts_rate_for_preset(-1), 0);
         // An arbitrary saved rate snaps to the NEAREST preset (rate 6 → 1.5×=idx3).
         assert_eq!(preset_for_tts_rate(6), 3);
         assert_eq!(preset_for_tts_rate(-10), 0); // below the slowest preset → 0.75×
-                                                 // An exact tie (rate 4 is equidistant from idx2 and idx3) picks the
-                                                 // first/lower preset — pinned so the behaviour is intentional.
+        assert_eq!(preset_for_tts_rate(i32::MIN), 0);
+        assert_eq!(preset_for_tts_rate(i32::MAX), 4);
+        // An exact tie picks the lower preset.
         assert_eq!(preset_for_tts_rate(4), 2);
     }
 

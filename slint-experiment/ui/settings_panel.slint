@@ -1565,7 +1565,9 @@ export component SettingsWindow inherits Window {
                                 horizontal-stretch: 1;
                                 enabled: !root.zonos-installing;
                                 model: root.tts-engine-names;
-                                current-index: root.tts-engine-index;
+                                // The host can reorder engines after a selection and
+                                // restore a previous choice if verification fails.
+                                current-index <=> root.tts-engine-index;
                                 selected => { root.tts-engine-changed(self.current-index); }
                             }
                         }
@@ -1577,7 +1579,7 @@ export component SettingsWindow inherits Window {
                             SettingsComboBox {
                                 horizontal-stretch: 1;
                                 model: root.tts-voice-names;
-                                current-index: root.tts-voice-index;
+                                current-index <=> root.tts-voice-index;
                                 selected => { root.tts-voice-changed(self.current-index); }
                             }
                         }
@@ -1640,7 +1642,7 @@ export component SettingsWindow inherits Window {
                             SettingsComboBox {
                                 horizontal-stretch: 1;
                                 model: root.tts-voice-names;
-                                current-index: root.tts-voice-index;
+                                current-index <=> root.tts-voice-index;
                                 selected => { root.tts-voice-changed(self.current-index); }
                             }
                         }
@@ -1706,7 +1708,7 @@ export component SettingsWindow inherits Window {
                             SettingsComboBox {
                                 horizontal-stretch: 1;
                                 model: root.tts-voice-names;
-                                current-index: root.tts-voice-index;
+                                current-index <=> root.tts-voice-index;
                                 selected => { root.tts-voice-changed(self.current-index); }
                             }
                         }
@@ -1744,7 +1746,7 @@ export component SettingsWindow inherits Window {
                             SettingsComboBox {
                                 horizontal-stretch: 1;
                                 model: ["0.75×", "1.0×", "1.3×", "1.5×", "2.0×"];
-                                current-index: root.tts-rate-index;
+                                current-index <=> root.tts-rate-index;
                                 selected => { root.tts-rate-changed(self.current-index); }
                             }
                         }

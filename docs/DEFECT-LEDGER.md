@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-211 A failed speed change affects the next read   Severity: **P1**   Status: Candidate
+
+On `b9497aa9`, refuse a settings write while selecting 1.5x instead of 1.0x. The window shows 1.5x without a warning even after reopening and the in-memory setting differs from disk. Only publish a speed after a successful write. Restore the previous preset and report a failed write. A later successful choice must clear that warning.
+
+### D-210 The voice controls can show a local engine for a subscription voice   Severity: **P1**   Status: Candidate
+
+On `b9497aa9`, open the online catalogue from Tera. The engine field shows the local Nini label after the list changes order. A denied voice stays on screen and reopening can label Tera as online. Keep engine, voice and speed controls bound to the host on selection, rejection and reuse. Check both languages with empty and populated catalogues and a denied voice trial.
+
 ### D-209 A delayed Shift release can leave a Mac selection unread   Severity: **P1**   Status: Candidate
 
 On `7bc04077`, a focused field kept its 12 selected characters but the read-aloud shortcut copied none. In the Slint event trace the synthetic copy chord arrived after macOS reported all modifiers up and before Slint received Shift release. Reconcile the window's modifier state with the physical release before copying. Test both Shift keys, retained selection and clipboard restoration.
