@@ -94,14 +94,15 @@ jobs:
           workspaces: |
             slint-experiment
             suflyor-teratts
-          key: omarchy-release-registry
-          cache-targets: false
+          # Cache release dependencies. Keep both the Sherpa build and
+          # the final archive outside every restored target directory.
+          key: omarchy-release-deps-v1
       - name: Build and verify Omarchy release archive
         # The Rust cache can restore Sherpa's build-script fingerprint without
         # its native libraries. Keep this sidecar outside the cached target.
         env:
           SUFLYOR_TTS_TARGET_DIR: ${{ runner.temp }}/suflyor-tts-target
-        run: bash scripts/build-omarchy-package.sh slint-experiment/target/release/bundle
+        run: bash scripts/build-omarchy-package.sh "$RUNNER_TEMP/omarchy-bundle"
       - name: Read version
         id: version
         run: |
@@ -113,7 +114,7 @@ jobs:
         with:
           name: suflyor-v${{ steps.version.outputs.version }}-omarchy-${{ github.sha }}
           path: |
-            slint-experiment/target/release/bundle/suflyor-*-omarchy-linux-x86_64.tar.zst
-            slint-experiment/target/release/bundle/SHA256SUMS.txt
+            ${{ runner.temp }}/omarchy-bundle/suflyor-${{ steps.version.outputs.version }}-omarchy-linux-x86_64.tar.zst
+            ${{ runner.temp }}/omarchy-bundle/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
