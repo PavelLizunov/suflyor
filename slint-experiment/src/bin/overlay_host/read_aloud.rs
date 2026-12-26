@@ -169,7 +169,11 @@ pub(super) fn spawn_text_tile(
 #[cfg(any(target_os = "macos", all(test, not(feature = "remote-ui"))))]
 fn copy_slint_selection(window: &slint::Window) {
     use slint::platform::{Key, WindowEvent};
+    use slint::private_unstable_api::re_exports::WindowInner;
 
+    // macOS has confirmed all modifiers are up, but Slint may still be
+    // waiting for Shift-up. A stale Shift turns Copy into a different chord.
+    WindowInner::from_pub(window).release_modifiers_not_held(Default::default());
     // Slint translates Command to Control before delivering input.
     let send = |event| window.dispatch_event_with_result(event);
     if send(WindowEvent::KeyPressed {
@@ -408,6 +412,20 @@ mod selection_tests {
         );
         assert_eq!(field.get_query(), "Suflyor-1234");
         assert!(inner.text_input_focused());
+        // The physical key is already up when the copy callback runs.
+        // Its release can reach the focused Slint field after the chord.
+        for shift in [Key::Shift, Key::ShiftR] {
+            platform.set_clipboard_text("", DefaultClipboard);
+            window.dispatch_event_with_result(WindowEvent::KeyPressed { text: shift.into() })?;
+            copy_slint_selection(window);
+            window.dispatch_event_with_result(WindowEvent::KeyReleased { text: shift.into() })?;
+            assert_eq!(
+                platform.clipboard_text(DefaultClipboard).as_deref(),
+                Some("Suflyor-1234")
+            );
+            assert_eq!(field.get_query(), "Suflyor-1234");
+            assert!(inner.text_input_focused());
+        }
         field.hide()?;
         Ok(())
     }

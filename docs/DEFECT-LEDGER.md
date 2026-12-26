@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-209 A delayed Shift release can leave a Mac selection unread   Severity: **P1**   Status: Candidate
+
+On `7bc04077`, a focused field kept its 12 selected characters but the read-aloud shortcut copied none. In the Slint event trace the synthetic copy chord arrived after macOS reported all modifiers up and before Slint received Shift release. Reconcile the window's modifier state with the physical release before copying. Test both Shift keys, retained selection and clipboard restoration.
+
 ### D-208 Archiving a small recording misstates its size and savings   Severity: P2   Status: Candidate
 
 On `3381afdc`, archiving a quiet minute of WAV audio shows a nonempty recording as 0.0 MB. The same command offers to compress Opus even though archiving preserves its bytes. Use smaller units, explain both formats and report the net size change across the selection, including files that grew.
