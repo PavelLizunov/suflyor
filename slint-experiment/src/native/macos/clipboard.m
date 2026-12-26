@@ -48,23 +48,36 @@ int32_t suflyor_macos_send_command_c(void) {
         return 0;
     }
 
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, 8, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, 8, false);
-    if (down == NULL || up == NULL) {
-        if (down != NULL) {
-            CFRelease(down);
+    // A flag on C alone is enough for AppKit menus, but winit/Slint
+    // tracks modifiers through flagsChanged. Without those edges the
+    // focused input receives a plain C and loses its selected text.
+    CGEventRef events[] = {
+        CGEventCreateKeyboardEvent(NULL, 55, true),  // Left Command
+        CGEventCreateKeyboardEvent(NULL, 8, true),   // C
+        CGEventCreateKeyboardEvent(NULL, 8, false),
+        CGEventCreateKeyboardEvent(NULL, 55, false),
+    };
+    const size_t count = sizeof(events) / sizeof(events[0]);
+    // Allocate the whole chord before posting anything so that a failed
+    // allocation cannot leave a modifier down or send an unmodified C.
+    int32_t ready = 1;
+    for (size_t i = 0; i < count; ++i) {
+        if (events[i] == NULL) {
+            ready = 0;
         }
-        if (up != NULL) {
-            CFRelease(up);
-        }
-        return 0;
     }
-
-    CGEventSetFlags(down, kCGEventFlagMaskCommand);
-    CGEventSetFlags(up, kCGEventFlagMaskCommand);
-    CGEventPost(kCGHIDEventTap, down);
-    CGEventPost(kCGHIDEventTap, up);
-    CFRelease(down);
-    CFRelease(up);
-    return 1;
+    if (ready) {
+        CGEventSetType(events[0], kCGEventFlagsChanged);
+        CGEventSetType(events[3], kCGEventFlagsChanged);
+        for (size_t i = 0; i < count; ++i) {
+            CGEventSetFlags(events[i], i == 3 ? 0 : kCGEventFlagMaskCommand);
+            CGEventPost(kCGHIDEventTap, events[i]);
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        if (events[i] != NULL) {
+            CFRelease(events[i]);
+        }
+    }
+    return ready;
 }

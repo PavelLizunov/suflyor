@@ -1,3 +1,4 @@
+ServerConnection 1.0 ServerConnection.qml
 TabAiProviders 1.0 TabAiProviders.qml
 TabAudio 1.0 TabAudio.qml
 TabAutoTiles 1.0 TabAutoTiles.qml

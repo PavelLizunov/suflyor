@@ -95,6 +95,8 @@ fn subscription_requires_a_click_and_a_live_processor_match_before_sending_text(
         "fn start_online_read",
     );
     assert!(explicit.contains("if subscription_tts::selected()"));
+    assert!(explicit.contains("if !subscription_tts::zonos_selected()"));
+    assert!(explicit.contains("Some(overlay_backend::zonos::ENGINE)"));
     assert!(!explicit.contains("subscription_tts::start"));
     let wire = between(&tile, "fn wire_speak_source", "mod copy_tests");
     let callback = wire
@@ -151,23 +153,60 @@ fn online_chunks_are_sequential_cancellable_and_provider_pinned() {
     let subscription = between(synth, "Self::Subscription(voice) =>", "Self::OpenAi =>");
     assert!(subscription.contains("voice.synthesize(text, still_requested).await"));
     assert!(!subscription.contains("byo::"));
-    let byo = synth.split_once("Self::OpenAi =>").expect("OpenAI route").1;
-    assert!(byo.contains("!still_requested()"));
-    assert!(byo.contains("byo::synthesize_if(text, still_requested).await.ok()"));
-    assert!(!byo.contains("ServiceCatalogue"));
+    let byo_and_zonos = synth.split_once("Self::OpenAi =>").expect("OpenAI route").1;
+    assert!(byo_and_zonos.contains("!still_requested()"));
+    assert!(byo_and_zonos.contains("byo::synthesize_if(text, still_requested).await.ok()"));
+    assert!(!byo_and_zonos.contains("ServiceCatalogue"));
+    let zonos = byo_and_zonos
+        .split_once("Self::Zonos =>")
+        .expect("Zonos route")
+        .1;
+    assert!(zonos.contains("overlay_backend::zonos::installed()"));
+    assert!(zonos.contains("overlay_backend::zonos::synthesize(text)"));
+    assert!(zonos.contains(".filter(|_| still_requested())"));
+    assert!(!zonos.contains("byo::"));
 
-    let queue = between(&service, "fn queue_next", "fn finish");
-    assert!(queue.contains("self.chunks.next()"));
+    let prefetch_policy = between(&service, "fn prefetch_enabled", "fn is_current");
+    assert!(prefetch_policy.contains("matches!(self, Self::Zonos)"));
+    assert!(!prefetch_policy.contains("Self::Subscription"));
+    assert!(!prefetch_policy.contains("Self::OpenAi"));
+
+    let spawn = between(&service, "fn spawn_chunk", "impl Reading");
+    assert!(spawn.contains("NEXT_REQUEST.fetch_add"));
     assert!(
-        queue.contains("!cancelled.load(Ordering::Acquire) && route.is_current(&config.read())")
+        spawn.contains("!cancelled.load(Ordering::Acquire) && route.is_current(&config.read())")
     );
-    assert!(queue.contains("task.abort()"));
+    assert!(spawn.contains("task.abort_handle()"));
+    let queue = between(&service, "fn queue_next", "fn start_prefetch");
+    assert!(queue.contains("self.chunks.next()"));
+    assert!(queue.contains("spawn_chunk("));
+    assert!(queue.contains("Phase::Loading { request, abort }"));
+    let prefetch = between(&service, "fn start_prefetch", "fn cancel");
+    assert!(prefetch.contains("!self.route.prefetch_enabled()"));
+    assert!(prefetch.contains("self.chunks.next()"));
+    assert!(prefetch.contains("ChunkLoad::Loading { request, abort }"));
+    let cancel = between(&service, "fn cancel", "fn finish");
+    assert!(cancel.contains("self.cancelled.store(true, Ordering::Release)"));
+    assert!(cancel.contains("if let Phase::Loading { abort, .. } = &self.phase"));
+    assert!(cancel.contains("if let Some(ChunkLoad::Loading { abort, .. }) = &self.prefetch"));
+    assert_eq!(cancel.matches("abort.abort();").count(), 2);
+
     let ready = between(&service, "fn chunk_ready", "pub(super) fn advance");
-    assert!(ready.contains("reading.request == request"));
+    assert!(ready.contains("Phase::Loading { request: current, .. } if *current == request"));
+    assert!(
+        ready.contains("Some(ChunkLoad::Loading { request: current, .. }) if *current == request")
+    );
+    assert!(ready.contains("reading.prefetch = Some(ChunkLoad::Ready(pcm));"));
     assert!(ready.contains("reading.finish(false)"));
     assert!(!ready.contains("queue_next()"));
     let advance = between(&service, "pub(super) fn advance", "pub(super) fn stop");
-    assert!(advance.contains("Phase::Loading(_) => true"));
-    assert!(advance.contains("Phase::Playing(player) => player.has_queued_audio()"));
+    assert!(advance.contains("Phase::Loading { .. }"));
+    assert!(advance.contains("player.has_queued_audio()"));
+    assert!(advance.contains("reading.start_prefetch()"));
+    assert!(advance.contains("ChunkLoad::Ready(Some((pcm, rate)))"));
+    assert!(advance.contains("ChunkLoad::Ready(None)"));
+    assert!(advance.contains("ChunkLoad::Loading { request, abort }"));
     assert!(advance.contains("reading.queue_next()"));
+    let stop = between(&service, "pub(super) fn stop", "pub(super) fn is_loading");
+    assert!(stop.contains("reading.cancel()"));
 }

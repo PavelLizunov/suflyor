@@ -6,11 +6,154 @@ use super::{
     LEGACY_GEMMA_FILE, LEGACY_GEMMA_SHA256, LEGACY_GEMMA_SIZE, LEGACY_GEMMA_URL, LLAMA_PORT,
 };
 
+pub const BASALT_PORT: &str = "8092";
+pub const BASALT_BASE_URL: &str = "http://127.0.0.1:8092/v1";
+pub const POLYSTRATA_PORT: &str = "8091";
+pub const POLYSTRATA_BASE_URL: &str = "http://127.0.0.1:8091/v1";
+pub const PLINTH_PORT: &str = "17870";
+pub const PLINTH_BASE_URL: &str = "http://127.0.0.1:17870/v1";
+
 /// True only for Suflyor's bundled loopback llama.cpp endpoint. Port 8080 on a
 /// LAN host or another local port is not ours to restart or relabel.
 #[must_use]
 pub fn is_managed_llama_endpoint(base_url: &str) -> bool {
     is_loopback_v1_on_port(base_url, LLAMA_PORT)
+}
+
+/// The bundled speech server is mounted on loopback /v1 and uses no
+/// authentication. Never launch it for a remote server sharing its port.
+#[must_use]
+pub fn is_managed_whisper_config(cfg: &crate::config::Config) -> bool {
+    cfg.stt_provider == "whisper"
+        && cfg.stt_whisper_bearer.is_empty()
+        && is_loopback_v1_on_port(&cfg.stt_whisper_url, super::WHISPER_PORT)
+}
+
+#[must_use]
+pub fn is_managed_basalt_endpoint(base_url: &str) -> bool {
+    is_loopback_v1_on_port(base_url, BASALT_PORT)
+}
+
+#[must_use]
+pub fn is_managed_polystrata_endpoint(base_url: &str) -> bool {
+    is_loopback_v1_on_port(base_url, POLYSTRATA_PORT)
+}
+
+/// True when `cfg` points at a Suflyor-managed Basalt server on `:8092` and NOT
+/// at an externally attached server sharing the port.
+#[must_use]
+pub fn is_managed_basalt_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_basalt_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require positive managed Basalt signal (recipe, custom
+    // pack file, or empty model on the Basalt port).
+    cfg.ai_local_recipe
+        .as_deref()
+        .and_then(super::catalog::active_catalog_engine_for_recipe)
+        == Some(super::catalog::EngineId::Basalt)
+        || !cfg.ai_local_basalt_file.trim().is_empty()
+        || cfg.ai_local_model.trim().is_empty()
+}
+
+/// True when `cfg` points at a Suflyor-managed PolyStrata server on `:8091` and
+/// NOT at an externally attached server sharing the port.
+#[must_use]
+pub fn is_managed_polystrata_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External
+        || !is_managed_polystrata_endpoint(&cfg.ai_local_base_url)
+    {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto`: require positive managed PolyStrata signal.
+    cfg.ai_local_recipe
+        .as_deref()
+        .and_then(super::catalog::active_catalog_engine_for_recipe)
+        == Some(super::catalog::EngineId::PolyStrata)
+        || cfg.ai_local_model.trim().is_empty()
+}
+
+/// True when `cfg` points at Suflyor's own managed `llama.cpp` server on :8080
+/// and NOT at an externally attached server (such as Project Maya, llama-swap,
+/// or any discovered server on :8080) or another actively matched catalog engine.
+#[must_use]
+pub fn is_managed_llama_config(cfg: &crate::config::Config) -> bool {
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::External {
+        return false;
+    }
+    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+        return false;
+    }
+    if is_external_catalog_config(cfg) {
+        return false;
+    }
+    let recipe_allows_llama = match cfg
+        .ai_local_recipe
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => true,
+        Some(recipe_id) => {
+            match super::catalog::active_catalog().and_then(|cat| cat.recipe(recipe_id).cloned()) {
+                Some(recipe) if recipe.engine == super::catalog::EngineId::LlamaCpp => true,
+                // Another managed engine overridden onto :8080 is non-llama only while
+                // `ai_local_model` still matches that recipe; a stale recipe left behind
+                // alongside a GGUF model stays managed llama so startup repair clears it.
+                Some(recipe) => !recipe
+                    .model_id
+                    .eq_ignore_ascii_case(cfg.ai_local_model.trim()),
+                None => true,
+            }
+        }
+    };
+    if !recipe_allows_llama {
+        return false;
+    }
+    if cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed {
+        return true;
+    }
+    // Legacy `Auto` configs without explicit ownership: treat :8080 as managed
+    // llama.cpp only when the config carries a positive managed signal (empty
+    // default model, bundled/custom GGUF filename, quality tier, LlamaCpp
+    // recipe, or Suflyor actively owns the :8080 listener). A legacy external
+    // server with a non-GGUF model ID like "qwen3:8b" is not repaired/reclaimed.
+    let model_lc = cfg.ai_local_model.trim().to_ascii_lowercase();
+    model_lc.is_empty()
+        || model_lc.ends_with(".gguf")
+        || !cfg.ai_local_custom_gguf.trim().is_empty()
+        || cfg.ai_local_quality
+        || cfg
+            .ai_local_recipe
+            .as_deref()
+            .and_then(super::catalog::active_catalog_engine_for_recipe)
+            == Some(super::catalog::EngineId::LlamaCpp)
+        || super::owns_recorded_llama_process(&super::default_root())
+}
+
+/// True when `cfg` explicitly selects an `ExternalOnly` local engine (such as
+/// Project Maya on :8080 or Plinth Gateway on :17870).
+#[must_use]
+pub fn is_external_catalog_config(cfg: &crate::config::Config) -> bool {
+    cfg.ai_local_recipe
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(|recipe_id| {
+            match super::catalog::active_catalog_engine_for_recipe(recipe_id) {
+                Some(super::catalog::EngineId::Maya | super::catalog::EngineId::Plinth) => true,
+                Some(_) => false,
+                None => recipe_id.starts_with("maya-") || recipe_id.starts_with("plinth-"),
+            }
+        })
 }
 
 /// `http://127.0.0.1|localhost|[::1]:<port>/v1` and nothing else.

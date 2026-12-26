@@ -246,7 +246,7 @@ fn server_preview_lines(
             let label = match g.label.as_str() {
                 "Cloud AI" => "Облачный AI",
                 "Local AI" => "Локальный AI",
-                "Vision" => "Скриншоты (F8)",
+                "Vision" => "Скриншоты",
                 label => label,
             };
             format!(

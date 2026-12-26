@@ -1,55 +1,22 @@
-//! Vision capture: the F8 / Shift+F8 screenshot → vision → tile ORCHESTRATION
-//! (Phase 5 of the `overlay_host.rs` modularization — see
-//! `docs/overlay-host-modularization-plan.md` §5.6).
-//!
-//! This module owns the host-side glue that turns a frozen virtual-desktop
-//! snapshot + a user-selected region into a streaming Vision tile:
-//!
-//! - `fire_f8_vision_capture` — the F8 (describe) / Shift+F8 (translate) handler.
-//!   It freezes the WHOLE virtual desktop, reuses the PERSISTENT, pre-stealthed
-//!   capture overlay (constructed + WDA-stealthed in `main` — §5.1, NOT touched
-//!   here), wires its `on_region_selected` / `on_cancelled` callbacks, and on
-//!   release crops the frozen frame and hands it to `launch_vision_for_bgra`.
-//! - `launch_vision_for_bgra` — spawns the placeholder Vision tile, wires its
-//!   follow-up / regenerate / voice / copy / close affordances, then encodes the
-//!   frame off-thread and streams the answer in via the SEPARATE vision endpoint.
-//! - `bgra_to_slint_image` — the BGRA→Slint-RGBA bridge used solely to display
-//!   the frozen snapshot in the capture overlay (vision-only helper).
-//!
-//! What STAYS in `overlay_host.rs` (reached here through the glob below):
-//! - the PERSISTENT capture-overlay CONSTRUCTION + its pre-stealth (WDA before
-//!   the first frame) in `main` — §5.1 special case, untouched;
-//! - the hotkey DISPATCH (F8 / Shift+F8) and the 📷 capture-chip wiring in
-//!   `main` — they call `fire_f8_vision_capture` via the `use vision_capture::*;`
-//!   re-export at crate root;
-//! - the shared tile/ask machinery (`OverlayBarBridge`, `PttStreamSink`,
-//!   `AskRoute`/`live_route`, `wire_tile_drag`, `present_tile_window`,
-//!   `apply_tile_hwnd_with_monitor`, `toggle_tile_maximize`, `wire_copy`,
-//!   `wire_voice_followup`, `fire_followup_ask`, `fire_regenerate`,
-//!   `ptt_tile_error`, `refresh_open_tiles`, `CONVO_SEQ`, `TILE_DISPLAY_SEQ`),
-//!   which is used by the F9/PTT tiles too — left in place, reached via glob.
-//!
-//! The low-level BGRA capture (`slint_replay::capture`) and the Win32 helpers
-//! (`slint_replay::win32`) are already separate modules and are NOT touched.
-//!
-//! NOTE (§7): the parent crate-root symbols this module references are imported
-//! explicitly below.
+//! F8 region selection, local OCR and streaming vision answers.
+//! The Windows and macOS picker is reused. Each display owns one frame.
+//! Linux uses the native region selector instead.
 use super::{
-    ai, apply_tile_hwnd_with_monitor, fire_followup_ask, fire_regenerate, grab_hwnd, journal,
-    live_route, markdown, present_tile_window, ptt_tile_error, refresh_open_tiles,
-    resolve_route_endpoint, route_needs_mlx, set_always_on_top, set_stealth,
-    show_mlx_runtime_error, surface_stealth_unavailable, toggle_tile_maximize, user_turn_markdown,
-    vision, wire_copy, wire_speak, wire_tile_drag, wire_voice_followup, Arc, AskRoute,
-    CaptureOverlay, ComponentHandle, MarkdownBlock, ModelRc, MonitorHint, Ordering,
-    OverlayBarBridge, OverlayBarWindow, PttStreamSink, Rc, RefCell, RuntimeEvents,
-    SharedSlintRuntime, SharedString, TileKind, TileSpec, TileWindow, TileWindows, VecModel,
-    CONVO_SEQ, TILE_DISPLAY_SEQ,
+    ai, apply_tile_hwnd_with_monitor, journal, markdown, present_tile_window, ptt_tile_error,
+    push_live_tile, resolve_route_endpoint, route_needs_mlx, show_mlx_runtime_error,
+    user_turn_markdown, vision, wire_tile_drag, Arc, AskRoute, CaptureOverlay, ComponentHandle,
+    MarkdownBlock, ModelRc, MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow,
+    PttStreamSink, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind,
+    TileSpec, TileWindow, TileWindows, VecModel, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
+#[cfg(not(target_os = "linux"))]
+use super::{grab_hwnd, set_always_on_top, set_stealth, surface_stealth_unavailable};
 
 /// Build a Slint RGBA image from a top-down BGRA capture. Alpha is forced
 /// opaque — GDI BitBlt leaves garbage in the alpha byte. Used by the V3 capture
 /// overlay to display the frozen virtual-desktop snapshot.
-pub(crate) fn bgra_to_slint_image(bgra: &[u8], w: u32, h: u32) -> slint::Image {
+#[cfg(any(not(target_os = "linux"), all(test, not(feature = "remote-ui"))))]
+fn bgra_to_slint_image(bgra: &[u8], w: u32, h: u32) -> slint::Image {
     let mut buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
     let dst = buf.make_mut_bytes();
     for (i, px) in bgra.as_chunks::<4>().0.iter().enumerate() {
@@ -102,16 +69,16 @@ fn ocr_failure_text(failure: &overlay_backend::ocr::OcrFailure, ui_is_ru: bool) 
     use overlay_backend::ocr::OcrFailure;
     match (failure, ui_is_ru) {
         (OcrFailure::MissingLanguageData(packages), true) => format!(
-            "Нет языковых данных для распознавания текста. Установите {packages} и снова нажмите Ctrl+F8."
+            "Нет языковых данных для распознавания текста. Установите {packages} и повторите распознавание."
         ),
         (OcrFailure::MissingLanguageData(packages), false) => format!(
-            "Text recognition has no language data. Install {packages}, then press Ctrl+F8 again."
+            "Text recognition has no language data. Install {packages}, then try again."
         ),
         (OcrFailure::TimedOut, true) => {
-            "Распознавание текста не уложилось в 60 с. Выделите область поменьше и снова нажмите Ctrl+F8.".into()
+            "Распознавание текста не уложилось в 60 с. Выделите область поменьше и повторите распознавание.".into()
         }
         (OcrFailure::TimedOut, false) => {
-            "Text recognition took longer than 60 s. Select a smaller region, then press Ctrl+F8 again.".into()
+            "Text recognition took longer than 60 s. Select a smaller region, then try again.".into()
         }
     }
 }
@@ -137,7 +104,12 @@ fn spawn_vision_notice(
     };
     if let Err(error) = events.spawn_tile_full(
         TileSpec {
-            question: "Vision (F8)".into(),
+            question: if is_ru {
+                "Скриншот"
+            } else {
+                "Screenshot"
+            }
+            .into(),
             answer: if is_ru { ru } else { en }.into(),
             source: source.into(),
             is_translation: false,
@@ -178,6 +150,35 @@ fn linux_capture_error_copy(
     }
 }
 
+/// Both callbacks outlive a single selection. Release the preview, full desktop
+/// and request state together, even when cancelled or re-entered while hiding.
+#[cfg(any(not(target_os = "linux"), all(test, not(feature = "remote-ui"))))]
+fn bind_capture_frame(
+    win: &CaptureOverlay,
+    frame: slint_replay::capture::CapturedBgra,
+    select: impl FnOnce(&CaptureOverlay, slint_replay::capture::CapturedBgra, [f32; 4]) + 'static,
+) {
+    let pending = Rc::new(std::cell::Cell::new(Some((frame, select))));
+    let weak = win.as_weak();
+    let finish = move || {
+        let (frame, select) = pending.take()?;
+        let win = weak.upgrade()?;
+        win.set_shown(false);
+        win.set_dragging(false);
+        let _ = win.hide();
+        win.set_frozen(slint::Image::default());
+        Some((win, frame, select))
+    };
+    let cancel = finish.clone();
+    win.on_cancelled(move || drop(cancel()));
+    win.on_region_selected(move |x1, y1, x2, y2| {
+        if let Some((win, frame, select)) = finish() {
+            select(&win, frame, [x1, y1, x2, y2]);
+        }
+    });
+    win.set_shown(true);
+}
+
 /// V3 — F8 screenshot. Freezes the whole virtual desktop, shows a Lightshot-
 /// style selection overlay, and on release crops the frozen frame to the chosen
 /// region and hands it to `launch_vision_for_bgra`. Esc / right-click / a tiny
@@ -194,20 +195,14 @@ pub(crate) fn fire_f8_vision_capture(
     capture_overlay: &Rc<RefCell<Option<CaptureOverlay>>>,
     mode: vision::VisionMode,
 ) {
-    // Second F8 while an overlay is up → dismiss it FIRST (before resolving the
-    // provider), so a stuck overlay can ALWAYS be cleared — even if Vision was
-    // since switched to "off" in Settings. Escape hatch for a drag that lost its
-    // pointer-up.
+    // Dismiss before checking the provider, even if it is now disabled.
+    if let Some(win) = capture_overlay
+        .borrow()
+        .as_ref()
+        .filter(|win| win.get_shown())
     {
-        let b = capture_overlay.borrow();
-        if let Some(win) = b.as_ref() {
-            if win.get_shown() {
-                win.set_shown(false);
-                let _ = win.hide();
-                diag!("[overlay-host] F8: capture overlay dismissed");
-                return;
-            }
-        }
+        win.invoke_cancelled();
+        return;
     }
     // The VLM modes need a configured vision endpoint. OCR uses the platform's
     // local engine (Tesseract on Windows, Apple Vision on macOS), so it remains
@@ -225,8 +220,8 @@ pub(crate) fn fire_f8_vision_capture(
             events,
             cfg,
             "vision_off",
-            "Скриншоты выключены. Выберите модель в Настройки > Скриншоты (F8).",
-            "Screenshots are off. Choose a model in Settings > Screenshots (F8).",
+            "Скриншоты выключены. Выберите модель в Настройки > Скриншоты.",
+            "Screenshots are off. Choose a model in Settings > Screenshots.",
         );
         diag!("[overlay-host] F8: vision off and no local OCR — notice shown");
         return;
@@ -240,8 +235,8 @@ pub(crate) fn fire_f8_vision_capture(
                 events,
                 cfg,
                 "screen_capture_restart",
-                "Доступ к записи экрана выдан. Полностью закройте и снова откройте Suflyor, затем повторите F8.",
-                "Screen Recording access was granted. Fully quit and reopen Suflyor, then try F8 again.",
+                "Доступ к записи экрана выдан. Полностью закройте и снова откройте Suflyor, затем повторите снимок экрана.",
+                "Screen Recording access was granted. Fully quit and reopen Suflyor, then try capturing again.",
             );
             return;
         }
@@ -355,19 +350,17 @@ pub(crate) fn fire_f8_vision_capture(
         let hidden = slint_replay::win32::hide_own_windows();
         let frozen = slint_replay::capture::capture_virtual_desktop();
         slint_replay::win32::show_windows(&hidden);
-        let (frozen, vx, vy) = match frozen {
-            Ok(x) => x,
-            Err(e) => {
-                diag!("[overlay-host] F8: virtual capture failed: {e}");
-                spawn_vision_notice(
+        let show_capture_failure = || {
+            spawn_vision_notice(
                 events,
                 cfg,
                 "screen_capture_failed",
-                "Не удалось получить кадр экрана. Полностью закройте и снова откройте Suflyor, затем повторите F8.",
-                "Couldn't capture the screen. Fully quit and reopen Suflyor, then try F8 again.",
+                "Не удалось получить кадр экрана. Полностью закройте и снова откройте Suflyor, затем повторите снимок экрана.",
+                "Couldn't capture the screen. Fully quit and reopen Suflyor, then try capturing again.",
             );
-                return;
-            }
+        };
+        let Ok((frozen, vx, vy)) = frozen else {
+            return show_capture_failure();
         };
         let (fw, fh) = (frozen.width, frozen.height);
         diag!(
@@ -377,21 +370,16 @@ pub(crate) fn fire_f8_vision_capture(
                 .map(|m| (m.left, m.top, m.right, m.bottom))
                 .collect::<Vec<_>>()
         );
-        let img = bgra_to_slint_image(&frozen.bgra, fw, fh);
 
         // Reuse the PERSISTENT, pre-stealthed overlay (created at startup). Its
         // WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW persist across hide/show, so it
         // shows flash-free: never visible on a screen-share, never in the taskbar.
         let b = capture_overlay.borrow();
         let Some(win) = b.as_ref() else {
-            eprintln!("[overlay-host] F8: capture overlay not initialised");
-            return;
+            return show_capture_failure();
         };
-        win.set_frozen(img);
-        win.set_dragging(false); // clear any stale selection rect from a prior capture
-                                 // Seed the capture overlay's mode: Shift+F8 → translate; plain F8 →
-                                 // describe OR test-practice (per the Settings toggle, resolved by the
-                                 // caller). The on-overlay tap can still flip to translate before drag.
+        win.set_frozen(bgra_to_slint_image(&frozen.bgra, fw, fh));
+        win.set_dragging(false);
         win.set_translate_mode(mode == vision::VisionMode::Translate);
         win.set_practice_mode(mode == vision::VisionMode::TestPractice);
         // Geometry is set on the still-hidden window, then show() lands it there.
@@ -411,7 +399,10 @@ pub(crate) fn fire_f8_vision_capture(
             win.window()
                 .set_position(slint::LogicalPosition::new(vx as f32, vy as f32));
         }
-        let _ = win.show();
+        if win.show().is_err() {
+            win.set_frozen(slint::Image::default());
+            return show_capture_failure();
+        }
         let window_scale = win.window().scale_factor().max(0.1);
         #[cfg(windows)]
         let capture_scale = window_scale;
@@ -422,46 +413,30 @@ pub(crate) fn fire_f8_vision_capture(
          window-scale={window_scale} capture-scale={capture_scale}"
         );
 
-        // Share the frozen frame into the region callback (UI thread only → Rc ok).
-        let frozen_rc = Rc::new(frozen);
         {
-            let weak_self = win.as_weak();
-            let frozen_c = frozen_rc.clone();
             let bridge_c = bridge.clone();
             let events_c = events.clone();
             let rt_c = slint_rt.clone();
             let h_c = rt_handle.clone();
             let tiles_c = tiles.clone();
             let wo_c = weak_overlay.clone();
-            let ep_c = ep.clone();
             let cfg_c = cfg.clone();
-            win.on_region_selected(move |x1, y1, x2, y2| {
-                // Read the overlay's mode BEFORE hiding it (Shift+F8 seeds it; the
-                // on-overlay Describe/Translate toggle can override before drag).
-                let mode = if let Some(w) = weak_self.upgrade() {
-                    // OCR (Ctrl+F8 read-aloud) is NOT an on-overlay toggle — the
-                    // requested mode wins so a tap can't collapse it to Describe.
-                    // Otherwise translate-mode takes precedence (a tap toggles it).
-                    let m = if matches!(mode, vision::VisionMode::Ocr) {
-                        vision::VisionMode::Ocr
-                    } else if w.get_translate_mode() {
-                        vision::VisionMode::Translate
-                    } else if w.get_practice_mode() {
-                        vision::VisionMode::TestPractice
-                    } else {
-                        vision::VisionMode::Describe
-                    };
-                    w.set_shown(false);
-                    let _ = w.hide();
-                    m
-                } else {
+            bind_capture_frame(win, frozen, move |w, frame, [x1, y1, x2, y2]| {
+                // OCR has its own shortcut. A mode toggle only changes VLM requests.
+                let mode = if mode == vision::VisionMode::Ocr {
                     mode
+                } else if w.get_translate_mode() {
+                    vision::VisionMode::Translate
+                } else if w.get_practice_mode() {
+                    vision::VisionMode::TestPractice
+                } else {
+                    vision::VisionMode::Describe
                 };
                 // Windows GDI frames use physical pixels; the macOS frame is
                 // deliberately one image pixel per logical ScreenCaptureKit point.
                 let to_px = |v: f32| (v * capture_scale).round().max(0.0) as u32;
-                let (px1, py1) = (to_px(x1), to_px(y1));
-                let (px2, py2) = (to_px(x2), to_px(y2));
+                let (px1, py1) = (to_px(x1).min(fw), to_px(y1).min(fh));
+                let (px2, py2) = (to_px(x2).min(fw), to_px(y2).min(fh));
                 let (cw, ch) = (px2.saturating_sub(px1), py2.saturating_sub(py1));
                 // Audit (F8 #4): reject a tiny/degenerate region BEFORE crop_bgra — its
                 // `.max(1)` would otherwise coerce it into a 1×1 buffer and launch a
@@ -477,32 +452,12 @@ pub(crate) fn fire_f8_vision_capture(
                     );
                     return;
                 }
-                let cropped = slint_replay::capture::crop_bgra(&frozen_c, px1, py1, cw, ch);
+                let cropped = slint_replay::capture::crop_bgra(&frame, px1, py1, cw, ch);
                 launch_vision_for_bgra(
-                    cropped,
-                    ep_c.clone(),
-                    mode,
-                    &bridge_c,
-                    &events_c,
-                    &cfg_c,
-                    &rt_c,
-                    &h_c,
-                    &tiles_c,
-                    &wo_c,
+                    cropped, ep, mode, &bridge_c, &events_c, &cfg_c, &rt_c, &h_c, &tiles_c, &wo_c,
                 );
             });
         }
-        {
-            let weak_self = win.as_weak();
-            win.on_cancelled(move || {
-                if let Some(w) = weak_self.upgrade() {
-                    w.set_shown(false);
-                    let _ = w.hide();
-                }
-            });
-        }
-
-        win.set_shown(true);
         // The persistent HWND exists, so grab_hwnd works synchronously here. winit
         // re-applies the window's ex-style on show() (it drops WS_EX_TOOLWINDOW, so
         // the taskbar button would reappear) — and the pre-create WDA affinity must
@@ -557,16 +512,13 @@ fn vision_tile_copy(
     is_ru: bool,
 ) -> (&'static str, &'static str, &'static str, &'static str) {
     match (mode, is_ru) {
-        (vision::VisionMode::Translate, true) => (
-            "Перевод",
-            "vision · перевод…",
-            "Shift+F8 перевод",
-            "Перевожу…",
-        ),
+        (vision::VisionMode::Translate, true) => {
+            ("Перевод", "vision · перевод…", "перевод", "Перевожу…")
+        }
         (vision::VisionMode::Translate, false) => (
             "Translation",
             "vision · translating…",
-            "Shift+F8 translate",
+            "translate",
             "Translating…",
         ),
         (vision::VisionMode::TestPractice, true) => (
@@ -581,30 +533,24 @@ fn vision_tile_copy(
             "Practice",
             "Solving question…",
         ),
-        (vision::VisionMode::Describe, true) => (
-            "Скриншот",
-            "vision · анализ…",
-            "F8 vision",
-            "Распознаю экран…",
-        ),
+        (vision::VisionMode::Describe, true) => {
+            ("Скриншот", "vision · анализ…", "vision", "Распознаю экран…")
+        }
         (vision::VisionMode::Describe, false) => (
             "Screenshot",
             "vision · analyzing…",
-            "F8 vision",
+            "vision",
             "Analyzing screen…",
         ),
         (vision::VisionMode::Ocr, true) => (
             "Текст с экрана",
             "vision · текст…",
-            "Ctrl+F8 текст",
+            "текст",
             "Распознаю текст…",
         ),
-        (vision::VisionMode::Ocr, false) => (
-            "Screen text",
-            "vision · text…",
-            "Ctrl+F8 text",
-            "Recognizing text…",
-        ),
+        (vision::VisionMode::Ocr, false) => {
+            ("Screen text", "vision · text…", "text", "Recognizing text…")
+        }
     }
 }
 
@@ -667,141 +613,24 @@ pub(crate) fn launch_vision_for_bgra(
         lang: SharedString::from(""),
         marked: false,
     }])));
-    let weak_close = tile.as_weak();
-    let vec_for_close = tiles.clone();
-    let weak_overlay_close = weak_overlay.clone();
-    let bridge_for_close = bridge.clone();
-    tile.on_close_clicked(move || {
-        super::abort_tile_stream(tile_id);
-        if let Some(t) = weak_close.upgrade() {
-            bridge_for_close.cancel_tile_request(&t);
-            // Closing the tile that's being read aloud must silence it.
-            super::stop_if_speaking(t.get_convo_id());
-            // FIX #8 — prune this tile's conversation (no-op if none).
-            bridge_for_close.drop_conversation(t.get_convo_id());
-            let sequence = t.get_sequence();
-            let _ = t.hide();
-            slint_replay::win32::force_hide(t.window());
-            vec_for_close
-                .borrow_mut()
-                .retain(|item| item.get_sequence() != sequence);
-            refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-        }
-    });
-    let weak_pin = tile.as_weak();
-    tile.on_pin_clicked(move || {
-        if let Some(t) = weak_pin.upgrade() {
-            let new = !t.get_pinned();
-            t.set_pinned(new);
-        }
-    });
-    let weak_max = tile.as_weak();
-    tile.on_maximize_clicked(move || {
-        if let Some(t) = weak_max.upgrade() {
-            let Ok(hwnd) = grab_hwnd(t.window()) else {
-                return;
-            };
-            toggle_tile_maximize(hwnd, &t);
-        }
-    });
-    // V5 — follow-up: a question typed in the tile continues the dialog ABOUT the
-    // screenshot via the VISION endpoint (use_vision = true). The conversation
-    // PttStreamSink seeds on done already carries the image.
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        tile.on_followup_submitted(move |q| {
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                conversation_route,
-            );
-        });
+    super::wire_answer_close(&tile, bridge, tiles);
+    super::wire_answer_dialog(
+        &tile,
+        conversation_route,
+        !uses_local_ocr,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
+    );
+    if mode != vision::VisionMode::Ocr && (mlx_pending || ep.as_ref().is_some_and(|e| e.is_local)) {
+        super::wire_escalate(&tile, None, bridge, events, slint_rt, rt_handle);
     }
-    // V5 — 🔄 regenerate: re-run the screenshot query (vision endpoint) for a
-    // longer / different answer when the first one was too short.
-    tile.set_can_regenerate(true);
-    {
-        let weak_re = tile.as_weak();
-        let bridge_re = bridge.clone();
-        let events_re = events.clone();
-        let cfg_re = cfg.clone();
-        let slint_rt_re = slint_rt.clone();
-        let rt_handle_re = rt_handle.clone();
-        tile.on_regenerate_clicked(move || {
-            fire_regenerate(
-                convo_id,
-                weak_re.clone(),
-                &bridge_re,
-                &events_re,
-                &cfg_re,
-                &slint_rt_re,
-                &rt_handle_re,
-                AskRoute::Vision,
-            );
-        });
-    }
-    // ТЗ 2026-07-06 (B) — 🧠 escalate: re-send the SAME screenshot to the smart
-    // cloud. No stashing needed: the conversation already holds the base64 image
-    // (PttStreamSink seeds it on Done) and `fire_regenerate` re-sends a 1-turn
-    // convo verbatim. One-shot: vision tiles have no shared LiveRoute, so later
-    // follow-ups return to the Vision endpoint. Gate mirrors `wire_escalate` but
-    // on the VISION endpoint: only offer when the answer was local (cloud→cloud
-    // is a no-op) AND a cloud bearer exists (no dead affordance), and never on
-    // the OCR path (platform-local text has no cloud upgrade; also covers the
-    // OCR→VLM fallback, which still enters this fn with mode == Ocr).
-    if (mlx_pending || ep.as_ref().is_some_and(|e| e.is_local))
-        && !cfg.read().ai_bearer.trim().is_empty()
-        && !matches!(mode, vision::VisionMode::Ocr)
-    {
-        tile.set_can_escalate(true);
-        let weak_es = tile.as_weak();
-        let bridge_es = bridge.clone();
-        let events_es = events.clone();
-        let cfg_es = cfg.clone();
-        let slint_rt_es = slint_rt.clone();
-        let rt_handle_es = rt_handle.clone();
-        tile.on_escalate_clicked(move || {
-            // Cloud badge — parity with the text tile's 🧠 (egress stays legible).
-            if let Some(t) = weak_es.upgrade() {
-                t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
-                    cfg_es.read().ui_is_ru(),
-                )));
-                t.set_trigger_tone(crate::ui::TileTone::Sky);
-            }
-            fire_regenerate(
-                convo_id,
-                weak_es.clone(),
-                &bridge_es,
-                &events_es,
-                &cfg_es,
-                &slint_rt_es,
-                &rt_handle_es,
-                AskRoute::Cloud,
-            );
-        });
-    }
-    // V5 — 🎤 voice follow-up (record → STT → ask via the VISION endpoint, so
-    // the spoken question stays about the screenshot; escalate above is one-shot
-    // and does not re-route this).
-    wire_voice_followup(&tile, convo_id, live_route(conversation_route), cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
     let weak_for_stream = tile.as_weak();
     let weak_for_title = tile.as_weak();
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 
     // ===== OCR (read-aloud) — platform-local engine, NOT the VLM =====
     // Keep both native engines off the UI thread. Windows still falls through
@@ -810,7 +639,7 @@ pub(crate) fn launch_vision_for_bgra(
         let weak_ocr = weak_for_stream.clone();
         let bridge_ocr = bridge.clone();
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
-        rt_handle.spawn(async move {
+        let task = rt_handle.spawn(async move {
             let res = tokio::task::spawn_blocking(move || run_local_ocr(&bgra, w, h)).await;
             let text = match res {
                 Ok(Ok(text)) => Ok(text),
@@ -827,11 +656,21 @@ pub(crate) fn launch_vision_for_bgra(
                     Err(None)
                 }
             };
-            let _ = slint::invoke_from_event_loop(move || match text {
-                Ok(text) => super::fill_ocr_tile(weak_ocr, convo_id, &bridge_ocr, &text, ui_is_ru),
-                Err(detail) => super::fill_ocr_error_tile(weak_ocr, ui_is_ru, detail.as_deref()),
+            let _ = slint::invoke_from_event_loop(move || {
+                if !super::tile_request_open(tile_id) {
+                    return;
+                }
+                match text {
+                    Ok(text) => {
+                        super::fill_ocr_tile(weak_ocr, convo_id, &bridge_ocr, &text, ui_is_ru)
+                    }
+                    Err(detail) => {
+                        super::fill_ocr_error_tile(weak_ocr, ui_is_ru, detail.as_deref())
+                    }
+                }
             });
         });
+        super::register_tile_stream(tile_id, task.abort_handle());
         return;
     }
 
@@ -935,10 +774,16 @@ pub(crate) fn launch_vision_for_bgra(
             overlay_backend::ai::microcents_to_usd(state.session_cost_microcents)
         });
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
+        let gateway = ep.is_unmetered_remote();
         let data_url = match tokio::task::spawn_blocking(move || {
             // Stringify the error inside the closure: Box<dyn Error> isn't Send,
             // but spawn_blocking requires a Send return.
-            slint_replay::capture::bgra_to_jpeg_data_url(&bgra, w, h).map_err(|e| e.to_string())
+            if gateway {
+                slint_replay::capture::p100_jpeg_data_url(&bgra, w, h)
+            } else {
+                slint_replay::capture::bgra_to_jpeg_data_url(&bgra, w, h)
+            }
+            .map_err(|e| e.to_string())
         })
         .await
         {
@@ -1041,13 +886,102 @@ mod tests {
     use super::vision_tile_copy;
     use overlay_backend::vision::VisionMode;
 
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn capture_drag_ignores_stray_up_and_delivers_first_rectangle() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use slint::{ComponentHandle, LogicalPosition};
+        use std::{cell::Cell, rc::Rc};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let overlay = super::CaptureOverlay::new().unwrap();
+        let selected = Rc::new(Cell::new(None));
+        let result = selected.clone();
+        overlay.on_region_selected(move |x1, y1, x2, y2| result.set(Some((x1, y1, x2, y2))));
+        let window = overlay.window();
+        window.set_size(slint::PhysicalSize::new(1024, 768));
+        overlay.show().unwrap();
+        window.dispatch_event(WindowEvent::WindowActiveChanged(false));
+        let button = PointerEventButton::Left;
+        let start = LogicalPosition::new(505., 366.);
+        let end = LogicalPosition::new(145., 246.);
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: start,
+            button,
+        });
+        assert_eq!(selected.get(), None);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: start,
+            button,
+        });
+        assert!(overlay.get_dragging());
+        window.dispatch_event(WindowEvent::PointerMoved { position: end });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: end,
+            button,
+        });
+        assert_eq!(selected.get(), Some((145., 246., 505., 366.)));
+        assert!(!overlay.get_dragging());
+
+        // Some window systems coalesce a fast drag into just a press and release.
+        selected.set(None);
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position: end,
+            button,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position: start,
+            button,
+        });
+        assert_eq!(selected.get(), Some((145., 246., 505., 366.)));
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn capture_drag_finishes_once_and_releases_both_images() {
+        use slint::ComponentHandle;
+        use std::{cell::Cell, rc::Rc};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let win = super::CaptureOverlay::new().unwrap();
+        let selected = Rc::new(Cell::new(0));
+        for cancel in [true, false] {
+            let frame = slint_replay::capture::CapturedBgra {
+                width: 20,
+                height: 20,
+                bgra: vec![33; 20 * 20 * 4],
+            };
+            win.set_frozen(super::bgra_to_slint_image(&frame.bgra, 20, 20));
+            win.show().unwrap();
+            let count = selected.clone();
+            super::bind_capture_frame(&win, frame, move |_, image, _| {
+                assert_eq!(image.bgra.len(), 20 * 20 * 4);
+                count.set(count.get() + 1);
+            });
+            assert!(win.get_shown());
+            win.set_dragging(true);
+            if cancel {
+                win.invoke_cancelled();
+            }
+            win.invoke_region_selected(0., 0., 20., 20.);
+            win.invoke_region_selected(0., 0., 20., 20.);
+            win.invoke_cancelled();
+            assert_eq!(selected.get(), i32::from(!cancel));
+            assert_eq!(Rc::strong_count(&selected), 1);
+            assert!(!win.get_shown() && !win.get_dragging());
+            assert_eq!(win.get_frozen().size().width, 0);
+        }
+    }
+
     #[test]
     fn fixable_ocr_failures_name_the_step_in_both_languages() {
         use overlay_backend::ocr::OcrFailure;
         let missing = OcrFailure::MissingLanguageData("tesseract-data-rus".into());
         assert_eq!(
             super::ocr_failure_text(&missing, false),
-            "Text recognition has no language data. Install tesseract-data-rus, then press Ctrl+F8 again."
+            "Text recognition has no language data. Install tesseract-data-rus, then try again."
         );
         assert!(super::ocr_failure_text(&missing, true).contains("Установите tesseract-data-rus"));
         assert!(super::ocr_failure_text(&OcrFailure::TimedOut, false).contains("smaller region"));

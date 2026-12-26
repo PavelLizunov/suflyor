@@ -46,7 +46,7 @@ pub struct AnalysisInput {
     pub target: Vec<Segment>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpenTileSummary {
     pub tile_id: u64,
     pub convo_id: i32,
@@ -192,19 +192,12 @@ impl AnalysisInput {
         let mut previous = Vec::new();
         for segment in self.context.iter().rev() {
             let normalized = normalizer.normalize(&segment.text);
-            let tail: String = normalized
-                .chars()
-                .rev()
-                .take(remaining)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            remaining = remaining.saturating_sub(tail.chars().count());
+            let tail = tail_chars(&normalized, remaining);
+            remaining -= tail.chars().count();
             previous.push(state_line(
                 "Previous",
                 segment.source,
-                &tail,
+                tail,
                 MAX_CONTEXT_CHARS,
             ));
             if remaining == 0 {
@@ -232,6 +225,15 @@ impl AnalysisInput {
     }
 }
 
+fn tail_chars(text: &str, limit: usize) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .nth(limit)
+        .map_or(0, |(i, ch)| i + ch.len_utf8());
+    &text[start..]
+}
+
 fn state_line(label: &str, source: SemanticSource, text: &str, limit: usize) -> String {
     let source = match source {
         SemanticSource::Mic => "mic",
@@ -254,14 +256,40 @@ fn tile_candidates(open_tiles: &[OpenTileSummary]) -> Vec<&OpenTileSummary> {
     tiles
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RoutingMode {
+    SingleDetector,
+    Hybrid,
+}
+
+// A keyword hit alone is not independent confirmation. Keep reported speech
+// and unfinished fragments out of the confidence override.
+fn rules_confirm(text: &str) -> bool {
+    !text.contains(['"', '«', '»', '‘', '’', '`'])
+        && !text_rules::unfinished(text)
+        && matches!(
+            crate::runtime::detect_trigger(text, ""),
+            Some(crate::runtime::Trigger::Question(_))
+        )
+}
+
 fn route(
+    mode: RoutingMode,
     input: &AnalysisInput,
     context: &[Segment],
     intent: Intent,
     answer_probability: f64,
     suggested_target: SuggestedTarget,
 ) -> Analysis {
-    let context = if intent == Intent::FollowUp {
+    let original = input.original();
+    // The model sometimes labels a contextual question ("How does that
+    // work?") as a task. Keep the actual preceding speech in that case.
+    let contextual = mode == RoutingMode::Hybrid
+        && matches!(intent, Intent::Task | Intent::Question)
+        && !context.is_empty()
+        && text_rules::has_bare_reference(&original)
+        && rules_confirm(&original);
+    let context = if intent == Intent::FollowUp || contextual {
         context
     } else {
         &[]
@@ -280,27 +308,48 @@ fn route(
         return analysis;
     }
 
-    let original = input.original();
     let mut seen = BTreeSet::new();
-    for text in text_rules::question_spans(&original) {
+    // A hard STT cut may have inserted a question mark inside one turn.
+    // Splitting on that mark would undo the buffer's continuation decision.
+    let spans = if input.target.len() > 1 {
+        vec![original.as_str()]
+    } else {
+        text_rules::question_spans(&original)
+    };
+    for text in spans {
         if !seen.insert(crate::text::collapse_ws(text).to_lowercase()) {
             continue;
         }
         let mut review_reasons = Vec::new();
-        if answer_probability < READY_PROBABILITY {
+        // Only positive, completed model decisions reach this loop. Check
+        // each span independently so one question cannot confirm a sibling.
+        let confirmed = mode == RoutingMode::Hybrid
+            && (answer_probability < READY_PROBABILITY || suggested_target.needs_review())
+            && rules_confirm(text);
+        if answer_probability < READY_PROBABILITY && !confirmed {
             review_reasons.push(ReviewReason::UnclearMeaning);
         }
         if text_rules::has_interleaved_scripts(text) || text_rules::ends_in_bare_contrast(text) {
             review_reasons.push(ReviewReason::AmbiguousTranscript);
         }
+        // Agreement confirms the question, never a guess about which tile
+        // to continue. With context, offer a separate answer instead.
+        let mut target = suggested_target.clone();
+        if target.needs_review() {
+            match target {
+                SuggestedTarget::Tile { probability, .. } if confirmed && !context.is_empty() => {
+                    target = SuggestedTarget::Unresolved { probability };
+                    analysis.suggested_target = target.clone();
+                }
+                SuggestedTarget::NewTile { .. } if confirmed && !context.is_empty() => {}
+                _ => review_reasons.push(ReviewReason::AmbiguousTileTarget),
+            }
+        }
         if context.is_empty()
-            && !matches!(suggested_target, SuggestedTarget::Tile { .. })
+            && !matches!(target, SuggestedTarget::Tile { .. })
             && text_rules::has_bare_reference(text)
         {
             review_reasons.push(ReviewReason::MissingReferent);
-        }
-        if suggested_target.needs_review() {
-            review_reasons.push(ReviewReason::AmbiguousTileTarget);
         }
         let destination = if review_reasons.is_empty() {
             &mut analysis.questions
@@ -316,10 +365,181 @@ fn route(
                 .map(|segment| segment.id)
                 .collect(),
             review_reasons,
-            suggested_target: suggested_target.clone(),
+            suggested_target: target,
         });
     }
     analysis
+}
+
+fn intact_turn(text: &str) -> bool {
+    !text_rules::unfinished(text)
+        && !text_rules::has_interleaved_scripts(text)
+        && !text_rules::ends_in_bare_contrast(text)
+        && !text.contains(['"', '«', '»', '‘', '’', '`'])
+}
+
+/// A second, local decision after a quiet interval. Only call this for a
+/// successful hybrid model result. Hard cuts and fallback never enter here.
+pub fn after_pause(input: &AnalysisInput, first: &Analysis) -> Option<Analysis> {
+    if !first.questions.is_empty() || input.target.len() != 1 {
+        return None;
+    }
+    let text = input.target.first()?.text.trim();
+    if !intact_turn(text) {
+        return None;
+    }
+    let context = &input.context;
+    let (intent, target) = match first.intent {
+        Intent::Incomplete if text_rules::complete_example_request(text) => {
+            let intent = if context.is_empty() {
+                Intent::Task
+            } else {
+                Intent::FollowUp
+            };
+            (intent, SuggestedTarget::NewTile { probability: 1.0 })
+        }
+        // Knowing that someone asked a question does not identify which of
+        // the earlier topics they meant. Keep both in the transcript.
+        Intent::Incomplete if !context.is_empty() && text_rules::contextual_question(text) => (
+            Intent::FollowUp,
+            SuggestedTarget::Unresolved { probability: 1.0 },
+        ),
+        Intent::FollowUp
+            if !context.is_empty()
+                && text_rules::conditional_followup(text)
+                && matches!(first.suggested_target, SuggestedTarget::Tile { .. })
+                && first.review_only_questions.len() == 1
+                && first.review_only_questions[0]
+                    .review_reasons
+                    .iter()
+                    .all(|reason| {
+                        matches!(
+                            reason,
+                            ReviewReason::UnclearMeaning | ReviewReason::AmbiguousTileTarget
+                        )
+                    }) =>
+        {
+            let target = if first.suggested_target.needs_review() {
+                SuggestedTarget::Unresolved { probability: 1.0 }
+            } else {
+                first.suggested_target.clone()
+            };
+            (Intent::FollowUp, target)
+        }
+        _ => return None,
+    };
+    // These are rule decisions. A separate answer can use the conversation
+    // without attaching to an uncertain or closed tile.
+    let result = route(
+        RoutingMode::SingleDetector,
+        input,
+        context,
+        intent,
+        1.0,
+        SuggestedTarget::NewTile { probability: 1.0 },
+    );
+    with_single_target(result, target)
+}
+
+fn with_single_target(mut result: Analysis, target: SuggestedTarget) -> Option<Analysis> {
+    let [question] = result.questions.as_mut_slice() else {
+        return None;
+    };
+    if !result.review_only_questions.is_empty() {
+        return None;
+    }
+    result.suggested_target = target.clone();
+    question.suggested_target = target;
+    Some(result)
+}
+
+/// Keep the model's readiness score. Only route a single intact follow-up,
+/// never guess the target for fragments, quotes or multiple questions.
+fn hybrid_followup(
+    input: &AnalysisInput,
+    context: &[Segment],
+    intent: Intent,
+    probability: f64,
+    candidates: &[&OpenTileSummary],
+    normalizer: &TermNormalizer,
+) -> Option<Analysis> {
+    let [segment] = input.target.as_slice() else {
+        return None;
+    };
+    let previous = tail_chars(&context.last()?.text, MAX_CONTEXT_CHARS);
+    let text = segment.text.trim();
+    if candidates.is_empty()
+        || !matches!(intent, Intent::FollowUp | Intent::Question | Intent::Task)
+        || !intact_turn(text)
+        || text_rules::question_spans(text).len() != 1
+        || text_rules::has_interleaved_scripts(previous)
+    {
+        return None;
+    }
+    let target = text_rules::followup_target(
+        &normalizer.normalize(text),
+        &normalizer.normalize(previous),
+        intent,
+        candidates,
+    )?;
+    // The topic hint never confirms the question itself. Keep an uncertain
+    // answer on the normal model path, including the pause check.
+    let result = route(
+        RoutingMode::Hybrid,
+        input,
+        context,
+        Intent::FollowUp,
+        probability,
+        SuggestedTarget::NewTile { probability: 1.0 },
+    );
+    with_single_target(result, target)
+}
+
+/// The same gate is used by the live buffer and the offline comparison.
+/// Only a self-contained, completed question can bypass the model. A hard
+/// audio cut is stronger evidence of a continuation than STT punctuation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum HybridStep {
+    Context,
+    Ready,
+    Hold,
+    Model,
+}
+
+pub fn hybrid_step(
+    input: &AnalysisInput,
+    forced_cut: bool,
+    normalizer: &TermNormalizer,
+) -> HybridStep {
+    let Some(last) = input.target.last() else {
+        return HybridStep::Context;
+    };
+    let text = last.text.trim();
+    let continuation = input.target.len() > 1;
+    if forced_cut
+        || (text_rules::unfinished(text)
+            && (continuation || crate::runtime::looks_like_real_speech(text)))
+    {
+        return HybridStep::Hold;
+    }
+    if continuation {
+        return HybridStep::Model;
+    }
+    if text_rules::should_skip_model_inference(text, false) {
+        return HybridStep::Context;
+    }
+    let normalized = normalizer.normalize(text);
+    if text.ends_with('?')
+        && !text.contains(['"', '«', '»', '‘', '’', '`'])
+        && text_rules::standalone_question(&normalized)
+        && !text_rules::has_interleaved_scripts(text)
+        && !text_rules::ends_in_bare_contrast(text)
+        && text_rules::classify_rules(&normalized, "") == Intent::Question
+    {
+        HybridStep::Ready
+    } else {
+        HybridStep::Model
+    }
 }
 
 /// Deterministic, offline baseline. Probabilities here indicate rule confidence, not model scores.
@@ -347,7 +567,14 @@ pub fn analyze_rules(
     } else {
         0.0
     };
-    Ok(route(input, &input.context, intent, probability, target))
+    Ok(route(
+        RoutingMode::SingleDetector,
+        input,
+        &input.context,
+        intent,
+        probability,
+        target,
+    ))
 }
 
 /// Owns one local server and processes one classification request at a time.
@@ -355,6 +582,7 @@ pub struct SemanticEngine {
     server: server::Server,
     request_timeout: Duration,
     request_in_flight: bool,
+    calls: u64,
 }
 
 impl SemanticEngine {
@@ -412,6 +640,7 @@ impl SemanticEngine {
                     CPU_TIMEOUT
                 },
                 request_in_flight: false,
+                calls: 0,
             })
         })
         .await
@@ -424,13 +653,38 @@ impl SemanticEngine {
         open_tiles: &[OpenTileSummary],
         normalizer: &TermNormalizer,
     ) -> Result<Analysis> {
+        self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
+            .await
+    }
+
+    /// Offline comparison needs the raw model, including on backchannels.
+    pub async fn analyze_model_only(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+    ) -> Result<Analysis> {
+        self.analyze_inner(input, open_tiles, normalizer, RoutingMode::SingleDetector)
+            .await
+    }
+
+    async fn analyze_inner(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+        mode: RoutingMode,
+    ) -> Result<Analysis> {
         if self.request_in_flight {
             self.server.stop();
             bail!("previous semantic request was cancelled");
         }
         input.validate()?;
-        if text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1) {
+        if mode == RoutingMode::Hybrid
+            && text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1)
+        {
             return Ok(route(
+                mode,
                 input,
                 &[],
                 Intent::Statement,
@@ -441,11 +695,27 @@ impl SemanticEngine {
         let (state, context) = input.classification_state(normalizer)?;
 
         self.request_in_flight = true;
+        self.calls += 1;
         let response =
             tokio::time::timeout(self.request_timeout, self.server.classify_route(&state)).await;
         let (intent, probability) = self.finish_request(response)?;
+        let candidates = if intent == Intent::FollowUp
+            || (mode == RoutingMode::Hybrid
+                && !context.is_empty()
+                && matches!(intent, Intent::Question | Intent::Task))
+        {
+            tile_candidates(open_tiles)
+        } else {
+            Vec::new()
+        };
+        if mode == RoutingMode::Hybrid {
+            if let Some(analysis) =
+                hybrid_followup(input, context, intent, probability, &candidates, normalizer)
+            {
+                return Ok(analysis);
+            }
+        }
         let target = if intent == Intent::FollowUp {
-            let candidates = tile_candidates(open_tiles);
             if candidates.is_empty() {
                 if text_rules::has_bare_reference(&input.original()) && context.is_empty() {
                     SuggestedTarget::Unresolved { probability: 1.0 }
@@ -454,6 +724,7 @@ impl SemanticEngine {
                 }
             } else {
                 self.request_in_flight = true;
+                self.calls += 1;
                 let target = tokio::time::timeout(
                     self.request_timeout,
                     self.server.classify_target_tile(&state, &candidates),
@@ -464,7 +735,7 @@ impl SemanticEngine {
         } else {
             SuggestedTarget::NewTile { probability: 1.0 }
         };
-        Ok(route(input, context, intent, probability, target))
+        Ok(route(mode, input, context, intent, probability, target))
     }
 
     fn finish_request<Value>(
@@ -486,6 +757,11 @@ impl SemanticEngine {
                 bail!("semantic request timed out");
             }
         }
+    }
+
+    /// Includes the separate tile matching request for follow-ups.
+    pub fn inference_calls(&self) -> u64 {
+        self.calls
     }
 
     fn is_running(&mut self) -> bool {
@@ -521,6 +797,401 @@ mod tests {
     }
 
     #[test]
+    fn joined_question_is_not_split_again_at_stt_punctuation() {
+        let input = AnalysisInput {
+            context: vec![],
+            target: vec![
+                segment(1, "Как выбрать узел?"),
+                segment(2, "Как учесть его нагрузку?"),
+            ],
+        };
+        let analysis = route(
+            RoutingMode::SingleDetector,
+            &input,
+            &[],
+            Intent::Question,
+            1.0,
+            SuggestedTarget::NewTile { probability: 1.0 },
+        );
+        assert_eq!(analysis.questions.len(), 1);
+        assert_eq!(analysis.questions[0].source_segment_ids, [1, 2]);
+        assert_eq!(analysis.questions[0].text, input.original());
+    }
+
+    #[test]
+    fn hybrid_gate_preserves_continuations_and_short_followups() {
+        use HybridStep::*;
+        let gate = |text, forced, joined| {
+            let mut input = AnalysisInput {
+                target: vec![segment(2, text)],
+                context: vec![],
+            };
+            if joined {
+                input
+                    .target
+                    .insert(0, segment(1, "Если два узла недоступны,"));
+            }
+            hybrid_step(&input, forced, &TermNormalizer::default())
+        };
+        for text in [
+            "Угу",
+            "ага, понял",
+            "Да, хорошо, поняла",
+            "угу?",
+            "?",
+            "мм?",
+            "Yeah, got it.",
+        ] {
+            assert_eq!(gate(text, false, false), Context, "{text}");
+        }
+        let clear = "Как работает балансировка нагрузки?";
+        assert_eq!(gate(clear, false, false), Ready);
+        assert_eq!(gate(clear, true, false), Hold);
+        assert_eq!(gate(clear, false, true), Model);
+        assert_eq!(gate("да", false, true), Model);
+        for text in [
+            "Как работает балансировка…",
+            "Как работает балансировка...",
+            "Что случится при",
+            "Если сервис упал, то?",
+            "Какие индексы,",
+        ] {
+            assert_eq!(gate(text, false, false), Hold, "{text}");
+        }
+        for text in [
+            "А почему?",
+            "Как так?",
+            "А если нет?",
+            "Когда применять индексы",
+            "Опишите алгоритм.",
+            "Как это работает?",
+            "Это правда?",
+            "А как это проверить до выката?",
+            "И как это влияет на консистентность?",
+            "What happens if that falls behind?",
+        ] {
+            assert_eq!(gate(text, false, false), Model, "{text}");
+        }
+    }
+
+    #[test]
+    fn hybrid_requires_two_positive_decisions_for_a_low_score() {
+        let input = AnalysisInput {
+            context: vec![],
+            target: vec![segment(1, "Когда применять индексы")],
+        };
+        let classify = |mode, intent| {
+            route(
+                mode,
+                &input,
+                &[],
+                intent,
+                0.53,
+                SuggestedTarget::NewTile { probability: 1.0 },
+            )
+        };
+        let raw = classify(RoutingMode::SingleDetector, Intent::Question);
+        assert!(raw.questions.is_empty());
+        assert_eq!(
+            raw.review_only_questions[0].review_reasons,
+            [ReviewReason::UnclearMeaning]
+        );
+        let confirmed = classify(RoutingMode::Hybrid, Intent::Question);
+        assert_eq!(confirmed.questions.len(), 1);
+        assert_eq!(confirmed.answer_probability, 0.53);
+        assert!(confirmed.review_only_questions.is_empty());
+        for intent in [Intent::Incomplete, Intent::Statement] {
+            let skipped = classify(RoutingMode::Hybrid, intent);
+            assert!(skipped.questions.is_empty());
+            assert!(skipped.review_only_questions.is_empty());
+        }
+    }
+
+    #[test]
+    fn agreement_preserves_context_without_guessing_a_destination() {
+        let input = AnalysisInput {
+            context: vec![segment(1, "We use idempotency keys.")],
+            target: vec![segment(2, "How does that work?")],
+        };
+        let classify = |context: &[Segment], intent, target| {
+            route(RoutingMode::Hybrid, &input, context, intent, 0.58, target)
+        };
+        let new = SuggestedTarget::NewTile { probability: 1.0 };
+        let orphan = classify(&[], Intent::Task, new.clone());
+        assert!(orphan.questions.is_empty());
+        assert_eq!(
+            orphan.review_only_questions[0].review_reasons,
+            [ReviewReason::MissingReferent]
+        );
+        let contextual = classify(&input.context, Intent::Task, new);
+        assert_eq!(contextual.questions[0].source_segment_ids, [2, 1]);
+        assert_eq!(contextual.context_segments[0].id, 1);
+
+        let weak = SuggestedTarget::for_tile(&tile(3, 5), 0.4);
+        let separate = classify(&input.context, Intent::FollowUp, weak);
+        assert_eq!(separate.questions.len(), 1);
+        assert!(matches!(
+            separate.questions[0].suggested_target,
+            SuggestedTarget::Unresolved { .. }
+        ));
+        let unresolved = classify(
+            &input.context,
+            Intent::FollowUp,
+            SuggestedTarget::Unresolved { probability: 0.9 },
+        );
+        assert!(unresolved.questions.is_empty());
+        let strong = SuggestedTarget::for_tile(&tile(3, 5), 0.9);
+        let attached = classify(&input.context, Intent::FollowUp, strong.clone());
+        assert_eq!(attached.questions[0].suggested_target, strong);
+    }
+
+    #[test]
+    fn pause_recheck_preserves_ambiguity_and_rejects_dangling_requests() {
+        let recheck = |text, context: Vec<Segment>| {
+            let input = AnalysisInput {
+                target: vec![segment(2, text)],
+                context,
+            };
+            let first = route(
+                RoutingMode::Hybrid,
+                &input,
+                &input.context,
+                Intent::Incomplete,
+                0.3,
+                SuggestedTarget::NewTile { probability: 1.0 },
+            );
+            after_pause(&input, &first)
+        };
+        for text in ["А вот у него какое окно?", "А у них какие сроки"]
+        {
+            assert!(recheck(text, vec![]).is_none());
+            let result = recheck(text, vec![segment(1, "Обсуждаем два сервиса.")]).unwrap();
+            assert!(matches!(
+                result.questions[0].suggested_target,
+                SuggestedTarget::Unresolved { .. }
+            ));
+            assert_eq!(result.questions[0].source_segment_ids, [2, 1]);
+        }
+        for text in [
+            "Можете привести",
+            "Можете показать пример для",
+            "А если CPU тормозит",
+            "Он сказал «Можете дать пример?»",
+            "Можете дать пример…",
+        ] {
+            assert!(
+                recheck(text, vec![segment(1, "Предыдущая тема")]).is_none(),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_comparisons_require_a_referent() {
+        for text in ["А что в другом?", "А как во втором?", "Что на первом?"]
+        {
+            assert!(text_rules::has_bare_reference(text));
+        }
+        assert!(!text_rules::has_bare_reference(
+            "Что во втором разделе документа?"
+        ));
+        let input = AnalysisInput {
+            context: vec![segment(1, "У приложения два режима.")],
+            target: vec![segment(2, "А что в другом?")],
+        };
+        let result = route(
+            RoutingMode::Hybrid,
+            &input,
+            &input.context,
+            Intent::Question,
+            0.53,
+            SuggestedTarget::NewTile { probability: 1.0 },
+        );
+        assert_eq!(result.questions[0].source_segment_ids, [2, 1]);
+    }
+
+    #[test]
+    fn hybrid_does_not_override_transcript_problems_or_promote_unconfirmed_speech() {
+        for text in [
+            "Вчера мы обновили Terraform",
+            "Он спросил «Как проверить индексы?»",
+            "Если транзакция уже завершилась, то?",
+            "Как выбрать узел для",
+            "Как работает k8sсluster?",
+            "А что в другом?",
+        ] {
+            let input = AnalysisInput {
+                context: vec![],
+                target: vec![segment(1, text)],
+            };
+            let result = route(
+                RoutingMode::Hybrid,
+                &input,
+                &[],
+                Intent::Question,
+                0.51,
+                SuggestedTarget::NewTile { probability: 1.0 },
+            );
+            assert!(result.questions.is_empty(), "{text}");
+        }
+    }
+
+    #[test]
+    fn hybrid_topic_is_supported_by_speech_and_keeps_the_original_words() {
+        let mut calendar = tile(8, 2);
+        calendar.title = "Team calendar reminders".into();
+        let mut mail = tile(9, 1);
+        mail.title = "Mail server".into();
+        mail.excerpt = "outbox retry".into();
+        let normalizer = TermNormalizer::new("", "outbox=аутбокс");
+        let check = |prior, text, intent, score| {
+            let input = AnalysisInput {
+                context: vec![segment(2, prior)],
+                target: vec![segment(3, text)],
+            };
+            hybrid_followup(
+                &input,
+                &input.context,
+                intent,
+                score,
+                &[&calendar, &mail],
+                &normalizer,
+            )
+        };
+        let previous = "We enabled team calendar reminders.";
+        let reference = check(previous, "How does it work", Intent::Task, 0.91).unwrap();
+        assert_eq!(reference.intent, Intent::FollowUp);
+        assert_eq!(reference.answer_probability, 0.91);
+        assert_eq!(reference.questions[0].source_segment_ids, [3, 2]);
+        assert_eq!(reference.context_segments[0].text, previous);
+        assert!(matches!(
+            reference.suggested_target,
+            SuggestedTarget::Tile { tile_id: 8, .. }
+        ));
+        let mixed = "А если mail server отключит аутбокс";
+        let question = check(previous, mixed, Intent::Question, 0.94).unwrap();
+        assert_eq!(question.questions[0].text, mixed);
+        assert!(matches!(
+            question.questions[0].suggested_target,
+            SuggestedTarget::Tile { tile_id: 9, .. }
+        ));
+        let tied = check(
+            "Team calendar reminders or mail server retry?",
+            "How does it work?",
+            Intent::Question,
+            0.91,
+        )
+        .unwrap();
+        assert!(matches!(
+            tied.questions[0].suggested_target,
+            SuggestedTarget::Unresolved { .. }
+        ));
+        assert_eq!(tied.questions[0].suggested_target, tied.suggested_target);
+        let new = check(
+            previous,
+            "What about calendar access for external partners?",
+            Intent::FollowUp,
+            0.97,
+        )
+        .unwrap();
+        assert!(matches!(
+            new.suggested_target,
+            SuggestedTarget::NewTile { .. }
+        ));
+    }
+
+    #[test]
+    fn helper_verbs_cannot_outvote_the_topic_of_a_pronoun() {
+        let mut calendar = tile(8, 1);
+        calendar.title = "Team calendar reminders".into();
+        let mut mail = tile(9, 2);
+        mail.excerpt = "Use TLS to make SMTP work reliably".into();
+        let input = AnalysisInput {
+            context: vec![segment(1, "Enable team calendar reminders.")],
+            target: vec![segment(2, "What does it use and how does it work?")],
+        };
+        let result = hybrid_followup(
+            &input,
+            &input.context,
+            Intent::Question,
+            0.94,
+            &[&mail, &calendar],
+            &TermNormalizer::new("", ""),
+        )
+        .unwrap();
+        assert!(
+            matches!(
+                result.suggested_target,
+                SuggestedTarget::Tile { tile_id: 8, .. }
+            ),
+            "{:?}",
+            result.suggested_target
+        );
+    }
+
+    #[test]
+    fn hybrid_topic_abstains_on_weak_evidence_or_a_broken_turn() {
+        let mut card = tile(1, 1);
+        card.title = "office accounts".into();
+        let prior = "We discussed office accounts.";
+        for (previous, text, intent, probability) in [
+            (
+                "We visited the office.",
+                "How does that work?",
+                Intent::Question,
+                0.99,
+            ),
+            (prior, "How does that work?", Intent::Statement, 0.99),
+            (prior, "How does that work?", Intent::Incomplete, 0.99),
+            (prior, "And if office accounts", Intent::Task, 0.1),
+            (prior, "How does that work...", Intent::Task, 0.99),
+            (
+                prior,
+                "How does that work? Why use office accounts?",
+                Intent::FollowUp,
+                0.99,
+            ),
+            (
+                prior,
+                "How does that work with the new mobile plan?",
+                Intent::Task,
+                0.99,
+            ),
+            (
+                prior,
+                "What about «office accounts»?",
+                Intent::FollowUp,
+                0.99,
+            ),
+            (
+                prior,
+                "How does th\u{430}t work for office accounts?",
+                Intent::FollowUp,
+                0.99,
+            ),
+        ] {
+            let input = AnalysisInput {
+                context: vec![segment(2, previous)],
+                target: vec![segment(3, text)],
+            };
+            assert!(
+                hybrid_followup(
+                    &input,
+                    &input.context,
+                    intent,
+                    probability,
+                    &[&card],
+                    &TermNormalizer::default()
+                )
+                .is_none(),
+                "{text}"
+            );
+        }
+        assert_eq!(tail_chars("你好, ёж", 2), "ёж");
+        assert_eq!(tail_chars("ёж", 0), "");
+    }
+
+    #[test]
     fn only_six_unique_recent_tiles_are_candidates() {
         let mut tiles: Vec<_> = (1..=9).map(|id| tile(id, id * 1000)).collect();
         tiles.push(tile(7, 10_000));
@@ -542,6 +1213,7 @@ mod tests {
             SuggestedTarget::Unresolved { probability: 0.92 },
         ] {
             let analysis = route(
+                RoutingMode::SingleDetector,
                 &input,
                 &input.context,
                 Intent::FollowUp,
@@ -559,6 +1231,7 @@ mod tests {
             );
         }
         let strong = route(
+            RoutingMode::SingleDetector,
             &input,
             &input.context,
             Intent::FollowUp,

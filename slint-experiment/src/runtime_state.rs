@@ -77,6 +77,8 @@ pub struct SlintRuntime {
     pub journal: Option<Journal>,
 
     pub semantic_session: Option<overlay_backend::semantic_engine::live::LiveSemanticSession>,
+    // Kept distinct so automatic delivery never exposes a second manual queue.
+    pub(crate) auto_semantic: Option<overlay_backend::semantic_engine::live::LiveSemanticSession>,
     pub(crate) semantic_skip_mic: bool,
 
     /// v0.18.6 — the current session's id (the journal-file stem), set at
@@ -148,14 +150,8 @@ pub struct SlintRuntime {
     /// at most one runs at a time.
     pub session_name_inflight: bool,
 
-    /// Sliding window of recent tile-spawn timestamps for the
-    /// auto-detector rate-limit (drops triggers exceeding
-    /// `MAX_TILES_PER_MIN` in the last 60s).
-    pub recent_tile_triggers: VecDeque<Instant>,
-
-    /// Normalized recent question prefixes for the auto-detector
-    /// dedup (drops triggers that repeat within 60s).
-    pub recent_question_prefixes: Vec<(String, Instant)>,
+    /// One entry per accepted automatic question, shared by dedup and rate limiting.
+    pub(crate) recent_questions: VecDeque<(String, Instant)>,
 
     /// QA cache for the auto-detector — keys are model+lang+ctx-
     /// hashed question prefixes; values are (answer, insert
@@ -197,10 +193,18 @@ pub struct SlintRuntime {
 }
 
 impl SlintRuntime {
+    pub fn active_semantic(
+        &self,
+    ) -> Option<&overlay_backend::semantic_engine::live::LiveSemanticSession> {
+        self.semantic_session
+            .as_ref()
+            .or(self.auto_semantic.as_ref())
+    }
+
     pub fn update_semantic_mic_gate(&mut self, skip_mic: bool) {
         if self.semantic_skip_mic != skip_mic {
             self.semantic_skip_mic = skip_mic;
-            if let Some(semantic) = &self.semantic_session {
+            if let Some(semantic) = self.active_semantic() {
                 semantic.invalidate_pending();
             }
         }

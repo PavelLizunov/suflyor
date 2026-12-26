@@ -22,21 +22,24 @@ pub(super) fn endpoint_path(protocol: AiProtocol) -> Result<&'static str> {
     }
 }
 
-pub(super) fn authorize(
+/// Only attach credentials at dispatch. Keep the port permit until the
+/// request has been sent, including any connection setup or retry by reqwest.
+pub(super) async fn send(
     request: reqwest::RequestBuilder,
-    protocol: AiProtocol,
-    credential: &str,
-) -> reqwest::RequestBuilder {
-    match protocol {
-        AiProtocol::OpenAiCompatible if credential.is_empty() => request,
+    endpoint: &super::AiEndpoint,
+) -> reqwest::Result<reqwest::Response> {
+    let credential = crate::local_ai::port_auth::credential(&endpoint.base_url, &endpoint.bearer);
+    let request = match endpoint.protocol {
+        _ if credential.value.is_empty() => request,
         AiProtocol::OpenAiCompatible | AiProtocol::OpenAiResponses => {
-            request.bearer_auth(credential)
+            request.bearer_auth(credential.value)
         }
         AiProtocol::AnthropicMessages => request
-            .header("x-api-key", credential)
+            .header("x-api-key", credential.value)
             .header("anthropic-version", "2023-06-01"),
         AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => request,
-    }
+    };
+    request.send().await
 }
 
 pub(super) fn request_body(

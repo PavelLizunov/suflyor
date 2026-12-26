@@ -200,16 +200,14 @@ pub fn run_diarization_with_engine(
     on_progress: &impl Fn(Progress),
 ) -> Result<Diarization> {
     if engine == DiarEngine::Nemotron3 {
-        let wav = crate::recorder::recordings_dir()?
-            .join(session_id)
-            .join("system.wav");
-        guard_wav_len(&wav)?;
+        let prepared = prepare_system_audio(session_id)?;
         let duration = crate::session_audio::system_recording_ms(session_id)
             .context("recording duration unavailable")?;
         on_progress(Progress::Step(
             "NVIDIA Nemotron 3: определение говорящих (GPU, затем CPU при ошибке)…".into(),
         ));
-        let (segments, count, model_id) = crate::nemotron_diar::diarize(&wav, duration, cancel)?;
+        let (segments, count, model_id) =
+            crate::nemotron_diar::diarize(&prepared.wav, duration, cancel)?;
         return Ok(Diarization {
             session_id: session_id.into(),
             created_at_ms: crate::journal::now_unix_ms() as i64,
@@ -226,20 +224,15 @@ pub fn run_diarization_with_engine(
     let emb = crate::diar_install::emb_model_path()
         .filter(|p| p.is_file())
         .context("embedding model not installed")?;
-    let wav = crate::recorder::recordings_dir()?
-        .join(session_id)
-        .join("system.wav");
-    if !wav.is_file() {
-        bail!("no system-audio recording for this session");
-    }
-    guard_wav_len(&wav)?;
+    let prepared = prepare_system_audio(session_id)?;
+    let wav = prepared.wav.as_path();
 
     let exe = diarization_exe_path();
     let windows = system_windows(utts);
     let (segments, real_speakers) = if num_speakers > 0 {
         on_progress(Progress::Step("Определение говорящих…".to_string()));
         let pass = Instant::now();
-        let stdout = run_sidecar(&exe, &wav, &seg, &emb, num_speakers)?;
+        let stdout = run_sidecar(&exe, wav, &seg, &emb, num_speakers)?;
         log::info!(
             "diarization: fixed N={num_speakers} completed in {:.1}s",
             pass.elapsed().as_secs_f32()
@@ -254,7 +247,7 @@ pub fn run_diarization_with_engine(
                 "Автоподбор говорящих: {count}/{AUTO_MAX_SPEAKERS}…"
             )));
             let pass = Instant::now();
-            let stdout = run_sidecar(&exe, &wav, &seg, &emb, count)?;
+            let stdout = run_sidecar(&exe, wav, &seg, &emb, count)?;
             log::info!(
                 "diarization: auto N={count} completed in {:.1}s",
                 pass.elapsed().as_secs_f32()
@@ -358,6 +351,79 @@ fn choose_auto_candidate(candidates: Vec<AutoCandidate>) -> Option<AutoCandidate
     best
 }
 
+/// A WAV ready for either diarization engine. Opus is decoded into a private
+/// temporary WAV whose `TempDir` must stay alive through the sidecar call.
+struct PreparedAudio {
+    wav: PathBuf,
+    _temp: Option<tempfile::TempDir>,
+}
+
+/// Resolve `system.opus` (preferred) or legacy `system.wav` for a session.
+fn prepare_system_audio(session_id: &str) -> Result<PreparedAudio> {
+    let dir = crate::session_audio::session_dir_in(&crate::recorder::recordings_dir()?, session_id)
+        .context("no system-audio recording for this session")?;
+    prepare_system_audio_in(&dir)
+}
+
+fn prepare_system_audio_in(session_dir: &Path) -> Result<PreparedAudio> {
+    let Some(path) = crate::session_audio::track_path(session_dir, "system") else {
+        bail!("no system-audio recording for this session");
+    };
+    if path.extension().and_then(|ext| ext.to_str()) == Some("opus") {
+        return decode_opus_for_diarization(&path);
+    }
+    guard_wav_len(&path)?;
+    Ok(PreparedAudio {
+        wav: path,
+        _temp: None,
+    })
+}
+
+fn decode_opus_for_diarization(opus: &Path) -> Result<PreparedAudio> {
+    let mut reader = crate::recording_opus::Reader::open(opus)
+        .with_context(|| format!("open {}", opus.display()))?;
+    guard_opus_len(reader.len_samples())?;
+    let mut temp_builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp_builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let temp = temp_builder
+        .prefix("suflyor-diar-")
+        .tempdir()
+        .context("create private diarization workspace")?;
+    let wav = temp.path().join("system.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: crate::recorder::SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer =
+        hound::WavWriter::create(&wav, spec).context("create temporary diarization WAV")?;
+    loop {
+        let chunk = reader
+            .read_chunk(64 * 1024)
+            .with_context(|| format!("decode {}", opus.display()))?;
+        if chunk.is_empty() {
+            break;
+        }
+        for sample in chunk {
+            writer
+                .write_sample(sample)
+                .context("write temporary diarization WAV")?;
+        }
+    }
+    writer
+        .finalize()
+        .context("finalize temporary diarization WAV")?;
+    Ok(PreparedAudio {
+        wav,
+        _temp: Some(temp),
+    })
+}
+
 /// Refuse a `system.wav` over [`MAX_DIAR_SECS`] (cheap header read — no decode).
 fn guard_wav_len(wav: &Path) -> Result<()> {
     let reader = hound::WavReader::open(wav).with_context(|| format!("open {}", wav.display()))?;
@@ -367,6 +433,19 @@ fn guard_wav_len(wav: &Path) -> Result<()> {
     } else {
         0
     };
+    if secs > MAX_DIAR_SECS {
+        bail!(
+            "запись слишком длинная для анализа (> {} ч)",
+            MAX_DIAR_SECS / 3600
+        );
+    }
+    Ok(())
+}
+
+/// Refuse an Opus channel over [`MAX_DIAR_SECS`] from cheap metadata before
+/// decoding. Mirrors [`guard_wav_len`]'s whole-second boundary.
+fn guard_opus_len(total_samples: u64) -> Result<()> {
+    let secs = total_samples / u64::from(crate::recorder::SAMPLE_RATE);
     if secs > MAX_DIAR_SECS {
         bail!(
             "запись слишком длинная для анализа (> {} ч)",
@@ -750,5 +829,69 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(chosen.forced, 4);
+    }
+
+    fn write_opus(path: &Path, samples: &[i16]) {
+        let mut writer = crate::recording_opus::Writer::create(path).unwrap();
+        writer.write(samples).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn prepare_system_audio_prefers_and_stream_decodes_opus_then_cleans_temp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        write_opus(&dir.join("system.opus"), &[100, -200, 300, -400]);
+        std::fs::write(dir.join("system.wav"), b"stale legacy wav").unwrap();
+        let prepared = prepare_system_audio_in(dir).unwrap();
+        assert!(prepared._temp.is_some());
+        let temp_dir = prepared.wav.parent().unwrap().to_path_buf();
+        assert_ne!(temp_dir, dir);
+        let reader = hound::WavReader::open(&prepared.wav).unwrap();
+        assert_eq!(reader.spec().channels, 1);
+        assert_eq!(reader.spec().sample_rate, crate::recorder::SAMPLE_RATE);
+        assert_eq!(reader.spec().bits_per_sample, 16);
+        let decoded: Vec<i16> = reader
+            .into_samples::<i16>()
+            .map(std::result::Result::unwrap)
+            .collect();
+        assert_eq!(
+            decoded,
+            crate::re_transcribe::load_wav_pcm(&dir.join("system.opus")).unwrap()
+        );
+        let wav_path = prepared.wav.clone();
+        drop(prepared);
+        assert!(!wav_path.exists());
+        assert!(!temp_dir.exists());
+    }
+
+    #[test]
+    fn prepare_system_audio_keeps_legacy_wav_in_place_without_temp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let path = dir.join("system.wav");
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: crate::recorder::SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
+        for sample in [1i16, -2, 3] {
+            writer.write_sample(sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        let prepared = prepare_system_audio_in(dir).unwrap();
+        assert!(prepared._temp.is_none());
+        assert_eq!(prepared.wav, path);
+    }
+
+    #[test]
+    fn guard_opus_len_matches_whole_second_limit_and_rejects_missing_audio() {
+        let rate = u64::from(crate::recorder::SAMPLE_RATE);
+        assert!(guard_opus_len(MAX_DIAR_SECS * rate + rate - 1).is_ok());
+        assert!(guard_opus_len((MAX_DIAR_SECS + 1) * rate).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(prepare_system_audio_in(tmp.path()).is_err());
     }
 }

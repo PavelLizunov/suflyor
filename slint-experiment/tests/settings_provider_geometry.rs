@@ -97,10 +97,7 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         let address = tr("Server address", "Адрес сервера");
         let token = tr("Token (optional)", "Токен (необязательно)");
         let id = tr("Model ID", "ID модели");
-        let apply = tr(
-            "Test and use this server",
-            "Проверить и использовать сервер",
-        );
+        let apply = tr("Test and apply", "Проверить и применить");
         let list = tr("Available models", "Доступные модели");
         let prompt = tr("Select a model…", "Выберите модель…");
         let error = tr("The server could not verify the selected model. Check the address, token and model and try again.", "Сервер не смог проверить выбранную модель. Проверьте адрес, токен и название модели и повторите попытку.");
@@ -213,6 +210,41 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             selected[0][0].accessible_value().as_deref(),
             Some("listed-second")
         );
+        // OpenAI, Anthropic, and Codex cards each expose a single bottom Apply
+        // button and an inline F8 screenshot toggle without horizontal overflow.
+        let apply_direct = tr("Apply", "Применить");
+        let f8_direct = tr(
+            "Use for screenshots (F8)",
+            "Использовать для скриншотов (F8)",
+        );
+        let f8_codex = tr(
+            "Use this model for screenshots (F8)",
+            "Использовать эту модель для скриншотов (F8)",
+        );
+        win.set_model_source_page(2);
+        for width in [720.0, 600.0, 480.0] {
+            win.window().set_size(LogicalSize::new(width, 600.0));
+            for (svc_idx, f8_lbl) in [(1, f8_direct), (2, f8_direct), (3, f8_codex)] {
+                win.set_cloud_service_index(svc_idx);
+                let hits = page_matches(&win, width, &[apply_direct, f8_lbl]);
+                assert_eq!(
+                    hits[0].len(),
+                    1,
+                    "service {svc_idx} missing Apply button at {width}px"
+                );
+                assert_eq!(
+                    hits[1].len(),
+                    1,
+                    "service {svc_idx} missing F8 toggle at {width}px"
+                );
+                assert_inside(width, &hits[0][0], apply_direct);
+                assert_inside(width, &hits[1][0], f8_lbl);
+                assert!(
+                    hits[0][0].absolute_position().y > hits[1][0].absolute_position().y,
+                    "Apply must sit below F8 toggle for service {svc_idx} at {width}px"
+                );
+            }
+        }
         win.hide().expect("hide Settings");
     }
 }

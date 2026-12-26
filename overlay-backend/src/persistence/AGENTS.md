@@ -29,12 +29,7 @@ Operational guide for Suflyor's database persistence, declarative schema migrati
 - **Security Boundary**: Raw credentials (`groq_api_key`, `ai_bearer`) and Windows Credential Manager secrets **MUST NEVER** be stored in SQLite catalog tables. Search indexing sanitizes text, and diagnostics reporting uses generic error descriptors to avoid path or secret leakage.
 
 ## Gate Classification Requirement
-- Database schema changes, migration additions, `Store` modifications, or maintenance routine updates represent high-risk data persistence and recovery code paths.
-- **Required Gate**: All changes to `overlay-backend/src/persistence/**` or `overlay-backend/migrations/**` require **Full Gate** validation:
-  ```powershell
-  powershell -NoProfile -ExecutionPolicy Bypass -File scripts/git-gate-native.ps1 manual -Full
-  ```
-  or full CI execution (`scripts/ci.ps1`).
+- Database schema changes, migration additions, `Store` modifications, or maintenance routine updates follow root `AGENTS.md` verification routing (Targeted gate for normal changes and RCs — which runs the full `overlay-backend` test suite including all persistence and migration tests — and Full gate only for explicit owner-authorized stable-release publication). Do not auto-escalate normal PRs or RCs to Full based on path.
 
 ## Primary Verification
 Validate guide formatting and whitespace integrity:

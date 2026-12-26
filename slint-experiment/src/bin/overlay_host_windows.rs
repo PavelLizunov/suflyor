@@ -51,6 +51,10 @@ use window_lifecycle::*;
 #[path = "overlay_host/questions_queue.rs"]
 mod questions_queue;
 
+#[cfg(all(windows, not(feature = "remote-ui")))]
+#[path = "overlay_host/installer_voice.rs"]
+mod installer_voice;
+
 #[path = "overlay_host/app_bootstrap.rs"]
 mod app_bootstrap;
 
@@ -70,17 +74,10 @@ mod kbd_shortcuts;
 mod diagnostics;
 use diagnostics::*;
 
-// Phase 3 of the modularization (docs/overlay-host-modularization-plan.md §5.3):
-// the one-time global-hotkey REGISTRATION + the hotkey-registration diagnostics
-// state live in their own file alongside the binary. `use hotkeys::*;` re-exports
-// the moved `HotkeyDiag`, `hotkey_diag_row` (read by diagnostics.rs via its own
-// glob), and the extracted `register_hotkeys` / `RegisteredHotkeys` so the inline
-// block formerly in `main` is now one call. The hotkey EVENT-DISPATCH timer stays
-// in `main` (it captures a dozen Rc-borrowed slots + closures) and matches on the
-// ids `register_hotkeys` hands back.
+// Registration and editing share the same live command table.
 #[path = "overlay_host/hotkeys.rs"]
 mod hotkeys;
-use hotkeys::*;
+use hotkeys::{hotkey_diag_row, register_hotkeys};
 
 // Phase 4 of the modularization (docs/overlay-host-modularization-plan.md §5.5):
 // crash-recovery — the recovered-context string composition (`build_recovery_block`
@@ -138,7 +135,7 @@ mod capture_watchdog;
 // (`AskRoute`/`LiveRoute`/`live_route`), the per-tile wiring + placement helpers
 // (`wire_copy`/`wire_voice_followup`/`wire_escalate`/`wire_tile_drag`/
 // `present_tile_window`/`apply_tile_hwnd_with_monitor`/`toggle_tile_maximize`/
-// `ptt_tile_error`/`spawn_ptt_watchdog`), and the 📋-copy/conversation-format
+// `ptt_tile_error`), and the 📋-copy/conversation-format
 // helpers (+ their unit tests) live in their own file alongside the binary.
 // `use tile_controller::*;` re-exports them so `main`'s hotkey DISPATCH +
 // bar-chip wiring + the spawn-tile / voice-follow-up drain timers resolve
@@ -168,8 +165,8 @@ use tile_copy::*;
 // side — the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
 // entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 // `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-// `fire_regenerate`/`wire_escalate`/`wire_voice_followup` + its `VFU_TX` drain),
-// the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and the cost/
+// `fire_regenerate`/`wire_escalate`/`wire_voice_followup`),
+// the PTT helpers (`ptt_tile_error`), and the cost/
 // transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 // `select_recent_labeled`). `main`'s hotkey DISPATCH + bar-chip wiring resolve
 // these via `use tile_ask::*;`. The STREAM-WRITE side (`OverlayBarBridge` +
@@ -208,9 +205,12 @@ use mlx_lifecycle::*;
 mod tile_ptt;
 use tile_ptt::*;
 
+#[path = "overlay_host/voice_input.rs"]
+mod voice_input;
+
 // `tile_followup.rs` — the tile continuation surfaces (follow-up reframe + the
 // `6ffbc40` fix, `fire_followup_ask` / `fire_regenerate`, `wire_escalate` /
-// `wire_voice_followup` + `VFU_TX`) split out of `tile_ask.rs` (P1 split). `use
+// `wire_voice_followup`) split out of `tile_ask.rs` (P1 split). `use
 // tile_followup::*;` re-exports them so the F9 / PTT tiles + `main`'s drains
 // reach them through the crate root.
 #[path = "overlay_host/tile_followup.rs"]
@@ -468,11 +468,13 @@ const HOTKEY_POLL_MS: u64 = 50;
 /// the native window lazily; calling earlier returns NotSupported. Used as the
 /// conservative FALLBACK delay (the fast attempt below covers the common case)
 /// and by the F8 capture-overlay pre-create.
+#[cfg(not(target_os = "linux"))]
 pub(crate) const HWND_GRAB_DELAY_MS: u64 = 200;
 /// V0.8.4 — fast first reveal attempt (~2 frames). winit usually realizes the
 /// HWND within 1-2 frames, so grabbing at ~33ms lets on-demand windows pop
 /// nearly instantly instead of waiting the full 200ms; if the HWND isn't ready
 /// yet, present_window_stealth_aware falls back to HWND_GRAB_DELAY_MS.
+#[cfg(not(target_os = "linux"))]
 const HWND_REVEAL_FAST_MS: u64 = 33;
 /// SLINT_OVERLAY_AUTO_TILE auto-spawn delay (smoke-test convenience).
 const AUTO_TILE_DELAY_MS: u64 = 500;
@@ -611,9 +613,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 "set"
             }
         );
-        // E10.3 — log the resolved AI + STT stack (which engine + which
-        // endpoint) so the log shows what is actually used. The tester could
-        // not tell from logs whether AI was local/cloud or on which port.
+        // The speech URL and model directory may contain private details.
+        // Record the selected engine and route without echoing either one.
         let ai_desc = format!("{} model={}", c.ai_provider, active_ai.model);
         let stt_desc = match c.stt_provider.as_str() {
             "gigaam" => format!(
@@ -622,10 +623,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if c.stt_gigaam_dir.is_empty() {
                     "(unset)"
                 } else {
-                    c.stt_gigaam_dir.as_str()
+                    "set"
                 }
             ),
-            "whisper" => format!("Whisper {}", c.stt_whisper_url),
+            "whisper" if overlay_backend::local_ai::is_managed_whisper_config(&c) => {
+                "Whisper managed".into()
+            }
+            "whisper" if c.stt_whisper_url.trim().is_empty() => "Whisper unset".into(),
+            "whisper" => "Whisper external".into(),
             "subscription" => "cloud subscription".into(),
             _ => "cloud Groq".to_string(),
         };
@@ -718,13 +723,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let t = std::time::Instant::now();
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
                 loop {
-                    match overlay_backend::ai::test_connection(
-                        ai_ep.base_url.clone(),
-                        ai_ep.bearer.clone(),
-                        ai_ep.model.clone(),
-                    )
-                    .await
-                    {
+                    match overlay_backend::ai::test_connection_endpoint(ai_ep.clone()).await {
                         Ok(_) => {
                             diag!("local AI warmed in {:?}", t.elapsed());
                             break;
@@ -829,6 +828,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             std::time::Instant::now() - std::time::Duration::from_secs(20),
         ),
     });
+    register_tile_evict_bridge(&bridge);
     let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge.clone()));
 
     // Phase D1 — select bundled translation per config.ui_language.
@@ -862,6 +862,60 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         overlay.set_status_tone(crate::ui::StatusTone::Neutral);
     }
     overlay.set_active_stack(SharedString::from(active_stack_label(&cfg.read())));
+
+    // Sync live Ninitux AI (P100) availability and active model in the
+    // background on startup so the bar and Settings never display a stale
+    // deleted model filename from an earlier session.
+    {
+        let cfg_p100 = cfg.clone();
+        let overlay_p100 = overlay.as_weak();
+        let p100_startup = {
+            let c = cfg.read();
+            (c.ai_provider == overlay_backend::config::P100_PROVIDER
+                && !c.ai_endpoint(false).bearer.trim().is_empty())
+            .then(|| (c.ai_p100_base_url.clone(), c.ai_p100_bearer.clone()))
+        };
+        if let Some((expected_base, expected_bearer)) = p100_startup {
+            let live_gen = overlay_backend::guided_setup::p100::begin_live_update();
+            std::thread::spawn(move || {
+                use overlay_backend::guided_setup::p100;
+                let probed = p100::status("");
+                if p100::current_live_generation() != live_gen {
+                    return;
+                }
+                let published_gen = match probed {
+                    Ok(status) => match p100::sync_config_from_status_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                        &status,
+                    ) {
+                        Some((_, next_gen)) => next_gen,
+                        None => return,
+                    },
+                    Err(_) => match p100::record_unavailable_for_route_if_current(
+                        &cfg_p100,
+                        live_gen,
+                        &expected_base,
+                        &expected_bearer,
+                    ) {
+                        Some(next_gen) => next_gen,
+                        None => return,
+                    },
+                };
+                let label = active_stack_label(&cfg_p100.read());
+                let _ = slint::invoke_from_event_loop(move || {
+                    if p100::current_live_generation() != published_gen {
+                        return;
+                    }
+                    if let Some(o) = overlay_p100.upgrade() {
+                        o.set_active_stack(SharedString::from(label));
+                    }
+                });
+            });
+        }
+    }
 
     // Poll request latency + process footprints into the footer (~1.5s). The
     // detailed request sample expires after 30s, so an old fast answer is never
@@ -1051,6 +1105,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         std::thread::spawn(move || {
             let root = overlay_backend::local_ai::default_root();
             let deep_locked_at_boot = cfg_w.read().deep_lock;
+            let deep_locked_managed_llama_at_boot = {
+                let c = cfg_w.read();
+                c.deep_lock && overlay_backend::local_ai::is_managed_llama_config(&c)
+            };
             // fs-audit #1 — GC orphaned engine-update leftovers (a crashed
             // mid-update's `.llama-staging-update` + stale rollback backups) so
             // they don't accumulate when the user stops updating. Held UNDER the
@@ -1068,10 +1126,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     return;
                 };
                 overlay_backend::local_ai::sweep_orphaned_engine_artifacts(&root);
-                // A persisted deep lock also reclaims an app-owned orphan left
-                // behind by a crash. Owner-aware: a foreign :8080 listener is
-                // never killed, and Whisper :8081 is not touched.
-                if deep_locked_at_boot && !overlay_backend::local_ai::free_llama_port(&root) {
+                // A persisted deep lock reclaims ONLY an app-owned orphan
+                // (verified PID + start time) when managed llama is active.
+                // External servers on :8080 and Whisper :8081 are never touched.
+                if deep_locked_managed_llama_at_boot
+                    && !overlay_backend::local_ai::stop_owned_llama_only(&root)
+                {
                     eprintln!("[overlay-host] deep lock boot: foreign :8080 listener left alive");
                 }
             }
@@ -1082,10 +1142,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             //
             // One-time best-effort STT launch. Whisper has not shown llama's
             // dies-on-boot fragility; ensure_servers skips it if it already answers.
-            let want_whisper = {
-                let c = cfg_w.read();
-                c.stt_provider == "whisper" && c.stt_whisper_url.contains(":8081")
-            };
+            let want_whisper = overlay_backend::local_ai::is_managed_whisper_config(&cfg_w.read());
             if want_whisper {
                 let started = overlay_backend::local_ai::ensure_servers(
                     &root,
@@ -1104,6 +1161,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         .extend(started);
                 }
             }
+            if !deep_locked_at_boot
+                && overlay_backend::local_ai::catalog::desktop::selected(&cfg_w.read())
+            {
+                let _ = overlay_backend::local_ai::catalog::desktop::resume(&cfg_w, false);
+            }
             // Best-effort llama launch on the current engine. The watchdog loop
             // below also (re)starts it, but doing it here means local AI is up
             // BEFORE the engine-update block claims the lifecycle lock for a
@@ -1115,45 +1177,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // server stays unloaded until the user clicks the chip.
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_llama_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_llama_config(&c)
                 };
                 if want_llama {
-                    let choice = {
-                        let mut c = cfg_w.write();
-                        if overlay_backend::local_ai::repair_managed_model_state(&mut c, &root) {
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                eprintln!(
-                                    "[overlay-host] local AI state repair save failed: {e:#}"
-                                );
-                            }
-                        }
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    };
-                    // Cold boot: any server already on :8080 is necessarily from
-                    // a PREVIOUS process — typically a stale orphan an in-place
-                    // upgrade or force-kill left squatting the port. Bare
-                    // `ensure_servers` would TRUST that occupant and never
-                    // replace it (the "local AI is dead until I press Install"
-                    // report). Do the SAME owner-aware free + relaunch +
-                    // readiness-poll that the Install button does, so the first
-                    // launch always brings up OUR fresh, confirmed server.
-                    // `free_llama_port` only kills listeners under our root, so a
-                    // foreign :8080 is left untouched (→ PortBusy, no relaunch).
-                    // (Forward-looking: the Job Object in local_ai means our own
-                    // servers no longer outlive us, so on a clean quit the port
-                    // is already free here and this just launches fresh.)
-                    // Held under the lifecycle lock (same as the engine-update
-                    // block below) so this destructive free+relaunch can't race a
-                    // user pressing "Install local AI" in the first second of boot.
                     let lifecycle_lock = {
                         let s = state_w.lock().unwrap_or_else(|p| p.into_inner());
                         s.local_ai_lock.clone()
@@ -1163,41 +1189,86 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     else {
                         return;
                     };
-                    let (outcome, started) =
-                        overlay_backend::local_ai::restart_llama_server(&root, choice);
-                    drop(guard);
-                    if matches!(
-                        outcome,
-                        overlay_backend::local_ai::ModelSwitch::Switched
-                            | overlay_backend::local_ai::ModelSwitch::FallbackStarted
-                    ) {
+                    // Re-check route AFTER acquiring lifecycle lock so an early
+                    // switch to an External server is never clobbered.
+                    let boot_snapshot = {
                         let mut c = cfg_w.write();
-                        if outcome == overlay_backend::local_ai::ModelSwitch::FallbackStarted {
-                            c.ai_local_quality = false;
+                        if c.ai_provider != "local"
+                            || c.deep_lock
+                            || !overlay_backend::local_ai::is_managed_llama_config(&c)
+                        {
+                            None
+                        } else {
+                            if overlay_backend::local_ai::repair_managed_model_state(&mut c, &root)
+                            {
+                                if let Err(e) = overlay_backend::config::save(&c) {
+                                    eprintln!(
+                                        "[overlay-host] local AI state repair save failed: {e:#}"
+                                    );
+                                }
+                            }
+                            let choice = overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                                &c.ai_local_model,
+                                c.ai_local_quality,
+                                &c.ai_local_custom_gguf,
+                                overlay_backend::local_ai::LocalContextPreset::from_config(
+                                    &c.ai_local_context,
+                                ),
+                            );
+                            Some((c.clone(), choice))
                         }
-                        if overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                            &mut c, &root,
-                        ) {
-                            if let Err(e) = overlay_backend::config::save(&c) {
-                                eprintln!(
-                                    "[overlay-host] verified local AI state repair save failed: {e:#}"
-                                );
+                    };
+                    if let Some((before, choice)) = boot_snapshot {
+                        let (outcome, started) =
+                            overlay_backend::local_ai::restart_llama_server(&root, choice);
+                        drop(guard);
+                        let route_still_same = {
+                            let c = cfg_w.read();
+                            !c.deep_lock && c.same_local_route(&before)
+                        };
+                        if !route_still_same {
+                            overlay_backend::local_ai::terminate_servers(started);
+                        } else {
+                            if matches!(
+                                outcome,
+                                overlay_backend::local_ai::ModelSwitch::Switched
+                                    | overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                            ) {
+                                let mut c = cfg_w.write();
+                                if !c.deep_lock && c.same_local_route(&before) {
+                                    if outcome
+                                        == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                    {
+                                        c.ai_local_quality = false;
+                                    }
+                                    if overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                        &mut c, &root,
+                                    ) {
+                                        if let Err(e) = overlay_backend::config::save(&c) {
+                                            eprintln!(
+                                                "[overlay-host] verified local AI state repair save failed: {e:#}"
+                                            );
+                                        }
+                                    }
+                                    let label = active_stack_label(&c);
+                                    let overlay_for_refresh = overlay_w.clone();
+                                    let _ = slint::invoke_from_event_loop(move || {
+                                        if let Some(o) = overlay_for_refresh.upgrade() {
+                                            o.set_active_stack(SharedString::from(label));
+                                        }
+                                    });
+                                }
+                            }
+                            if !started.is_empty() {
+                                state_w
+                                    .lock()
+                                    .unwrap_or_else(|p| p.into_inner())
+                                    .local_ai_servers
+                                    .extend(started);
                             }
                         }
-                        let label = active_stack_label(&c);
-                        let overlay_for_refresh = overlay_w.clone();
-                        let _ = slint::invoke_from_event_loop(move || {
-                            if let Some(o) = overlay_for_refresh.upgrade() {
-                                o.set_active_stack(SharedString::from(label));
-                            }
-                        });
-                    }
-                    if !started.is_empty() {
-                        state_w
-                            .lock()
-                            .unwrap_or_else(|p| p.into_inner())
-                            .local_ai_servers
-                            .extend(started);
+                    } else {
+                        drop(guard);
                     }
                 }
             }
@@ -1208,9 +1279,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_w.read();
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_strata_config(&c)
                 };
                 if want_strata {
                     let lifecycle_lock = {
@@ -1222,11 +1291,24 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     else {
                         return;
                     };
-                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                    let outcome =
-                        overlay_backend::local_ai::start_strata(&root, &no_cancel, &|_| {});
+                    let before = cfg_w.read().clone();
+                    let still_wanted = before.ai_provider == "local"
+                        && !before.deep_lock
+                        && overlay_backend::local_ai::is_managed_strata_config(&before);
+                    if still_wanted {
+                        let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                        let outcome =
+                            overlay_backend::local_ai::start_strata(&root, &no_cancel, &|_| {});
+                        let changed = {
+                            let c = cfg_w.read();
+                            c.deep_lock || !c.same_local_route(&before)
+                        };
+                        if changed && outcome == overlay_backend::local_ai::StrataStart::Ready {
+                            overlay_backend::local_ai::stop_strata();
+                        }
+                        diag!("Strata boot start: {outcome:?}");
+                    }
                     drop(guard);
-                    diag!("Strata boot start: {outcome:?}");
                 }
             }
             // v0.18.2 — keep llama.cpp fresh: a throttled (weekly) auto-update of
@@ -1247,7 +1329,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let c = cfg_w.read();
                 c.ai_provider == "local"
                     && !c.deep_lock
-                    && overlay_backend::local_ai::is_managed_llama_endpoint(&c.ai_local_base_url)
+                    && overlay_backend::local_ai::is_managed_llama_config(&c)
             };
             if update_active_engine && overlay_backend::local_ai::should_check_engine_update(&root)
             {
@@ -1260,25 +1342,70 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 else {
                     return;
                 };
-                let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                match overlay_backend::local_ai::update_llama_engine(&root, &no_cancel, &|p| {
-                    if let overlay_backend::local_ai::Progress::Step(s) = p {
-                        diag!("engine auto-update: {s}");
+                let update_choice = {
+                    let c = cfg_w.read();
+                    (c.ai_provider == "local"
+                        && !c.deep_lock
+                        && overlay_backend::local_ai::is_managed_llama_config(&c))
+                    .then(|| {
+                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                            &c.ai_local_model,
+                            c.ai_local_quality,
+                            &c.ai_local_custom_gguf,
+                            overlay_backend::local_ai::LocalContextPreset::from_config(
+                                &c.ai_local_context,
+                            ),
+                        )
+                    })
+                };
+                let mut checked_update = false;
+                if let Some(update_choice) = update_choice {
+                    checked_update = true;
+                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                    match overlay_backend::local_ai::update_llama_engine_with_choice(
+                        &root,
+                        update_choice,
+                        &no_cancel,
+                        &|p| {
+                            if let overlay_backend::local_ai::Progress::Step(s) = p {
+                                diag!("engine auto-update: {s}");
+                            }
+                        },
+                    ) {
+                        Ok((outcome, started)) => {
+                            let still_managed_llama = {
+                                let c = cfg_w.read();
+                                c.ai_provider == "local"
+                                    && !c.deep_lock
+                                    && overlay_backend::local_ai::is_managed_llama_config(&c)
+                            };
+                            if !still_managed_llama {
+                                overlay_backend::local_ai::terminate_servers(started);
+                            } else if !started.is_empty() {
+                                let mut s = state_w.lock().unwrap_or_else(|p| p.into_inner());
+                                s.local_ai_servers
+                                    .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
+                                s.local_ai_servers.extend(started);
+                            }
+                            match outcome {
+                                overlay_backend::local_ai::EngineUpdate::Updated { from, to } => {
+                                    diag!("llama.cpp auto-updated {from:?} -> b{to}");
+                                }
+                                overlay_backend::local_ai::EngineUpdate::UpToDate { build } => {
+                                    diag!("llama.cpp already current (b{build})");
+                                }
+                                overlay_backend::local_ai::EngineUpdate::Skipped { reason } => {
+                                    diag!("llama.cpp engine update skipped: {reason}");
+                                }
+                            }
+                        }
+                        Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                     }
-                }) {
-                    Ok(overlay_backend::local_ai::EngineUpdate::Updated { from, to }) => {
-                        diag!("llama.cpp auto-updated {from:?} -> b{to}");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::UpToDate { build }) => {
-                        diag!("llama.cpp already current (b{build})");
-                    }
-                    Ok(overlay_backend::local_ai::EngineUpdate::Skipped { reason }) => {
-                        diag!("llama.cpp engine update skipped: {reason}");
-                    }
-                    Err(e) => diag!("llama.cpp engine update check failed: {e:#}"),
                 }
                 drop(guard);
-                overlay_backend::local_ai::mark_engine_update_checked(&root);
+                if checked_update {
+                    overlay_backend::local_ai::mark_engine_update_checked(&root);
+                }
             }
             let mut watchdog = WatchdogState::default();
             let mut strata_watchdog = WatchdogState::default();
@@ -1290,9 +1417,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // watchdog must not resurrect the server behind them.
                         c.ai_provider == "local"
                             && !c.deep_lock
-                            && overlay_backend::local_ai::is_managed_llama_endpoint(
-                                &c.ai_local_base_url,
-                            ),
+                            && overlay_backend::local_ai::is_managed_llama_config(&c),
                         overlay_backend::local_ai::ManagedLlamaChoice::from_config(
                             &c.ai_local_model,
                             c.ai_local_quality,
@@ -1331,14 +1456,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 // Re-check UNDER the lock — a manual op may have
                                 // brought :8080 up between our probe and the lock,
                                 // or switched the local engine to Strata.
-                                let still_wanted = {
-                                    let c = cfg_w.read();
-                                    c.ai_provider == "local"
-                                        && !c.deep_lock
-                                        && overlay_backend::local_ai::is_managed_llama_endpoint(
-                                            &c.ai_local_base_url,
-                                        )
-                                };
+                                let before = cfg_w.read().clone();
+                                let still_wanted = before.ai_provider == "local"
+                                    && !before.deep_lock
+                                    && overlay_backend::local_ai::is_managed_llama_config(&before);
                                 if still_wanted && !overlay_backend::local_ai::llama_reachable() {
                                     diag!(
                                         "local AI :8080 not answering — auto-(re)starting llama-server"
@@ -1348,99 +1469,97 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                             &root, choice,
                                         );
                                     let attempt_now = std::time::Instant::now();
-                                    match outcome {
-                                        overlay_backend::local_ai::ModelSwitch::Switched
-                                        | overlay_backend::local_ai::ModelSwitch::FallbackStarted => {
-                                            watchdog.note_attempt(attempt_now, true);
-                                            {
-                                                let mut s = state_w
-                                                    .lock()
-                                                    .unwrap_or_else(|p| p.into_inner());
-                                                // Reap only definitively-exited
-                                                // handles (Ok(Some)); keep running
-                                                // (Ok(None)) AND unknown (Err) so a
-                                                // live child is never lost from
-                                                // kill-on-quit tracking.
-                                                s.local_ai_servers.retain_mut(|c| {
-                                                    !matches!(c.try_wait(), Ok(Some(_)))
+                                    let route_changed = {
+                                        let c = cfg_w.read();
+                                        c.deep_lock || !c.same_local_route(&before)
+                                    };
+                                    if route_changed {
+                                        overlay_backend::local_ai::terminate_servers(started);
+                                    } else {
+                                        match outcome {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                            | overlay_backend::local_ai::ModelSwitch::FallbackStarted => {
+                                                watchdog.note_attempt(attempt_now, true);
+                                                {
+                                                    let mut s = state_w
+                                                        .lock()
+                                                        .unwrap_or_else(|p| p.into_inner());
+                                                    s.local_ai_servers.retain_mut(|c| {
+                                                        !matches!(c.try_wait(), Ok(Some(_)))
+                                                    });
+                                                    s.local_ai_servers.extend(started);
+                                                }
+                                                let label = {
+                                                    let mut c = cfg_w.write();
+                                                    if !c.deep_lock && c.same_local_route(&before) {
+                                                        if outcome
+                                                            == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                                        {
+                                                            c.ai_local_quality = false;
+                                                        }
+                                                        overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                                            &mut c,
+                                                            &root,
+                                                        );
+                                                        if let Err(e) =
+                                                            overlay_backend::config::save(&c)
+                                                        {
+                                                            eprintln!(
+                                                                "[overlay-host] local AI watchdog save failed: {e:#}"
+                                                            );
+                                                        }
+                                                    }
+                                                    active_stack_label(&c)
+                                                };
+                                                diag!("local AI server ready ({label})");
+                                                let ow = overlay_w.clone();
+                                                let _ = slint::invoke_from_event_loop(move || {
+                                                    if let Some(o) = ow.upgrade() {
+                                                        o.set_active_stack(SharedString::from(label));
+                                                    }
                                                 });
-                                                s.local_ai_servers.extend(started);
                                             }
-                                            // Sync the persisted model name to what
-                                            // is actually serving + refresh the bar
-                                            // so the readout shows the real model.
-                                            let label = {
-                                                let mut c = cfg_w.write();
-                                                if outcome
-                                                    == overlay_backend::local_ai::ModelSwitch::FallbackStarted
-                                                {
-                                                    c.ai_local_quality = false;
-                                                }
-                                                overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                                    &mut c,
-                                                    &root,
+                                            overlay_backend::local_ai::ModelSwitch::PortBusy => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI :8080 held by a foreign process — not restarting"
                                                 );
-                                                if let Err(e) =
-                                                    overlay_backend::config::save(&c)
-                                                {
-                                                    eprintln!(
-                                                        "[overlay-host] local AI watchdog save failed: {e:#}"
-                                                    );
-                                                }
-                                                active_stack_label(&c)
-                                            };
-                                            diag!("local AI server ready ({label})");
-                                            let ow = overlay_w.clone();
-                                            let _ = slint::invoke_from_event_loop(move || {
-                                                if let Some(o) = ow.upgrade() {
-                                                    o.set_active_stack(SharedString::from(label));
-                                                }
-                                            });
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::PortBusy => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            // started is empty on PortBusy; harmless.
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI :8080 held by a foreign process — not restarting"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::RolledBack => {
-                                            watchdog.note_attempt(attempt_now, true);
-                                            state_w
-                                                .lock()
-                                                .unwrap_or_else(|p| p.into_inner())
-                                                .local_ai_servers
-                                                .extend(started);
-                                            diag!(
-                                                "local AI restart target failed — previous model restored"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::TargetUnavailable => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI selected primary file unavailable"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::HardwareUnsupported => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI primary is outside the confirmed hardware matrix"
-                                            );
-                                        }
-                                        overlay_backend::local_ai::ModelSwitch::FailedToStart => {
-                                            watchdog.note_attempt(attempt_now, false);
-                                            let fails = watchdog.consecutive_fails;
-                                            // Kill the wedged/dead child instead of
-                                            // leaking it until quit. No port sweep →
-                                            // whisper (:8081) is left alone.
-                                            overlay_backend::local_ai::terminate_servers(started);
-                                            diag!(
-                                                "local AI failed to (re)start (attempt {fails}/{WATCHDOG_MAX_FAILS}) \
-                                                 — check the local model/binary in Settings → AI"
-                                            );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::RolledBack => {
+                                                watchdog.note_attempt(attempt_now, true);
+                                                state_w
+                                                    .lock()
+                                                    .unwrap_or_else(|p| p.into_inner())
+                                                    .local_ai_servers
+                                                    .extend(started);
+                                                diag!(
+                                                    "local AI restart target failed — previous model restored"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::TargetUnavailable => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI selected primary file unavailable"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::HardwareUnsupported => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI primary is outside the confirmed hardware matrix"
+                                                );
+                                            }
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart => {
+                                                watchdog.note_attempt(attempt_now, false);
+                                                let fails = watchdog.consecutive_fails;
+                                                overlay_backend::local_ai::terminate_servers(started);
+                                                diag!(
+                                                    "local AI failed to (re)start (attempt {fails}/{WATCHDOG_MAX_FAILS}) \
+                                                     — check the local model/binary in Settings → AI"
+                                                );
+                                            }
                                         }
                                     }
                                 }
@@ -1453,9 +1572,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_w.read();
                     c.ai_provider == "local"
                         && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &c.ai_local_base_url,
-                        )
+                        && overlay_backend::local_ai::is_managed_strata_config(&c)
                 };
                 if want_strata {
                     if overlay_backend::local_ai::strata_reachable() {
@@ -1472,15 +1589,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // A Settings switch owns the lifecycle: skip this tick.
                         if let Ok(_ai_guard) = lifecycle_lock.try_acquire_owned() {
                             // Re-check under the lock: a Settings switch may have
-                            // moved the local engine away from Strata meanwhile.
-                            let still_wanted = {
-                                let c = cfg_w.read();
-                                c.ai_provider == "local"
-                                    && !c.deep_lock
-                                    && overlay_backend::local_ai::is_managed_strata_endpoint(
-                                        &c.ai_local_base_url,
-                                    )
-                            };
+                            // moved the local engine away from managed Strata meanwhile.
+                            let before = cfg_w.read().clone();
+                            let still_wanted = before.ai_provider == "local"
+                                && !before.deep_lock
+                                && overlay_backend::local_ai::is_managed_strata_config(&before);
                             if still_wanted && !overlay_backend::local_ai::strata_reachable() {
                                 diag!("Strata :8090 not answering — restarting it");
                                 let no_cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1489,6 +1602,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     &no_cancel,
                                     &|_| {},
                                 );
+                                let changed = {
+                                    let c = cfg_w.read();
+                                    c.deep_lock || !c.same_local_route(&before)
+                                };
+                                if changed
+                                    && outcome == overlay_backend::local_ai::StrataStart::Ready
+                                {
+                                    overlay_backend::local_ai::stop_strata();
+                                }
                                 strata_watchdog.note_attempt(
                                     std::time::Instant::now(),
                                     outcome == overlay_backend::local_ai::StrataStart::Ready,
@@ -1743,7 +1865,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let paused = {
                 let mut rt = slint_replay::runtime_state::lock(&slint_rt_pause);
                 rt.paused = !rt.paused;
-                if let Some(semantic) = &rt.semantic_session {
+                if let Some(semantic) = rt.active_semantic() {
                     semantic.invalidate_pending();
                 }
                 rt.paused
@@ -2135,7 +2257,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // tile before spawning a new one. Bounds Slint internal
         // event dispatch cost (was O(N) per UI event).
         const MAX_SPAWNS_PER_TICK: usize = 1;
-        const MAX_LIVE_TILES: usize = 16;
         let mut processed = 0;
         while processed < MAX_SPAWNS_PER_TICK {
             let Ok(req) = spawn_rx.try_recv() else {
@@ -2161,37 +2282,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     continue;
                 };
                 if req.action == SpawnAction::Drop {
-                    bridge_for_poll.cancel_tile_request(&tile);
-                    let sequence = tile.get_sequence();
-                    let _ = tile.hide();
-                    slint_replay::win32::force_hide(tile.window());
-                    tiles_for_poll
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
+                    tile.invoke_close_clicked();
                     continue;
                 }
                 Some(tile)
             };
             // Drop oldest tile if we're at the cap. Slint releases
             // the native window when the Strong refcount hits 0.
-            while reused.is_none() && tiles_for_poll.borrow().len() >= MAX_LIVE_TILES {
-                let dropped = tiles_for_poll.borrow_mut().remove(0);
-                // Abort the evicted tile's in-flight AI request (keyed by the
-                // synchronous tile-id; -1 for non-"+ tile" tiles is a no-op).
-                bridge_for_poll.cancel_tile_request(&dropped);
-                // FIX #8 — prune this tile's conversation too (no-op if it had
-                // none), so the map doesn't outlive the force-evicted tile.
-                bridge_for_poll.drop_conversation(dropped.get_convo_id());
-                let _ = dropped.hide();
-                slint_replay::win32::force_hide(dropped.window());
-                eprintln!(
-                    "[overlay-host] live tile cap hit (>= {MAX_LIVE_TILES}) — dropping oldest"
-                );
+            if reused.is_none() {
+                evict_live_tiles_for_capacity(&tiles_for_poll, &weak_overlay_poll);
             }
-            // Keep the bar's open-tile count honest even if the new() below
-            // fails after a cap eviction (review minor).
-            refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
             let tile = match reused
                 .as_ref()
                 .map_or_else(TileWindow::new, |t| Ok(t.clone_strong()))
@@ -2271,60 +2371,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // Phase E6 v20 — apply saved tile opacity from config so
             // new auto-tiles inherit the user's last slider setting.
             tile.set_body_opacity(cfg_for_poll.read().tile_body_opacity);
-            let weak_tile = tile.as_weak();
-            // Phase E6 v17 — capture the vec so close-handler can
-            // REMOVE the tile (not just hide). Previous version
-            // only called tile.hide() — TileWindow Strong stayed
-            // in the Vec → Slint kept dispatching to dead windows
-            // → UI thread saturated after 30+ tiles. User: "у
-            // меня зависла основная панель".
-            let vec_for_close = tiles_for_poll.clone();
-            let weak_overlay_close = weak_overlay_poll.clone();
-            let bridge_for_close = bridge_for_poll.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) close_clicked fired");
-                if let Some(t) = weak_tile.upgrade() {
-                    bridge_for_close.cancel_tile_request(&t);
-                    // FIX #8 — prune this tile's conversation (no-op if none).
-                    bridge_for_close.drop_conversation(t.get_convo_id());
-                    let sequence = t.get_sequence();
-                    let _ = t.hide();
-                    slint_replay::win32::force_hide(t.window());
-                    let before = vec_for_close.borrow().len();
-                    vec_for_close
-                        .borrow_mut()
-                        .retain(|item| item.get_sequence() != sequence);
-                    let after = vec_for_close.borrow().len();
-                    eprintln!("[overlay-host]   dropped from vec: before={before} after={after}");
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            // Phase E6 v17 — pin toggles visual state. Pinned tiles
-            // stay around even when session stops (auto-hide skips
-            // them). User: "кнопка pin не работает".
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) pin_clicked fired");
-                if let Some(t) = weak_pin.upgrade() {
-                    let new = !t.get_pinned();
-                    t.set_pinned(new);
-                    eprintln!("[overlay-host]   pinned -> {new}");
-                }
-            });
-            // Phase E6 v17 — maximize toggles tile size. User: "нет
-            // функционала развернуть, нужно отдельной кнопкой или
-            // даб-кликом". Win32 SetWindowPos honours new size; we
-            // store the previous rect in app_state for restore.
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                eprintln!("[overlay-host] tile (poll/F3) maximize_clicked fired");
-                if let Some(t) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(t.window()) else {
-                        return;
-                    };
-                    toggle_tile_maximize(hwnd, &t);
-                }
-            });
+            wire_answer_close(&tile, &bridge_for_poll, &tiles_for_poll);
             // V5 — auto-tiles (auto-detector / F3 reask / F6 manual) carry a
             // COMPLETE answer, not a stream, so seed the conversation manually
             // so follow-up + 🔄 + 🎤 work exactly like F9. Only AI-answer kinds
@@ -2481,7 +2528,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // Seed + un-busy ONLY if that exact tile still exists — a tile
                             // closed mid-build must not get a late, orphaned conversation.
                             // FIX #8 — bounded insert (caps + half-evicts the map).
-                            if let Some(t) = weak_seed.upgrade() {
+                            if let Some(t) = weak_seed.upgrade().filter(|t| {
+                                t.get_convo_id() == convo_id && tile_request_open(t.get_tile_id())
+                            }) {
                                 bridge_seed.store_conversation(
                                     convo_id,
                                     ConvoState::new(messages, rendered),
@@ -2491,78 +2540,19 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         });
                     });
                 }
-                // V0.8.1 — per-tile live route (sticky-cloud after 🧠).
-                let live = live_route(AskRoute::Text);
-                {
-                    let weak_fu = tile.as_weak();
-                    let bridge_fu = bridge_for_poll.clone();
-                    let events_fu = events_for_poll.clone();
-                    let cfg_fu = cfg_for_poll.clone();
-                    let slint_rt_fu = slint_rt_for_poll.clone();
-                    let rt_handle_fu = rt_handle_for_poll.clone();
-                    let live_fu = live.clone();
-                    tile.on_followup_submitted(move |q| {
-                        fire_followup_ask(
-                            (convo_id, q.to_string()),
-                            weak_fu.clone(),
-                            &bridge_fu,
-                            &events_fu,
-                            &cfg_fu,
-                            &slint_rt_fu,
-                            &rt_handle_fu,
-                            live_fu.get(),
-                        );
-                    });
-                }
-                // v0.12.2 — Summary now seeds a REAL [summary-prompt, transcript]
-                // dialog (above), so its 🔄/🧠 rebuild the summary correctly — they
-                // get re-enabled. Debrief stays gated: its mic-only snapshot is not
-                // retained after the coaching call, so there's nothing to rebuild
-                // from, and a bare-title re-ask would still fail. (For Summary the
-                // bar button rebuilds over the LIVE transcript; the tile 🔄 rebuilds
-                // over the transcript frozen into this tile's dialog — distinct.)
-                // `summary_seed_has_transcript` is always true off the Summary path;
-                // it only suppresses reask for a Summary tile whose seed came back
-                // empty (rare session-restart race — review v0.12.2 minor).
+                // A debrief has no replayable mic snapshot. A summary requires
+                // its original transcript before it can be regenerated.
                 let allow_reask =
                     !matches!(req.kind, TileKind::Debrief) && summary_seed_has_transcript;
-                if allow_reask {
-                    tile.set_can_regenerate(true);
-                    let weak_re = tile.as_weak();
-                    let bridge_re = bridge_for_poll.clone();
-                    let events_re = events_for_poll.clone();
-                    let cfg_re = cfg_for_poll.clone();
-                    let slint_rt_re = slint_rt_for_poll.clone();
-                    let rt_handle_re = rt_handle_for_poll.clone();
-                    let live_re = live.clone();
-                    tile.on_regenerate_clicked(move || {
-                        fire_regenerate(
-                            convo_id,
-                            weak_re.clone(),
-                            &bridge_re,
-                            &events_re,
-                            &cfg_re,
-                            &slint_rt_re,
-                            &rt_handle_re,
-                            live_re.get(),
-                        );
-                    });
-                }
-                wire_voice_followup(&tile, convo_id, live.clone(), &cfg_for_poll);
-                wire_copy(&tile, convo_id, &bridge_for_poll);
-                wire_speak(&tile, convo_id, &bridge_for_poll);
-                if allow_reask {
-                    wire_escalate(
-                        &tile,
-                        convo_id,
-                        &live,
-                        &bridge_for_poll,
-                        &events_for_poll,
-                        &cfg_for_poll,
-                        &slint_rt_for_poll,
-                        &rt_handle_for_poll,
-                    );
-                }
+                wire_answer_dialog(
+                    &tile,
+                    AskRoute::Text,
+                    allow_reask,
+                    &bridge_for_poll,
+                    &events_for_poll,
+                    &slint_rt_for_poll,
+                    &rt_handle_for_poll,
+                );
             }
             // v0.18.6 — a summary Error tile that carries a session id gets a
             // working «Повторить» button. It resumes from the PERSISTED conspect
@@ -2575,7 +2565,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 if let Some(session_id) = req.spec.summary_session.clone() {
                     tile.set_can_retry(true);
                     let weak_retry = tile.as_weak();
-                    let vec_for_retry = tiles_for_poll.clone();
                     let weak_overlay_retry = weak_overlay_poll.clone();
                     let events_retry = events_for_poll.clone();
                     let cfg_retry = cfg_for_poll.clone();
@@ -2592,17 +2581,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             }
                             o.set_summary_busy(true);
                         }
-                        // Dismiss the error tile (drop it from the live Vec like
-                        // the close handler) — the resume spawns a fresh tile.
                         if let Some(t) = weak_retry.upgrade() {
-                            abort_tile_stream(t.get_tile_id());
-                            let sequence = t.get_sequence();
-                            let _ = t.hide();
-                            slint_replay::win32::force_hide(t.window());
-                            vec_for_retry
-                                .borrow_mut()
-                                .retain(|item| item.get_sequence() != sequence);
-                            refresh_open_tiles(&weak_overlay_retry, &vec_for_retry);
+                            t.invoke_close_clicked();
                         }
                         let events_c = events_retry.clone();
                         let cfg_c = cfg_retry.clone();
@@ -2644,8 +2624,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // (monitor placement applied via apply_tile_hwnd_with_monitor.)
             present_tile_window(&tile);
             apply_tile_hwnd_with_monitor(&tile);
-            tiles_for_poll.borrow_mut().push(tile);
-            refresh_open_tiles(&weak_overlay_poll, &tiles_for_poll);
+            push_live_tile(&tiles_for_poll, tile, &weak_overlay_poll);
         }
     });
 
@@ -2782,7 +2761,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             eprintln!("[overlay-host] capture pre-stealth: grab_hwnd FAILED: {e}")
                         }
                     }
-                    let _ = w.hide();
+                    // F8 may already have reused this window during startup.
+                    if !w.get_shown() {
+                        let _ = w.hide();
+                    }
                 } else {
                     eprintln!("[overlay-host] capture pre-stealth: weak upgrade failed");
                 }
@@ -2794,36 +2776,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
     configure_native_tile_idle(&cfg, &capture_overlay);
 
-    // ===== Global hotkeys (Phase D2 + B3 extra) =====
-    //
-    // Registration (manager + F3/F4/F6/F8/Shift+F8/F9/Shift+F9/F1, the per-key
-    // log lines, and the Diagnostics-tab outcome) moved verbatim into
-    // `hotkeys::register_hotkeys` (Phase 3, docs/overlay-host-modularization-plan
-    // .md §5.3). `hotkey_manager` MUST stay bound here for the rest of `main` —
-    // dropping the `GlobalHotKeyManager` unregisters every hotkey. The returned
-    // ids are rebound to the same local names the dispatch loop below matches on,
-    // so that loop is unchanged.
-    // `_hotkey_manager`: bound (not `_`) so it lives to the end of `main` — its
-    // Drop unregisters every hotkey. Leading underscore silences the unused warn
-    // without changing the drop point (it was read inside the moved block before).
-    let RegisteredHotkeys {
-        manager: _hotkey_manager,
-        f1_id,
-        f3_id,
-        f4_id,
-        f6_id,
-        f7_id,
-        f8_id,
-        sf8_id,
-        cf8_id,
-        f9_id,
-        sf9_id,
-        sa1_id,
-        sa2_id,
-        sa3_id,
-    } = register_hotkeys();
-
+    register_hotkeys(&cfg);
     let hotkey_poll = Timer::default();
+    #[cfg(target_os = "macos")]
+    let hp_windows = registry.clone();
     let hp_palette = palette.clone();
     let hp_help = help.clone();
     let hp_archive = archive.clone();
@@ -2841,11 +2797,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         TimerMode::Repeated,
         Duration::from_millis(HOTKEY_POLL_MS),
         move || {
-            while let Some(event) = hotkeys::next_event() {
-                if event.state != global_hotkey::HotKeyState::Pressed {
-                    continue;
-                }
-                if event.id == f4_id {
+            while let Some(command) = hotkeys::next_event() {
+                if command == "f4" {
                     // Phase E6 v37 — F4 is a TOGGLE, not open-only. User
                     // report: "при вызове f4 я не могу сразу закрыть его".
                     // Previously the second F4 press hit open_palette's
@@ -2864,7 +2817,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] F4 pressed — opening palette");
                         open_palette(&hp_palette, &hp_tiles, &hp_state, &hp_weak_overlay);
                     }
-                } else if event.id == f1_id {
+                } else if command == "f1" {
                     // V0.8.4 — F1 toggles the 🆘 help (focus-independent, like F4;
                     // a hotkey-spawned always-on-top window has no keyboard focus,
                     // so Esc inside it wouldn't fire reliably as the only closer).
@@ -2881,7 +2834,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         diag!("[overlay-host] F1 pressed — opening help");
                         open_help(&hp_help, &hp_weak_overlay);
                     }
-                } else if event.id == f7_id {
+                } else if command == "f7" {
                     // Phase 3a — F7 toggles the 🗄 session archive (focus-
                     // independent, like F4/F1; a hotkey-spawned always-on-top
                     // window starts unfocused, so a toggle is the reliable
@@ -2909,14 +2862,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             &hp_rt,
                         );
                     }
-                } else if event.id == f3_id {
+                } else if command == "f3" {
                     // Phase E3 slice 3 — F3 reask via overlay-backend's
                     // ported reask_last. Refines the last AI answer using
                     // newest transcript context. Replaces the prior D2
                     // stub that re-invoked the +tile chip.
                     diag!("[overlay-host] F3 pressed — reask_last");
                     fire_f3_reask(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
-                } else if event.id == f6_id {
+                } else if command == "f6" {
                     // Phase E3 slice 3 — F6 manual spawn from last
                     // transcript line (bypasses auto-detector).
                     diag!("[overlay-host] F6 pressed — manual_spawn_tile");
@@ -2930,7 +2883,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     } else {
                         fire_f6_manual_spawn(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
                     }
-                } else if event.id == f9_id {
+                } else if command == "f9" {
                     // Phase E3 slice 2 — F9 live AI ask via overlay-backend's
                     // `ask_stream_loop`. Synchronously creates a placeholder
                     // tile + registers it in the bridge's current_streaming
@@ -2949,7 +2902,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         AskRoute::Text,
                         None,
                     );
-                } else if event.id == sf9_id {
+                } else if command == "sf9" {
                     // V0.8.0 (Поток D) — Shift+F9 escalates ONE ask to the smart
                     // cloud model (deeper reasoning), without flipping the
                     // persistent provider. Egress is intentional + visible (the
@@ -2966,7 +2919,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         AskRoute::Cloud,
                         None,
                     );
-                } else if event.id == f8_id {
+                } else if command == "f8" {
                     // V3 — F8 screenshot → Lightshot region select → vision (describe).
                     diag!("[overlay-host] F8 pressed — capture overlay");
                     fire_f8_vision_capture(
@@ -2986,7 +2939,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             overlay_backend::vision::VisionMode::Describe
                         },
                     );
-                } else if event.id == sf8_id {
+                } else if command == "sf8" {
                     // Feature #3 — Shift+F8: same region capture, TRANSLATE mode.
                     diag!("[overlay-host] Shift+F8 pressed — translate capture");
                     fire_f8_vision_capture(
@@ -3000,7 +2953,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Translate,
                     );
-                } else if event.id == cf8_id {
+                } else if command == "cf8" {
                     // Read-aloud feature — Ctrl+F8: same region capture, OCR mode
                     // (verbatim transcription of the selected text → later TTS).
                     diag!("[overlay-host] Ctrl+F8 pressed — OCR / read-aloud capture");
@@ -3015,11 +2968,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Ocr,
                     );
-                } else if event.id == sa1_id {
+                } else if command == "sa1" {
                     // Shift+Alt+1 — read the SELECTED text: copy the foreground
                     // selection, then read the clipboard aloud (zero OCR artifacts).
                     diag!("[overlay-host] Shift+Alt+1 — read selection (clipboard)");
-                    let saved = slint_replay::win32::clipboard_read_text();
+                    let Some(request) = SelectionRead::begin() else {
+                        continue;
+                    };
                     let bridge_sa1 = hp_bridge.clone();
                     let events_sa1 = hp_events.clone();
                     let cfg_sa1 = hp_cfg.clone();
@@ -3034,12 +2989,21 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         "Selected text"
                     }
                     .to_string();
-                    let saved = Rc::new(saved);
+                    #[cfg(target_os = "macos")]
+                    let windows = hp_windows.clone();
                     let copy_selection = Rc::new(move || {
+                        // Snapshot only when the modifiers have been released. On
+                        // Wayland the primary selection never uses the clipboard.
+                        #[cfg(not(target_os = "linux"))]
+                        let saved = Rc::new(slint_replay::win32::clipboard_read_text());
                         #[cfg(not(target_os = "linux"))]
                         slint_replay::win32::clipboard_clear();
+                        #[cfg(target_os = "macos")]
+                        let needs_native_copy = !copy_in_own_window(&windows);
+                        #[cfg(windows)]
+                        let needs_native_copy = true;
                         #[cfg(not(target_os = "linux"))]
-                        if !slint_replay::win32::send_ctrl_c() {
+                        if needs_native_copy && !slint_replay::win32::send_ctrl_c() {
                             restore_text_clipboard(saved.as_ref());
                             #[cfg(target_os = "macos")]
                             let copy_failure = if is_ru {
@@ -3068,7 +3032,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             );
                             return;
                         }
-                        let saved = saved.clone();
                         let bridge_sa1 = bridge_sa1.clone();
                         let events_sa1 = events_sa1.clone();
                         let cfg_sa1 = cfg_sa1.clone();
@@ -3079,7 +3042,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         let title = title.clone();
                         // Ctrl+C is async — the foreground app writes the clipboard
                         // on its own message loop; read after a short second delay.
-                        Timer::single_shot(std::time::Duration::from_millis(140), move || {
+                        request.after_copy(move || {
                             #[cfg(not(target_os = "linux"))]
                             let copied = slint_replay::win32::clipboard_read_text();
                             #[cfg(target_os = "linux")]
@@ -3090,15 +3053,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             );
                             #[cfg(not(target_os = "linux"))]
                             restore_text_clipboard(saved.as_ref());
-                            #[cfg(target_os = "linux")]
-                            let _ = saved;
                             if let Some(text) = copied.filter(|text| !text.trim().is_empty()) {
                                 // Spawn a visible tile showing the text + 🔊/⏯/📋/✕,
                                 // which auto-starts the read-aloud.
                                 spawn_text_tile(
                                     &text,
                                     &title,
-                                    "Shift+Alt+1",
+                                    &hotkeys::label("sa1"),
                                     &bridge_sa1,
                                     (&events_sa1, &cfg_sa1, &slint_rt_sa1, &rt_sa1),
                                     &tiles_sa1,
@@ -3107,15 +3068,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             } else {
                                 // The key must visibly react: say that nothing was
                                 // selected instead of doing nothing.
+                                let shortcut = hotkeys::label("sa1");
                                 let nothing_selected = if is_ru {
-                                    "Нет выделенного текста. Выделите текст в любом окне и нажмите Shift+Alt+1."
+                                    format!("Нет выделенного текста. Выделите текст в любом окне и нажмите {shortcut}.")
                                 } else {
-                                    "No text is selected. Select text in any window and press Shift+Alt+1."
+                                    format!("No text is selected. Select text in any window and press {shortcut}.")
                                 };
                                 let _ = events_sa1.spawn_tile_full(
                                     TileSpec {
                                         question: title.clone(),
-                                        answer: nothing_selected.into(),
+                                        answer: nothing_selected,
                                         source: "read_aloud_error".into(),
                                         is_translation: false,
                                         highlights: vec![],
@@ -3131,7 +3093,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // Poll the actual key state instead of guessing a fixed
                     // release delay. At 25 ms x 40 this remains bounded.
                     after_read_aloud_hotkey_release(40, copy_selection);
-                } else if event.id == sa2_id {
+                } else if command == "sa2" {
                     // Shift+Alt+2 — OCR a screen region and read it using the
                     // platform-local engine (Tesseract / Apple Vision).
                     diag!("[overlay-host] Shift+Alt+2 — OCR region + read");
@@ -3146,7 +3108,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         &hp_capture_overlay,
                         overlay_backend::vision::VisionMode::Ocr,
                     );
-                } else if event.id == sa3_id {
+                } else if command == "sa3" {
                     // Shift+Alt+3 — pause / resume the current read-aloud (shares
                     // the latch with the tile's ⏯, and syncs that tile's icon).
                     diag!("[overlay-host] Shift+Alt+3 — pause/resume read-aloud");
@@ -3166,12 +3128,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
     // ===== Phase E6 v42 — push-to-record (hold mic/sys → STT → AI tile) =====
     //
-    // Hold a record button → a std::thread runs audio::record_source_until_
-    // stop with a shared stop flag (one PTT at a time). Release flips the
-    // flag; the thread finishes and ships the PCM through ptt_pcm_tx. A
-    // UI-thread Timer drains it (TileWindow isn't Send — same constraint as
-    // the spawn channel) and calls fire_ptt_ask, which transcribes via Groq
-    // then streams the AI answer into a tile (same path as F9).
+    // Hold one source at a time. Each completed recording wakes the UI
+    // once, and the stop flag also identifies its original press.
     struct PttRec {
         is_mic: bool,
         stop: Arc<AtomicBool>,
@@ -3182,17 +3140,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         Arc<AtomicBool>,
         anyhow::Result<Vec<i16>>,
     )>();
-    // V5 — voice follow-up channel: a tile 🎤 ships (convo_id, route, text)
-    // here once recorded + transcribed; the drain below routes it to the tile.
-    let (vfu_tx, mut vfu_rx) = tokio_mpsc::unbounded_channel::<VoiceFollowupResult>();
-    let _ = VFU_TX.set(vfu_tx);
-
     {
         let ptt_state = ptt_state.clone();
         let weak = overlay.as_weak();
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let state_busy = state.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_mic_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return; // one PTT at a time
@@ -3235,15 +3189,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             let tx = tx.clone();
             let id = stop.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let pcm = audio::record_source_until_stop(
-                    audio::AudioSource::Mic,
-                    mic_dev,
-                    sys_dev,
-                    stop,
-                );
-                drop(mic_guard); // M2 — free the mic before transcription (RAII: also released on a record-thread panic)
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _mic = mic_guard;
+                    audio::record_source_until_stop(
+                        audio::AudioSource::Mic,
+                        mic_dev,
+                        sys_dev,
+                        signal,
+                    )
+                })
+                .await;
                 let _ = tx.send((audio::AudioSource::Mic, id, pcm));
             });
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
@@ -3272,6 +3228,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let slint_rt_p = slint_rt.clone();
+        let record_rt = rt_handle.clone();
         overlay.on_ptt_sys_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return;
@@ -3306,28 +3263,28 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let tx = tx.clone();
             let id = stop.clone();
             let slint_rt_for_record = slint_rt_p.clone();
-            spawn_ptt_watchdog(stop.clone());
-            std::thread::spawn(move || {
-                let _aux_guard = aux_guard;
-                let pcm = if use_session_stream {
-                    while !stop.load(Ordering::Acquire) {
-                        std::thread::sleep(Duration::from_millis(20));
+            record_rt.spawn(async move {
+                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
+                    let _aux_guard = aux_guard;
+                    if use_session_stream {
+                        while !signal.load(Ordering::Acquire) {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        Ok(
+                            slint_session::finish_system_audio_collector(&slint_rt_for_record)
+                                .unwrap_or_default(),
+                        )
+                    } else {
+                        audio::record_source_until_stop(
+                            audio::AudioSource::System,
+                            mic_dev,
+                            sys_dev,
+                            signal,
+                        )
                     }
-                    slint_session::finish_system_audio_collector(&slint_rt_for_record)
-                        .unwrap_or_default()
-                } else {
-                    audio::record_source_until_stop(
-                        audio::AudioSource::System,
-                        mic_dev,
-                        sys_dev,
-                        stop,
-                    )
-                    .unwrap_or_else(|e| {
-                        eprintln!("[overlay-host] PTT sys record failed: {e:#}");
-                        Vec::new()
-                    })
-                };
-                let _ = tx.send((audio::AudioSource::System, id, Ok(pcm)));
+                })
+                .await;
+                let _ = tx.send((audio::AudioSource::System, id, pcm));
             });
             eprintln!(
                 "[overlay-host] PTT sys — recording (hold, session_stream={use_session_stream})…"
@@ -3352,7 +3309,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
     // UI-thread drain: transcribe + ask for each finished recording.
-    let ptt_timer = Timer::default();
     {
         let bridge_p = bridge.clone();
         let events_p = events.clone();
@@ -3363,8 +3319,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let ptt_state_t = ptt_state.clone();
         let state_p = state.clone();
         let weak = overlay.as_weak();
-        ptt_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((source, rec_id, recording)) = ptt_pcm_rx.try_recv() {
+        slint::spawn_local(async move {
+            while let Some((source, rec_id, recording)) = ptt_pcm_rx.recv().await {
                 // Self-heal: if this finished recording is still the active
                 // slot (e.g. a pointer-up was lost mid-hold and the 30 s
                 // watchdog stopped it), clear the guard so PTT isn't
@@ -3383,15 +3339,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         o.set_sys_recording(false);
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if hotkeys::HOLD.with_borrow_mut(|h| h.finished(&rec_id)) {
+                    diag!("[overlay-host] PTT canceled during compositor reload");
+                    continue;
+                }
                 let pcm = match recording {
                     Ok(pcm) => pcm,
                     Err(error) => {
-                        eprintln!("[overlay-host] PTT mic record failed: {error:#}");
                         if !newer_recording {
-                            let ru = cfg_p.read().ui_is_ru();
-                            if let (Some(o), Some(message)) =
-                                (weak.upgrade(), diagnostics::mic_record_error(&error, ru))
-                            {
+                            let message =
+                                voice_input::recording_error(&error, cfg_p.read().ui_is_ru());
+                            if let Some(o) = weak.upgrade() {
                                 o.set_status_text(SharedString::from(message));
                                 o.set_status_tone(crate::ui::StatusTone::Warning);
                                 let weak_revert = weak.clone();
@@ -3429,66 +3388,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     &weak,
                 );
             }
-        });
-    }
-
-    // V5 — voice follow-up drain (sibling to the PTT drain): a tile's 🎤
-    // recorded + transcribed a question off-thread; route it into THAT tile's
-    // conversation by convo_id (text endpoint for F9/PTT tiles, vision for F8).
-    let vfu_timer = Timer::default();
-    {
-        let bridge_v = bridge.clone();
-        let events_v = events.clone();
-        let cfg_v = cfg.clone();
-        let rt_v = slint_rt.clone();
-        let rth_v = rt_handle.clone();
-        let tiles_v = tiles.clone();
-        vfu_timer.start(TimerMode::Repeated, Duration::from_millis(120), move || {
-            while let Ok((convo_id, route, stop, result)) = vfu_rx.try_recv() {
-                stop.store(true, Ordering::Release);
-                let weak = tiles_v
-                    .borrow()
-                    .iter()
-                    .find(|t| t.get_convo_id() == convo_id)
-                    .map(|t| t.as_weak());
-                let Some(weak) = weak else {
-                    continue; // tile already closed — drop the result
-                };
-                let text = match result {
-                    Ok(text) => text,
-                    Err(message) => {
-                        if let Some(t) = weak.upgrade() {
-                            t.set_voice_recording(false);
-                            t.set_followup_busy(false);
-                            t.set_source_label(SharedString::from(message));
-                        }
-                        continue;
-                    }
-                };
-                if text.trim().is_empty() {
-                    if let Some(t) = weak.upgrade() {
-                        t.set_voice_recording(false);
-                        t.set_followup_busy(false);
-                        t.set_source_label(SharedString::from("STT · ничего не распознано"));
-                    }
-                    continue;
-                }
-                if let Some(t) = weak.upgrade() {
-                    t.set_voice_recording(false);
-                    t.set_followup_busy(false);
-                }
-                fire_followup_ask(
-                    (convo_id, text),
-                    weak,
-                    &bridge_v,
-                    &events_v,
-                    &cfg_v,
-                    &rt_v,
-                    &rth_v,
-                    route,
-                );
-            }
-        });
+        })
+        .map_err(|e| slint::PlatformError::Other(e.to_string()))?;
     }
 
     // ===== Stealth toggle on overlay bar =====
@@ -3600,11 +3501,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         overlay.on_restore_tile_clicked(move || {
             let restored = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().take());
             if let Some(tile) = restored {
+                // Keep the window and conversation, but reject queued callbacks
+                // from the request that was cancelled when the window closed.
+                tile.set_tile_id(next_tile_id());
                 open_tile_request(tile.get_tile_id());
                 present_tile_window(&tile);
                 apply_tile_hwnd_with_monitor(&tile);
-                tiles_ref.borrow_mut().push(tile);
-                refresh_open_tiles(&weak, &tiles_ref);
+                push_live_tile(&tiles_ref, tile, &weak);
             }
             if let Some(o) = weak.upgrade() {
                 o.set_can_restore_tile(false);
@@ -3763,47 +3666,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }];
             tile.set_blocks(ModelRc::new(VecModel::from(placeholder)));
 
-            let weak_tile = tile.as_weak();
-            let vec_for_close = t.clone();
-            let weak_overlay_close = weak.clone();
-            let bridge_for_close = bridge_c.clone();
-            tile.on_close_clicked(move || {
-                eprintln!("[overlay-host] tile (spawn-poll) close_clicked fired");
-                if let Some(tw) = weak_tile.upgrade() {
-                    let sequence = tw.get_sequence();
-                    let _ = tw.hide();
-                    slint_replay::win32::force_hide(tw.window());
-                    // Request ownership is independent of native surface lifetime.
-                    abort_tile_stream(tile_id);
-                    bridge_for_close.drop_conversation(tw.get_convo_id());
-                    vec_for_close.borrow_mut().retain(|item| item.get_sequence() != sequence);
-                    refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                }
-            });
-            let weak_pin = tile.as_weak();
-            tile.on_pin_clicked(move || {
-                if let Some(tw) = weak_pin.upgrade() {
-                    let new = !tw.get_pinned();
-                    tw.set_pinned(new);
-                    eprintln!("[overlay-host] tile (spawn-poll) pin -> {new}");
-                }
-            });
-            let weak_max = tile.as_weak();
-            tile.on_maximize_clicked(move || {
-                if let Some(tw) = weak_max.upgrade() {
-                    let Ok(hwnd) = grab_hwnd(tw.window()) else { return };
-                    toggle_tile_maximize(hwnd, &tw);
-                }
-            });
-
+            wire_answer_close(&tile, &bridge_c, &t);
             present_tile_window(&tile);
             apply_tile_hwnd_with_monitor(&tile);
 
             // Capture a Weak handle the tokio task can post back to
             // the UI thread via slint::invoke_from_event_loop.
             let weak_for_ai = tile.as_weak();
-            t.borrow_mut().push(tile);
-            refresh_open_tiles(&weak, &t);
+            push_live_tile(&t, tile, &weak);
 
             // An explicit managed-local deep lock takes precedence over all
             // transcript/config preconditions; the placeholder already says
@@ -3852,30 +3722,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            if let Some(tile) = weak_for_ai.upgrade() {
-                let weak_followup = weak_for_ai.clone();
-                let bridge_followup = bridge_c.clone();
-                let events_followup = events_c.clone();
-                let cfg_followup = cfg_ref.clone();
-                let runtime_followup = slint_rt_c.clone();
-                let handle_followup = rt.clone();
-                tile.on_followup_submitted(move |question| {
-                    if let Some(tile) = weak_followup.upgrade() {
-                        fire_followup_ask(
-                            (tile.get_convo_id(), question.to_string()),
-                            weak_followup.clone(),
-                            &bridge_followup,
-                            &events_followup,
-                            &cfg_followup,
-                            &runtime_followup,
-                            &handle_followup,
-                            AskRoute::Text,
-                        );
-                    }
-                });
-            }
             let bridge_for_answer = bridge_c.clone();
-            let cfg_for_voice = cfg_ref.clone();
+            let events_for_answer = events_c.clone();
+            let handle_for_answer = rt.clone();
             let heading_for_task = heading;
             let slint_rt_cost = slint_rt_c.clone();
             #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
@@ -3922,13 +3771,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     convo_id,
                                     ConvoState::new(messages, md.clone()),
                                 );
-                                wire_voice_followup(
-                                    &tile,
-                                    convo_id,
-                                    live_route(AskRoute::Text),
-                                    &cfg_for_voice,
-                                );
                                 tile.set_convo_id(convo_id);
+                                wire_answer_dialog(
+                                    &tile,
+                                    AskRoute::Text,
+                                    false,
+                                    &bridge_for_answer,
+                                    &events_for_answer,
+                                    &slint_rt_cost,
+                                    &handle_for_answer,
+                                );
                                 sync_live_tile_registry(&slint_rt_cost, &bridge_for_answer);
                             }
                             let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
@@ -4155,6 +4007,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // Phase 1 (§5.1) — the Settings-tab stealth toggle + scheme switch (and
         // its nested "Run setup wizard") reach every open window via this registry.
         let registry_settings = registry.clone();
+        let settings_rt = rt_handle.clone();
         overlay.on_open_settings_clicked(move || {
             open_settings(
                 &s,
@@ -4163,6 +4016,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 &cfg_for_settings,
                 &overlay_weak,
                 &registry_settings,
+                &settings_rt,
             );
         });
     }
@@ -4827,12 +4681,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         if let Some(_guard) =
                             overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
                         {
-                            // Owner-aware stop: only a listener under our install
-                            // dir is killed — a foreign :8080 stays alive (the
-                            // request guard still blocks OUR managed traffic).
-                            // Whisper :8081 is untouched — recording + local STT
-                            // continue under deep lock.
-                            if !overlay_backend::local_ai::free_llama_port(&root) {
+                            // Stop ONLY a llama-server that Suflyor itself owns
+                            // (verified PID + creation time) when managed llama is active.
+                            // External servers and Whisper :8081 stay untouched.
+                            let stop_managed_llama = overlay_backend::local_ai::is_managed_llama_config(
+                                &cfg_stop.read(),
+                            );
+                            if stop_managed_llama
+                                && !overlay_backend::local_ai::stop_owned_llama_only(&root)
+                            {
                                 eprintln!(
                                     "[overlay-host] deep lock: :8080 is held by a foreign process — left alive"
                                 );
@@ -4842,6 +4699,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // stays (the request guard blocks our traffic to it).
                             overlay_backend::local_ai::abort_strata_start();
                             overlay_backend::local_ai::stop_strata();
+                            overlay_backend::local_ai::catalog::desktop::stop_locked();
                         }
                         // Reap exited server handles so kill-on-quit tracking
                         // stays honest.
@@ -4966,96 +4824,162 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             return;
                         }
                         let root = overlay_backend::local_ai::default_root();
-                        let unlock_strata = overlay_backend::local_ai::is_managed_strata_endpoint(
-                            &cfg_unlock.read().ai_local_base_url,
-                        );
-                        let choice = {
-                            let mut c = cfg_unlock.write();
-                            // Repair a stale persisted tier before selecting the
-                            // launch target. A genuinely selected model that
-                            // then fails readiness is still an unlock failure.
-                            let _ = overlay_backend::local_ai::repair_managed_model_state(
-                                &mut c, &root,
-                            );
-                            overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                                &c.ai_local_model,
-                                c.ai_local_quality,
-                                &c.ai_local_custom_gguf,
-                                overlay_backend::local_ai::LocalContextPreset::from_config(
-                                    &c.ai_local_context,
-                                ),
-                            )
-                        };
+                        let before = cfg_unlock.read().clone();
                         let lifecycle_lock = {
                             let s = state_unlock.lock().unwrap_or_else(|p| p.into_inner());
                             s.local_ai_lock.clone()
                         };
-                        let (outcome, started) = match
-                            overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock)
-                        {
-                            // The engine in use comes back: Strata (or a Strata
-                            // the user started, still answering) or llama.cpp.
-                            Some(guard) if unlock_strata => {
-                                let no_cancel = std::sync::atomic::AtomicBool::new(false);
-                                let start = if overlay_backend::local_ai::strata_reachable()
-                                    && !overlay_backend::local_ai::strata_running()
-                                {
-                                    overlay_backend::local_ai::use_running_strata(&root)
-                                } else {
-                                    overlay_backend::local_ai::start_strata(
-                                        &root,
-                                        &no_cancel,
-                                        &|_| {},
+                        let lifecycle_guard =
+                            overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock);
+                        let (catalog_engine, started_owned_strata, outcome, started) =
+                            if let Some(_guard) = lifecycle_guard.as_ref() {
+                                let snap = cfg_unlock.read().clone();
+                                if !snap.deep_lock || !snap.same_local_route(&before) {
+                                    (
+                                        false,
+                                        false,
+                                        overlay_backend::local_ai::ModelSwitch::FailedToStart,
+                                        Vec::new(),
                                     )
-                                };
-                                drop(guard);
+                                } else if overlay_backend::local_ai::catalog::desktop::selected(
+                                    &snap,
+                                ) {
+                                    let ok = overlay_backend::local_ai::catalog::desktop::resume(
+                                        &cfg_unlock,
+                                        true,
+                                    );
+                                    (
+                                        true,
+                                        false,
+                                        if ok {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                        } else {
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart
+                                        },
+                                        Vec::new(),
+                                    )
+                                } else if overlay_backend::local_ai::is_managed_strata_config(&snap)
+                                {
+                                    let no_cancel = std::sync::atomic::AtomicBool::new(false);
+                                    let strata_pid_before =
+                                        overlay_backend::local_ai::running_strata_pid();
+                                    let (used_running, start) =
+                                        if overlay_backend::local_ai::strata_reachable()
+                                            && !overlay_backend::local_ai::strata_running()
+                                        {
+                                            (
+                                                true,
+                                                overlay_backend::local_ai::use_running_strata(
+                                                    &root,
+                                                ),
+                                            )
+                                        } else {
+                                            (
+                                                false,
+                                                overlay_backend::local_ai::start_strata(
+                                                    &root,
+                                                    &no_cancel,
+                                                    &|_| {},
+                                                ),
+                                            )
+                                        };
+                                    let strata_pid_after =
+                                        overlay_backend::local_ai::running_strata_pid();
+                                    let spawned_new_strata = !used_running
+                                        && strata_pid_after.is_some()
+                                        && strata_pid_after != strata_pid_before;
+                                    let ready_strata =
+                                        start == overlay_backend::local_ai::StrataStart::Ready;
+                                    (
+                                        false,
+                                        spawned_new_strata && ready_strata,
+                                        if ready_strata {
+                                            overlay_backend::local_ai::ModelSwitch::Switched
+                                        } else {
+                                            overlay_backend::local_ai::ModelSwitch::FailedToStart
+                                        },
+                                        Vec::new(),
+                                    )
+                                } else if overlay_backend::local_ai::is_managed_llama_config(&snap)
+                                {
+                                    // Repair a stale persisted tier on a local clone before
+                                    // selecting the launch target without mutating live
+                                    // `cfg_unlock`, so the post-start `same_local_route`
+                                    // check does not mistake our own repair for an external
+                                    // route switch.
+                                    let mut repair_probe = snap.clone();
+                                    let _ = overlay_backend::local_ai::repair_managed_model_state(
+                                        &mut repair_probe,
+                                        &root,
+                                    );
+                                    let choice =
+                                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
+                                            &repair_probe.ai_local_model,
+                                            repair_probe.ai_local_quality,
+                                            &repair_probe.ai_local_custom_gguf,
+                                            overlay_backend::local_ai::LocalContextPreset::from_config(
+                                                &repair_probe.ai_local_context,
+                                            ),
+                                        );
+                                    let (res, children) =
+                                        overlay_backend::local_ai::restart_llama_server_for_unlock(
+                                            &root, choice,
+                                        );
+                                    (false, false, res, children)
+                                } else {
+                                    (
+                                        false,
+                                        false,
+                                        overlay_backend::local_ai::ModelSwitch::FailedToStart,
+                                        Vec::new(),
+                                    )
+                                }
+                            } else {
                                 (
-                                    if start == overlay_backend::local_ai::StrataStart::Ready {
-                                        overlay_backend::local_ai::ModelSwitch::Switched
-                                    } else {
-                                        overlay_backend::local_ai::ModelSwitch::FailedToStart
-                                    },
+                                    false,
+                                    false,
+                                    overlay_backend::local_ai::ModelSwitch::FailedToStart,
                                     Vec::new(),
                                 )
-                            }
-                            Some(guard) => {
-                                let result =
-                                    overlay_backend::local_ai::restart_llama_server_for_unlock(
-                                        &root, choice,
-                                    );
-                                drop(guard);
-                                result
-                            }
-                            None => (
-                                overlay_backend::local_ai::ModelSwitch::FailedToStart,
-                                Vec::new(),
-                            ),
-                        };
+                            };
                         let success =
                             overlay_backend::local_ai::switch_has_ready_server(outcome);
-                        // ONLY a confirmed-ready server releases deep lock +
-                        // suppression. Persist that release before exposing it;
-                        // if the save fails, stop the just-started server and
-                        // keep the durable/runtime lock intact.
+                        // ONLY a confirmed-ready server on the unchanged route
+                        // releases deep lock + suppression. Persist that release
+                        // before exposing it; if the route changed or save fails,
+                        // stop every just-started server and keep the lock intact.
                         let ready = if success {
                             let mut c = cfg_unlock.write();
-                            overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                &mut c, &root,
-                            );
-                            c.deep_lock = false;
-                            c.suppress_tiles = target_listening;
-                            match overlay_backend::config::save(&c) {
-                                Ok(()) => {
-                                    overlay_backend::deep_lock::set_deep_lock_active(false);
-                                    Some((c.ui_is_ru(), active_stack_label(&c), target_listening))
-                                }
-                                Err(e) => {
-                                    c.deep_lock = true;
-                                    c.suppress_tiles = true;
-                                    eprintln!(
-                                        "[overlay-host] deep lock release save failed; lock kept: {e:#}"
+                            if !c.deep_lock || !c.same_local_route(&before) {
+                                None
+                            } else {
+                                let mut next = c.clone();
+                                if overlay_backend::local_ai::is_managed_llama_config(&next) {
+                                    let _ = overlay_backend::local_ai::repair_managed_model_state(
+                                        &mut next, &root,
                                     );
-                                    None
+                                }
+                                overlay_backend::local_ai::repair_managed_model_state_after_verification(
+                                    &mut next, &root,
+                                );
+                                next.deep_lock = false;
+                                next.suppress_tiles = target_listening;
+                                match overlay_backend::config::save(&next) {
+                                    Ok(()) => {
+                                        *c = next;
+                                        overlay_backend::deep_lock::set_deep_lock_active(false);
+                                        Some((
+                                            c.ui_is_ru(),
+                                            active_stack_label(&c),
+                                            target_listening,
+                                        ))
+                                    }
+                                    Err(e) => {
+                                        eprintln!(
+                                            "[overlay-host] deep lock release save failed; lock kept: {e:#}"
+                                        );
+                                        None
+                                    }
                                 }
                             }
                         } else {
@@ -5070,8 +4994,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
                             s.local_ai_servers.extend(started);
                         } else {
+                            if catalog_engine {
+                                overlay_backend::local_ai::catalog::desktop::stop_locked();
+                            }
+                            if started_owned_strata {
+                                overlay_backend::local_ai::stop_strata();
+                            }
                             overlay_backend::local_ai::terminate_servers(started);
                         }
+                        drop(lifecycle_guard);
                         busy_unlock.store(false, std::sync::atomic::Ordering::Release);
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(o) = weak_unlock.upgrade() else {
@@ -5358,6 +5289,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let registry_w = registry.clone();
         Timer::single_shot(Duration::from_millis(2200), move || {
             open_wizard(&wz, &cfg_w, &state_w, &ow, &st, &registry_w);
+            #[cfg(all(windows, not(feature = "remote-ui")))]
+            {
+                let wizard = wz.borrow().as_ref().map(ComponentHandle::clone_strong);
+                if let Some(window) = wizard {
+                    installer_voice::apply(&window, &st, &cfg_w);
+                }
+            }
         });
     }
 
@@ -5578,10 +5516,35 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             apply_bar_stealth(&bar, &stealth_state, on);
                             stealth_registry.apply_stealth(on);
                         }
-                        "ptt-mic-down" => bar.invoke_ptt_mic_pressed(),
-                        "ptt-mic-up" => bar.invoke_ptt_mic_released(),
-                        "ptt-sys-down" => bar.invoke_ptt_sys_pressed(),
-                        "ptt-sys-up" => bar.invoke_ptt_sys_released(),
+                        "ptt-mic-down" | "ptt-sys-down" => {
+                            if ptt_state.borrow().is_some() {
+                                continue;
+                            }
+                            if action == "ptt-mic-down" {
+                                bar.invoke_ptt_mic_pressed();
+                            } else {
+                                bar.invoke_ptt_sys_pressed();
+                            }
+                            if let Some(rec) = ptt_state.borrow().as_ref() {
+                                hotkeys::HOLD.with_borrow_mut(|h| h.started(&rec.stop));
+                            }
+                        }
+                        "ptt-mic-up" | "ptt-sys-up" => {
+                            let mic = action == "ptt-mic-up";
+                            let ours = ptt_state.borrow().as_ref().is_some_and(|rec| {
+                                rec.is_mic == mic
+                                    && hotkeys::HOLD
+                                        .with_borrow_mut(|h| h.accept_release(&rec.stop))
+                            });
+                            if ours {
+                                if mic {
+                                    bar.invoke_ptt_mic_released();
+                                } else {
+                                    bar.invoke_ptt_sys_released();
+                                }
+                            }
+                        }
+                        "ptt-cancel" => hotkeys::HOLD.with_borrow_mut(|h| h.cancel()),
                         "show" => restore_bar_from_tray(&weak),
                         "hide" => bar.invoke_hide_to_tray_clicked(),
                         "tray-online" | "tray-offline" => {
@@ -5639,6 +5602,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     stop_mlx_model();
     // E10.4 — kill any local-AI servers the in-app installer launched so they
     // do not outlive the app (best-effort; clean-exit path only).
+    overlay_backend::local_ai::catalog::desktop::stop_locked();
     let local_ai_servers = {
         let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
         std::mem::take(&mut s.local_ai_servers)
@@ -5675,7 +5639,7 @@ fn stop_session_and_maybe_debrief(
     session_secs: u64,
     runtime_handle: &tokio::runtime::Handle,
 ) {
-    let snapshot = slint_session::stop_session(runtime, &cfg);
+    let snapshot = slint_session::stop_session_with_events(runtime, &cfg, Some(&events));
     eprintln!(
         "[overlay-host] session stopped — {} transcript lines snapshotted",
         snapshot.len()

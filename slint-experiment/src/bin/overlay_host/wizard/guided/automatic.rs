@@ -202,13 +202,7 @@ fn stage_preferences(run: &Run, next: &mut config::Config) -> anyhow::Result<boo
             if !prior.is_empty() && !next.context_profiles.iter().any(|p| p.context == prior) {
                 if next.active_profile_index().is_none() {
                     let base = text(next.ui_is_ru(), "Previous call", "Предыдущий созвон");
-                    let mut name = base.to_owned();
-                    let mut index = 2;
-                    while next.context_profiles.iter().any(|p| p.name == name) {
-                        name = format!("{base} ({index})");
-                        index += 1;
-                    }
-                    next.add_profile(&name);
+                    next.add_profile(&next.unique_profile_name(base));
                 }
                 next.save_active_context(&prior);
             }
@@ -216,13 +210,7 @@ fn stage_preferences(run: &Run, next: &mut config::Config) -> anyhow::Result<boo
             if let Some(index) = existing {
                 next.select_profile(index);
             } else {
-                let mut name = title.clone();
-                let mut suffix = 2;
-                while next.context_profiles.iter().any(|p| p.name == name) {
-                    name = format!("{title} ({suffix})");
-                    suffix += 1;
-                }
-                next.add_profile(&name);
+                next.add_profile(&next.unique_profile_name(&title));
                 next.save_active_context(&note);
             }
             changed = true;
@@ -310,7 +298,7 @@ fn prepare_or_apply(
     pending: &Pending,
     cfg: &config::SharedConfig,
     state: &SharedState,
-    cancel: &AtomicBool,
+    cancel: &Arc<AtomicBool>,
     confirm: bool,
     notice: &str,
 ) {

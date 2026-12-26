@@ -55,3 +55,27 @@ updates:
     ignore:
       - dependency-name: "sherpa-onnx"
         versions: ["1.13.6", "1.13.7", "1.13.8"]
+
+  - package-ecosystem: cargo
+    directory: "/suflyor-teratts"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      teratts-deps:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    # suflyor-teratts pins ort = "=2.0.0-rc.13" for its standalone ONNX Runtime ABI.
+    ignore:
+      - dependency-name: "ort"
+        versions: [">=2.0.0-rc.14"]
+
+  - package-ecosystem: cargo
+    directory: "/suflyor-wsola"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 2
+    groups:
+      wsola-deps:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]

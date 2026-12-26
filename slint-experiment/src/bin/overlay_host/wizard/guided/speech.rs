@@ -53,9 +53,9 @@ pub fn prompt(ru: bool) -> &'static str {
 
 pub(super) struct VerifiedSpeech {
     pub words: String,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pcm: Vec<i16>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     backend: SttBackendCfg,
 }
 
@@ -63,16 +63,16 @@ impl VerifiedSpeech {
     fn new(words: String, _pcm: Vec<i16>, _backend: SttBackendCfg) -> Self {
         Self {
             words,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             pcm: _pcm,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             backend: _backend,
         }
     }
 
     // The optional tuner reuses the explicitly recorded phrase. It never opens
     // the microphone again or stores the recording on disk.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     pub(super) fn recheck(&self, cfg: &Config) -> anyhow::Result<()> {
         let ru = cfg.ui_is_ru();
         anyhow::ensure!(
@@ -96,7 +96,7 @@ impl VerifiedSpeech {
 /// between phases, the single-microphone guard, the saved device selection
 /// (falling back to a working default), the selected recognizer first, and the
 /// deep lock for any install or settings write.
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 pub(super) fn verify(
     cfg: &SharedConfig,
     state: &slint_replay::app_state::SharedState,
@@ -172,7 +172,7 @@ pub(super) struct SubscriptionConsent<'a> {
 
 #[derive(Clone, Copy)]
 enum VerificationMode<'a> {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     Repair,
     Preserve(&'a SttBackendCfg),
     Subscription(SubscriptionConsent<'a>),
@@ -181,7 +181,7 @@ enum VerificationMode<'a> {
 impl VerificationMode<'_> {
     fn matches_snapshot(self, snapshot: &Snapshot) -> bool {
         match self {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "linux"))]
             Self::Repair => true,
             Self::Preserve(expected) => expected == &snapshot.backend,
             Self::Subscription(consent) => {
@@ -191,9 +191,9 @@ impl VerificationMode<'_> {
     }
 
     fn permits_repair(self, snapshot: &Snapshot) -> bool {
-        cfg!(windows)
+        cfg!(any(windows, target_os = "linux"))
             && match self {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "linux"))]
                 Self::Repair => !matches!(&snapshot.backend, SttBackendCfg::Subscription { .. }),
                 Self::Preserve(_) => !snapshot.selected,
                 Self::Subscription(_) => false,
@@ -457,6 +457,14 @@ fn check_output(
     ));
     if cancel.load(Ordering::Acquire) {
         return Err(cancelled(ru));
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let pcm =
+            audio::play_tone_and_capture(device.clone()).map_err(|_| output_unavailable(ru))?;
+        if audio::rms_dbfs(&pcm) <= -60.0 {
+            return Err(output_silent(ru));
+        }
     }
     #[cfg(windows)]
     {
@@ -845,7 +853,7 @@ fn too_quiet(ru: bool, level: f64) -> String {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn output_silent(ru: bool) -> String {
     text(
         ru,
@@ -863,7 +871,7 @@ fn output_not_detected(ru: bool) -> String {
     )
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn output_unavailable(ru: bool) -> String {
     text(
         ru,
@@ -969,7 +977,7 @@ mod tests {
             assert!(mode.matches_snapshot(&snapshot));
             assert!(!mode.permits_repair(&snapshot));
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         assert!(!VerificationMode::Repair.permits_repair(&Snapshot::from_config(&cfg)));
 
         cfg.stt_provider = "cloud".into();
@@ -977,8 +985,10 @@ mod tests {
         let unset = Snapshot::from_config(&cfg);
         assert_eq!(
             VerificationMode::Preserve(&unset.backend).permits_repair(&unset),
-            cfg!(windows)
+            cfg!(any(windows, target_os = "linux"))
         );
+        #[cfg(any(windows, target_os = "linux"))]
+        assert!(VerificationMode::Repair.permits_repair(&unset));
     }
 
     #[test]

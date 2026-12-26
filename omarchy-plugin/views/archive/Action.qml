@@ -12,5 +12,6 @@ Ui.Button {
   bordered: true
   opacity: enabled ? 1 : 0.45
   Accessible.role: Accessible.Button
+  Accessible.onPressAction: if (enabled && visible) clicked()
   Accessible.name: text !== "" ? text : tooltipText
 }

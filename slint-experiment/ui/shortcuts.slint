@@ -1,0 +1,71 @@
+import { Theme } from "theme.slint";
+import { Metrics } from "metrics.slint";
+
+// Same order as hotkeys/bindings.rs. The host supplies 13 or 16 labels.
+export global ShortcutText {
+    // Visual line breaks belong after a separator. Keep the actual chord
+    // unchanged for registration, persistence and accessibility.
+    public pure function wrap-chord(chord: string) -> string {
+        chord.replace-all("+", "+\u{200B}")
+    }
+
+    out property <[string]> actions: [
+        @tr("Ask AI now"),
+        @tr("Ask the cloud model once"),
+        @tr("Ask again with the latest context"),
+        @tr("Create a tile from the last phrase"),
+        @tr("Ask AI about a screen region"),
+        @tr("Translate a screen region"),
+        @tr("Recognize screen text and read it aloud"),
+        @tr("Read the selected text aloud"),
+        @tr("Read a screen region aloud"),
+        @tr("Pause or resume reading"),
+        @tr("Open or close knowledge base search"),
+        @tr("Open or close help"),
+        @tr("Open or close the session archive"),
+        @tr("Hold to record a microphone question; release to send it to AI"),
+        @tr("Hold to record system audio; release to send it to AI"),
+        @tr("Show the panel"),
+    ];
+}
+
+export component ShortcutKey inherits Rectangle {
+    in property <string> label;
+    in property <string> action;
+    in property <bool> missing;
+    callback change();
+    accessible-role: button;
+    accessible-label: root.action + " " + root.label;
+    accessible-action-default => { root.change(); }
+    width: 124px;
+    min-height: max(Metrics.control-lg, key-name.preferred-height + 2 * Metrics.space-xs);
+    border-radius: Metrics.radius-field;
+    border-width: focus-area.has-focus ? Metrics.border-focus : Metrics.border-thin;
+    border-color: root.missing ? Theme.warning : hit.has-hover || focus-area.has-focus ? Theme.accent : Theme.border-strong;
+    background: hit.pressed ? Theme.accent-subtle : hit.has-hover ? Theme.tint(Theme.accent) : Theme.bg-surface;
+    key-name := Text {
+        text: ShortcutText.wrap-chord(root.label);
+        x: Metrics.space-xs;
+        width: parent.width - 2 * self.x;
+        height: parent.height;
+        color: root.missing ? Theme.warning : Theme.text-primary;
+        font-size: Metrics.font-label;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    focus-area := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.change();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus-area.focus(); root.change(); }
+    }
+}

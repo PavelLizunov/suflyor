@@ -30,6 +30,13 @@ pub(super) enum Model {
     Current {
         local: bool,
     },
+    Basalt {
+        id: String,
+        title: String,
+        file: Option<PathBuf>,
+        bytes: u64,
+        setup: bool,
+    },
     Config(FoundStrata),
     File(PathBuf),
     Hub(hub::HubListing, hub::HubVariant),
@@ -47,6 +54,7 @@ impl Model {
     pub fn title(&self, cfg: &config::Config) -> String {
         match self {
             Self::Current { .. } => cfg.ai_endpoint(false).model,
+            Self::Basalt { title, .. } => title.clone(),
             Self::Config(f) => f.model.clone(),
             Self::Hub(l, v) => format!("{} · {} · llama.cpp", l.id, v.quant),
             Self::Pinned(p) => format!("{} · {} · llama.cpp", p.label, p.variant.quant),
@@ -60,12 +68,15 @@ impl Model {
     }
 
     pub fn needs_download(&self) -> bool {
-        matches!(self, Self::Variant(..) | Self::Hub(..) | Self::Pinned(..))
-            || (matches!(self, Self::File(_) | Self::Retry { .. })
-                && !local_ai::llama_engine_installed(&local_ai::default_root()))
+        matches!(
+            self,
+            Self::Basalt { setup: true, .. } | Self::Variant(..) | Self::Hub(..) | Self::Pinned(..)
+        ) || (matches!(self, Self::File(_) | Self::Retry { .. })
+            && !local_ai::llama_engine_installed(&local_ai::default_root()))
     }
     pub fn reason(&self, ru: bool) -> &'static str {
         match self {
+            Self::Basalt{..}=>super::super::text(ru,"Basalt uses GPU and system memory. Suflyor tests a real answer before switching.","Basalt использует видеопамять и оперативную память. Перед переключением Суфлёр проверит ответ модели."),
             Self::Hub(..) => super::super::text(ru,"Fits the memory and disk estimate for this PC. Suflyor will test it with llama.cpp.","По оценке памяти и диска модель помещается на этом ПК. Суфлёр проверит её с llama.cpp."),
             Self::Pinned(p) => p.note,
             Self::Current { .. } => super::super::text(ru,"Your configured model answered the check.","Настроенная модель ответила на проверочный запрос."),
@@ -113,6 +124,15 @@ impl Model {
                     .take(120)
                     .collect(),
                 p.variant.total_size.div_ceil(1 << 20) as u32,
+            ),
+            Self::Basalt { id, bytes, .. } => (
+                if *bytes == 0 {
+                    SetupSource::Installed
+                } else {
+                    SetupSource::Server
+                },
+                id.clone(),
+                bytes.div_ceil(1 << 20) as u32,
             ),
             Self::File(_) => (SetupSource::Installed, "Installed GGUF".into(), 0),
             Self::Retry { verified, .. } => (
@@ -253,6 +273,66 @@ pub(super) fn discover(
         .map(|room| room.saturating_sub(1 << 30) / 11 * 10)
         .unwrap_or(0);
     let disk = local_ai::scan_model_directory(&library, &root);
+    // Only public recipe IDs and sizes reach the planner. Never send local file names.
+    use local_ai::catalog as engines;
+    if let Some(cat) = engines::active_catalog() {
+        let hw = engines::HardwareProfile::detect(&root);
+        let files = engines::basalt_setup::user_packs(&root, &library);
+        let needs_engine = !engines::basalt_binary_path(&root).is_file()
+            || !engines::basalt_venv_python(&root).is_file();
+        let mut downloads = Vec::new();
+        for rec in cat.recommend(&hw, engines::Goal::FastLive) {
+            if (local_only && needs_engine)
+                || rec.engine != engines::EngineId::Basalt
+                || !rec.auto_recommendable
+                || matches!(
+                    rec.eligibility.fit.grade,
+                    engines::FitGrade::Unlikely | engines::FitGrade::Unknown
+                )
+            {
+                continue;
+            }
+            let Some(recipe) = cat.recipe(&rec.recipe_id) else {
+                continue;
+            };
+            for path in files
+                .iter()
+                .filter(|p| engines::basalt_setup::pack_recipe(p) == Some(&recipe.id))
+            {
+                let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                models.push(Model::Basalt {
+                    id: recipe.id.clone(),
+                    title: format!("{name} · Basalt"),
+                    file: Some(path.clone()),
+                    bytes: 0,
+                    setup: needs_engine,
+                });
+            }
+            let present = engines::basalt_setup::managed_pack(&root, recipe)
+                .metadata()
+                .is_ok_and(|m| m.len() == rec.download_bytes);
+            if present
+                || (rec.auto_installable
+                    && engines::basalt_setup::space_needed(&root, recipe, false)
+                        <= hw.disk_available.unwrap_or(0)
+                    && !local_only)
+            {
+                let choice = Model::Basalt {
+                    id: recipe.id.clone(),
+                    title: recipe.title.clone(),
+                    file: None,
+                    bytes: if present { 0 } else { rec.download_bytes },
+                    setup: needs_engine || !present,
+                };
+                if present {
+                    models.push(choice)
+                } else {
+                    downloads.push(choice)
+                }
+            }
+        }
+        models.extend(downloads);
+    }
     // One hardware read decides the automatic local profile and the RAM budget.
     let hardware = local_ai::StrataHardware::detect();
     let plan = catalog::select(hardware);
@@ -867,7 +947,7 @@ pub(super) fn activate(
     run: &super::Run,
     shared: &config::SharedConfig,
     state: &slint_replay::app_state::SharedState,
-    cancel: &AtomicBool,
+    cancel: &std::sync::Arc<AtomicBool>,
     progress: &dyn Fn(Progress),
 ) -> Result<()> {
     let before = &run.before;
@@ -906,6 +986,30 @@ pub(super) fn activate(
             .clone(),
     )
     .context("model operation in progress")?;
+    if let Model::Basalt {
+        id, file, setup, ..
+    } = model
+    {
+        use local_ai::catalog::{active_catalog, basalt_setup, desktop};
+        if *setup {
+            let cat = active_catalog().context("catalog unavailable")?;
+            basalt_setup::install(&cat, id, &root, cancel, progress, file.is_some())?;
+        }
+        ensure!(current(), "settings changed");
+        let prefs = run.clone();
+        let stage = std::sync::Arc::new(move |next: &mut config::Config| {
+            super::stage_preferences(&prefs, next).map(|_| ())
+        });
+        return desktop::run(
+            shared,
+            before,
+            id,
+            file.clone(),
+            cancel.clone(),
+            desktop::Operation::Wizard(stage),
+        )
+        .map_err(Into::into);
+    }
     let source = {
         let _guard = local_ai::blocking_acquire_lifecycle(&lifecycle)
             .context("model operation in progress")?;

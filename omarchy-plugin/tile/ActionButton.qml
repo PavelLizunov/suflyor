@@ -13,6 +13,7 @@ Icons.ActionButton {
   focusable: true
   tooltipText: label
   Accessible.role: Accessible.Button
+  Accessible.onPressAction: if (enabled && visible) clicked()
   Accessible.name: label
   opacity: enabled ? 1 : 0.45
 }

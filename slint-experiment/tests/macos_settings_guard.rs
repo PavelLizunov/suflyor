@@ -157,8 +157,8 @@ fn local_model_cards_keep_jobs_actions_and_async_checks_reachable() {
         assert!(controls.contains(width));
     }
     assert!(local.contains("std::time::Duration::from_secs(3)"));
-    assert!(local.contains("overlay_backend::ai::list_models(&base, &bearer)"));
-    assert!(local.contains("if w.get_ai_local_test_result().is_empty()"));
+    assert!(local.contains("overlay_backend::ai::list_models_endpoint(&endpoint)"));
+    assert!(local.contains("if allow_now_refresh && w.get_ai_local_test_result().is_empty()"));
     assert!(local.contains("PENDING_BUILTIN_CHOICE"));
     assert!(local.contains("w.invoke_local_engine_activate(0)"));
     assert!(ai.contains("now_check_is_current(generation)"));
@@ -211,7 +211,24 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .unwrap()
         .0;
     assert!(local.contains("c.ai_provider != \"local\""));
-    assert!(download.contains("apply_download_result(&mut c, &res)"));
+    let prepare = local
+        .split_once("let installed = overlay_backend::local_ai::install(")
+        .unwrap()
+        .1
+        .split_once("if download_only {")
+        .unwrap()
+        .1
+        .split_once("let stale = !install_routes_unchanged(")
+        .unwrap()
+        .0;
+    let apply_download = prepare
+        .find("apply_download_result(&mut next, &res)")
+        .unwrap();
+    let save = prepare.find("config::save(&next).is_ok()").unwrap();
+    let publish = prepare.find("*c = next;").unwrap();
+    assert!(apply_download < save && save < publish);
+    assert!(prepare.contains("Err(ActivationFailure::Save)"));
+    assert!(!prepare.contains("apply_result("));
     assert!(download.contains("w.set_managed_local_server("));
     let now = local
         .split_once("pub(crate) fn refresh_now_answering(")
@@ -227,7 +244,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         "res.servers",
     ] {
         assert!(
-            !download.contains(forbidden),
+            !download.contains(forbidden) && !prepare.contains(forbidden),
             "download-only completion touches {forbidden}"
         );
     }
@@ -286,7 +303,17 @@ fn downloaded_models_do_not_trigger_cloud_boot_engine_updates() {
         .0;
     assert!(guard.contains("c.ai_provider == \"local\""));
     assert!(guard.contains("!c.deep_lock"));
-    assert!(guard.contains("is_managed_llama_endpoint(&c.ai_local_base_url)"));
+    assert!(guard.contains("is_managed_llama_config(&c)"));
+    let choice = read("../overlay-backend/src/local_ai/model_choice.rs");
+    let managed = choice
+        .split_once("pub fn is_managed_llama_config")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(managed.contains("!is_managed_llama_endpoint(&cfg.ai_local_base_url)"));
+    assert!(managed.contains("is_external_catalog_config(cfg)"));
 }
 
 #[test]
@@ -321,8 +348,15 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
         "if root.stt-provider-index == 1 && root.stt-gigaam-model-index == 0",
         " : HorizontalLayout"
     )));
-    assert!(ui.contains("entry[0] == \"Ctrl+F8\" ? @tr(\"Control+F8\")"));
-    assert!(ui.contains("entry[0] == \"Shift+Alt+2\" ? @tr(\"Shift+Option+2\")"));
+    let bindings = read("src/bin/overlay_host/hotkeys/bindings.rs");
+    assert!(ui.contains("for chord[i] in root.shortcut-labels"));
+    for (canonical, mac) in [
+        ("Ctrl+", "Control+"),
+        ("Alt+", "Option+"),
+        ("Super+", "Command+"),
+    ] {
+        assert!(bindings.contains(&format!("replace(\"{canonical}\", \"{mac}\")")));
+    }
     assert!(ui.contains(
         "Microphone device selection. The list comes from the audio devices available to macOS."
     ));
@@ -464,4 +498,22 @@ fn macos_mlx_models_are_opt_in_downloads_with_honest_state() {
     assert!(ui.contains("Russian response quality is not guaranteed"));
     assert!(ui.contains("One managed MLX model stays active at a time"));
     assert!(!mlx.contains("install(role.model(), &cancel, &|_, _| {})"));
+}
+
+#[test]
+fn macos_verified_local_server_reloads_the_screenshot_form() {
+    let ai = read("src/bin/overlay_host/settings_ai.rs");
+    let apply = ai
+        .split_once("pub(crate) fn verify_and_apply_macos_local(")
+        .expect("macOS local connection")
+        .1
+        .split_once("let Some(c) = saved else")
+        .expect("publish only after save")
+        .1
+        .split_once("refresh_macos_found_models")
+        .expect("refresh the list after applying")
+        .0;
+    assert!(apply.contains("set_vision_local_base_url_input(c.vision_local_base_url"));
+    assert!(apply.contains("set_vision_local_model_input(c.vision_local_model"));
+    assert!(apply.contains("set_vision_local_bearer_input(SharedString::default())"));
 }

@@ -23,6 +23,7 @@ Item {
     root.call("open-setup-settings", [tab])
   }
   Accessible.name: root.tr("Setup wizard")
+  readonly property bool guided: step === 0 && (!manualMode || p("p100-mode", false)) && p("automatic-available", false)
   readonly property int step: p("step", 0)
   onStepChanged: if (cardViewport && cardViewport.contentItem) cardViewport.contentItem.contentY = 0
   readonly property var checks: [
@@ -127,6 +128,18 @@ Item {
               }
             }
           }
+          Small.Action {
+            Layout.fillWidth: true
+            text: root.tr("Reading aloud")
+            enabled: !root.p("setup-busy", false) && !root.p("p100-busy", false) && !root.p("subscription-voice-busy", false)
+            onClicked: root.openSettings(5)
+          }
+          Tile.Label {
+            Layout.fillWidth: true
+            text: root.tr("Piper, TeraTTS, nini-work")
+            font.pixelSize: Commons.Style.font.caption
+            wrapMode: Text.WordWrap
+          }
         }
       }
       Rectangle { Layout.fillHeight: true; Layout.preferredWidth: Commons.Style.space(1); color: Commons.Style.normalBorderColor }
@@ -151,8 +164,9 @@ Item {
             ColumnLayout {
               width: Math.max(0, cardViewport.availableWidth - Commons.Style.spacing.lg)
               spacing: Commons.Style.spacing.lg
+              GuidedSetup { view: root; visible: root.guided }
               ColumnLayout {
-                visible: root.step === 0 && !root.manualMode
+                visible: root.step === 0 && !root.manualMode && !root.guided
                 Layout.fillWidth: true
                 Tile.Label { text: root.tr("Set up this computer"); font.pixelSize: Commons.Style.font.heading; font.bold: true }
                 Tile.Label { Layout.fillWidth: true; text: root.tr("Find a local model for fast answers during your calls. A vpnctl subscription lets the setup assistant choose a profile for this computer.") }
@@ -356,6 +370,7 @@ Item {
           }
         }
         RowLayout {
+          visible: !root.guided
           Layout.fillWidth: true
           spacing: Commons.Style.spacing.sm
           Small.Action {

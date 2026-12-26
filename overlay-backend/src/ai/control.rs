@@ -21,6 +21,40 @@ pub(crate) fn http_client() -> reqwest::Client {
         .clone()
 }
 
+/// Shared HTTP client with redirects disabled (`Policy::none()`) for loopback /
+/// local AI endpoints so a local or externally attached server can never redirect
+/// requests or bearer tokens off-loopback.
+pub(crate) fn local_no_redirect_http_client() -> reqwest::Client {
+    static LOCAL_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    LOCAL_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        })
+        .clone()
+}
+
+pub(crate) fn http_client_for_endpoint(endpoint: &AiEndpoint) -> reqwest::Client {
+    if endpoint.is_local
+        || endpoint.local_policy.is_some()
+        || crate::local_ai::port_auth::loopback_port(&endpoint.base_url).is_some()
+    {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
+pub(crate) fn http_client_for_url(url: &str) -> reqwest::Client {
+    if crate::local_ai::port_auth::loopback_port(url).is_some() {
+        local_no_redirect_http_client()
+    } else {
+        http_client()
+    }
+}
+
 pub(crate) fn transport_failure_kind(error: &reqwest::Error) -> &'static str {
     if error.is_timeout() {
         "timeout"
@@ -133,6 +167,30 @@ pub(crate) fn apply_local_no_think(body: &mut Value, force: bool) {
     }
 }
 
+/// Apply the endpoint's local reasoning policy for `mode`.
+///
+/// Cloud, P100, and non-OpenAI-compatible routes are untouched. When an
+/// explicit `endpoint.local_policy` snapshot is attached, it is authoritative
+/// and global `LOCAL_NO_THINK` is never consulted (so a Swift recipe with
+/// `ThinkingOverride::Auto` keeps short reasoning even if the legacy toggle is
+/// off). Unattached local endpoints fall back to legacy `LOCAL_NO_THINK`.
+pub(crate) fn apply_local_policy(
+    body: &mut Value,
+    endpoint: &AiEndpoint,
+    mode: crate::local_ai::catalog::RequestMode,
+) {
+    if !endpoint.is_local || endpoint.protocol != AiProtocol::OpenAiCompatible {
+        return;
+    }
+    if let Some(policy) = endpoint.local_policy.as_ref() {
+        crate::local_ai::catalog::apply_local_thinking_policy(body, policy, mode);
+        return;
+    }
+    let legacy_thinking = !LOCAL_NO_THINK.load(Ordering::Relaxed);
+    let fallback = crate::local_ai::catalog::LocalRequestPolicy::legacy(legacy_thinking);
+    crate::local_ai::catalog::apply_local_thinking_policy(body, &fallback, mode);
+}
+
 pub(crate) fn apply_managed_gemma_sampler(body: &mut Value, base_url: &str, model: &str) {
     if !crate::local_ai::is_managed_llama_endpoint(base_url)
         || !model.to_ascii_lowercase().contains("gemma")
@@ -175,4 +233,85 @@ pub(crate) async fn resolve_managed_mlx_endpoint(
     endpoint.bearer = owned.bearer;
     endpoint.model = owned.model;
     Ok((endpoint, Some(lease)))
+}
+
+pub(crate) fn is_p100_endpoint(endpoint: &AiEndpoint) -> bool {
+    endpoint.protocol == AiProtocol::OpenAiCompatible
+        && !endpoint.is_local
+        && crate::config::p100_origin_allowed(&endpoint.base_url)
+}
+
+pub(crate) fn record_p100_success_if_current(
+    generation: u64,
+    endpoint: &AiEndpoint,
+    response_model: Option<&str>,
+) {
+    if !is_p100_endpoint(endpoint) {
+        return;
+    }
+    let model = response_model
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .unwrap_or_else(|| endpoint.model.trim());
+    if !model.is_empty() {
+        let _ = crate::guided_setup::p100::record_connected_if_current(generation, model);
+    }
+}
+
+/// Record a transient transport failure on a P100 endpoint and return the
+/// updated generation so a subsequent retry in the same request can still
+/// restore `LiveState::Available` when it succeeds.
+pub(crate) fn record_p100_transport_unavailable(
+    endpoint: &AiEndpoint,
+    generation: u64,
+) -> Option<u64> {
+    if !is_p100_endpoint(endpoint) {
+        return None;
+    }
+    crate::guided_setup::p100::record_unavailable_if_current(generation)
+}
+
+/// Keep the generation of *every* accepted probe for the normal retry loop.
+/// Only a replacement model warrants an extra immediate retry (also for SSE).
+pub(crate) async fn refresh_p100_model_on_error(
+    endpoint: &AiEndpoint,
+    status_code: Option<u16>,
+    generation: &mut u64,
+) -> Option<String> {
+    if !is_p100_endpoint(endpoint) || !matches!(status_code, Some(400 | 404 | 422 | 503)) {
+        return None;
+    }
+    let probed = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::task::spawn_blocking(|| crate::guided_setup::p100::status("")),
+    )
+    .await;
+    let status = match probed {
+        Ok(Ok(Ok(status))) => Some(status),
+        _ => None,
+    };
+    apply_p100_probe(&endpoint.model, generation, status.as_ref())
+}
+
+/// Never reload the global generation after a probe. A concurrent update may
+/// already own it, in which case the late retry must remain stale.
+pub(super) fn apply_p100_probe(
+    current_model: &str,
+    generation: &mut u64,
+    status: Option<&crate::guided_setup::p100::Status>,
+) -> Option<String> {
+    use crate::guided_setup::p100;
+    let Some(status) = status else {
+        *generation = p100::record_unavailable_if_current(*generation)?;
+        return None;
+    };
+    let (live, next) = p100::record_status_if_current(*generation, status)?;
+    *generation = next;
+    match live {
+        p100::LiveState::Available { model } if model != current_model => {
+            log::info!("Ninitux AI active model refreshed from gateway");
+            Some(model)
+        }
+        _ => None,
+    }
 }

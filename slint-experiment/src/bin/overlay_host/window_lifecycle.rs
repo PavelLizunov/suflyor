@@ -20,8 +20,10 @@ use super::{
     move_window_pos_only, pick_monitor, refresh_status, set_stealth, stealth_supported, ui,
     ArchiveWindow, ComponentHandle, Duration, HelpWindow, LockModeMenuWindow, OverlayBarWindow,
     PaletteWindow, Rc, RecoverOfferWindow, RefCell, SettingsWindow, TextAskWindow, TileWindow,
-    TileWindows, Timer, TranscriptWindow, WizardWindow, HWND_GRAB_DELAY_MS, HWND_REVEAL_FAST_MS,
+    TileWindows, Timer, TranscriptWindow, WizardWindow,
 };
+#[cfg(not(target_os = "linux"))]
+use super::{HWND_GRAB_DELAY_MS, HWND_REVEAL_FAST_MS};
 
 /// Phase E6 v36 — process-global tile body opacity (raw f32 bits in an
 /// AtomicU32 so it stays lock-free). EVERY tile-spawn path reads this via

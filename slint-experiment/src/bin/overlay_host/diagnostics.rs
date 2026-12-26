@@ -242,6 +242,25 @@ pub(super) fn mac_system_cue_message(
     (level, if ru { ru_text } else { en }.to_string())
 }
 
+pub(super) fn populate_hotkey_status(win: &SettingsWindow, ru: bool) {
+    // P1.2 — global-hotkey registration outcome (per-key conflict surfacing).
+    let (hk_level, hk_registered, hk_failed) = hotkey_diag_row();
+    win.set_diag_hotkeys_level(hk_level);
+    // Keep the complete key list in the copied report, not the Settings row.
+    let hk_detail = if hk_level == 0 && hk_failed.is_empty() {
+        let n = hk_registered.split_whitespace().count();
+        if ru {
+            format!("зарегистрировано: {n}")
+        } else {
+            format!("registered: {n}")
+        }
+    } else {
+        hk_registered
+    };
+    win.set_diag_hotkeys_detail(SharedString::from(hk_detail));
+    win.set_diag_hotkeys_failed(SharedString::from(hk_failed));
+}
+
 /// #131 — push the config-only readiness snapshot + the active-stack summary
 /// into the diagnostics tab. Live AI/STT pings are layered on by the
 /// `on_diagnostics_check_all_clicked` handler.
@@ -282,22 +301,7 @@ pub(crate) fn populate_diagnostics(
     // P1.1 — Vision (F8): 0=ready (configured), 3=neutral "off" (intentional).
     win.set_diag_vision_level(if r.vision.configured { 0 } else { 3 });
     win.set_diag_vision_detail(SharedString::from(r.vision.detail));
-    // P1.2 — global-hotkey registration outcome (per-key conflict surfacing).
-    let (hk_level, hk_registered, hk_failed) = hotkey_diag_row();
-    win.set_diag_hotkeys_level(hk_level);
-    // Keep the complete key list in the copied report, not the Settings row.
-    let hk_detail = if hk_level == 0 && hk_failed.is_empty() {
-        let n = hk_registered.split_whitespace().count();
-        if c.ui_is_ru() {
-            format!("зарегистрировано: {n}")
-        } else {
-            format!("registered: {n}")
-        }
-    } else {
-        hk_registered
-    };
-    win.set_diag_hotkeys_detail(SharedString::from(hk_detail));
-    win.set_diag_hotkeys_failed(SharedString::from(hk_failed));
+    populate_hotkey_status(win, c.ui_is_ru());
     // I1 — the stealth row reports the EFFECTIVE state (the bar's last
     // verified WDA apply + readback), not the config intent: a failed
     // exclusion must read "off" here, never a false "on". LIMITATION: the
@@ -317,7 +321,7 @@ pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) ->
                 "local model"
             }
         }
-        "p100" => "Ninitux P100",
+        "p100" => "Ninitux AI",
         "openai" => "OpenAI",
         "anthropic" => "Anthropic",
         "codex" => "ChatGPT",
@@ -351,10 +355,12 @@ fn settings_ai_detail(c: &overlay_backend::config::Config) -> String {
     // retired bridge or local model is answering. An address outside the fixed
     // allowlist resolves fail-closed to an empty endpoint, so show nothing.
     if c.ai_provider == "p100" {
-        return if ep.base_url.is_empty() {
-            String::new()
-        } else {
-            format!("Ninitux P100 · {basename}")
+        if ep.base_url.is_empty() {
+            return String::new();
+        }
+        return match overlay_backend::guided_setup::p100::effective_display_model(basename) {
+            Some(live) => format!("Ninitux AI · {live}"),
+            None => "Ninitux AI".to_string(),
         };
     }
     let lower = basename.to_ascii_lowercase();
@@ -1436,9 +1442,12 @@ mod tests {
         );
         assert_eq!(
             settings_readiness_summary(&c),
-            "Answers: Ninitux P100 · Speech: Groq"
+            "Answers: Ninitux AI · Speech: Groq"
         );
-        assert_eq!(settings_ai_detail(&c), "Ninitux P100 · qwen-p100");
+        // Before live status confirms a model, Ninitux AI never displays a
+        // stale saved model name (nor leaks host/token).
+        assert_eq!(settings_ai_detail(&c), "Ninitux AI");
+        assert!(!settings_ai_detail(&c).contains("qwen-p100"));
         assert!(!settings_ai_detail(&c).contains("ninitux.com"));
         assert!(!settings_ai_detail(&c).contains("scoped-p100-token"));
     }

@@ -9,6 +9,13 @@ Column {
   id: root
   property var win: null
   property var service: null
+  function editConnection(field, value, clearKey) {
+    if (!win || !service) return
+    if (clearKey) service.client.set(win.winId, clearKey, "")
+    service.client.set(win.winId, "vision-test-result", "")
+    service.client.set(win.winId, field, value)
+  }
+
   readonly property int provider: win ? win.prop("vision-provider-index", 3) : 3
   readonly property bool sameAvailable: win ? win.prop("vision-same-available", false) : false
   readonly property bool installable: win ? win.prop("strata-vision-installable", false) : false
@@ -34,20 +41,28 @@ Column {
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     C.SettingsCaption {
-      text: root.service ? root.service.tr("Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them.", []) : ""
+      text: root.service ? root.service.tr("Choose a model for screenshots. You can keep text answers local and send images to a different model.", []) : ""
       font.pixelSize: Style.font.body
+    }
+    C.SettingsButton {
+      visible: root.aiProvider === 5 && root.provider !== 7
+      text: root.service ? root.service.tr("Send screenshots to Ninitux AI", []) : ""
+      onClicked: if (root.win && root.service) {
+        root.service.client.set(root.win.winId, "vision-provider-index", 7)
+        root.service.client.call(root.win.winId, "vision-provider-changed", [7])
+      }
     }
     C.SettingsCard {
       visible: root.installable || root.visionJob !== 0
       title: root.service ? root.service.tr("Add Vision to Strata", []) : ""
       C.SettingsCaption {
-        text: root.service ? root.service.tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA builds prefer the GPU when supported, with CPU fallback. No second language model. Downloading does not change F8.", []) : ""
+        text: root.service ? root.service.tr("Optional 907 MB encoder for Qwen3.8-Flash-Next. CUDA uses the GPU when available, otherwise the CPU. No second language model is needed. Downloading keeps your screenshot settings.", []) : ""
       }
       C.StatusLine {
         text: root.service ? root.service.tr(!root.installable
           ? "First install or select a compatible Strata folder in AI providers. The image helper must be present."
-          : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for F8"
-          : root.downloaded ? "Downloaded. First use Strata for text, then enable F8."
+          : root.visionEnabled && root.provider === 1 && root.aiProvider === 1 && root.strataActive ? "Enabled for screenshots"
+          : root.downloaded ? "Downloaded. Select Strata for text first, then enable screenshots."
           : "Not downloaded", []) : ""
         tone: "muted"
       }
@@ -70,7 +85,7 @@ Column {
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "cancel-local-ai-clicked", [])
         }
         C.SettingsButton {
-          text: root.service ? root.service.tr("Enable for F8", []) : ""
+          text: root.service ? root.service.tr("Enable for screenshots", []) : ""
           enabled: root.installable && root.downloaded && (!root.visionEnabled || root.provider !== 1)
             && root.strataActive && root.aiProvider === 1 && root.visionJob === 0 && !root.strataBusy && !root.builtinBusy
           onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "strata-vision-enable", [])
@@ -82,13 +97,17 @@ Column {
         root.service.tr(root.sameAvailable ? "Same as the answer model" : "Same as the answer model (unavailable)", []),
         root.service.tr("Your server or bridge (OpenAI-compatible)", []), root.service.tr("Model on this PC", []),
         root.service.tr("OpenAI API (Responses)", []), root.service.tr("Anthropic API (Messages)", []),
-        root.service.tr("ChatGPT via Codex (experimental)", [])] : []
+        root.service.tr("ChatGPT via Codex (experimental)", []), root.service.tr("Ninitux AI", [])] : []
       currentIndex: root.provider
       onSelected: function(index) {
         if (!root.win || !root.service) return
         root.service.client.set(root.win.winId, "vision-provider-index", index)
         root.service.client.call(root.win.winId, "vision-provider-changed", [index])
       }
+    }
+    C.StatusLine {
+      visible: root.provider === 7
+      text: root.service && root.win ? root.service.tr("{} sends the selected area to Ninitux AI. Text answers are configured separately.", [root.win.prop("shortcut-labels", [])[4]]) : ""
     }
     C.StatusLine {
       visible: !root.sameAvailable && root.provider === 1
@@ -106,7 +125,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("blank = same as the answers bridge", []) : ""
           text: root.win ? root.win.prop("vision-base-url-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-base-url-input", text)
+          onTextEdited: root.editConnection("vision-base-url-input", text, "vision-bearer-input")
         }
       }
       C.SettingsRow {
@@ -115,7 +134,7 @@ Column {
           password: true
           placeholderText: root.service ? root.service.tr("type a new key to replace it", []) : ""
           text: root.win ? root.win.prop("vision-bearer-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-bearer-input", text)
+          onTextEdited: root.editConnection("vision-bearer-input", text, "")
         }
       }
       C.SettingsRow {
@@ -123,7 +142,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("blank = claude-sonnet-4-6", []) : ""
           text: root.win ? root.win.prop("vision-model-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-model-input", text)
+          onTextEdited: root.editConnection("vision-model-input", text, "")
         }
       }
       C.SettingsButton {
@@ -131,12 +150,6 @@ Column {
         onClicked: {
           if (!root.win || !root.service) return
           root.service.client.call(root.win.winId, "vision-base-url-save", [root.win.prop("vision-base-url-input", "")])
-          root.service.client.call(root.win.winId, "vision-model-save", [root.win.prop("vision-model-input", "")])
-          var key = root.win.prop("vision-bearer-input", "")
-          if (key !== "") {
-            root.service.client.call(root.win.winId, "vision-bearer-save", [key])
-            root.service.client.set(root.win.winId, "vision-bearer-input", "")
-          }
         }
       }
     }
@@ -151,7 +164,7 @@ Column {
           // Literal URL in Slint; pass through the same visible-text route.
           placeholderText: root.service ? root.service.tr("http://127.0.0.1:8082/v1", []) : ""
           text: root.win ? root.win.prop("vision-local-base-url-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-base-url-input", text)
+          onTextEdited: root.editConnection("vision-local-base-url-input", text, "vision-local-bearer-input")
         }
       }
       C.SettingsRow {
@@ -159,7 +172,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("e.g. qwen2-vl", []) : ""
           text: root.win ? root.win.prop("vision-local-model-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-model-input", text)
+          onTextEdited: root.editConnection("vision-local-model-input", text, "")
         }
       }
       C.SettingsRow {
@@ -168,7 +181,7 @@ Column {
           password: true
           placeholderText: root.service ? root.service.tr("optional", []) : ""
           text: root.win ? root.win.prop("vision-local-bearer-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-bearer-input", text)
+          onTextEdited: root.editConnection("vision-local-bearer-input", text, "")
         }
       }
       C.SettingsButton {
@@ -176,12 +189,6 @@ Column {
         onClicked: {
           if (!root.win || !root.service) return
           root.service.client.call(root.win.winId, "vision-local-base-url-save", [root.win.prop("vision-local-base-url-input", "")])
-          root.service.client.call(root.win.winId, "vision-local-model-save", [root.win.prop("vision-local-model-input", "")])
-          var key = root.win.prop("vision-local-bearer-input", "")
-          if (key !== "") {
-            root.service.client.call(root.win.winId, "vision-local-bearer-save", [key])
-            root.service.client.set(root.win.winId, "vision-local-bearer-input", "")
-          }
         }
       }
     }
@@ -279,7 +286,7 @@ Column {
   C.SettingsCard {
     visible: root.provider >= 1
     width: Math.max(0, root.width - root.padding * 2)
-    title: root.service ? root.service.tr("F8 options", []) : ""
+    title: root.service ? root.service.tr("Screenshot options", []) : ""
     C.DarkCheck {
       text: root.service ? root.service.tr("Practice: answer and a short review", []) : ""
       checked: root.win ? root.win.prop("vision-test-practice", false) : false
@@ -290,7 +297,7 @@ Column {
       }
     }
     C.DarkCheck {
-      text: root.service ? root.service.tr("Phonetics in F8 translate mode (IPA, e.g. schedule [ˈʃedjuːl])", []) : ""
+      text: root.service ? root.service.tr("Show pronunciation in translation mode (IPA, e.g. schedule [ˈʃedjuːl])", []) : ""
       checked: root.win ? root.win.prop("vision-phonetics", false) : false
       onToggled: function(checked) {
         if (!root.win || !root.service) return

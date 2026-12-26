@@ -16,7 +16,7 @@ Column {
   readonly property var readiness: [
     { label: "AI (answers)", level: win ? win.prop("diag-ai-level", 0) : 0, detail: win ? win.prop("diag-ai-detail", "") : "" },
     { label: "Speech recognition (STT)", level: win ? win.prop("diag-stt-level", 0) : 0, detail: win ? win.prop("diag-stt-detail", "") : "" },
-    { label: "Screenshots (F8)", level: win ? win.prop("diag-vision-level", 3) : 3, detail: (win ? win.prop("diag-vision-detail", "") : "") || (service ? service.tr("off", []) : "") },
+    { label: "Screenshots", level: win ? win.prop("diag-vision-level", 3) : 3, detail: (win ? win.prop("diag-vision-detail", "") : "") || (service ? service.tr("off", []) : "") },
     { label: "Microphone", level: win ? win.prop("diag-mic-level", 3) : 3, detail: (win ? win.prop("diag-mic-detail", "") : "") || (service ? service.tr("default", []) : "") },
     { label: "System audio", level: win ? win.prop("diag-sys-level", 3) : 3, detail: (win ? win.prop("diag-sys-detail", "") : "") || (service ? service.tr("default", []) : "") },
     { label: "Global hotkeys", level: hotkeysLevel, detail: hotkeysLevel === 3 ? (service ? service.tr("registering…", []) : "") : hotkeysFailed !== "" ? (service ? service.tr("conflict: {}", [hotkeysFailed]) : "") : hotkeysDetail !== "" ? hotkeysDetail : (service ? service.tr("hotkey system unavailable", []) : "") },

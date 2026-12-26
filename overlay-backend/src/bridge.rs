@@ -18,10 +18,8 @@
 //!
 //! Design: the HTTP loop (`tiny_http`, a dedicated thread, `recv_timeout`
 //! polling an [`AtomicBool`] so Settings can stop it live) is a thin shell
-//! around the pure-ish [`dispatch`] — which takes the `Store` + config and
-//! returns `(status, json, needs_config_save)`. `dispatch` never touches the
-//! on-disk config file itself, so unit tests run against an in-memory store +
-//! a scratch config without writing the user's real `config.json`.
+//! around `dispatch`. Tests inject an in-memory store and a scratch config
+//! writer. A successful profile response always follows a successful save.
 
 use crate::config::SharedConfig;
 use crate::persistence::{open_default_store, NewMemoryCandidate, Store};
@@ -197,8 +195,8 @@ fn handle_request(mut req: tiny_http::Request, cfg: &SharedConfig, token: &str) 
         .find(|h| h.field.equiv("Authorization"))
         .map(|h| verify_authorization(h.value.as_str().as_bytes(), expected_auth.as_bytes()))
         .unwrap_or(false);
-    let (status, body, needs_save) = if !authed {
-        (401, serde_json::json!({"error": "unauthorized"}), false)
+    let (status, body) = if !authed {
+        (401, serde_json::json!({"error": "unauthorized"}))
     } else {
         // Body (capped). take() bounds the read; an over-cap body is rejected.
         let mut raw = Vec::new();
@@ -208,7 +206,7 @@ fn handle_request(mut req: tiny_http::Request, cfg: &SharedConfig, token: &str) 
             .read_to_end(&mut raw)
             .is_ok();
         if !read_ok || raw.len() > MAX_BODY_BYTES {
-            (413, serde_json::json!({"error": "body too large"}), false)
+            (413, serde_json::json!({"error": "body too large"}))
         } else {
             let method = req.method().as_str().to_uppercase();
             let url = req.url().to_string();
@@ -216,23 +214,19 @@ fn handle_request(mut req: tiny_http::Request, cfg: &SharedConfig, token: &str) 
             let body_json: serde_json::Value =
                 serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
             match open_default_store() {
-                Ok(mut store) => dispatch(&method, path, &query, &body_json, &mut store, cfg),
-                Err(_) => (
-                    500,
-                    serde_json::json!({"error": "store unavailable"}),
-                    false,
+                Ok(mut store) => dispatch(
+                    &method,
+                    path,
+                    &query,
+                    &body_json,
+                    &mut store,
+                    cfg,
+                    crate::config::save,
                 ),
+                Err(_) => (500, serde_json::json!({"error": "store unavailable"})),
             }
         }
     };
-    if needs_save {
-        // Persist the profile upsert. Done OUTSIDE dispatch so tests never
-        // touch the user's real config.json.
-        let c = cfg.read();
-        if let Err(e) = crate::config::save(&c) {
-            log::warn!("[bridge] config save failed: {e}");
-        }
-    }
     let mut response = tiny_http::Response::from_string(body.to_string()).with_status_code(status);
     // Static bytes — can't actually fail; skip the header rather than panic if
     // the API ever changes (both crates deny unwrap/expect).
@@ -304,10 +298,7 @@ fn qget<'a>(query: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Route a request. Returns `(http_status, json_body, needs_config_save)`.
-/// Pure with respect to the filesystem: mutations touch only `store` (the
-/// caller's DB — in-memory in tests) and the in-memory `cfg`; persisting the
-/// config is the caller's job when the flag is set.
+/// The injected writer runs only for a validated profile change.
 fn dispatch(
     method: &str,
     path: &str,
@@ -315,7 +306,8 @@ fn dispatch(
     body: &serde_json::Value,
     store: &mut Store,
     cfg: &SharedConfig,
-) -> (u16, serde_json::Value, bool) {
+    persist: impl FnOnce(&crate::config::Config) -> anyhow::Result<()>,
+) -> (u16, serde_json::Value) {
     match (method, path) {
         ("GET", "/health") => (
             200,
@@ -324,7 +316,6 @@ fn dispatch(
                 "app": "suflyor",
                 "version": env!("CARGO_PKG_VERSION"),
             }),
-            false,
         ),
 
         ("GET", "/sessions") => {
@@ -348,9 +339,9 @@ fn dispatch(
                             })
                         })
                         .collect();
-                    (200, serde_json::json!({ "sessions": items }), false)
+                    (200, serde_json::json!({ "sessions": items }))
                 }
-                Err(_) => (500, serde_json::json!({"error": "read failed"}), false),
+                Err(_) => (500, serde_json::json!({"error": "read failed"})),
             }
         }
 
@@ -367,15 +358,11 @@ fn dispatch(
                         .find(|t| t.purpose == "summary")
                         .map(|t| t.answer.clone());
                     match summary {
-                        Some(text) => (
-                            200,
-                            serde_json::json!({"session_id": id, "summary": text}),
-                            false,
-                        ),
-                        None => (404, serde_json::json!({"error": "no summary"}), false),
+                        Some(text) => (200, serde_json::json!({"session_id": id, "summary": text})),
+                        None => (404, serde_json::json!({"error": "no summary"})),
                     }
                 }
-                Err(_) => (500, serde_json::json!({"error": "read failed"}), false),
+                Err(_) => (500, serde_json::json!({"error": "read failed"})),
             }
         }
 
@@ -386,7 +373,7 @@ fn dispatch(
                 .unwrap_or(TRANSCRIPT_CAP_DEFAULT)
                 .min(TRANSCRIPT_CAP_MAX);
             let Ok(Some(session)) = store.get_session(id) else {
-                return (404, serde_json::json!({"error": "not found"}), false);
+                return (404, serde_json::json!({"error": "not found"}));
             };
             match store.session_utterances(id) {
                 Ok(utts) => {
@@ -415,16 +402,15 @@ fn dispatch(
                             "transcript": lines,
                             "truncated": truncated,
                         }),
-                        false,
                     )
                 }
-                Err(_) => (500, serde_json::json!({"error": "read failed"}), false),
+                Err(_) => (500, serde_json::json!({"error": "read failed"})),
             }
         }
 
         ("GET", "/search") => {
             let Some(q) = qget(query, "q").filter(|q| !q.trim().is_empty()) else {
-                return (400, serde_json::json!({"error": "q required"}), false);
+                return (400, serde_json::json!({"error": "q required"}));
             };
             let limit = qget(query, "limit")
                 .and_then(|v| v.parse::<i64>().ok())
@@ -443,11 +429,11 @@ fn dispatch(
                             })
                         })
                         .collect();
-                    (200, serde_json::json!({ "hits": items }), false)
+                    (200, serde_json::json!({ "hits": items }))
                 }
                 // FTS5 syntax errors from odd queries land here — the caller
                 // sees a clean 400 rather than a 500.
-                Err(_) => (400, serde_json::json!({"error": "bad query"}), false),
+                Err(_) => (400, serde_json::json!({"error": "bad query"})),
             }
         }
 
@@ -464,9 +450,9 @@ fn dispatch(
                         })
                     })
                     .collect();
-                (200, serde_json::json!({ "items": out }), false)
+                (200, serde_json::json!({ "items": out }))
             }
-            Err(_) => (500, serde_json::json!({"error": "read failed"}), false),
+            Err(_) => (500, serde_json::json!({"error": "read failed"})),
         },
 
         ("GET", "/profiles") => {
@@ -482,7 +468,6 @@ fn dispatch(
                     "active": c.active_profile,
                     "profiles": profiles,
                 }),
-                false,
             )
         }
 
@@ -493,7 +478,7 @@ fn dispatch(
                 .map(str::trim)
                 .unwrap_or("");
             if text.is_empty() || text.chars().count() > SUGGEST_TEXT_MAX_CHARS {
-                return (400, serde_json::json!({"error": "bad text"}), false);
+                return (400, serde_json::json!({"error": "bad text"}));
             }
             let reason = body
                 .get("reason")
@@ -511,8 +496,8 @@ fn dispatch(
             };
             let now = i64::try_from(crate::journal::now_unix_ms()).unwrap_or(0);
             match store.insert_candidate(&cand, now) {
-                Ok(id) => (200, serde_json::json!({"queued": true, "id": id}), false),
-                Err(_) => (500, serde_json::json!({"error": "queue failed"}), false),
+                Ok(id) => (200, serde_json::json!({"queued": true, "id": id})),
+                Err(_) => (500, serde_json::json!({"error": "queue failed"})),
             }
         }
 
@@ -532,36 +517,39 @@ fn dispatch(
                 || context.trim().is_empty()
                 || context.chars().count() > PROFILE_CONTEXT_MAX_CHARS
             {
-                return (400, serde_json::json!({"error": "bad profile"}), false);
+                return (400, serde_json::json!({"error": "bad profile"}));
             }
             let mut c = cfg.write();
-            let created = match c.context_profiles.iter_mut().find(|p| p.name == name) {
-                Some(existing) => {
-                    existing.context = context.to_string();
-                    false
+            let mut next = c.clone();
+            let existing = next.context_profiles.iter().position(|p| p.name == name);
+            let index = match existing {
+                Some(index) => {
+                    next.context_profiles[index].context = context.to_string();
+                    index
                 }
                 None => {
-                    c.context_profiles.push(crate::config::ContextProfile {
+                    next.context_profiles.push(crate::config::ContextProfile {
                         name: name.to_string(),
                         context: context.to_string(),
                     });
-                    true
+                    next.context_profiles.len() - 1
                 }
             };
-            if set_active {
-                c.active_profile = Some(name.to_string());
-                // Keep the live meeting context in lockstep with the active
-                // profile (same rule as Config::select_profile).
-                c.meeting_context = context.to_string();
+            let active = set_active || next.active_profile.as_deref() == Some(name);
+            if active {
+                next.select_profile(index);
             }
+            if persist(&next).is_err() {
+                return (500, serde_json::json!({"error": "profile save failed"}));
+            }
+            *c = next;
             (
                 200,
-                serde_json::json!({"ok": true, "created": created, "active": set_active}),
-                true,
+                serde_json::json!({"ok": true, "created": existing.is_none(), "active": active}),
             )
         }
 
-        _ => (404, serde_json::json!({"error": "not found"}), false),
+        _ => (404, serde_json::json!({"error": "not found"})),
     }
 }
 
@@ -587,7 +575,12 @@ mod tests {
         body: serde_json::Value,
     ) -> (u16, serde_json::Value, bool) {
         let (path, query) = split_query(url);
-        dispatch(method, path, &query, &body, store, cfg)
+        let mut saved = false;
+        let (status, response) = dispatch(method, path, &query, &body, store, cfg, |_| {
+            saved = true;
+            Ok(())
+        });
+        (status, response, saved)
     }
 
     #[test]
@@ -713,6 +706,27 @@ mod tests {
     }
 
     #[test]
+    fn failed_profile_write_preserves_the_previous_live_context() {
+        let (mut store, cfg) = scratch();
+        {
+            let mut c = cfg.write();
+            c.add_profile("Meeting");
+            c.save_active_context("old");
+        }
+        let body = serde_json::json!({"name": "Meeting", "context": "new"});
+        let (status, response) =
+            dispatch("POST", "/profiles", &[], &body, &mut store, &cfg, |next| {
+                assert_eq!(next.meeting_context, "new");
+                anyhow::bail!("private error detail")
+            });
+        assert_eq!(status, 500);
+        assert!(!response.to_string().contains("private"));
+        let c = cfg.read();
+        assert_eq!(c.meeting_context, "old");
+        assert_eq!(c.context_profiles[0].context, "old");
+    }
+
+    #[test]
     fn profile_upsert_create_update_activate() {
         let (mut s, cfg) = scratch();
         // Create + activate.
@@ -742,6 +756,19 @@ mod tests {
         assert_eq!(st, 200);
         assert!(!body["created"].as_bool().unwrap());
         assert_eq!(cfg.read().context_profiles.len(), 1);
+        assert_eq!(cfg.read().meeting_context, "обновлено");
+        assert_eq!(body["active"], true);
+        let (st, body, saved) = call(
+            &mut s,
+            &cfg,
+            "POST",
+            "/profiles",
+            serde_json::json!({"name": "Other", "context": "later"}),
+        );
+        assert_eq!(st, 200);
+        assert!(saved);
+        assert_eq!(body["active"], false);
+        assert_eq!(cfg.read().meeting_context, "обновлено");
         // Bad payloads.
         let (st, ..) = call(
             &mut s,

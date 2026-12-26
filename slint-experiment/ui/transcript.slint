@@ -101,6 +101,7 @@ export component TranscriptWindow inherits Window {
     // ТЗ2b player: `has-audio` gates the mini-player; the rest are polled from
     // Rust — progress 0..1, "mm:ss / mm:ss" time, the active line index, play state.
     in-out property <bool> has-audio: false;
+    in-out property <bool> audio-archived: false;
     in-out property <bool> playing: false;
     in-out property <float> progress: 0;
     in-out property <string> time-text: "";
@@ -920,10 +921,13 @@ export component TranscriptWindow inherits Window {
                     }
                 }
                 if root.empty == false && root.has-audio == false : Text {
-                    text: @tr("Audio not saved");
+                    text: root.audio-archived
+                        ? @tr("Audio is compressed in the archive. Restore it in Session archive to play.")
+                        : @tr("Audio not saved");
                     font-size: Metrics.font-caption;
                     color: Theme.text-muted;
                     horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }

@@ -31,6 +31,26 @@ pub const MACOS_MIC_UID_PREFIX: &str = "macos-uid:";
 pub(crate) const MACOS_MIC_FALLBACK_PREFIX: &str = "macos-uid-fallback:";
 pub const SUBSCRIPTION_TTS_ENGINE: &str = "subscription";
 
+/// Explicit ownership mode for the `local` AI route (`ai_local_base_url`).
+///
+/// Prevents port collisions from making Suflyor treat a user-run external server
+/// (e.g. llama-swap / Maya on :8080, Strata on :8090, Basalt on :8092) as an
+/// app-managed engine to kill, restart, or replace on boot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalServerOwnership {
+    /// Legacy configs created before explicit ownership was persisted: preserve
+    /// port-based inference for bundled `:8080` / `:8090` routes.
+    #[default]
+    Auto,
+    /// Explicitly launched and owned by Suflyor (bundled llama.cpp, Strata, or
+    /// managed catalog engine).
+    Managed,
+    /// Explicitly attached to an external local server. Suflyor never stops,
+    /// restarts, frees the port of, or replaces this process.
+    External,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
@@ -47,6 +67,10 @@ pub struct Config {
 
     /// Named profiles for meeting_context (swap quickly).
     pub context_profiles: Vec<ContextProfile>,
+
+    /// Newest first. Never mixed into the live prompt or server-only export.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deleted_profiles: Vec<ContextProfile>,
 
     /// Active profile name (matches one of context_profiles[].name), or None.
     pub active_profile: Option<String>,
@@ -67,6 +91,11 @@ pub struct Config {
     pub ai_keyless_bridge_url: String,
     pub ai_model: String,   // Live answers — fast, default claude-haiku-4-5
     pub prep_model: String, // Pre-meeting context structuring — smart, default claude-sonnet-4-5
+    /// Explicit declaration (verified by synthetic image probe) that the cloud
+    /// OpenAI-compatible bridge model accepts screenshot images. Default OFF
+    /// (fail-closed) so text-only bridges never claim image support implicitly.
+    #[serde(default)]
+    pub ai_cloud_vision: bool,
 
     /// EXPERIMENTAL — when true, the system prompt is sent with Anthropic
     /// `cache_control: ephemeral` so a pass-through bridge can prompt-cache
@@ -138,6 +167,11 @@ pub struct Config {
     /// until the user sets it.
     #[serde(default)]
     pub ai_local_model: String,
+    /// Explicit ownership of the local server (`auto`, `managed`, `external`).
+    /// When `external`, Suflyor never kills, restarts, or replaces the server
+    /// even if it shares a default port such as `:8080` or `:8090`.
+    #[serde(default)]
+    pub ai_local_ownership: LocalServerOwnership,
     /// User-selected GGUF file for Suflyor's managed llama.cpp server.
     /// Empty keeps the pinned 4B/12B/26B profiles. This path is machine-local.
     #[serde(default)]
@@ -156,6 +190,18 @@ pub struct Config {
     /// model to think. Only affects the LOCAL provider.
     #[serde(default)]
     pub ai_local_thinking: bool,
+    /// Selected catalog recipe ID for the local provider (e.g.
+    /// `"basalt-swift-qwen4-35b-a3b"`). Absent in legacy configs.
+    #[serde(default)]
+    pub ai_local_recipe: Option<String>,
+    /// Machine-local data file chosen from the detected Basalt packs.
+    #[serde(default)]
+    pub ai_local_basalt_file: String,
+    /// Explicit local reasoning override (`auto`, `off`, `on`). Absent in legacy
+    /// configs, preserving historical `ai_local_thinking` semantics until a
+    /// catalog recipe or override is chosen.
+    #[serde(default)]
+    pub ai_local_thinking_override: Option<crate::local_ai::catalog::ThinkingOverride>,
     /// The local model may call read-only tools while it answers: the
     /// knowledge base and personal memory, and the web when `ai_web_search`
     /// is on (ADR-003). On by default: these tools never leave the PC.
@@ -571,6 +617,10 @@ pub struct Config {
     #[serde(default)]
     pub color_scheme: i32,
 
+    /// Machine-local overrides only. Missing actions use the platform defaults.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub shortcut_overrides: std::collections::BTreeMap<String, String>,
+
     /// Tile body font size in px. Default 12. Reasonable range 11-18.
     /// Stored here (not localStorage) because tile windows can't read
     /// localStorage from the overlay window — has to be passed via
@@ -648,14 +698,23 @@ fn endpoint_route_eq(left: &AiEndpoint, right: &AiEndpoint) -> bool {
 
 impl Config {
     pub fn remember_local_voice(&mut self) {
+        // ZONOS has one fixed voice. Preserve the last configurable voice
+        // across a switch from ZONOS to an online provider and back.
         if matches!(self.tts_engine.as_str(), "piper" | "tera") && !self.tts_voice.is_empty() {
             self.tts_previous_local_voice.clone_from(&self.tts_voice);
         }
     }
 
     pub fn restore_local_voice(&mut self, engine: &str) {
+        if engine.trim().eq_ignore_ascii_case(crate::zonos::ENGINE) {
+            self.tts_voice = crate::zonos::VOICE.into();
+            return;
+        }
         let previous = crate::tts::parse_voice_ref(&self.tts_previous_local_voice);
-        if !previous.id.is_empty() && previous.engine == crate::tts::parse_engine(engine) {
+        if !self.tts_previous_local_voice.starts_with("zonos:")
+            && !previous.id.is_empty()
+            && previous.engine == crate::tts::parse_engine(engine)
+        {
             self.tts_voice.clone_from(&self.tts_previous_local_voice);
         } else {
             self.tts_voice.clear();
@@ -665,6 +724,11 @@ impl Config {
     #[must_use]
     pub fn uses_subscription_tts(&self) -> bool {
         self.tts_engine == SUBSCRIPTION_TTS_ENGINE
+    }
+
+    #[must_use]
+    pub fn uses_zonos_tts(&self) -> bool {
+        self.tts_engine == crate::zonos::ENGINE
     }
 
     /// Whether deterministic application chrome and notices should use Russian.
@@ -733,10 +797,11 @@ impl Config {
 
     /// Delete the active profile. The profile that slides into its slot (or the
     /// first remaining one) becomes active and loads into `meeting_context`; if
-    /// none remain, the active selection clears (live context is left as-is).
+    /// none remain, clear the live text so legacy migration cannot resurrect it.
     pub fn delete_active_profile(&mut self) {
         if let Some(idx) = self.active_profile_index() {
-            self.context_profiles.remove(idx);
+            self.deleted_profiles
+                .insert(0, self.context_profiles.remove(idx));
             let next = self
                 .context_profiles
                 .get(idx)
@@ -747,17 +812,94 @@ impl Config {
                     self.active_profile = Some(name);
                     self.meeting_context = ctx;
                 }
-                None => self.active_profile = None,
+                None => {
+                    self.active_profile = None;
+                    self.meeting_context.clear();
+                }
             }
         }
     }
 
-    /// Persist edited context into the live `meeting_context` AND, if a profile
-    /// is active, into that profile so the picker and the live field never drift.
+    /// Keep both copies when a profile name is already in use.
+    #[must_use]
+    pub fn unique_profile_name(&self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut suffix = 2;
+        while self.context_profiles.iter().any(|p| p.name == name) {
+            name = format!("{base} ({suffix})");
+            suffix += 1;
+        }
+        name
+    }
+
+    /// Restoring never replaces a newer profile that reused the name.
+    pub fn restore_profile(&mut self, index: usize) -> bool {
+        let Some(profile) = self.deleted_profiles.get(index) else {
+            return false;
+        };
+        let name = self.unique_profile_name(&profile.name);
+        let mut restored = self.deleted_profiles.remove(index);
+        restored.name = name;
+        self.context_profiles.push(restored);
+        self.select_profile(self.context_profiles.len() - 1);
+        true
+    }
+
+    /// Permanently remove one profile from the trash.
+    pub fn purge_deleted_profile(&mut self, index: usize) -> bool {
+        if index < self.deleted_profiles.len() {
+            self.deleted_profiles.remove(index);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Permanently remove every profile from the trash. Returns how many were removed.
+    pub fn clear_deleted_profiles(&mut self) -> usize {
+        let count = self.deleted_profiles.len();
+        self.deleted_profiles.clear();
+        count
+    }
+
+    /// Materialize unnamed notes on the first save, before another profile
+    /// can replace the live field. Old configurations use the same migration.
+    fn retain_unnamed_context(&mut self) -> bool {
+        if self.active_profile_index().is_some() {
+            return false;
+        }
+        if self.meeting_context.trim().is_empty() {
+            // Do not leave a dangling selection that no picker row can match.
+            return self.active_profile.take().is_some();
+        }
+        let name = if let Some(profile) = self
+            .context_profiles
+            .iter()
+            .find(|p| p.context == self.meeting_context)
+        {
+            profile.name.clone()
+        } else {
+            let name = self.unique_profile_name(if self.ui_is_ru() {
+                DEFAULT_PROFILE_NAME
+            } else {
+                "Main"
+            });
+            self.context_profiles.push(ContextProfile {
+                name: name.clone(),
+                context: self.meeting_context.clone(),
+            });
+            name
+        };
+        self.active_profile = Some(name);
+        true
+    }
+
     pub fn save_active_context(&mut self, text: &str) {
         self.meeting_context = text.to_string();
         if let Some(idx) = self.active_profile_index() {
             self.context_profiles[idx].context = text.to_string();
+        } else {
+            self.retain_unnamed_context();
         }
     }
 }
@@ -808,11 +950,26 @@ impl Config {
             && self.ai_model == FACTORY_BRIDGE_MODEL
     }
 
+    /// True only when both the factory sample bridge AND every Vision (F8) field
+    /// remain completely untouched defaults. Used to suggest enabling F8 on a
+    /// newly chosen image-capable provider without ever overriding an explicit
+    /// `off` or custom Vision setup.
+    #[must_use]
+    pub fn vision_is_unconfigured_factory(&self) -> bool {
+        self.has_factory_bridge_example()
+            && self.vision_provider == "cloud"
+            && self.vision_base_url.trim().is_empty()
+            && self.vision_bearer.trim().is_empty()
+            && self.vision_model.trim().is_empty()
+            && self.ai_bearer.trim().is_empty()
+    }
+
     pub fn defaults() -> Self {
         Self {
             config_version: CURRENT_CONFIG_VERSION,
             meeting_context: String::new(),
             context_profiles: vec![],
+            deleted_profiles: vec![],
             active_profile: None,
             mic_device: None,
             system_audio_device: None,
@@ -823,6 +980,7 @@ impl Config {
             ai_keyless_bridge_url: String::new(),
             ai_model: FACTORY_BRIDGE_MODEL.into(),
             prep_model: "claude-sonnet-4-6".into(),
+            ai_cloud_vision: false,
             ai_prompt_cache: false,
             ai_provider: default_ai_provider(),
             subscription_answer_id: String::new(),
@@ -840,10 +998,14 @@ impl Config {
             ai_local_base_url: default_ai_local_base_url(),
             ai_local_bearer: String::new(),
             ai_local_model: String::new(),
+            ai_local_ownership: LocalServerOwnership::Auto,
             ai_local_custom_gguf: String::new(),
             ai_local_prep_model: String::new(),
             ai_local_vision: false,
             ai_local_thinking: false,
+            ai_local_recipe: None,
+            ai_local_basalt_file: String::new(),
+            ai_local_thinking_override: None,
             ai_agent_tools: true,
             ai_web_search: false,
             ai_strata_dir: String::new(),
@@ -898,6 +1060,7 @@ impl Config {
             hermes_api_url: default_hermes_api_url(),
             hermes_api_key: String::new(),
             color_scheme: 0,
+            shortcut_overrides: Default::default(),
             tile_font_size: default_tile_font_size(),
             snippets: default_snippets(),
             post_meeting_debrief_enabled: default_post_meeting_debrief_enabled(),
@@ -1005,6 +1168,7 @@ impl Config {
         self.ai_provider == before.ai_provider
             && self.ai_local_base_url == before.ai_local_base_url
             && self.ai_local_model == before.ai_local_model
+            && self.ai_local_ownership == before.ai_local_ownership
             && self.ai_local_bearer == before.ai_local_bearer
             && self.ai_strata_dir == before.ai_strata_dir
             && self.ai_strata_config == before.ai_strata_config
@@ -1052,6 +1216,15 @@ impl Config {
     }
 
     pub(crate) fn same_answer_and_vision_routes(&self, before: &Self) -> bool {
+        // Resolution can map two different saved models to the same live model.
+        if (self.ai_provider == P100_PROVIDER || self.vision_provider == P100_PROVIDER)
+            && (self.ai_p100_model != before.ai_p100_model
+                || self.ai_p100_base_url != before.ai_p100_base_url
+                || self.ai_p100_bearer_url != before.ai_p100_bearer_url
+                || self.ai_p100_bearer != before.ai_p100_bearer)
+        {
+            return false;
+        }
         if self.ai_provider != before.ai_provider
             || self.vision_provider != before.vision_provider
             || !endpoint_route_eq(&self.ai_endpoint(false), &before.ai_endpoint(false))
@@ -1069,6 +1242,11 @@ impl Config {
         if self.vision_provider == "same" {
             if let Some(previous) = self.vision_endpoint() {
                 match self.ai_provider.as_str() {
+                    "cloud" => {
+                        self.vision_base_url.clone_from(&previous.base_url);
+                        self.vision_bearer.clone_from(&previous.bearer);
+                        self.vision_model.clone_from(&previous.model);
+                    }
                     "local" => {
                         self.vision_local_base_url.clone_from(&previous.base_url);
                         self.vision_local_bearer.clone_from(&previous.bearer);
@@ -1117,6 +1295,30 @@ impl Config {
         matches!(self.ai_provider.as_str(), P100_PROVIDER | "subscription")
     }
 
+    /// F8 requires its own explicit selection. Never infer permission to send
+    /// screenshots from the active text route, or reuse a bridge credential.
+    pub fn p100_vision_endpoint(&self) -> Option<AiEndpoint> {
+        let bearer = self.p100_scoped_bearer();
+        let base_url = self.p100_endpoint_base();
+        let model = if base_url == P100_RELEASE_BASE_URL {
+            crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+        } else {
+            self.ai_p100_model.clone()
+        };
+        if bearer.is_empty() || model.trim().is_empty() {
+            return None;
+        }
+        Some(AiEndpoint {
+            protocol: AiProtocol::OpenAiCompatible,
+            base_url,
+            bearer,
+            model,
+            reasoning_effort: None,
+            is_local: false,
+            local_policy: None,
+        })
+    }
+
     /// The token for the P100 route, or an empty string when the route address
     /// no longer matches the address the token was issued for or is not one of
     /// the fixed gateway origins.
@@ -1147,6 +1349,28 @@ impl Config {
     /// model), `"p100"` the verified gateway fields, and `"subscription"`
     /// a catalogue alias for live text only. Unknown providers keep using
     /// the legacy bridge fields.
+    fn resolve_local_policy(
+        &self,
+        model: &str,
+        recipe_id: Option<&str>,
+        external: bool,
+    ) -> crate::local_ai::catalog::LocalRequestPolicy {
+        let mut policy = if let Some(catalog) = crate::local_ai::catalog::active_catalog() {
+            catalog.local_request_policy(
+                recipe_id,
+                self.ai_local_thinking_override,
+                self.ai_local_thinking,
+                model,
+            )
+        } else {
+            crate::local_ai::catalog::LocalRequestPolicy::legacy(self.ai_local_thinking)
+        };
+        if external {
+            policy.is_external = true;
+        }
+        policy
+    }
+
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -1163,14 +1387,27 @@ impl Config {
                     model: self.ai_mlx_model.clone(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 }
             }
             "local" => {
+                let distinct_prep = prep
+                    && !self.ai_local_prep_model.trim().is_empty()
+                    && self.ai_local_prep_model != self.ai_local_model;
                 let model = if prep && !self.ai_local_prep_model.trim().is_empty() {
                     self.ai_local_prep_model.clone()
                 } else {
                     self.ai_local_model.clone()
                 };
+                let recipe_id = if distinct_prep {
+                    None
+                } else {
+                    self.ai_local_recipe.as_deref()
+                };
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
                 AiEndpoint {
                     protocol: AiProtocol::OpenAiCompatible,
                     base_url: self.ai_local_base_url.clone(),
@@ -1178,18 +1415,28 @@ impl Config {
                     model,
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy,
                 }
             }
-            P100_PROVIDER => AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: self.p100_endpoint_base(),
-                bearer: self.p100_scoped_bearer(),
-                model: self.ai_p100_model.clone(),
-                reasoning_effort: None,
-                // An ordinary remote OpenAI-compatible endpoint: metered,
-                // bearer-gated, and never mistaken for local inference.
-                is_local: false,
-            },
+            P100_PROVIDER => {
+                let base_url = self.p100_endpoint_base();
+                let model = if base_url == P100_RELEASE_BASE_URL {
+                    crate::guided_setup::p100::live_model_or(&self.ai_p100_model)
+                } else {
+                    self.ai_p100_model.clone()
+                };
+                AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: self.p100_scoped_bearer(),
+                    model,
+                    reasoning_effort: None,
+                    // An ordinary remote OpenAI-compatible endpoint: metered,
+                    // bearer-gated, and never mistaken for local inference.
+                    is_local: false,
+                    local_policy: None,
+                }
+            }
             "subscription" => AiEndpoint {
                 protocol: AiProtocol::SubscriptionAnswers,
                 base_url: String::new(),
@@ -1201,6 +1448,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "openai" => AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
@@ -1209,6 +1457,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "anthropic" => AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1217,6 +1466,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             "codex" if cfg!(any(windows, target_os = "linux")) => AiEndpoint {
                 protocol: AiProtocol::CodexSubscription,
@@ -1226,6 +1476,7 @@ impl Config {
                 reasoning_effort: (!self.codex_reasoning_effort.trim().is_empty())
                     .then(|| self.codex_reasoning_effort.clone()),
                 is_local: false,
+                local_policy: None,
             },
             // The subscription adapter supports native Windows and Linux.
             // Keep unsupported platforms fail-closed rather than silently
@@ -1237,6 +1488,7 @@ impl Config {
                 model: String::new(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
             _ => AiEndpoint {
                 protocol: AiProtocol::OpenAiCompatible,
@@ -1249,6 +1501,7 @@ impl Config {
                 },
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             },
         }
     }
@@ -1282,6 +1535,7 @@ impl Config {
                 model: self.prep_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }
         }
     }
@@ -1294,13 +1548,14 @@ impl Config {
     #[must_use]
     pub fn same_text_model_accepts_images_declared(&self) -> bool {
         match self.ai_provider.as_str() {
+            "cloud" => self.ai_cloud_vision,
             "mlx" => crate::mlx_install::catalog_model(&self.ai_mlx_model)
                 .is_some_and(|model| model.supports_images),
             "local" => self.ai_local_vision,
             "codex" if cfg!(any(windows, target_os = "linux")) => {
                 !self.codex_model.trim().is_empty() && self.codex_model == self.codex_vision_model
             }
-            // "p100" (text-only gateway), "same" fallbacks and unknown
+            // "p100" (separate opt-in), "subscription" and unknown
             // providers never declare image input; an explicit vision route
             // stays independent.
             _ => false,
@@ -1348,6 +1603,18 @@ impl Config {
 
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
+        let mut endpoint = self.resolve_vision_endpoint()?;
+        if !endpoint.bearer.is_empty()
+            && crate::local_ai::port_auth::credential(&endpoint.base_url, &endpoint.bearer)
+                .value
+                .is_empty()
+        {
+            endpoint.bearer.clear();
+        }
+        Some(endpoint)
+    }
+
+    fn resolve_vision_endpoint(&self) -> Option<AiEndpoint> {
         let pick = |specific: &str, fallback: &str| {
             if specific.trim().is_empty() {
                 fallback.to_string()
@@ -1356,6 +1623,10 @@ impl Config {
             }
         };
         match self.vision_provider.as_str() {
+            // macOS settings have no P100 vision selector; fail closed rather
+            // than routing F8 silently after a portable config import.
+            P100_PROVIDER if !cfg!(target_os = "macos") => self.p100_vision_endpoint(),
+            P100_PROVIDER => None,
             "same" if !self.same_text_model_accepts_images_declared() => None,
             "same" => Some(self.ai_endpoint(false)),
             "cloud" => Some(AiEndpoint {
@@ -1370,6 +1641,7 @@ impl Config {
                 model: pick(&self.vision_model, DEFAULT_VISION_MODEL),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "mlx" => {
                 let selected = crate::mlx_install::catalog_model(&self.vision_mlx_model)
@@ -1386,21 +1658,37 @@ impl Config {
                     model: selected.id.to_string(),
                     reasoning_effort: None,
                     is_local: true,
+                    local_policy: Some(crate::local_ai::catalog::LocalRequestPolicy::legacy(
+                        self.ai_local_thinking,
+                    )),
                 })
             }
-            "local" => Some(AiEndpoint {
-                protocol: AiProtocol::OpenAiCompatible,
-                base_url: pick(&self.vision_local_base_url, &self.ai_local_base_url),
-                bearer: inherited_endpoint_bearer(
-                    &self.vision_local_bearer,
-                    &self.vision_local_base_url,
-                    &self.ai_local_bearer,
-                    &self.ai_local_base_url,
-                ),
-                model: pick(&self.vision_local_model, &self.ai_local_model),
-                reasoning_effort: None,
-                is_local: true,
-            }),
+            "local" => {
+                let base_url = pick(&self.vision_local_base_url, &self.ai_local_base_url);
+                let model = pick(&self.vision_local_model, &self.ai_local_model);
+                let inherits_text =
+                    base_url == self.ai_local_base_url && model == self.ai_local_model;
+                let recipe_id = inherits_text
+                    .then_some(self.ai_local_recipe.as_deref())
+                    .flatten();
+                let is_external = self.ai_local_ownership == LocalServerOwnership::External
+                    && base_url == self.ai_local_base_url;
+                let local_policy = Some(self.resolve_local_policy(&model, recipe_id, is_external));
+                Some(AiEndpoint {
+                    protocol: AiProtocol::OpenAiCompatible,
+                    base_url,
+                    bearer: inherited_endpoint_bearer(
+                        &self.vision_local_bearer,
+                        &self.vision_local_base_url,
+                        &self.ai_local_bearer,
+                        &self.ai_local_base_url,
+                    ),
+                    model,
+                    reasoning_effort: None,
+                    is_local: true,
+                    local_policy,
+                })
+            }
             "openai" => Some(AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
                 base_url: self.openai_base_url.clone(),
@@ -1408,6 +1696,7 @@ impl Config {
                 model: self.openai_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "anthropic" => Some(AiEndpoint {
                 protocol: AiProtocol::AnthropicMessages,
@@ -1416,6 +1705,7 @@ impl Config {
                 model: self.anthropic_model.clone(),
                 reasoning_effort: None,
                 is_local: false,
+                local_policy: None,
             }),
             "codex"
                 if cfg!(any(windows, target_os = "linux"))
@@ -1428,6 +1718,7 @@ impl Config {
                     model: self.codex_vision_model.clone(),
                     reasoning_effort: None,
                     is_local: false,
+                    local_policy: None,
                 })
             }
             _ => None, // "off" (or unknown) → feature disabled
@@ -1457,7 +1748,7 @@ impl Config {
         let ai_detail = if ai_configured {
             let provider = match ep.protocol {
                 AiProtocol::OpenAiCompatible if ep.is_local => "local",
-                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux P100",
+                AiProtocol::OpenAiCompatible if self.ai_provider == P100_PROVIDER => "Ninitux AI",
                 AiProtocol::OpenAiCompatible => "cloud",
                 AiProtocol::OpenAiResponses => "openai",
                 AiProtocol::AnthropicMessages => "anthropic",
@@ -1536,8 +1827,9 @@ impl Config {
         let (vision_configured, vision_detail) = match self.vision_endpoint() {
             Some(ep) => {
                 let is_codex = ep.protocol == AiProtocol::CodexSubscription;
-                let ok =
-                    !ep.model.trim().is_empty() && (is_codex || !ep.base_url.trim().is_empty());
+                let auth_ok = self.endpoint_has_auth(&ep);
+                let ok = !ep.model.trim().is_empty()
+                    && (is_codex || (!ep.base_url.trim().is_empty() && auth_ok));
                 let d = if ok {
                     if is_codex {
                         format!("codex · account · {}", ep.model)
@@ -2047,19 +2339,7 @@ pub fn load() -> Config {
     // error arms above; re-seeding on every empty list clobbered a user who had
     // intentionally deleted all their snippets (and rewrote config.json on
     // every launch). To restore the canned set, use Settings → reset. (#134)
-    // Migrate a pre-profiles config: if the user already has a meeting_context
-    // but no named profiles, seed it as their first profile so the new
-    // multi-profile picker has something to show + select. Non-destructive: the
-    // live meeting_context is unchanged, just mirrored into a profile.
-    if cfg.context_profiles.is_empty() && !cfg.meeting_context.trim().is_empty() {
-        cfg.context_profiles.push(ContextProfile {
-            name: DEFAULT_PROFILE_NAME.to_string(),
-            context: cfg.meeting_context.clone(),
-        });
-        cfg.active_profile = Some(DEFAULT_PROFILE_NAME.to_string());
-        log::info!("migrated meeting_context into a default profile");
-        dirty = true;
-    }
+    dirty |= cfg.retain_unnamed_context();
     // RC3: the former implicit empty selection meant Piper. A user who made
     // an explicit choice already has at least one of these fields populated,
     // so migrate only the untouched legacy state.
@@ -2117,6 +2397,7 @@ fn migrate_legacy_vision_same(cfg: &mut Config) -> bool {
         return false;
     }
     let replacement = match cfg.ai_provider.as_str() {
+        "cloud" if cfg.ai_cloud_vision => return false,
         "cloud" => "cloud",
         "openai" => "openai",
         "anthropic" => "anthropic",
@@ -2178,17 +2459,27 @@ fn migrate_macos_gigaam_default(cfg: &mut Config, managed_ready: bool) -> bool {
     }
 }
 
+static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static CONFIG_SAVE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
+    let _save_guard = CONFIG_SAVE_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let bytes = serde_json::to_vec_pretty(cfg)?;
-    // Atomic write: stream into a sibling temp file, then rename over the
+    // Atomic write: stream into a unique sibling temp file, then rename over the
     // target. A rename within the same directory is atomic on NTFS, so a crash
     // / power loss / full disk mid-write leaves either the OLD complete config
     // or the NEW complete one on disk — never a truncated file that the next
     // load() would fail to parse and silently replace with Config::defaults()
     // (wiping the user's live keys / profiles / devices / hotkeys). On Windows
     // std::fs::rename overwrites the destination (MoveFileEx replace-existing).
-    let tmp = path.with_extension("json.tmp");
-    crate::paths::write_private(&tmp, &bytes).context("write config (tmp)")?;
+    let seq = CONFIG_SAVE_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.{}.{}.tmp", std::process::id(), seq));
+    if let Err(err) = crate::paths::write_private(&tmp, &bytes).context("write config (tmp)") {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err);
+    }
 
     // Keep ONE generation of the previous on-disk config as config.json.bak
     // before we replace it. Atomic-save already guarantees we never see a torn
@@ -2219,7 +2510,10 @@ pub(crate) fn save_to_path(path: &std::path::Path, cfg: &Config) -> Result<()> {
             None => log::debug!("config .bak snapshot skipped (unreadable/unparseable)"),
         }
     }
-    std::fs::rename(&tmp, path).context("replace config")?;
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err).context("replace config");
+    }
     Ok(())
 }
 
@@ -2262,6 +2556,8 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
         fields.remove("deep_lock");
+        fields.remove("shortcut_overrides");
+        fields.remove("deleted_profiles");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
         fields.remove("stt_gigaam_v3_custom_dir");
@@ -2296,6 +2592,7 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
     let bytes = std::fs::read(path).context("read import file")?;
     let cfg: Config = parse_config_bytes(&bytes).context("parse import JSON")?;
     let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
+    cfg.shortcut_overrides.clone_from(&local.shortcut_overrides);
     cfg.macos_system_output_uid
         .clone_from(&local.macos_system_output_uid);
     cfg.stt_gigaam_v3_custom_dir
@@ -2305,6 +2602,8 @@ pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
 }
 
 fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config {
+    // A full import is already live before the next startup migration.
+    cfg.retain_unnamed_context();
     // Deep lock is machine-local runtime state (the managed server on THIS PC
     // being unloaded) — a transferred profile must neither lock nor unlock
     // this machine. Local persistence (load/save) still carries it.
@@ -2352,6 +2651,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_keyless_bridge_url = imported.ai_keyless_bridge_url;
     next.ai_model = imported.ai_model;
     next.prep_model = imported.prep_model;
+    next.ai_cloud_vision = imported.ai_cloud_vision;
     next.ai_prompt_cache = imported.ai_prompt_cache;
     next.openai_base_url = imported.openai_base_url;
     next.openai_model = imported.openai_model;
@@ -2374,9 +2674,12 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_local_base_url = imported.ai_local_base_url;
     next.ai_local_bearer = imported.ai_local_bearer;
     next.ai_local_model = imported.ai_local_model;
+    next.ai_local_ownership = imported.ai_local_ownership;
     next.ai_local_prep_model = imported.ai_local_prep_model;
     next.ai_local_vision = imported.ai_local_vision;
     next.ai_local_thinking = imported.ai_local_thinking;
+    next.ai_local_recipe = imported.ai_local_recipe;
+    next.ai_local_thinking_override = imported.ai_local_thinking_override;
     next.ai_fast_answers = imported.ai_fast_answers;
     next.ai_agent_tools = imported.ai_agent_tools;
     next.ai_web_search = imported.ai_web_search;
@@ -2812,6 +3115,30 @@ mod subscription_stt_tests {
         assert!(!exported.has_subscription_stt_consent());
         assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
         assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
+    }
+
+    #[test]
+    fn save_to_path_removes_temp_file_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // Make the destination a directory so `std::fs::rename(&tmp, &target)`
+        // fails reliably on every OS, and verify the unique `.tmp` file with
+        // full config secrets is deleted rather than left behind.
+        let target = dir.path().join("config.json");
+        std::fs::create_dir(&target).unwrap();
+        let cfg = Config {
+            ai_bearer: "secret-should-not-remain".into(),
+            ..Config::default()
+        };
+        assert!(save_to_path(&target, &cfg).is_err());
+        let leftover: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(
+            leftover.is_empty(),
+            "rename failure must not leave temp config files behind: {leftover:?}"
+        );
     }
 }
 

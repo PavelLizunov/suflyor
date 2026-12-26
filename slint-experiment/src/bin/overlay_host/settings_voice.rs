@@ -20,6 +20,8 @@ use super::{ComponentHandle, ModelRc, SettingsWindow, SharedString, VecModel};
 pub(crate) mod byo;
 #[path = "settings_voice/subscription.rs"]
 pub(crate) mod subscription;
+#[path = "settings_voice/zonos.rs"]
+pub(crate) mod zonos;
 
 fn reject_locked_edit(win: &SettingsWindow, cfg: &overlay_backend::config::Config) -> bool {
     if !super::tile_copy::subscription_tts::changes_locked(cfg) {
@@ -45,6 +47,35 @@ pub(crate) fn tera_engine_label(ru: bool) -> &'static str {
 /// stable names (`ru_f1`…), prefixed so the engine is obvious.
 pub(crate) fn tera_voice_label(id: &str) -> String {
     format!("Tera {id}")
+}
+
+/// Engine chooser label for the local ZONOS3-Mini voice.
+pub(crate) fn zonos_engine_label() -> &'static str {
+    "ZONOS3-Mini · nini-work"
+}
+
+pub(crate) fn zonos_voice_label() -> &'static str {
+    "nini-work"
+}
+
+/// Find the current engine chooser slot by its visible label (the layout keeps
+/// subscription and BYO entries dynamic across platforms).
+pub(crate) fn engine_index_by_name(win: &SettingsWindow, name: &str) -> Option<i32> {
+    use slint::Model;
+    win.get_tts_engine_names()
+        .iter()
+        .position(|item| item.as_str() == name)
+        .and_then(|index| i32::try_from(index).ok())
+}
+
+/// Automated NSIS/first-run flow: preview ZONOS3-Mini and start its verified
+/// download + synthesis probe. The saved selection changes only on success.
+#[cfg(all(windows, not(feature = "remote-ui")))]
+pub(crate) fn install_zonos_from_setup(
+    win: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+) -> bool {
+    zonos::install_from_setup(win, cfg)
 }
 
 /// Generic screen-share-safe copy for a read-aloud request the selected
@@ -104,10 +135,30 @@ pub(crate) fn tts_rate_for_preset(idx: i32) -> i32 {
 /// nearest the saved `tts_rate`, so the ComboBox reflects the stored speed on
 /// (re)open. Defaults to «1.0×» (index 1).
 pub(crate) fn preset_for_tts_rate(rate: i32) -> i32 {
-    [(-5, 0), (0, 1), (3, 2), (5, 3), (10, 4)]
+    [(-5_i32, 0), (0, 1), (3, 2), (5, 3), (10, 4)]
         .into_iter()
-        .min_by_key(|(r, _)| (r - rate).abs())
+        .min_by_key(|(r, _)| r.abs_diff(rate))
         .map_or(1, |(_, idx)| idx)
+}
+
+fn save_rate(
+    current: &mut overlay_backend::config::Config,
+    rate: i32,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut next = current.clone();
+    next.tts_rate = rate;
+    save(&next)?;
+    *current = next;
+    Ok(())
+}
+
+fn rate_save_error(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить скорость чтения. Попробуйте ещё раз."
+    } else {
+        "Could not save the reading speed. Please try again."
+    }
 }
 
 /// Wire the Read-aloud-tab Settings callbacks onto the Settings window.
@@ -134,37 +185,33 @@ pub(crate) fn wire_voice_settings(
                 }
                 return;
             }
-            let (previous, engine) = {
-                let c = cfg_c.read();
-                let Some(previous) =
-                    super::tile_copy::subscription_tts::SavedSelection::capture(&c)
-                else {
+            let cfg_snapshot = cfg_c.read().clone();
+            let Some(previous) =
+                super::tile_copy::subscription_tts::SavedSelection::capture(&cfg_snapshot)
+            else {
+                return;
+            };
+            let id = if cfg_snapshot.tts_engine == overlay_backend::zonos::ENGINE {
+                overlay_backend::zonos::VOICE.to_string()
+            } else if cfg_snapshot.tts_engine.trim().eq_ignore_ascii_case("tera") {
+                let ids = overlay_backend::tts::tera_voice_ids();
+                let Some(id) = ids.get(idx.max(0) as usize) else {
                     return;
                 };
-                (previous, overlay_backend::tts::parse_engine(&c.tts_engine))
-            };
-            let id = match engine {
-                overlay_backend::tts::EngineKind::Piper => {
-                    let ru = cfg_c.read().ui_is_ru();
-                    let voices = overlay_backend::tts::voices(ru);
-                    let Some(v) = voices.get(idx.max(0) as usize) else {
-                        return;
-                    };
-                    overlay_backend::tts::format_voice_ref(&overlay_backend::tts::VoiceRef {
-                        engine,
-                        id: v.id.clone(),
-                    })
-                }
-                overlay_backend::tts::EngineKind::Tera => {
-                    let ids = overlay_backend::tts::tera_voice_ids();
-                    let Some(id) = ids.get(idx.max(0) as usize) else {
-                        return;
-                    };
-                    overlay_backend::tts::format_voice_ref(&overlay_backend::tts::VoiceRef {
-                        engine,
-                        id: id.clone(),
-                    })
-                }
+                overlay_backend::tts::format_voice_ref(&overlay_backend::tts::VoiceRef {
+                    engine: overlay_backend::tts::EngineKind::Tera,
+                    id: id.clone(),
+                })
+            } else {
+                let ru = cfg_snapshot.ui_is_ru();
+                let voices = overlay_backend::tts::voices(ru);
+                let Some(v) = voices.get(idx.max(0) as usize) else {
+                    return;
+                };
+                overlay_backend::tts::format_voice_ref(&overlay_backend::tts::VoiceRef {
+                    engine: overlay_backend::tts::parse_engine(&cfg_snapshot.tts_engine),
+                    id: v.id.clone(),
+                })
             };
             {
                 let mut c = cfg_c.write();
@@ -181,7 +228,9 @@ pub(crate) fn wire_voice_settings(
                 *c = next;
                 w.set_tts_test_status("".into());
             }
-            overlay_backend::tts::set_voice(&id);
+            if !cfg_snapshot.uses_zonos_tts() {
+                overlay_backend::tts::set_voice(&id);
+            }
             diag!("tts_voice -> {id}");
         });
     }
@@ -195,10 +244,18 @@ pub(crate) fn wire_voice_settings(
             if reject_locked_edit(&w, &cfg_c.read()) {
                 return;
             }
-            if byo::is_index(idx) {
+            if w.get_zonos_installing() {
+                super::settings_controller::populate_tts_voices(&w, &cfg_c.read());
+                return;
+            }
+            if byo::is_index(&w, idx) {
+                zonos::clear_draft();
+                w.set_zonos_engine_active(false);
                 byo::preview(&w, &cfg_c.read());
                 return;
             }
+            zonos::clear_draft();
+            w.set_zonos_engine_active(false);
             byo::reset();
             let engine_raw = {
                 let c = cfg_c.read();
@@ -207,6 +264,12 @@ pub(crate) fn wire_voice_settings(
                 engine
             };
             let Some(engine_raw) = engine_raw else { return };
+            if engine_raw == overlay_backend::zonos::ENGINE {
+                let c = cfg_c.read().clone();
+                zonos::preview(&w, &c);
+                diag!("tts_engine preview -> {engine_raw}");
+                return;
+            }
             let restored_local;
             {
                 let mut current = cfg_c.write();
@@ -214,7 +277,8 @@ pub(crate) fn wire_voice_settings(
                     return;
                 }
                 let mut next = current.clone();
-                restored_local = byo::uses_online_voice(&current).then(|| {
+                let leaving_zonos = current.tts_engine == overlay_backend::zonos::ENGINE;
+                restored_local = (byo::uses_online_voice(&current) || leaving_zonos).then(|| {
                     next.restore_local_voice(engine_raw);
                     (next.tts_voice.clone(), next.tts_rate)
                 });
@@ -244,17 +308,24 @@ pub(crate) fn wire_voice_settings(
     // Speed preset: index → integer rate; save + apply live.
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_tts_rate_changed(move |idx| {
+            let Some(w) = weak.upgrade() else { return };
             let rate = tts_rate_for_preset(idx);
-            {
+            let local = {
                 let mut c = cfg_c.write();
-                c.tts_rate = rate;
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] tts_rate save failed: {e:#}");
+                let message = rate_save_error(c.ui_is_ru());
+                if save_rate(&mut c, rate, overlay_backend::config::save).is_err() {
+                    w.set_tts_rate_index(preset_for_tts_rate(c.tts_rate));
+                    w.set_tts_test_status(message.into());
                     return;
                 }
-            }
-            if !byo::uses_online_voice(&cfg_c.read()) {
+                if w.get_tts_test_status() == message {
+                    w.set_tts_test_status("".into());
+                }
+                !byo::uses_online_voice(&c) && !c.uses_zonos_tts()
+            };
+            if local {
                 overlay_backend::tts::set_rate(rate);
             }
             diag!("tts_rate -> {rate}");
@@ -270,9 +341,13 @@ pub(crate) fn wire_voice_settings(
                 return;
             }
         }
-        let (ru, is_subscription) = {
+        let (ru, is_subscription, is_zonos) = {
             let c = cfg_test.read();
-            (c.ui_is_ru(), c.uses_subscription_tts())
+            (
+                c.ui_is_ru(),
+                c.uses_subscription_tts(),
+                c.tts_engine == overlay_backend::zonos::ENGINE,
+            )
         };
         let accepted = if is_subscription {
             let weak = weak_test.clone();
@@ -280,6 +355,16 @@ pub(crate) fn wire_voice_settings(
             subscription::current_window(&weak, generation).is_some()
                 && super::tile_copy::play_subscription_sample(move |played| {
                     if let Some(w) = subscription::current_window(&weak, generation) {
+                        w.set_tts_test_status(SharedString::from(tts_test_status(played, ru)));
+                    }
+                })
+        } else if is_zonos {
+            let weak = weak_test.clone();
+            let generation = zonos::sample_generation();
+            zonos::sample_current(&weak, generation).is_some()
+                && overlay_backend::zonos::installed()
+                && super::tile_copy::play_zonos_sample(move |played| {
+                    if let Some(w) = zonos::sample_current(&weak, generation) {
                         w.set_tts_test_status(SharedString::from(tts_test_status(played, ru)));
                     }
                 })
@@ -310,6 +395,8 @@ pub(crate) fn wire_voice_settings(
             if w.get_tts_installing()
                 || subscription::is_open()
                 || byo::selected(&w)
+                || zonos::is_draft()
+                || cfg_install.read().uses_zonos_tts()
                 || byo::uses_online_voice(&cfg_install.read())
                 || reject_locked_edit(&w, &cfg_install.read())
             {
@@ -365,6 +452,8 @@ pub(crate) fn wire_voice_settings(
                     }
                     if subscription::is_open()
                         || byo::selected(&w)
+                        || zonos::is_draft()
+                        || cfg_t.read().uses_zonos_tts()
                         || byo::uses_online_voice(&cfg_t.read())
                         || reject_locked_edit(&w, &cfg_t.read())
                         || overlay_backend::tts::parse_engine(&cfg_t.read().tts_engine)
@@ -399,7 +488,10 @@ pub(crate) fn wire_voice_settings(
                         );
                         {
                             let mut c = cfg_t.write();
-                            if reject_locked_edit(&w, &c) || byo::uses_online_voice(&c) {
+                            if reject_locked_edit(&w, &c)
+                                || byo::uses_online_voice(&c)
+                                || c.uses_zonos_tts()
+                            {
                                 return;
                             }
                             let mut next = c.clone();
@@ -435,6 +527,8 @@ pub(crate) fn wire_voice_settings(
             if w.get_tera_installing()
                 || subscription::is_open()
                 || byo::selected(&w)
+                || zonos::is_draft()
+                || cfg_install.read().uses_zonos_tts()
                 || byo::uses_online_voice(&cfg_install.read())
                 || reject_locked_edit(&w, &cfg_install.read())
             {
@@ -512,6 +606,8 @@ pub(crate) fn wire_voice_settings(
                             let c = cfg_t.read();
                             if subscription::is_open()
                                 || byo::selected(&w)
+                                || zonos::is_draft()
+                                || c.uses_zonos_tts()
                                 || byo::uses_online_voice(&c)
                                 || reject_locked_edit(&w, &c)
                             {
@@ -539,6 +635,22 @@ pub(crate) fn wire_voice_settings(
             }
         });
     }
+
+    // Local ZONOS3-Mini nini-work: verified download + synthesis probe, then
+    // persist the selection only after both succeed.
+    {
+        let weak = win.as_weak();
+        let cfg_install = cfg.clone();
+        win.on_zonos_install_clicked(move || {
+            let Some(w) = weak.upgrade() else {
+                return;
+            };
+            let _ = zonos::start_from_ui(&w, &cfg_install);
+        });
+    }
+    {
+        win.on_zonos_install_cancel_clicked(zonos::request_cancel);
+    }
 }
 
 #[cfg(test)]
@@ -554,14 +666,36 @@ mod tests {
     }
 
     #[test]
+    fn rejected_speed_is_not_applied_or_saved_with_a_later_edit() -> anyhow::Result<()> {
+        let mut cfg = overlay_backend::config::Config {
+            tts_rate: 0,
+            ..Default::default()
+        };
+        let rejected = save_rate(&mut cfg, 5, |draft| {
+            assert_eq!(draft.tts_rate, 5);
+            anyhow::bail!("write denied")
+        });
+        assert!(rejected.is_err());
+        assert_eq!(cfg.tts_rate, 0);
+        assert_eq!(preset_for_tts_rate(cfg.tts_rate), 1);
+        save_rate(&mut cfg, 3, |draft| {
+            assert_eq!(draft.tts_rate, 3);
+            Ok(())
+        })?;
+        assert_eq!(cfg.tts_rate, 3);
+        Ok(())
+    }
+
+    #[test]
     fn stray_index_and_rate_default_to_normal() {
         assert_eq!(tts_rate_for_preset(99), 0); // unknown preset → 1.0×
         assert_eq!(tts_rate_for_preset(-1), 0);
         // An arbitrary saved rate snaps to the NEAREST preset (rate 6 → 1.5×=idx3).
         assert_eq!(preset_for_tts_rate(6), 3);
         assert_eq!(preset_for_tts_rate(-10), 0); // below the slowest preset → 0.75×
-                                                 // An exact tie (rate 4 is equidistant from idx2 and idx3) picks the
-                                                 // first/lower preset — pinned so the behaviour is intentional.
+        assert_eq!(preset_for_tts_rate(i32::MIN), 0);
+        assert_eq!(preset_for_tts_rate(i32::MAX), 4);
+        // An exact tie picks the lower preset.
         assert_eq!(preset_for_tts_rate(4), 2);
     }
 

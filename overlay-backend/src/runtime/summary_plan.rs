@@ -21,10 +21,26 @@ pub(super) const SUMMARY_CONTEXT_RESERVE_TOKENS: u64 = 256;
 pub(super) fn managed_summary_context(
     is_local: bool,
     base_url: &str,
+    local_recipe: Option<&str>,
+    ownership: crate::config::LocalServerOwnership,
     prefer_quality: bool,
     context_config: &str,
 ) -> Option<u32> {
-    (is_local && crate::local_ai::is_managed_llama_endpoint(base_url)).then(|| {
+    if ownership == crate::config::LocalServerOwnership::External {
+        return None;
+    }
+    let is_external = local_recipe
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some_and(
+            |recipe_id| match crate::local_ai::catalog::active_catalog_engine_for_recipe(recipe_id)
+            {
+                Some(crate::local_ai::catalog::EngineId::LlamaCpp) => false,
+                Some(_) => true,
+                None => recipe_id.starts_with("maya-") || recipe_id.starts_with("plinth-"),
+            },
+        );
+    (is_local && !is_external && crate::local_ai::is_managed_llama_endpoint(base_url)).then(|| {
         let profile = crate::local_ai::current_server_profile(prefer_quality);
         crate::local_ai::LocalContextPreset::from_config(context_config)
             .context_tokens(profile, true)
@@ -59,9 +75,7 @@ pub(super) fn message_text_chars(messages: &[ai::ChatMessage]) -> usize {
 }
 
 pub(super) async fn summary_request_fits(
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     messages: &[ai::ChatMessage],
     max_tokens: u32,
     context_tokens: Option<u32>,
@@ -69,7 +83,7 @@ pub(super) async fn summary_request_fits(
     let Some(context_tokens) = context_tokens else {
         return message_text_chars(messages) <= SUMMARY_INPUT_BUDGET_CLOUD_CHARS;
     };
-    match ai::count_chat_tokens(base_url, bearer, model, messages).await {
+    match ai::count_chat_tokens_endpoint(endpoint, messages).await {
         Ok(prompt_tokens) => {
             let fits = prompt_fits_context(prompt_tokens, max_tokens, context_tokens);
             log::info!(

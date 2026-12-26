@@ -42,7 +42,7 @@ impl AiProtocol {
 
 /// Fully resolved target for one request. The credential is held only in
 /// memory; direct-provider keys are loaded from Windows Credential Manager.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AiEndpoint {
     pub protocol: AiProtocol,
     pub base_url: String,
@@ -52,6 +52,9 @@ pub struct AiEndpoint {
     /// protocols ignore it.
     pub reasoning_effort: Option<String>,
     pub is_local: bool,
+    /// Snapshot of local catalog reasoning policy. Always `None` for cloud,
+    /// P100, and non-local routes so local recipe settings never bleed over.
+    pub local_policy: Option<crate::local_ai::catalog::LocalRequestPolicy>,
 }
 
 impl AiEndpoint {

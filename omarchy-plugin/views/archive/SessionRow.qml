@@ -11,14 +11,14 @@ Rectangle {
   required property var row
   required property int rowIndex
   readonly property bool renaming: view.p("renaming-index", -1) === rowIndex
-  readonly property bool selected: view.p("selected-index", 0) === rowIndex
+  readonly property bool selected: view.managing ? !!view.p("storage-marks", [])[rowIndex] : view.p("selected-index", 0) === rowIndex
   implicitHeight: content.implicitHeight + Commons.Style.spacing.lg * 2
   color: selected ? Commons.Style.selectedAccentFill : "transparent"
   border.color: selected ? Commons.Color.accent : Commons.Style.normalBorderColor
   radius: Commons.Style.cornerRadius
   MouseArea {
     anchors.fill: parent
-    onClicked: root.view.call("result-activated", [root.rowIndex])
+    onClicked: root.view.call(root.view.managing ? "storage-select" : "result-activated", [root.rowIndex])
   }
   ColumnLayout {
     id: content
@@ -54,7 +54,7 @@ Rectangle {
         visible: !root.renaming
         Layout.fillWidth: true
         Layout.minimumWidth: 0
-        text: root.row.title
+        text: (root.view.managing ? (root.selected ? "[+] " : "[ ] ") : "") + root.row.title
         font.bold: true
         color: root.selected ? Commons.Color.accent : Commons.Color.foreground
         wrapMode: Text.NoWrap
@@ -63,7 +63,7 @@ Rectangle {
       Tile.Label {
         visible: !root.renaming
         Layout.maximumWidth: content.width * 0.3
-        text: root.row.meta
+        text: root.view.managing ? root.view.p("storage-labels", [])[root.rowIndex] || "" : root.row.meta
         color: Commons.Color.muted
         font.pixelSize: Commons.Style.font.caption
         wrapMode: Text.NoWrap
@@ -79,11 +79,12 @@ Rectangle {
       elide: Text.ElideRight
     }
     RowLayout {
-      visible: !root.renaming
+      visible: !root.view.managing && !root.renaming
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
       Item { Layout.fillWidth: true }
       Action {
+        visible: !!root.row["has-recordings"]
         iconText: "\uf04b"
         text: root.view.service ? root.view.service.tr("Play recording", []) : ""
         onClicked: root.view.call("play-recording-requested", [root.rowIndex])
@@ -113,7 +114,7 @@ Rectangle {
       }
     }
     RowLayout {
-      visible: !root.view.p("retranscribe-busy", false) && !!root.row["has-data"]
+      visible: !root.view.managing && !root.view.p("retranscribe-busy", false) && !!root.row["has-data"]
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
       Action {
@@ -136,7 +137,7 @@ Rectangle {
       }
     }
     Tile.Label {
-      visible: !root.view.p("retranscribe-busy", false) && !root.row["has-data"]
+      visible: !root.view.managing && !root.view.p("retranscribe-busy", false) && !root.row["has-data"]
       Layout.fillWidth: true
       text: root.view.service ? root.view.service.tr("Not enough data", []) : ""
       horizontalAlignment: Text.AlignHCenter

@@ -2,11 +2,11 @@ use std::path::{Path, PathBuf};
 
 use super::{
     cached_pinned_file_matches, custom_choice_alias, detected_hardware_model_profile,
-    file_has_expected_size, file_len, is_managed_llama_endpoint, legacy_gguf_complete,
-    quality_model_verified, valid_custom_choice_path, valid_custom_gguf_path, HardwareModelProfile,
-    LocalContextPreset, ManagedLlamaChoice, ManagedModel, GEMMA26_FILE, GEMMA26_MIN_BUILD,
-    GEMMA26_SHA256, GEMMA26_SIZE, GEMMA4UV_MIN_BUILD, GEMMA_FILE, GEMMA_SIZE, GIB,
-    GIGAAM_MODEL_SIZE, LEGACY_GEMMA_FILE, LEGACY_GEMMA_SIZE, LLAMA_BASE_URL, MMPROJ26_FILE,
+    file_has_expected_size, file_len, is_managed_llama_config, is_managed_llama_endpoint,
+    legacy_gguf_complete, quality_model_verified, valid_custom_choice_path, valid_custom_gguf_path,
+    HardwareModelProfile, LocalContextPreset, ManagedLlamaChoice, ManagedModel, GEMMA26_FILE,
+    GEMMA26_MIN_BUILD, GEMMA26_SHA256, GEMMA26_SIZE, GEMMA4UV_MIN_BUILD, GEMMA_FILE, GEMMA_SIZE,
+    GIB, GIGAAM_MODEL_SIZE, LEGACY_GEMMA_FILE, LEGACY_GEMMA_SIZE, LLAMA_BASE_URL, MMPROJ26_FILE,
     MMPROJ26_SIZE, MMPROJ_FILE, MMPROJ_SIZE,
 };
 
@@ -29,13 +29,70 @@ pub fn default_root() -> PathBuf {
     })
 }
 
+fn same_loopback_managed_target(a: &str, b: &str) -> bool {
+    let port = super::port_auth::loopback_port(a);
+    port.is_some() && port == super::port_auth::loopback_port(b)
+}
+
+/// Preserve the origin URL of a separately saved `vision_local_bearer` that
+/// previously inherited `ai_local_base_url`, so moving the text route to
+/// another server (managed llama.cpp, Strata, Basalt, or another external host)
+/// never sends the old Vision token to the new text endpoint. When switching to
+/// a managed local engine whose URL/loopback port matches either the inherited
+/// or explicitly pinned Vision URL (managed engines never accept bearer auth),
+/// or when the previous URL cannot be normalized, clear `vision_local_bearer`.
+pub(crate) fn retain_local_vision_token_origin(
+    cfg: &mut crate::config::Config,
+    new_text_url: &str,
+    new_is_managed: bool,
+) {
+    if cfg.vision_local_bearer.is_empty() {
+        return;
+    }
+    let new_norm = crate::ai::normalize_compatible_base_url(new_text_url).ok();
+    if !cfg.vision_local_base_url.trim().is_empty() {
+        if new_is_managed {
+            let vision_norm =
+                crate::ai::normalize_compatible_base_url(&cfg.vision_local_base_url).ok();
+            let same_target = match (vision_norm.as_deref(), new_norm.as_deref()) {
+                (Some(v), Some(n)) => v == n || same_loopback_managed_target(v, n),
+                _ => false,
+            };
+            if same_target {
+                cfg.vision_local_bearer.clear();
+            }
+        }
+        return;
+    }
+    match crate::ai::normalize_compatible_base_url(&cfg.ai_local_base_url) {
+        Ok(old)
+            if new_norm.as_deref() != Some(old.as_str())
+                && !(new_is_managed
+                    && new_norm
+                        .as_deref()
+                        .is_some_and(|n| same_loopback_managed_target(&old, n))) =>
+        {
+            cfg.vision_local_base_url = old;
+        }
+        Ok(_) if new_is_managed => {
+            cfg.vision_local_bearer.clear();
+        }
+        Err(_) => cfg.vision_local_bearer.clear(),
+        _ => {}
+    }
+}
+
 /// Persist a successfully started managed or user-selected model.
 pub fn apply_llama_choice(
     cfg: &mut crate::config::Config,
     root: &Path,
     choice: &ManagedLlamaChoice,
 ) {
+    retain_local_vision_token_origin(cfg, LLAMA_BASE_URL, true);
+    let url_changed = cfg.ai_local_base_url != LLAMA_BASE_URL;
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
+    cfg.ai_local_bearer.clear();
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::Managed;
     cfg.ai_local_quality = false;
     cfg.ai_local_prep_model.clear();
     if let (Some(path), Some(alias)) = (
@@ -44,13 +101,20 @@ pub fn apply_llama_choice(
     ) {
         cfg.ai_local_custom_gguf = path.to_string_lossy().into_owned();
         cfg.ai_local_model = alias;
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
         cfg.ai_local_vision = false;
         if vision_routes_to_managed_llama(cfg) {
             cfg.vision_provider = "off".to_string();
         }
     } else {
         cfg.ai_local_custom_gguf.clear();
-        cfg.ai_local_model = choice.model.file_name().to_string();
+        let next_model = choice.model.file_name().to_string();
+        if url_changed || cfg.ai_local_model != next_model {
+            cfg.ai_local_recipe = None;
+            cfg.ai_local_thinking_override = None;
+        }
+        cfg.ai_local_model = next_model;
         cfg.ai_local_quality = choice.model.is_quality();
         let vision_capable = managed_model_vision_capable(root, choice.model);
         cfg.ai_local_vision &= vision_capable;
@@ -182,7 +246,7 @@ pub fn effective_local_quality(root: &Path, requested_quality: bool) -> bool {
 /// cannot leave a stale model or prep-model id in requests. Same-size integrity
 /// failures are repaired by [`repair_managed_model_state_after_verification`].
 pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) -> bool {
-    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+    if !is_managed_llama_config(cfg) {
         return false;
     }
     let custom_was_set = !cfg.ai_local_custom_gguf.trim().is_empty();
@@ -190,6 +254,10 @@ pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) 
         return changed;
     }
     cfg.ai_local_custom_gguf.clear();
+    if custom_was_set {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
     custom_was_set
         | repair_managed_model_state_for_model(cfg, root, effective_managed_model(root, requested))
@@ -202,7 +270,7 @@ pub fn repair_managed_model_state_after_verification(
     cfg: &mut crate::config::Config,
     root: &Path,
 ) -> bool {
-    if !is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+    if !is_managed_llama_config(cfg) {
         return false;
     }
     let custom_was_set = !cfg.ai_local_custom_gguf.trim().is_empty();
@@ -210,6 +278,10 @@ pub fn repair_managed_model_state_after_verification(
         return changed;
     }
     cfg.ai_local_custom_gguf.clear();
+    if custom_was_set {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
     custom_was_set
         | repair_managed_model_state_for_model(
@@ -224,10 +296,10 @@ pub fn repair_managed_model_state_after_verification(
 /// and matching projector state instead of trusting the persisted UI flag.
 #[must_use]
 pub fn local_vision_available(cfg: &crate::config::Config, root: &Path) -> bool {
-    if super::is_managed_strata_endpoint(&cfg.ai_local_base_url) {
+    if super::is_managed_strata_config(cfg) {
         return super::strata_vision_available(root);
     }
-    !is_managed_llama_endpoint(&cfg.ai_local_base_url)
+    !is_managed_llama_config(cfg)
         || (cfg.ai_local_custom_gguf.trim().is_empty()
             && managed_model_vision_capable(
                 root,
@@ -265,6 +337,8 @@ pub(super) fn repair_valid_custom_model_state(
         || cfg.ai_local_model != alias
         || !cfg.ai_local_prep_model.is_empty()
         || cfg.ai_local_vision
+        || cfg.ai_local_recipe.is_some()
+        || cfg.ai_local_thinking_override.is_some()
         || (vision_routes_to_managed_llama(cfg) && cfg.vision_provider != "off");
     let choice = ManagedLlamaChoice::for_custom(
         path,
@@ -288,12 +362,16 @@ pub(super) fn repair_managed_model_state_for_model(
     } else {
         cfg.vision_provider.clone()
     };
-    let changed = cfg.ai_local_base_url != LLAMA_BASE_URL
-        || cfg.ai_local_quality != quality
+    let route_or_model_changed = cfg.ai_local_base_url != LLAMA_BASE_URL
         || cfg.ai_local_model != model_name
+        || cfg.ai_local_quality != quality;
+    let clear_catalog = route_or_model_changed
+        && (cfg.ai_local_recipe.is_some() || cfg.ai_local_thinking_override.is_some());
+    let changed = route_or_model_changed
         || !cfg.ai_local_prep_model.is_empty()
         || cfg.ai_local_vision != local_vision
-        || cfg.vision_provider != vision_provider;
+        || cfg.vision_provider != vision_provider
+        || clear_catalog;
     // The managed server is launched on 127.0.0.1. Canonicalise legacy
     // localhost/[::1] spellings so persisted requests use the same listener.
     cfg.ai_local_base_url = LLAMA_BASE_URL.to_string();
@@ -302,6 +380,10 @@ pub(super) fn repair_managed_model_state_for_model(
     cfg.ai_local_prep_model.clear();
     cfg.ai_local_vision = local_vision;
     cfg.vision_provider = vision_provider;
+    if route_or_model_changed {
+        cfg.ai_local_recipe = None;
+        cfg.ai_local_thinking_override = None;
+    }
     changed
 }
 
@@ -479,45 +561,56 @@ pub(super) fn parse_build_tag(tag: &str) -> Option<u32> {
     tag.trim().trim_start_matches('b').parse::<u32>().ok()
 }
 
-/// Record which llama.cpp build is installed (the `bNNNN` tag, e.g. `b9626`).
-/// Best-effort: a write failure just leaves the gate conservative (12B vision
-/// stays off until the next successful install/update). Trims to keep the stamp
-/// a clean single token regardless of what the GitHub API returned.
-pub(super) fn write_build_stamp(llama_dir: &Path, tag: &str) {
+/// Record which llama.cpp build is installed (the `bNNNN` tag, e.g. `b9626`),
+/// returning any write error so transactional engine updates can roll back.
+pub(super) fn write_build_stamp_checked(llama_dir: &Path, tag: &str) -> anyhow::Result<()> {
     let tag = tag.trim();
-    if !tag.is_empty() {
-        let _ = std::fs::write(llama_dir.join(".llama-build"), tag);
-    }
+    anyhow::ensure!(!tag.is_empty(), "cannot write empty .llama-build stamp");
+    std::fs::write(llama_dir.join(".llama-build"), tag)
+        .map_err(|e| anyhow::anyhow!("write .llama-build stamp: {e}"))
 }
 
-/// True if the installed llama.cpp is new enough to load the 12B's "gemma4uv"
-/// projector (build >= [`GEMMA4UV_MIN_BUILD`]). A missing/old stamp → false.
-pub(super) fn llama_build_supports_gemma4uv(llama_dir: &Path) -> bool {
-    installed_llama_build(llama_dir).is_some_and(|b| b >= GEMMA4UV_MIN_BUILD)
+/// Record which llama.cpp build is installed (best-effort for first install).
+pub(super) fn write_build_stamp(llama_dir: &Path, tag: &str) {
+    let _ = write_build_stamp_checked(llama_dir, tag);
+}
+
+/// True if `build` is new enough to load the 12B's "gemma4uv" projector.
+pub(super) fn build_supports_gemma4uv(build: Option<u32>) -> bool {
+    build.is_some_and(|b| b >= GEMMA4UV_MIN_BUILD)
+}
+
+/// True if `build` is new enough to load the 26B profile and its projector.
+pub(super) fn build_supports_26b(build: Option<u32>) -> bool {
+    build.is_some_and(|b| b >= GEMMA26_MIN_BUILD)
 }
 
 pub(super) fn llama_build_supports_26b(llama_dir: &Path) -> bool {
-    installed_llama_build(llama_dir).is_some_and(|build| build >= GEMMA26_MIN_BUILD)
+    build_supports_26b(installed_llama_build(llama_dir))
 }
 
-/// The matching vision projector to attach for `gguf`, if present and loadable.
-pub(super) fn mmproj_for_model(llama_dir: &Path, gguf: &Path) -> Option<PathBuf> {
+/// The matching vision projector to attach for `gguf`, evaluated against
+/// `build_override` (used for candidate engine verification) or the installed
+/// `.llama-build` stamp when `None`.
+pub(super) fn mmproj_for_model_with_build(
+    llama_dir: &Path,
+    gguf: &Path,
+    build_override: Option<u32>,
+) -> Option<PathBuf> {
     let name = gguf.file_name().and_then(|n| n.to_str())?;
+    let build = build_override.or_else(|| installed_llama_build(llama_dir));
     let (file, size, supported) = match name {
-        GEMMA_FILE => (
-            MMPROJ_FILE,
-            MMPROJ_SIZE,
-            llama_build_supports_gemma4uv(llama_dir),
-        ),
-        GEMMA26_FILE => (
-            MMPROJ26_FILE,
-            MMPROJ26_SIZE,
-            llama_build_supports_26b(llama_dir),
-        ),
+        GEMMA_FILE => (MMPROJ_FILE, MMPROJ_SIZE, build_supports_gemma4uv(build)),
+        GEMMA26_FILE => (MMPROJ26_FILE, MMPROJ26_SIZE, build_supports_26b(build)),
         _ => return None,
     };
     let proj = llama_dir.join(file);
     (supported && file_len(&proj) == size).then_some(proj)
+}
+
+/// The matching vision projector to attach for `gguf`, if present and loadable.
+pub(super) fn mmproj_for_model(llama_dir: &Path, gguf: &Path) -> Option<PathBuf> {
+    mmproj_for_model_with_build(llama_dir, gguf, None)
 }
 
 /// Whether the effective managed profile can accept screenshots on the server
@@ -546,5 +639,156 @@ pub(super) fn vision_routes_to_managed_llama(cfg: &crate::config::Config) -> boo
             is_managed_llama_endpoint(base_url)
         }
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod managed_bearer_isolation_tests {
+    use super::*;
+    use crate::local_ai::{
+        apply_result, apply_strata_choice, HardwareModelProfile, LocalAiResult, STRATA_BASE_URL,
+    };
+
+    #[test]
+    fn switching_from_external_to_managed_engines_clears_external_bearer() {
+        let root = Path::new("/nonexistent-test-root");
+        let base_external = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_bearer: "external-secret-key".into(),
+            ai_local_model: "ext-model".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            ..crate::config::Config::default()
+        };
+
+        let mut cfg_result = base_external.clone();
+        apply_result(
+            &mut cfg_result,
+            &LocalAiResult {
+                ai_local_model: "gemma-4-12b".into(),
+                ai_local_quality: false,
+                ai_local_vision: false,
+                hardware_profile: HardwareModelProfile::Fallback12B,
+                stt_gigaam_dir: String::new(),
+                on_gpu: false,
+                cuda_version: None,
+                servers: Vec::new(),
+            },
+        );
+        assert_eq!(cfg_result.ai_local_base_url, LLAMA_BASE_URL);
+        assert!(
+            cfg_result.ai_local_bearer.is_empty(),
+            "apply_result must clear external bearer before pointing at managed :8080"
+        );
+        assert_eq!(
+            cfg_result.ai_local_ownership,
+            crate::config::LocalServerOwnership::Managed
+        );
+
+        let mut cfg_llama = base_external.clone();
+        let choice = ManagedLlamaChoice::new(false, LocalContextPreset::from_config(""));
+        apply_llama_choice(&mut cfg_llama, root, &choice);
+        assert_eq!(cfg_llama.ai_local_base_url, LLAMA_BASE_URL);
+        assert!(
+            cfg_llama.ai_local_bearer.is_empty(),
+            "apply_llama_choice must clear external bearer before pointing at managed :8080"
+        );
+
+        let mut cfg_strata = base_external;
+        apply_strata_choice(&mut cfg_strata, "strata-model");
+        assert_eq!(cfg_strata.ai_local_base_url, STRATA_BASE_URL);
+        assert!(
+            cfg_strata.ai_local_bearer.is_empty(),
+            "apply_strata_choice must clear external bearer before pointing at managed :8090"
+        );
+    }
+
+    #[test]
+    fn switching_to_managed_engines_never_leaks_separate_vision_local_bearer() -> anyhow::Result<()>
+    {
+        let root = Path::new("/nonexistent-test-root");
+        // Separate vision token inheriting external :19123 -> moving text to Strata :8090
+        // must pin vision_local_base_url to :19123 so F8 never sends that token to :8090.
+        let mut cfg_move = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_bearer: "text-secret".into(),
+            ai_local_model: "ext-model".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "vision-secret".into(),
+            vision_local_model: "ext-vision".into(),
+            ..crate::config::Config::default()
+        };
+        apply_strata_choice(&mut cfg_move, "strata-model");
+        assert_eq!(cfg_move.ai_local_base_url, STRATA_BASE_URL);
+        assert_eq!(cfg_move.vision_local_base_url, "http://127.0.0.1:19123/v1");
+        assert_eq!(cfg_move.vision_local_bearer, "vision-secret");
+        let vep = cfg_move
+            .vision_endpoint()
+            .ok_or_else(|| anyhow::anyhow!("missing pinned vision endpoint"))?;
+        assert_eq!(vep.base_url, "http://127.0.0.1:19123/v1");
+        assert_eq!(vep.bearer, "vision-secret");
+
+        // Same check for apply_llama_choice moving from :19123 -> :8080.
+        let mut cfg_llama = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:19123/v1".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        let choice = ManagedLlamaChoice::new(false, LocalContextPreset::from_config(""));
+        apply_llama_choice(&mut cfg_llama, root, &choice);
+        assert_eq!(cfg_llama.vision_local_base_url, "http://127.0.0.1:19123/v1");
+
+        // External server on :8090 itself switching to Managed Strata :8090 must clear
+        // the unbound inherited vision token so managed Strata never receives it.
+        let mut cfg_same_port = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: STRATA_BASE_URL.into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "ext-8090-vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        apply_strata_choice(&mut cfg_same_port, "strata-model");
+        assert!(cfg_same_port.vision_local_bearer.is_empty());
+
+        // Two-step hop: external :8090 -> managed llama :8080 (pins vision_local_base_url
+        // to :8090) -> managed Strata :8090 must clear vision_local_bearer so F8 never
+        // sends the old external key to managed Strata.
+        let mut cfg_two_step = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://localhost:8090/v1".into(),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            vision_provider: "local".into(),
+            vision_local_base_url: String::new(),
+            vision_local_bearer: "ext-two-step-vision-secret".into(),
+            ..crate::config::Config::default()
+        };
+        apply_llama_choice(&mut cfg_two_step, root, &choice);
+        assert_eq!(
+            cfg_two_step.vision_local_base_url,
+            "http://localhost:8090/v1"
+        );
+        assert_eq!(
+            cfg_two_step.vision_local_bearer,
+            "ext-two-step-vision-secret"
+        );
+        apply_strata_choice(&mut cfg_two_step, "strata-model");
+        assert!(
+            cfg_two_step.vision_local_bearer.is_empty(),
+            "two-step external :8090 -> llama -> managed Strata :8090 must clear vision bearer"
+        );
+        let vep = cfg_two_step
+            .vision_endpoint()
+            .ok_or_else(|| anyhow::anyhow!("missing managed vision endpoint"))?;
+        assert!(vep.bearer.is_empty());
+        Ok(())
     }
 }

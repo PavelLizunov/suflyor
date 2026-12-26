@@ -29,6 +29,36 @@
 use std::fs;
 use std::path::Path;
 
+#[test]
+fn profile_selection_follows_the_committed_index_even_on_rejection_and_model_reset() {
+    let ui = include_str!("../ui/settings_panel.slint");
+    let picker = ui
+        .split("component HostComboBox inherits SettingsComboBox {")
+        .nth(1)
+        .expect("host-controlled picker")
+        .split("\n}")
+        .next()
+        .unwrap();
+    for prop in ["host-index", "model", "current-index"] {
+        assert!(
+            picker.contains(&format!("changed {prop} =>")),
+            "reconcile {prop}"
+        );
+    }
+    assert!(picker.contains("root.current-index = root.host-index;"));
+    assert!(picker.contains("root.current-value ="));
+    let profile = ui
+        .split("if root.profile-names.length > 0 : HostComboBox {")
+        .nth(1)
+        .expect("profile picker")
+        .split("selected =>")
+        .next()
+        .unwrap();
+    assert!(profile.contains("model: root.profile-names;"));
+    assert!(profile.contains("host-index: root.active-profile-index;"));
+    assert!(!ui.contains("current-index <=> root.active-profile-index"));
+}
+
 /// Every `in-out property <string> NAME` whose NAME ends in `-status`/`-result`.
 fn transient_string_props(slint_src: &str) -> Vec<String> {
     const MARKER: &str = "in-out property <string> ";

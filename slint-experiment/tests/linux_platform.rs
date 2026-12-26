@@ -52,12 +52,15 @@ fn question_rule_matches_the_rendered_size_before_saved_position_restore() {
 fn compositor_reload_restores_bindings_and_refreshes_diagnostics() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let desktop = std::fs::read_to_string(root.join("src/native/linux/desktop.rs")).unwrap();
-    let hotkeys = std::fs::read_to_string(root.join("src/bin/overlay_host/hotkeys.rs")).unwrap();
+    let hotkeys =
+        std::fs::read_to_string(root.join("src/bin/overlay_host/hotkeys/wayland.rs")).unwrap();
     assert!(desktop.contains(".socket2.sock"));
     assert!(desktop.contains("b\"configreloaded>>\""));
     assert!(hotkeys.contains("\"config-reloaded\" =>"));
-    assert!(hotkeys.contains("Some(wayland_hotkey_diag())"));
-    assert!(desktop.contains("bind[\"description\"].as_str() != Some(&owner)"));
+    assert!(hotkeys.contains("reg.install();"));
+    assert!(hotkeys.contains("refresh();"));
+    assert!(hotkeys.contains("row.chord.key.id() == id"));
+    assert!(desktop.contains("b[\"description\"].as_str() != Some(owner)"));
     assert!(desktop.contains("[(64, \"SUPER\"), (1, \"SHIFT\"), (4, \"CTRL\"), (8, \"ALT\")]"));
 }
 

@@ -1,0 +1,12 @@
+{"id":"pause-1","current":"Как работает балансировка нагрузки…","expected_route":"INCOMPLETE"}
+{"id":"resume-1","fragments":["Как работает балансировка нагрузки…"],"current":"в Kubernetes при двух кластерах?","expected_route":"QUESTION"}
+{"id":"pause-2","current":"Как выбрать стратегию деплоя?","forced_cut":true,"expected_route":"INCOMPLETE"}
+{"id":"resume-2","fragments":["Как выбрать стратегию деплоя?"],"current":"Если нельзя останавливать приложение?","expected_route":"QUESTION"}
+{"id":"pause-3","current":"Если транзакция уже завершилась, то","expected_route":"INCOMPLETE"}
+{"id":"resume-3","fragments":["Если транзакция уже завершилась, то"],"current":"как повторить операцию безопасно?","expected_route":"QUESTION"}
+{"id":"pause-4","current":"What is the best approach for","expected_route":"INCOMPLETE"}
+{"id":"resume-4","fragments":["What is the best approach for"],"current":"rolling back schema changes?","expected_route":"QUESTION"}
+{"id":"clarify","previous":["Мы отказались от индекса из-за частых обновлений."],"current":"А почему?","expected_route":"FOLLOW_UP"}
+{"id":"explain","current":"Можете привести конкретный пример","expected_route":"TASK"}
+{"id":"when","current":"Когда применять индексы","expected_route":"QUESTION"}
+{"id":"noise","current":"Угу?","expected_route":"STATEMENT"}

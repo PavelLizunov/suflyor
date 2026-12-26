@@ -981,7 +981,38 @@ fn returning_to_local_read_aloud_restores_only_the_matching_engine() {
 }
 
 #[test]
+fn zonos_selection_survives_round_trip_and_local_voice_restore() {
+    let mut cfg = Config {
+        tts_engine: crate::zonos::ENGINE.into(),
+        tts_voice: crate::zonos::VOICE.into(),
+        ..Config::defaults()
+    };
+    assert!(cfg.uses_zonos_tts());
+    assert!(!cfg.uses_subscription_tts());
+
+    let mut exported = parse_config_bytes(&portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert_eq!(exported.tts_engine, crate::zonos::ENGINE);
+    assert_eq!(exported.tts_voice, crate::zonos::VOICE);
+    assert!(!migrate_legacy_tts_default(&mut exported));
+    assert_eq!(exported.tts_engine, crate::zonos::ENGINE);
+
+    cfg.tts_previous_local_voice = "piper:local-test".into();
+    cfg.remember_local_voice();
+    cfg.tts_engine = SUBSCRIPTION_TTS_ENGINE.into();
+    cfg.tts_voice = "voice/sample".into();
+    cfg.remember_local_voice();
+    assert_eq!(cfg.tts_previous_local_voice, "piper:local-test");
+    cfg.restore_local_voice("piper");
+    assert_eq!(cfg.tts_voice, "piper:local-test");
+    cfg.restore_local_voice("tera");
+    assert!(cfg.tts_voice.is_empty());
+    cfg.restore_local_voice(crate::zonos::ENGINE);
+    assert_eq!(cfg.tts_voice, crate::zonos::VOICE);
+}
+
+#[test]
 fn p100_route_is_ordinary_openai_compatible_remote() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     assert_eq!(cfg.ai_provider, P100_PROVIDER);
@@ -1001,7 +1032,7 @@ fn p100_route_is_ordinary_openai_compatible_remote() {
 
     let readiness = cfg.readiness();
     assert!(readiness.ai.configured);
-    assert!(readiness.ai.detail.contains("Ninitux P100"));
+    assert!(readiness.ai.detail.contains("Ninitux AI"));
     assert!(readiness.ai.detail.contains("qwen-p100"));
     assert!(!readiness.ai.detail.contains("scoped-p100-token"));
 }
@@ -1058,6 +1089,7 @@ fn p100_same_screenshot_route_is_off_not_sent_to_the_gateway() {
 
 #[test]
 fn p100_token_never_follows_a_different_or_near_miss_address() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
 
@@ -1101,6 +1133,7 @@ fn p100_import_with_both_strings_on_a_foreign_address_fails_closed() {
 
 #[test]
 fn p100_accepts_only_the_fixed_release_gateway() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut cfg = p100_prior_config();
     cfg.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     let endpoint = cfg.ai_endpoint(false);
@@ -1110,6 +1143,7 @@ fn p100_accepts_only_the_fixed_release_gateway() {
 
 #[test]
 fn p100_set_canonicalizes_the_gateway_trailing_slash() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     // The sibling p100 module may return a base with a trailing slash; the
     // guided-setup candidate must still resolve to the fixed origin.
     let mut cfg = p100_prior_config();
@@ -1151,6 +1185,7 @@ fn p100_debug_loopback_is_rejected_without_the_test_feature() {
 
 #[test]
 fn p100_route_round_trips_and_survives_unrelated_settings_edits() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("config.json");
     let mut cfg = p100_prior_config();
@@ -1181,6 +1216,7 @@ fn p100_route_round_trips_and_survives_unrelated_settings_edits() {
 
 #[test]
 fn p100_server_settings_preview_and_merge_keep_the_token_scoped() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut current = p100_prior_config();
     current.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "CURRENT-P100-TOKEN");
     let mut imported = Config::defaults();
@@ -1222,6 +1258,7 @@ fn p100_server_settings_preview_and_merge_keep_the_token_scoped() {
 
 #[test]
 fn same_p100_route_reacts_to_answer_and_vision_edits() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
     let mut before = p100_prior_config();
     before.set_p100_route(P100_RELEASE_BASE_URL, "qwen-p100", "scoped-p100-token");
     assert!(before.same_p100_route(&before));
@@ -1247,6 +1284,15 @@ fn same_p100_route_reacts_to_answer_and_vision_edits() {
     vision.vision_provider = "cloud".into();
     vision.vision_model = "vision-edited".into();
     assert!(!before.same_p100_route(&vision));
+
+    crate::guided_setup::p100::record_connected("live-model");
+    assert!(!before.same_p100_route(&answer));
+    before.ai_provider = "cloud".into();
+    before.vision_provider = P100_PROVIDER.into();
+    let mut edited = before.clone();
+    edited.ai_p100_model = "edited-screenshot-model".into();
+    assert!(!before.same_p100_route(&edited));
+    crate::guided_setup::p100::reset_live_state();
 }
 
 #[test]
@@ -2633,4 +2679,250 @@ fn verified_keyless_bridge_and_inherited_credentials_are_address_scoped() {
     assert!(c.vision_endpoint().unwrap().bearer.is_empty());
     c.vision_bearer = "vision-only".into();
     assert_eq!(c.vision_endpoint().unwrap().bearer, "vision-only");
+}
+
+#[test]
+fn legacy_json_deserializes_with_default_local_recipe_and_thinking_override() {
+    let legacy_json = r#"{
+        "ai_provider": "local",
+        "ai_local_base_url": "http://127.0.0.1:8080/v1",
+        "ai_local_model": "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
+        "ai_local_thinking": true
+    }"#;
+    let cfg: Config = serde_json::from_str(legacy_json).expect("legacy config must parse");
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+    assert!(cfg.ai_local_thinking);
+}
+
+#[test]
+fn server_settings_merge_transfers_local_recipe_and_thinking_override() {
+    let current = Config::defaults();
+    let imported = Config {
+        ai_provider: "local".into(),
+        ai_local_model: "Swift-Qwen4-35B-A3B".into(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(crate::local_ai::catalog::ThinkingOverride::Auto),
+        ..Config::defaults()
+    };
+    let merged = merge_server_settings(&current, imported);
+    assert_eq!(
+        merged.ai_local_recipe.as_deref(),
+        Some("basalt-swift-qwen4-35b-a3b")
+    );
+    assert_eq!(
+        merged.ai_local_thinking_override,
+        Some(crate::local_ai::catalog::ThinkingOverride::Auto)
+    );
+}
+
+#[test]
+fn cloud_vision_flag_is_fail_closed_by_default_and_preserved_across_migration_and_subscription() {
+    let mut cfg = Config::defaults();
+    assert!(!cfg.ai_cloud_vision);
+    assert!(cfg.vision_is_unconfigured_factory());
+
+    cfg.ai_provider = "cloud".into();
+    cfg.ai_base_url = "https://proxy.example/v1".into();
+    cfg.ai_model = "gpt-5.4".into();
+    cfg.ai_keyless_bridge_url = "https://proxy.example/v1".into();
+    cfg.vision_provider = "same".into();
+    assert!(!cfg.same_text_model_accepts_images_declared());
+    assert!(cfg.vision_endpoint().is_none());
+
+    // Explicit opt-in after verified image probe enables "same" on cloud bridge,
+    // keeps readiness green for a keyless bridge, and survives restart migration.
+    cfg.ai_cloud_vision = true;
+    assert!(cfg.same_text_model_accepts_images_declared());
+    let ep = cfg.vision_endpoint().expect("verified cloud vision");
+    assert_eq!(ep.base_url, "https://proxy.example/v1");
+    assert_eq!(ep.model, "gpt-5.4");
+    assert!(cfg.readiness().vision.configured);
+    assert!(!migrate_legacy_vision_same(&mut cfg));
+    assert_eq!(cfg.vision_provider, "same");
+
+    // Server settings merge transfers ai_cloud_vision.
+    let merged = merge_server_settings(&Config::defaults(), cfg.clone());
+    assert!(merged.ai_cloud_vision);
+
+    // Switching to text-only subscription answers preserves the previous cloud
+    // Vision route as an explicit independent "cloud" vision configuration.
+    cfg.set_subscription_answer_route("subscriber/model")
+        .expect("subscription preserves cloud vision");
+    assert_eq!(cfg.ai_provider, "subscription");
+    assert_eq!(cfg.vision_provider, "cloud");
+    assert_eq!(cfg.vision_base_url, "https://proxy.example/v1");
+    assert_eq!(cfg.vision_model, "gpt-5.4");
+
+    // Any edited Vision field disqualifies factory-unconfigured status.
+    let mut edited = Config::defaults();
+    edited.vision_model = "custom-vlm".into();
+    assert!(!edited.vision_is_unconfigured_factory());
+
+    // Direct vision routes require authentication too (no green readiness without a key).
+    let mut unauth_openai = Config::defaults();
+    unauth_openai.vision_provider = "openai".into();
+    unauth_openai.openai_model = "gpt-5.4".into();
+    if crate::credentials::read(crate::credentials::SecretSlot::OpenAi)
+        .ok()
+        .flatten()
+        .is_none()
+    {
+        assert!(!unauth_openai.readiness().vision.configured);
+    }
+    let mut unauth_cloud = Config::defaults();
+    unauth_cloud.vision_provider = "cloud".into();
+    unauth_cloud.vision_base_url = "https://vision.example/v1".into();
+    unauth_cloud.vision_model = "gpt-5.4".into();
+    unauth_cloud.vision_bearer.clear();
+    unauth_cloud.ai_bearer.clear();
+    assert!(!unauth_cloud.readiness().vision.configured);
+}
+
+#[test]
+fn p100_vision_is_a_separate_explicit_scoped_route() {
+    let _guard = crate::guided_setup::p100::live_state_test_lock();
+    let mut cfg = Config::defaults();
+    cfg.vision_provider = "p100".into();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.set_p100_route(P100_RELEASE_BASE_URL, "image-model", "test-token");
+    cfg.ai_provider = "local".into();
+    if cfg!(target_os = "macos") {
+        assert!(cfg.vision_endpoint().is_none());
+        return;
+    }
+    let ep = cfg.vision_endpoint().unwrap();
+    assert!(ep.is_unmetered_remote());
+    assert_eq!(ep.model, "image-model");
+    assert_eq!(ep.bearer, "test-token");
+    cfg.ai_p100_bearer_url.clear();
+    assert!(cfg.vision_endpoint().is_none());
+    cfg.ai_p100_bearer_url = "https://example.invalid".into();
+    cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
+    assert!(cfg.vision_endpoint().is_none());
+}
+
+#[test]
+fn importing_unnamed_notes_preserves_them_before_adding_a_profile() {
+    let mut old = Config::defaults();
+    old.ui_language = "en".into();
+    old.meeting_context = "Keep these notes".into();
+    let mut imported = preserve_local_import_state(old, false);
+    imported.add_profile("Work");
+    assert_eq!(imported.context_profiles.len(), 2);
+    assert!(imported.meeting_context.is_empty());
+    imported.select_profile(0);
+    assert_eq!(imported.active_profile.as_deref(), Some("Main"));
+    assert_eq!(imported.meeting_context, "Keep these notes");
+}
+
+#[test]
+fn a_missing_active_profile_does_not_block_the_imported_picker() {
+    let mut old = Config::defaults();
+    old.add_profile("Available");
+    old.active_profile = Some("Removed".into());
+    let mut imported = preserve_local_import_state(old, false);
+    assert!(imported.active_profile.is_none());
+    assert!(!imported.retain_unnamed_context());
+    imported.select_profile(0);
+    assert_eq!(imported.active_profile.as_deref(), Some("Available"));
+}
+
+#[test]
+fn portable_export_omits_deleted_profiles() {
+    let mut c = Config::defaults();
+    c.add_profile("SecretTrash");
+    c.save_active_context("Private notes");
+    c.delete_active_profile();
+    let bytes = portable_config_bytes(&c).unwrap();
+    let text = String::from_utf8(bytes).unwrap();
+    assert!(!text.contains("deleted_profiles"));
+    assert!(!text.contains("SecretTrash"));
+    assert!(!text.contains("Private notes"));
+}
+
+#[test]
+fn first_saved_notes_survive_profile_creation_before_restart() {
+    let mut c = Config::defaults();
+    c.save_active_context("");
+    assert!(c.context_profiles.is_empty());
+    c.save_active_context("First draft");
+    c.save_active_context("First notes");
+    assert_eq!(c.context_profiles.len(), 1);
+    assert_eq!(c.active_profile_index(), Some(0));
+    c.add_profile("Second");
+    assert!(c.meeting_context.is_empty());
+    c.select_profile(0);
+    assert_eq!(c.meeting_context, "First notes");
+    c.active_profile = None;
+    assert!(c.retain_unnamed_context());
+    assert_eq!(c.active_profile_index(), Some(0));
+    c.active_profile = Some("missing".into());
+    c.save_active_context("Recovered");
+    assert_eq!(c.context_profiles.len(), 3);
+    assert_eq!(c.context_profiles[0].context, "First notes");
+    assert!(!c.retain_unnamed_context());
+}
+
+#[test]
+fn deleted_profile_survives_reload_without_resurrecting_its_context() {
+    let mut c = Config::defaults();
+    c.add_profile("Demo");
+    c.save_active_context("Original");
+    c.delete_active_profile();
+    assert!(c.meeting_context.is_empty());
+    assert!(c.active_profile.is_none());
+    let mut loaded: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    assert!(!loaded.restore_profile(1));
+    loaded.add_profile("Demo");
+    loaded.save_active_context("New");
+    assert!(loaded.restore_profile(0));
+    assert_eq!(loaded.meeting_context, "Original");
+    assert_eq!(loaded.active_profile.as_deref(), Some("Demo (2)"));
+    assert!(loaded.deleted_profiles.is_empty());
+    loaded.select_profile(0);
+    assert_eq!(loaded.meeting_context, "New");
+}
+
+#[test]
+fn purge_and_clear_deleted_profiles_only_remove_trash_entries() {
+    let mut c = Config::defaults();
+    c.add_profile("Keep");
+    c.save_active_context("Live context");
+    c.add_profile("TrashA");
+    c.save_active_context("Old A");
+    c.delete_active_profile();
+    c.add_profile("TrashB");
+    c.save_active_context("Old B");
+    c.delete_active_profile();
+    assert_eq!(c.deleted_profiles.len(), 2);
+    assert_eq!(c.deleted_profiles[0].name, "TrashB");
+    assert_eq!(c.deleted_profiles[1].name, "TrashA");
+
+    assert!(!c.purge_deleted_profile(5));
+    assert!(c.purge_deleted_profile(0));
+    assert_eq!(c.deleted_profiles.len(), 1);
+    assert_eq!(c.deleted_profiles[0].name, "TrashA");
+
+    assert_eq!(c.clear_deleted_profiles(), 1);
+    assert!(c.deleted_profiles.is_empty());
+    assert_eq!(c.clear_deleted_profiles(), 0);
+    assert_eq!(c.active_profile.as_deref(), Some("Keep"));
+    assert_eq!(c.meeting_context, "Live context");
+}
+
+#[test]
+fn global_shortcuts_round_trip_locally_without_entering_portable_exports() {
+    let mut cfg = parse_config_bytes(b"{}").unwrap();
+    assert!(cfg.shortcut_overrides.is_empty());
+    cfg.shortcut_overrides
+        .insert("ask".into(), "Ctrl+F10".into());
+    let saved = parse_config_bytes(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(saved.shortcut_overrides, cfg.shortcut_overrides);
+    let exported = parse_config_bytes(&portable_config_bytes(&cfg).unwrap()).unwrap();
+    assert!(exported.shortcut_overrides.is_empty());
+    assert_eq!(
+        merge_server_settings(&saved, exported).shortcut_overrides,
+        cfg.shortcut_overrides
+    );
 }

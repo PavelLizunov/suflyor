@@ -7,7 +7,6 @@ use slint::Model;
 
 use super::{ComponentHandle, ModelRc, SettingsWindow, SharedString, VecModel};
 
-const INDEX: i32 = 3;
 const SAMPLE: &str = "This is a voice test.";
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -66,12 +65,20 @@ fn message(ru: bool, russian: &str, english: &str) -> SharedString {
     SharedString::from(if ru { russian } else { english })
 }
 
-pub(super) fn selected(win: &SettingsWindow) -> bool {
-    cfg!(windows) && win.get_tts_engine_index() == INDEX
+fn byo_slot(win: &SettingsWindow) -> Option<i32> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let count = win.get_tts_engine_names().row_count();
+    (count >= 5).then(|| i32::try_from(count - 1).unwrap_or(i32::MAX))
 }
 
-pub(super) fn is_index(index: i32) -> bool {
-    cfg!(windows) && index == INDEX
+pub(super) fn selected(win: &SettingsWindow) -> bool {
+    byo_slot(win) == Some(win.get_tts_engine_index())
+}
+
+pub(super) fn is_index(win: &SettingsWindow, index: i32) -> bool {
+    cfg!(windows) && byo_slot(win) == Some(index)
 }
 
 pub(super) fn uses_online_voice(cfg: &Config) -> bool {
@@ -83,7 +90,12 @@ pub(crate) fn append_choice(win: &SettingsWindow, ru: bool) {
         return;
     }
     let model = win.get_tts_engine_names();
-    if model.row_count() != INDEX as usize {
+    let base = if super::super::tile_copy::subscription_tts::SUBSCRIPTION_VOICE_SUPPORTED {
+        4
+    } else {
+        3
+    };
+    if model.row_count() != base {
         return;
     }
     let mut names: Vec<SharedString> = model.iter().collect();
@@ -140,13 +152,14 @@ fn unavailable(ru: bool) -> SharedString {
 }
 
 fn render(win: &SettingsWindow, ru: bool) {
+    win.set_zonos_engine_active(false);
     let available = byo::is_available();
     let voice = message(
         ru,
         "Coral · OpenAI (голос ИИ)",
         "Coral · OpenAI (AI-generated)",
     );
-    win.set_tts_engine_index(INDEX);
+    win.set_tts_engine_index(win.get_tts_engine_names().row_count().saturating_sub(1) as i32);
     win.set_tts_available(available);
     win.set_tts_voice_names(ModelRc::new(VecModel::from(vec![voice])));
     win.set_tts_voice_index(0);

@@ -13,5 +13,6 @@ Icons.ActionButton {
   verticalPadding: Commons.Style.spacing.sm
   opacity: enabled ? 1 : 0.45
   Accessible.role: Accessible.Button
+  Accessible.onPressAction: if (enabled && visible) clicked()
   Accessible.name: text
 }

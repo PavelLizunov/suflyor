@@ -103,6 +103,7 @@ pub(crate) fn wire_terms(
     cfg: &SharedConfig,
     rt_handle: &tokio::runtime::Handle,
 ) {
+    crate::abort_tile_term_stream(tile.get_tile_id());
     tile.set_answer_terms(rows_model(terms));
     tile.set_term_path(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     tile.set_term_definition(SharedString::new());
@@ -123,9 +124,14 @@ pub(crate) fn wire_terms(
         let generation = generation.clone();
         move |path: Vec<String>| {
             let Some(tile) = weak.upgrade() else { return };
+            let tile_id = tile.get_tile_id();
+            if !crate::tile_request_open(tile_id) {
+                return;
+            }
             let Some((term, earlier)) = path.split_last() else {
                 return;
             };
+            crate::abort_tile_term_stream(tile_id);
             let term = term.clone();
             let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
             tile.set_term_path(ModelRc::new(VecModel::from(
@@ -162,7 +168,7 @@ pub(crate) fn wire_terms(
             ];
             let weak = tile.as_weak();
             let generation = generation.clone();
-            rt_handle.spawn(async move {
+            let task = rt_handle.spawn(async move {
                 let rx = ai::stream_chat_endpoint_plain(
                     endpoint,
                     messages,
@@ -222,6 +228,7 @@ pub(crate) fn wire_terms(
                     }
                 });
             });
+            crate::register_tile_term_stream(tile_id, task.abort_handle());
         }
     };
     let open = std::rc::Rc::new(open);
@@ -258,6 +265,7 @@ pub(crate) fn wire_terms(
         tile.on_term_closed(move || {
             generation.fetch_add(1, Ordering::SeqCst);
             let Some(tile) = weak.upgrade() else { return };
+            crate::abort_tile_term_stream(tile.get_tile_id());
             tile.set_term_path(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             tile.set_term_definition(SharedString::new());
             tile.set_term_subterms(rows_model(&[]));

@@ -13,6 +13,11 @@ Item {
   property var win: null
   property var service: null
   readonly property int activeTab: win ? win.prop("active-tab", 10) : 10
+  readonly property int shortcutEdit: win ? win.prop("shortcut-edit", -1) : -1
+  onShortcutEditChanged: if (shortcutEdit >= 0) {
+    const flickable = scroll.contentItem as Flickable
+    if (flickable) flickable.contentY = 0
+  }
   readonly property bool macos: false
   readonly property int pageInset: Commons.Style.space(20)
   readonly property int scrollGutter: Commons.Style.space(14)
@@ -28,12 +33,15 @@ Item {
   readonly property string strataStatus: win ? win.prop("strata-status", "") : ""
   property var initializedWin: null
 
+  // Job teardown clears progress before suflyord sends its final result.
+  // A deferred empty status must never overwrite that result.
   function relayBackgroundStatus(status) {
-    if (root.win && root.service && root.initializedWin === root.win && root.activeTab !== 11)
+    if (!status) return
+    if (root.win && root.service && root.initializedWin === root.win)
       root.service.client.set(root.win.winId, "local-choice-status", status)
   }
   function refreshBackgroundWhenIdle() {
-    if (root.win && root.service && root.initializedWin === root.win && root.activeTab !== 11
+    if (root.win && root.service && root.initializedWin === root.win
         && !root.builtinBusy && !root.strataBusy)
       root.service.client.call(root.win.winId, "now-refresh-requested", [])
   }
@@ -55,7 +63,7 @@ Item {
     ["", 1, "Coaching", "TabCoaching", "coach"],
     ["AI", 15, "Components", "TabComponents", "update"],
     ["", 11, "AI providers", "TabAiProviders", "ai"],
-    ["", 17, "Screenshots (F8)", "TabScreenshots", "camera"],
+    ["", 17, "Screenshots", "TabScreenshots", "camera"],
     ["", 12, "STT", "TabStt", "stt"],
     ["", 5, "TTS", "TabTts", "voice"],
     ["", 7, "Auto-tiles", "TabAutoTiles", "tiles"],
@@ -77,6 +85,15 @@ Item {
     if (!win || !service) return
     service.client.set(win.winId, "active-tab", tab)
     service.client.call(win.winId, "tab-selected", [tab])
+  }
+  Connections {
+    target: root.service
+    function onModelCatalogueRequested() {
+      if (!root.win || !root.win.visible) return
+      if (root.activeTab !== 11) root.choose(11)
+      const flickable = scroll.contentItem as Flickable
+      if (flickable) flickable.contentY = 0
+    }
   }
   function dismiss() {
     if (win && service) service.client.call(win.winId, "close-clicked", [])

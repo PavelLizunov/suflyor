@@ -1,10 +1,11 @@
 # Suflyor — DSH agent instructions
 
 Suflyor is a native meeting/interview assistant built with Rust and Slint. The
-production code supports Windows and an active macOS port. The experimental
-Omarchy/Wayland port follows `docs/goal-omarchy-port.md`; Linux is not yet a
-released product target. This repository has five standalone crates and no root Cargo
-workspace.
+production code supports Windows and an active macOS port. The Omarchy/Wayland
+Linux port follows `docs/goal-omarchy-port.md` and ships its plugin archive in
+releases alongside Windows and macOS, though Linux remains an experimental port
+outside the primary Windows/macOS product SLA. This repository has five
+standalone crates and no root Cargo workspace.
 
 This file is the repository-wide contract for agents working through DeepSeek
 Harness (DSH). System, developer, direct user, and global DSH instructions
@@ -191,6 +192,20 @@ log is not visual or functional acceptance.
   reuse evidence from the old SHA.
 - Commit only task-owned, verified files. In the final summary state what
   changed, exact verification evidence, and what was not run.
-- RC publication follows the project `source-command-release` skill. Stable
-  tags/releases require explicit owner authorization. Publishing is not done
-  until the skill's post-release cleanup preview and apply phases complete.
+- Release authorization policy is anchored here (and executed via the
+  `source-command-release` skill):
+  - **Packages:** every release (RC or stable) builds and verifies all three
+    platform packages from the same exact commit SHA — Windows NSIS installer,
+    macOS arm64 DMG, and Omarchy Linux x86_64 archive — plus `SHA256SUMS.txt`
+    and `BUILD.json`.
+  - **RC prerelease:** standing owner authorization applies once the selected
+    Targeted gate, required physical-worker/UI evidence, and all three packages
+    are green. Never mark an RC as Latest.
+  - **Stable release:** requires Full gate (`scripts/ci.ps1` on Windows and
+    `scripts/git-gate-macos.sh --full` on macOS), all three packages from the
+    exact candidate SHA, live evidence, and explicit owner authorization
+    (`релизь`) for that specific version after presenting the evidence.
+  - **Finish hook:** publishing is not complete until
+    `scripts/post-release-cleanup.ps1` completes both preview and `-Apply`
+    phases. Cleanup closes only redundant PRs already in `origin/master` and
+    never auto-merges unrelated open PRs.

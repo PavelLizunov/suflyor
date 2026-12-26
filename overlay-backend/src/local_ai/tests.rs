@@ -1007,6 +1007,39 @@ fn managed_endpoint_accepts_ipv4_hostname_and_ipv6_loopback_only() {
 }
 
 #[test]
+fn whisper_autostart_requires_the_bundled_unauthenticated_route() {
+    let mut cfg = crate::config::Config {
+        stt_provider: "whisper".into(),
+        ..Default::default()
+    };
+    for address in [
+        WHISPER_BASE_URL,
+        "http://localhost:8081/v1/",
+        "http://[::1]:8081/v1",
+    ] {
+        cfg.stt_whisper_url = address.into();
+        assert!(is_managed_whisper_config(&cfg));
+    }
+    for address in [
+        "http://speech.invalid:8081/v1",
+        "http://localhost:8081/tenant/v1",
+        "http://localhost:8081/v1?model=custom",
+        "https://localhost:8081/v1",
+        "http://localhost:9090/host:8081/v1",
+        "http://localhost:8080/v1",
+    ] {
+        cfg.stt_whisper_url = address.into();
+        assert!(!is_managed_whisper_config(&cfg));
+    }
+    cfg.stt_whisper_url = WHISPER_BASE_URL.into();
+    cfg.stt_whisper_bearer = "external-fixture".into();
+    assert!(!is_managed_whisper_config(&cfg));
+    cfg.stt_whisper_bearer.clear();
+    cfg.stt_provider = "cloud".into();
+    assert!(!is_managed_whisper_config(&cfg));
+}
+
+#[test]
 fn strict_readiness_rejects_http_errors_wrong_model_and_malformed_choices() {
     let models = r#"{"data":[{"id":"gemma-26"}]}"#;
     let completion = r#"{"choices":[{"message":{"role":"assistant","content":"ok"}}]}"#;
@@ -1209,6 +1242,8 @@ fn engine_update_throttle() {
 fn native_engine_fixture_names() -> (&'static str, &'static str) {
     if cfg!(target_os = "linux") {
         ("llama-server", "libggml.so.0")
+    } else if cfg!(target_os = "macos") {
+        ("llama-server", "libggml.dylib")
     } else {
         ("llama-server.exe", "ggml.dll")
     }
@@ -1667,6 +1702,7 @@ fn apply_result_sets_local_and_keeps_secrets() {
     let mut cfg = crate::config::Config {
         groq_api_key: "gsk_secret".to_string(),
         ai_bearer: "bridge_secret".to_string(),
+        stt_whisper_bearer: "fixture-for-external-whisper".into(),
         ai_local_prep_model: "stale-prep-model".to_string(),
         ai_local_quality: true,
         // a prior cloud setting — apply_result switches F8 to local on a
@@ -1683,6 +1719,7 @@ fn apply_result_sets_local_and_keeps_secrets() {
     assert!(cfg.ai_local_prep_model.is_empty());
     assert_eq!(cfg.stt_provider, "whisper");
     assert_eq!(cfg.stt_whisper_url, WHISPER_BASE_URL);
+    assert!(cfg.stt_whisper_bearer.is_empty());
     assert_eq!(cfg.stt_gigaam_dir, "C:\\root\\gigaam-v3");
     // secrets preserved
     assert_eq!(cfg.groq_api_key, "gsk_secret");
@@ -1771,16 +1808,19 @@ fn swap_installs_flat_engine_layout() {
 
 #[test]
 fn swap_fails_without_llama_server_so_no_phantom_update() {
-    let (server, _) = native_engine_fixture_names();
-    // No llama-server.exe staged → Err, so update_llama_engine never stamps
+    let (server, library) = native_engine_fixture_names();
+    // No llama-server binary staged → Err, so update_llama_engine never stamps
     // .llama-build on a copied-nothing "success" (P1-2).
     let staging = tempfile::tempdir().unwrap();
     let live = tempfile::tempdir().unwrap();
     let backup_root = tempfile::tempdir().unwrap();
     std::fs::write(staging.path().join("readme.txt"), b"x").unwrap();
-    std::fs::write(staging.path().join("only.dll"), b"DLL").unwrap();
+    std::fs::write(staging.path().join(library), b"DLL").unwrap();
     let r = swap_engine_binaries(staging.path(), live.path(), &backup_root.path().join("bk"));
-    assert!(r.is_err(), "must fail when no llama-server.exe is staged");
+    assert!(
+        r.is_err(),
+        "must fail when no llama-server binary is staged"
+    );
     assert!(!live.path().join(server).is_file());
 }
 
@@ -2247,4 +2287,279 @@ fn whisper_cuda_build_names_old_and_new_parse() {
                 .ends_with("whisper-bin-ubuntu-x64.tar.gz"));
         }
     }
+}
+
+#[test]
+fn create_unique_engine_backup_fails_when_dir_missing_or_server_absent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let missing = root.join("missing-bin");
+    assert!(
+        create_unique_engine_backup(root, &missing, Some(11793)).is_err(),
+        "missing live engine directory must fail backup instead of producing an empty snapshot"
+    );
+
+    let (_, library) = native_engine_fixture_names();
+    let no_server = root.join("no-server");
+    std::fs::create_dir_all(&no_server).unwrap();
+    std::fs::write(no_server.join(library), b"LIB").unwrap();
+    assert!(
+        create_unique_engine_backup(root, &no_server, Some(11793)).is_err(),
+        "live engine directory without llama-server must fail backup"
+    );
+}
+
+#[test]
+fn restore_engine_backup_refuses_empty_snapshot_without_deleting_live_files() {
+    let (server, library) = native_engine_fixture_names();
+    let tmp = tempfile::tempdir().unwrap();
+    let live = tmp.path().join("llama.cpp");
+    let backup_dir = tmp.path().join("empty-backup");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::create_dir_all(&backup_dir).unwrap();
+    std::fs::write(live.join(server), b"ORIG-SERVER").unwrap();
+    std::fs::write(live.join(library), b"ORIG-LIB").unwrap();
+
+    let empty = EngineBackupSnapshot {
+        backup_dir,
+        original_files: std::collections::BTreeSet::new(),
+    };
+    assert!(
+        restore_engine_backup(&empty, &live, &live, Some("b11793")).is_err(),
+        "rollback must refuse an incomplete/empty snapshot"
+    );
+    assert_eq!(std::fs::read(live.join(server)).unwrap(), b"ORIG-SERVER");
+    assert_eq!(std::fs::read(live.join(library)).unwrap(), b"ORIG-LIB");
+}
+
+#[test]
+fn restore_outcome_requires_exact_model_switch_not_fallback() {
+    assert!(restore_outcome_is_exact(ModelSwitch::Switched));
+    assert!(!restore_outcome_is_exact(ModelSwitch::RolledBack));
+    assert!(!restore_outcome_is_exact(ModelSwitch::FallbackStarted));
+    assert!(!restore_outcome_is_exact(ModelSwitch::PortBusy));
+    assert!(!restore_outcome_is_exact(ModelSwitch::TargetUnavailable));
+    assert!(!restore_outcome_is_exact(ModelSwitch::HardwareUnsupported));
+    assert!(!restore_outcome_is_exact(ModelSwitch::FailedToStart));
+}
+
+#[test]
+fn parse_lsof_pids_dedupes_and_ignores_zero_and_noise() {
+    assert_eq!(parse_lsof_pids("123\n0\nabc\n456\n123\n\n"), vec![123, 456]);
+    assert!(parse_lsof_pids("").is_empty());
+}
+
+#[test]
+fn tcp_port_is_listening_detects_bound_loopback_and_fails_closed_on_bad_port() {
+    assert!(
+        tcp_port_is_listening("not-a-port"),
+        "malformed port string must fail closed"
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    assert!(tcp_port_is_listening(&port.to_string()));
+    drop(listener);
+    assert!(!tcp_port_is_listening(&port.to_string()));
+}
+
+#[test]
+fn apply_llama_and_strata_choice_clear_stale_recipe_when_url_changes_even_same_model() {
+    let tmp = tempfile::tempdir().unwrap();
+    let choice = ManagedLlamaChoice::for_model(ManagedModel::Fallback12B, LocalContextPreset::Auto);
+    let mut cfg = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: "http://127.0.0.1:8091/v1".into(),
+        ai_local_model: choice.model.file_name().to_string(),
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(catalog::ThinkingOverride::On),
+        ..Default::default()
+    };
+    apply_llama_choice(&mut cfg, tmp.path(), &choice);
+    assert_eq!(cfg.ai_local_base_url, LLAMA_BASE_URL);
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+
+    cfg.ai_local_recipe = Some("basalt-swift-qwen4-35b-a3b".into());
+    cfg.ai_local_thinking_override = Some(catalog::ThinkingOverride::Auto);
+    let same_model = cfg.ai_local_model.clone();
+    apply_strata_choice(&mut cfg, &same_model);
+    assert_eq!(cfg.ai_local_base_url, STRATA_BASE_URL);
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+}
+
+#[test]
+fn restore_engine_backup_rejects_backup_missing_any_original_library_before_writing_live() {
+    let (server, library) = native_engine_fixture_names();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let live = root.join("llama.cpp");
+    std::fs::create_dir_all(&live).unwrap();
+    std::fs::write(live.join(server), b"OLD-SERVER").unwrap();
+    std::fs::write(live.join(library), b"OLD-LIB").unwrap();
+
+    let snapshot = create_unique_engine_backup(root, &live, Some(11793)).unwrap();
+    // Simulate a new engine partially installed into live.
+    std::fs::write(live.join(server), b"NEW-SERVER").unwrap();
+    std::fs::write(live.join(library), b"NEW-LIB").unwrap();
+    // Corrupt the backup by removing one original library file.
+    std::fs::remove_file(snapshot.backup_dir.join(library)).unwrap();
+
+    assert!(
+        restore_engine_backup(&snapshot, &live, &live, Some("b11793")).is_err(),
+        "rollback must refuse a backup missing any original file instead of mixing old/new binaries"
+    );
+    // Live files were NOT partially overwritten with OLD-SERVER + NEW-LIB.
+    assert_eq!(std::fs::read(live.join(server)).unwrap(), b"NEW-SERVER");
+    assert_eq!(std::fs::read(live.join(library)).unwrap(), b"NEW-LIB");
+}
+
+#[test]
+fn repair_managed_model_state_clears_stale_recipe_and_thinking_override() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut cfg = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: LLAMA_BASE_URL.into(),
+        ai_local_model: GEMMA26_FILE.into(),
+        ai_local_quality: true,
+        ai_local_recipe: Some("basalt-swift-qwen4-35b-a3b".into()),
+        ai_local_thinking_override: Some(catalog::ThinkingOverride::On),
+        ..Default::default()
+    };
+    // 26B GGUF is absent on disk -> startup repair downgrades to 12B and MUST
+    // clear stale catalog recipe/thinking override.
+    assert!(repair_managed_model_state(&mut cfg, tmp.path()));
+    assert_eq!(cfg.ai_local_model, GEMMA_FILE);
+    assert!(!cfg.ai_local_quality);
+    assert!(cfg.ai_local_recipe.is_none());
+    assert!(cfg.ai_local_thinking_override.is_none());
+}
+
+#[test]
+fn listener_pids_solely_match_rejects_stranger_alongside_child() {
+    assert!(listener_pids_solely_match(&[42u32], &42u32));
+    assert!(!listener_pids_solely_match(&[42u32, 99u32], &42u32));
+    assert!(!listener_pids_solely_match(&[99u32, 42u32], &42u32));
+    assert!(!listener_pids_solely_match::<u32>(&[], &42u32));
+}
+
+#[test]
+fn zombie_status_parsers_and_linux_unwaited_child_exit_detection() {
+    assert!(parse_proc_status_is_zombie(
+        "Name:\tllama-server\nState:\tZ (zombie)\nPid:\t1234\n"
+    ));
+    assert!(parse_proc_status_is_zombie("State:\tX (dead)\n"));
+    assert!(!parse_proc_status_is_zombie("State:\tS (sleeping)\n"));
+    assert!(parse_ps_stat_is_dead_or_zombie("Z+"));
+    assert!(parse_ps_stat_is_dead_or_zombie(""));
+    assert!(!parse_ps_stat_is_dead_or_zombie("S+"));
+
+    #[cfg(target_os = "linux")]
+    {
+        // Spawn a real child, kill it with SIGTERM WITHOUT calling wait() yet
+        // (leaving it as a zombie where `kill(pid, 0) == 0`), and verify
+        // `linux_pid_is_dead_or_zombie` detects exit immediately.
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(!linux_pid_is_dead_or_zombie(pid));
+        unsafe {
+            libc::kill(pid as libc::pid_t, libc::SIGTERM);
+        }
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut detected = false;
+        while Instant::now() < deadline {
+            if linux_pid_is_dead_or_zombie(pid) {
+                detected = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = child.wait();
+        assert!(
+            detected,
+            "exited unwaited zombie child must be detected as dead/zombie on Linux"
+        );
+    }
+}
+
+#[test]
+fn external_ownership_protects_all_four_managed_ports_and_auto_skips_dubious_external_models() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (port, recipe) in [
+        (8080, Some("llamacpp-gemma4-12b")),
+        (8090, Some("strata-inkling-2-mini-sq10")),
+        (8091, Some("polystrata-qwen35-35b-a3b")),
+        (8092, Some("basalt-swift-qwen4-35b-a3b")),
+    ] {
+        let mut cfg = crate::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: format!("http://127.0.0.1:{port}/v1"),
+            ai_local_model: "external-model".into(),
+            ai_local_recipe: recipe.map(str::to_string),
+            ai_local_ownership: crate::config::LocalServerOwnership::External,
+            ..Default::default()
+        };
+        assert!(!is_managed_llama_config(&cfg));
+        assert!(!is_managed_strata_config(&cfg));
+        assert!(!is_managed_basalt_config(&cfg));
+        assert!(!is_managed_polystrata_config(&cfg));
+        assert!(!catalog::desktop::selected(&cfg));
+        assert!(!repair_managed_model_state(&mut cfg, tmp.path()));
+    }
+
+    // Legacy Auto config pointing at :8080 or :8090 with a non-managed model ID
+    // (like Ollama/vLLM model "qwen3:8b") must not be misclassified or repaired.
+    let mut legacy_external_8080 = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+        ai_local_model: "qwen3:8b".into(),
+        ai_local_ownership: crate::config::LocalServerOwnership::Auto,
+        ..Default::default()
+    };
+    assert!(!is_managed_llama_config(&legacy_external_8080));
+    assert!(!repair_managed_model_state(
+        &mut legacy_external_8080,
+        tmp.path()
+    ));
+    assert_eq!(legacy_external_8080.ai_local_model, "qwen3:8b");
+
+    let legacy_external_8090 = crate::config::Config {
+        ai_provider: "local".into(),
+        ai_local_base_url: "http://127.0.0.1:8090/v1".into(),
+        ai_local_model: "custom-vllm".into(),
+        ai_local_ownership: crate::config::LocalServerOwnership::Auto,
+        ..Default::default()
+    };
+    assert!(!is_managed_strata_config(&legacy_external_8090));
+}
+
+#[test]
+fn owned_process_record_never_claims_unrecorded_pid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let self_pid = std::process::id();
+    assert!(!pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+    assert!(!owns_recorded_llama_process(tmp.path()));
+
+    record_owned_process(tmp.path(), LLAMA_PORT, self_pid);
+    if process_start_time_token(self_pid).is_some() {
+        assert!(pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+        assert!(owns_recorded_llama_process(tmp.path()));
+        // A different PID must never match the recorded owner.
+        assert!(!pid_matches_owned_record(
+            tmp.path(),
+            LLAMA_PORT,
+            self_pid.wrapping_add(1)
+        ));
+    }
+    clear_owned_process(tmp.path(), LLAMA_PORT);
+    assert!(!pid_matches_owned_record(tmp.path(), LLAMA_PORT, self_pid));
+    // Verify Linux /proc/<pid>/stat starttime parser even when process comm contains spaces/parens.
+    let sample_stat = "4242 (llama (server)) S 1 4242 4242 0 -1 4194304 10 0 0 0 1 2 0 0 20 0 4 0 987654321 100 50";
+    assert_eq!(
+        parse_linux_proc_stat_starttime(sample_stat),
+        Some(987_654_321)
+    );
 }

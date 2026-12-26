@@ -37,10 +37,13 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
         _ => ("Groq".to_string(), false),
     };
     let ai_local = matches!(c.ai_provider.as_str(), "local" | "mlx");
+    let p100_live_model = (c.ai_provider == config::P100_PROVIDER)
+        .then(|| overlay_backend::guided_setup::p100::effective_display_model(&c.ai_p100_model))
+        .flatten();
     let model_full = match c.ai_provider.as_str() {
         "local" => c.ai_local_model.as_str(),
         "mlx" => c.ai_mlx_model.as_str(),
-        "p100" => c.ai_p100_model.as_str(),
+        "p100" => p100_live_model.as_deref().unwrap_or(""),
         "openai" => c.openai_model.as_str(),
         "anthropic" => c.anthropic_model.as_str(),
         "codex" => c.codex_model.as_str(),
@@ -59,6 +62,8 @@ pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String 
         overlay_backend::local_ai::local_model_label(model_full)
     } else if c.ai_provider == "codex" {
         model_full.to_string()
+    } else if c.ai_provider == config::P100_PROVIDER && model_full.is_empty() {
+        "Ninitux AI".to_string()
     } else {
         short_model_name(model_full)
     };
@@ -294,7 +299,11 @@ mod tile_heading_tests {
             "scoped-p100-token",
         );
         let label = active_stack_label(&cfg);
-        assert!(label.contains("qwen"), "{label}");
+        assert!(label.contains("Ninitux AI"), "{label}");
+        assert!(
+            !label.contains("qwen-p100"),
+            "unchecked P100 must not display stale saved model: {label}"
+        );
         assert!(!label.contains("old"), "{label}");
     }
 
@@ -429,14 +438,10 @@ pub(super) fn speech_connection_failed(ru: bool, error: &anyhow::Error) -> Strin
     connection_failed(ru, &format!("{error:#}"))
 }
 
-/// One plain line for a failed connection test. The full error chain can carry
-/// URLs, paths and library jargon, so it goes to the log, not the screen.
+/// Classify the error once. Never log the original address, path or response.
 pub(super) fn connection_failed(ru: bool, chain: &str) -> String {
-    log::warn!("connection test failed: {chain}");
-    let has = |needles: &[&str]| {
-        let lower = chain.to_lowercase();
-        needles.iter().any(|n| lower.contains(n))
-    };
+    let lower = chain.to_lowercase();
+    let has = |needles: &[&str]| needles.iter().any(|n| lower.contains(n));
     let (ru_text, en_text) = if has(&["no groq api key", "no api key", "missing api key"]) {
         (
             "Нет ключа: добавьте его в Настройках",
@@ -464,6 +469,7 @@ pub(super) fn connection_failed(ru: bool, chain: &str) -> String {
             "Could not connect: check the address, key and model",
         )
     };
+    log::warn!("connection test failed: {en_text}");
     if ru { ru_text } else { en_text }.to_string()
 }
 

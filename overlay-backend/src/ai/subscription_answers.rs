@@ -178,6 +178,7 @@ mod tests {
                 128,
                 true,
                 false,
+                crate::local_ai::catalog::RequestMode::Deep,
                 tx,
                 0,
                 std::time::Instant::now(),
@@ -232,6 +233,7 @@ mod tests {
         assert_eq!(cfg.ai_base_url, "https://bridge.invalid/v1");
         assert_eq!(cfg.ai_bearer, "synthetic-bridge-key");
         assert!(ai::provider::endpoint_path(answer_endpoint.protocol).is_err());
+        let _guard = crate::guided_setup::p100::live_state_test_lock();
         cfg.set_p100_route(
             config::P100_RELEASE_BASE_URL,
             "legacy-p100",

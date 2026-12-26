@@ -111,29 +111,38 @@ fn is_word(ch: char) -> bool {
 }
 
 pub(super) fn should_skip_model_inference(text: &str, has_open_turn: bool) -> bool {
-    if has_open_turn || text.contains('?') {
+    if has_open_turn {
         return false;
     }
-    if !looks_like_real_speech(text) {
+    if !text.contains('?') && !looks_like_real_speech(text) {
         return true;
     }
     let lower = text.to_lowercase();
+    // A series of acknowledgements is still a backchannel, in any order.
+    // Keep multi-word idioms separate so a single "it" never qualifies.
+    if spoken_words(&lower).all(|word| {
+        matches!(
+            word,
+            "мм" | "угу"
+                | "ага"
+                | "ок"
+                | "окей"
+                | "понял"
+                | "поняла"
+                | "да"
+                | "хорошо"
+                | "понятно"
+                | "yeah"
+                | "okay"
+        )
+    }) {
+        return true;
+    }
     let utterance = spoken_words(&lower).collect::<Vec<_>>().join(" ");
     matches!(
         utterance.as_str(),
-        "угу"
-            | "ага"
-            | "ок"
-            | "окей"
-            | "понял"
-            | "да"
-            | "хорошо"
-            | "да да"
-            | "да понятно"
-            | "всё понятно"
-            | "yeah"
+        "а" | "всё понятно"
             | "uh huh"
-            | "okay"
             | "got it"
             | "yeah got it"
             | "all right"
@@ -152,10 +161,81 @@ pub(super) fn ends_in_open_conditional(text: &str) -> bool {
     }
 }
 
+pub(super) fn unfinished(text: &str) -> bool {
+    let text = text.trim_end();
+    let lower = text.to_lowercase();
+    text.ends_with([',', '…'])
+        || text.ends_with("...")
+        || ends_in_open_conditional(text)
+        || matches!(
+            spoken_words(&lower).last(),
+            Some(
+                "и" | "или"
+                    | "для"
+                    | "про"
+                    | "при"
+                    | "чтобы"
+                    | "если"
+                    | "на"
+                    | "из"
+                    | "в"
+                    | "с"
+                    | "по"
+                    | "к"
+                    | "and"
+                    | "or"
+                    | "if"
+                    | "with"
+                    | "for"
+                    | "the"
+                    | "of"
+            )
+        )
+}
+
+// These shapes only resolve a tentative decision after the speaker stops.
+// Restrict requests to a complete verb + object, never a dangling "can you".
+pub(super) fn complete_example_request(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let rest = match words.as_slice() {
+        ["можете" | "можешь", tail @ ..] | ["могли" | "мог" | "могла", "бы", tail @ ..] => {
+            tail
+        }
+        _ => return false,
+    };
+    matches!(
+        rest,
+        ["привести" | "дать" | "показать", "пример" | "примеры"]
+            | [
+                "привести" | "дать" | "показать",
+                "конкретный" | "простой" | "другой" | "реальный",
+                "пример"
+            ]
+    )
+}
+
+pub(super) fn contextual_question(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    let words = words.strip_prefix(&["а"]).unwrap_or(&words);
+    let words = words.strip_prefix(&["вот"]).unwrap_or(words);
+    matches!(words,
+        ["у", "него" | "неё" | "нее" | "них" | "этого", "какой" | "какая" | "какое" | "какие", noun]
+            if noun.chars().count() >= 3)
+}
+
+pub(super) fn conditional_followup(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    let words = spoken_words(&lower).collect::<Vec<_>>();
+    matches!(
+        words.as_slice(),
+        ["а", "если", _, _, _, ..] | ["and", "if", _, _, _, ..]
+    )
+}
+
 pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
-    if ends_in_open_conditional(text)
-        || (text.ends_with(['…', ',']) && looks_like_real_speech(text))
-    {
+    if unfinished(text) {
         return Intent::Incomplete;
     }
     let lower = text.to_lowercase();
@@ -187,6 +267,12 @@ pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
         "design ",
         "walk me through ",
         "show me ",
+        "покажите",
+        "покажи ",
+        "сравни ",
+        "сравните ",
+        "спроектируйте",
+        "приведите пример",
         "расскажи",
         "опиши",
         "поясни",
@@ -205,87 +291,223 @@ pub(super) fn classify_rules(text: &str, trigger_keywords: &str) -> Intent {
     }
 }
 
+// Words allowed around a bare reference must not count as independent
+// evidence that a question belongs to some other card.
+fn reference_filler(word: &str) -> bool {
+    matches!(
+        word,
+        "а" | "и"
+            | "в"
+            | "во"
+            | "на"
+            | "ну"
+            | "как"
+            | "что"
+            | "зачем"
+            | "почему"
+            | "где"
+            | "делается"
+            | "сделать"
+            | "достигается"
+            | "работает"
+            | "работать"
+            | "будет"
+            | "можно"
+            | "and"
+            | "but"
+            | "so"
+            | "what"
+            | "why"
+            | "how"
+            | "when"
+            | "where"
+            | "is"
+            | "do"
+            | "does"
+            | "did"
+            | "could"
+            | "can"
+            | "would"
+            | "work"
+            | "works"
+            | "happen"
+            | "happens"
+            | "about"
+            | "then"
+            | "help"
+            | "use"
+            | "using"
+            | "we"
+            | "you"
+    )
+}
+
+fn terms(text: &str) -> BTreeSet<String> {
+    const COMMON: &[&str] = &[
+        "this",
+        "that",
+        "with",
+        "the",
+        "our",
+        "for",
+        "are",
+        "they",
+        "your",
+        "was",
+        "will",
+        "или",
+        "для",
+        "при",
+        "его",
+        "эти",
+        "этих",
+        "чем",
+        "это",
+        "тогда",
+        "насчёт",
+        "насчет",
+        "если",
+    ];
+    let lowercase = text.to_lowercase();
+    spoken_words(&lowercase)
+        .filter(|word| {
+            word.chars().nth(2).is_some() && !reference_filler(word) && !COMMON.contains(word)
+        })
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The runner-up matters: two topics can share most of their vocabulary.
+fn best_topic<'a>(
+    words: &BTreeSet<String>,
+    candidates: &[&'a OpenTileSummary],
+) -> Option<(&'a OpenTileSummary, usize, usize)> {
+    if words.is_empty() {
+        return candidates.first().map(|&tile| (tile, 0, 0));
+    }
+    let mut best = None;
+    let (mut high, mut second) = (0, 0);
+    for &tile in candidates {
+        let mut topic = terms(&tile.title);
+        topic.extend(terms(&tile.excerpt));
+        let hits = topic.intersection(words).count();
+        if hits > high || best.is_none() {
+            second = high;
+            high = hits;
+            best = Some(tile);
+        } else {
+            second = second.max(hits);
+        }
+    }
+    best.map(|tile| (tile, high, second))
+}
+
 pub(super) fn rules_target(
     text: &str,
     context: &[Segment],
     candidates: &[&OpenTileSummary],
 ) -> SuggestedTarget {
-    fn terms(text: &str) -> BTreeSet<String> {
-        let lowercase = text.to_lowercase();
-        spoken_words(&lowercase)
-            .filter(|word| {
-                word.chars().count() >= 3
-                    && !matches!(
-                        *word,
-                        "what"
-                            | "about"
-                            | "how"
-                            | "would"
-                            | "this"
-                            | "that"
-                            | "then"
-                            | "when"
-                            | "why"
-                            | "with"
-                            | "the"
-                            | "and"
-                            | "our"
-                            | "does"
-                            | "это"
-                            | "тогда"
-                            | "насчёт"
-                            | "насчет"
-                            | "если"
-                            | "почему"
-                            | "как"
-                            | "что"
-                            | "работает"
-                            | "можно"
-                    )
-            })
-            .map(str::to_owned)
-            .collect()
-    }
-
-    if candidates.is_empty() {
-        return SuggestedTarget::Unresolved { probability: 1.0 };
-    }
-    let current_terms = terms(text);
-    let previous_terms = context
-        .last()
-        .map(|previous| terms(&previous.text))
-        .unwrap_or_default();
-    let bare = has_bare_reference(text) || current_terms.is_empty();
-    let mut best = None;
-    let mut tied = false;
-    for tile in candidates {
-        let mut tile_terms = terms(&tile.title);
-        tile_terms.extend(terms(&tile.excerpt));
-        let overlap = tile_terms
-            .intersection(if bare {
-                &previous_terms
-            } else {
-                &current_terms
-            })
-            .count();
-        match best {
-            Some((_, score)) if overlap == score => tied = true,
-            Some((_, score)) if overlap < score => {}
-            _ => {
-                best = Some((*tile, overlap));
-                tied = false;
-            }
+    let current = terms(text);
+    let bare = has_bare_reference(text) || current.is_empty();
+    let words = if bare {
+        context.last().map(|s| terms(&s.text)).unwrap_or_default()
+    } else {
+        current
+    };
+    match best_topic(&words, candidates) {
+        Some((tile, high, second)) if high > second => {
+            SuggestedTarget::for_tile(tile, if high >= 2 { 0.75 } else { 0.5 })
         }
-    }
-    match best {
-        Some((tile, score)) if !tied && score > 0 => {
-            SuggestedTarget::for_tile(tile, if score >= 2 { 0.75 } else { 0.5 })
-        }
-        Some((_, 0)) if !bare && current_terms.len() >= 2 => {
+        Some((_, 0, _)) if !bare && words.len() >= 2 => {
             SuggestedTarget::NewTile { probability: 0.65 }
         }
         _ => SuggestedTarget::Unresolved { probability: 1.0 },
     }
+}
+
+/// A positive model decision may still miss a reference or pick a card
+/// on a shared noun alone. Leave weak evidence to the regular model route.
+pub(super) fn followup_target(
+    text: &str,
+    previous: &str,
+    intent: Intent,
+    candidates: &[&OpenTileSummary],
+) -> Option<SuggestedTarget> {
+    let bare = has_bare_reference(text);
+    let reference =
+        bare || (starts_question(text) && mentions_context(text)) || contextual_question(text);
+    let conditional = conditional_followup(text);
+    if intent != Intent::FollowUp && !reference && !conditional {
+        return None;
+    }
+    let current = if bare { BTreeSet::new() } else { terms(text) };
+    let (tile, hits, second) = best_topic(&current, candidates)?;
+    let lower = text.to_lowercase();
+    let about = [
+        "what about ",
+        "how about ",
+        "а что насчёт ",
+        "а что насчет ",
+    ]
+    .iter()
+    .any(|prefix| lower.trim_start().starts_with(prefix));
+    // A new qualifier can change the subject even when the old noun recurs.
+    if about && !reference && hits <= 1 && current.len() >= 3 {
+        return Some(SuggestedTarget::NewTile { probability: 1.0 });
+    }
+    if hits >= 2 && hits > second && second < 2 && (!about || hits * 2 > current.len()) {
+        return Some(SuggestedTarget::for_tile(tile, 0.75));
+    }
+    if !reference && !conditional {
+        return None;
+    }
+    let unresolved = Some(SuggestedTarget::Unresolved { probability: 1.0 });
+    if second >= 2 || (hits > 0 && hits == second) {
+        return unresolved;
+    }
+    // Only borrow the previous subject for a reference, or when a
+    // conditional independently names the same topic in both turns.
+    if hits == 0 && (!reference || (!bare && current.len() > 2)) {
+        return None;
+    }
+    let (prior, support, rival) = best_topic(&terms(previous), candidates)?;
+    if rival >= 2 || (support > 0 && support == rival) {
+        return unresolved;
+    }
+    if support >= 2 && (hits == 0 || prior.tile_id == tile.tile_id) {
+        return Some(SuggestedTarget::for_tile(prior, 0.75));
+    }
+    None
+}
+
+// Even a full-length question may refer back to a specific answer.
+// Keep target resolution on the model path in that case.
+pub(super) fn standalone_question(text: &str) -> bool {
+    starts_question(text) && !mentions_context(text)
+}
+
+fn mentions_context(text: &str) -> bool {
+    spoken_words(&text.to_lowercase()).any(|word| {
+        matches!(
+            word,
+            "это"
+                | "эту"
+                | "этого"
+                | "этом"
+                | "этим"
+                | "оно"
+                | "него"
+                | "его"
+                | "там"
+                | "тогда"
+                | "that"
+                | "this"
+                | "it"
+                | "those"
+                | "these"
+                | "they"
+        )
+    })
 }
 
 fn starts_question(text: &str) -> bool {
@@ -356,68 +578,35 @@ fn spoken_words(text: &str) -> impl Iterator<Item = &str> {
         .filter(|word| !word.is_empty())
 }
 
+fn contrast_word(word: &str) -> bool {
+    matches!(
+        word,
+        "первом" | "втором" | "третьем" | "другом" | "остальных"
+    )
+}
+
 pub(super) fn has_bare_reference(text: &str) -> bool {
     let lower = text.to_lowercase();
     let mut referent = false;
     for word in spoken_words(&lower) {
-        if matches!(
-            word,
-            "это"
-                | "такое"
-                | "этого"
-                | "оно"
-                | "такой"
-                | "такая"
-                | "that"
-                | "this"
-                | "it"
-        ) {
+        if contrast_word(word)
+            || matches!(
+                word,
+                "это"
+                    | "такое"
+                    | "этого"
+                    | "оно"
+                    | "такой"
+                    | "такая"
+                    | "that"
+                    | "this"
+                    | "it"
+            )
+        {
             referent = true;
             continue;
         }
-        if !matches!(
-            word,
-            "а" | "и"
-                | "ну"
-                | "как"
-                | "что"
-                | "зачем"
-                | "почему"
-                | "где"
-                | "делается"
-                | "сделать"
-                | "достигается"
-                | "работает"
-                | "работать"
-                | "будет"
-                | "можно"
-                | "and"
-                | "but"
-                | "so"
-                | "what"
-                | "why"
-                | "how"
-                | "when"
-                | "where"
-                | "is"
-                | "do"
-                | "does"
-                | "did"
-                | "could"
-                | "can"
-                | "would"
-                | "work"
-                | "works"
-                | "happen"
-                | "happens"
-                | "about"
-                | "then"
-                | "help"
-                | "use"
-                | "using"
-                | "we"
-                | "you"
-        ) {
+        if !reference_filler(word) {
             return false;
         }
     }
@@ -432,10 +621,7 @@ pub(super) fn ends_in_bare_contrast(text: &str) -> bool {
     let Some(place) = words.next().map(str::to_lowercase) else {
         return false;
     };
-    if !matches!(
-        place.as_str(),
-        "первом" | "втором" | "третьем" | "другом" | "остальных"
-    ) {
+    if !contrast_word(&place) {
         return false;
     }
     matches!(

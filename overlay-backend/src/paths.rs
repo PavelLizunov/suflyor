@@ -138,9 +138,9 @@ pub fn restrict_to_owner(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn private_append_options() -> std::fs::OpenOptions {
+fn private_file_options() -> std::fs::OpenOptions {
     let mut options = std::fs::OpenOptions::new();
-    options.create(true).append(true);
+    options.write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -149,9 +149,14 @@ fn private_append_options() -> std::fs::OpenOptions {
     options
 }
 
+/// Start a new session file without opening or truncating a previous one.
+pub(crate) fn create_private(path: &Path) -> std::io::Result<std::fs::File> {
+    private_file_options().create_new(true).open(path)
+}
+
 /// Open `path` for appending; a file created here is owner-only on Unix (mode 0600).
 pub fn open_private_append(path: &Path) -> std::io::Result<std::fs::File> {
-    private_append_options().open(path)
+    private_file_options().create(true).append(true).open(path)
 }
 
 pub(crate) fn open_owner_only_append(path: &Path) -> std::io::Result<std::fs::File> {
@@ -159,7 +164,9 @@ pub(crate) fn open_owner_only_append(path: &Path) -> std::io::Result<std::fs::Fi
     {
         use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-        let file = private_append_options()
+        let file = private_file_options()
+            .create(true)
+            .append(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(path)?;
         let metadata = file.metadata()?;

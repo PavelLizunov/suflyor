@@ -1,6 +1,6 @@
 use super::*;
 
-static DIAR_BUSY: AtomicBool = AtomicBool::new(false);
+pub(super) static DIAR_BUSY: AtomicBool = AtomicBool::new(false);
 /// V-1 — same latch for the diarization model download: the install outlives
 /// the transcript window, but the per-window `installing-diar-models` property
 /// dies with it — a close+reopen would otherwise spawn a second `install_models`
@@ -353,6 +353,7 @@ fn wire_transcript_player(
 ) {
     let has_audio = overlay_backend::session_audio::session_has_recordings(session_id);
     win.set_has_audio(has_audio);
+    win.set_audio_archived(!has_audio && overlay_backend::recording_storage::session_has_archive(session_id));
     win.set_playing(false);
     win.set_progress(0.0);
     win.set_time_text(SharedString::default());
@@ -364,6 +365,13 @@ fn wire_transcript_player(
     win.set_speed_index(0);
     win.set_volume(1.0);
     if !has_audio {
+        // Reused window: replace any prior session's player callbacks with no-ops
+        // so neither Archive's Play action nor search-jump can play stale audio.
+        win.on_toggle_play(|| {});
+        win.on_play_line(|_| {});
+        win.on_seek_fraction(|_| {});
+        win.on_set_speed(|_| {});
+        win.on_set_volume(|_| {});
         return;
     }
 

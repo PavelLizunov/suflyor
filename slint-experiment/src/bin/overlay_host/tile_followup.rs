@@ -5,21 +5,19 @@
 //! `followup_system_prompt` / `strip_transcript_scaffold` / `reframe_for_send`
 //! (+ its unit tests); the continuation entrypoints `fire_followup_ask` (in-tile
 //! continue-dialog) + `fire_regenerate` (🔄 / 🧠); and the button wiring
-//! `wire_escalate` (🧠 cloud) + `wire_voice_followup` (🎤) with its `VFU_TX` drain
-//! sender. The F3/F6/F9 INITIAL-ask entrypoints stay in `tile_ask.rs`; cross-split
+//! `wire_escalate` (🧠 cloud) + `wire_voice_followup` (🎤). The F3/F6/F9 INITIAL-ask entrypoints stay in `tile_ask.rs`; cross-split
 //! references resolve through the crate root.
 //!
 //! NOTE (§7): the crate-root symbols this module uses are imported below.
+use super::voice_input::Dictation;
 use super::{
-    ai, audio, gated_events, install_streaming_tile, journal, message_text, resolve_route_endpoint,
-    route_needs_mlx, semantic_answer_callback, show_mlx_runtime_error, spawn_ptt_watchdog,
-    strip_followup_directives, stt, sync_live_tile_registry, to_md_blocks, tokio_mpsc,
-    try_acquire_mic, warn_if_over_cost_cap, Arc, AskRoute, AtomicBool, ComponentHandle, LiveRoute,
-    MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, PttStreamSink, Rc, RefCell, RuntimeEvents,
-    SharedSlintRuntime, SharedString, StreamingTile, TileAnswerCallback, TileStreamOwner,
-    TileWindow, TileWindows, VecModel,
+    ai, gated_events, install_streaming_tile, journal, message_text, resolve_route_endpoint,
+    route_needs_mlx, semantic_answer_callback, show_mlx_runtime_error, strip_followup_directives,
+    sync_live_tile_registry, to_md_blocks, warn_if_over_cost_cap, Arc, AskRoute, AtomicBool,
+    ComponentHandle, LiveRoute, MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, PttStreamSink,
+    RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, StreamingTile, TileAnswerCallback,
+    TileStreamOwner, TileWindow, TileWindows, VecModel,
 };
-use overlay_backend::config::SttBackendCfg;
 use overlay_backend::semantic_engine::{live::SelectedQuestion, SemanticSource};
 use slint_replay::runtime_state::lock;
 
@@ -241,208 +239,200 @@ fn reframe_for_send(
     ]
 }
 
-/// V5 — voice follow-up: a tile's 🎤 button records + transcribes a question
-/// off the UI thread, then ships its result here. A
-/// UI-thread drain (sibling to the PTT drain) routes it into the tile's
-/// conversation by convo_id. Process-global so `wire_voice_followup` reaches it
-/// without threading a sender through every tile-creation fn. Set once at start.
-pub(crate) type VoiceFollowupResult = (i32, AskRoute, Arc<AtomicBool>, Result<String, String>);
-pub(crate) static VFU_TX: std::sync::OnceLock<tokio_mpsc::UnboundedSender<VoiceFollowupResult>> =
-    std::sync::OnceLock::new();
+fn show_transcribing(tile: &TileWindow, ru: bool) {
+    tile.set_voice_recording(false);
+    tile.set_source_label(SharedString::from(if ru {
+        "STT · распознаю…"
+    } else {
+        "STT · transcribing…"
+    }));
+}
 
-/// V5 — wire the 🎤 voice button on a conversation tile. Toggle: first click
-/// records the mic, second click (⏹) stops + transcribes off-thread and ships
-/// the recognized text to the voice follow-up drain, which streams the answer
-/// into THIS tile (text endpoint when `use_vision` is false, vision endpoint —
-/// keeping the dialog about the screenshot — when true). Mirrors the Settings
-/// dictation toggle; reuses the PTT 30 s watchdog so a forgotten stop can't
-/// leak a recording thread.
-pub(crate) fn wire_voice_followup(
+fn wire_voice_followup(
     tile: &TileWindow,
-    convo_id: i32,
-    route: LiveRoute,
     cfg: &overlay_backend::config::SharedConfig,
+    runtime: &tokio::runtime::Handle,
 ) {
-    let voice_stop: Rc<RefCell<Option<Arc<AtomicBool>>>> = Rc::new(RefCell::new(None));
+    let voice_stop = RefCell::new(None::<Arc<AtomicBool>>);
     let weak = tile.as_weak();
     let cfg_c = cfg.clone();
+    let runtime = runtime.clone();
     tile.on_followup_voice_toggled(move || {
-        let Some(t) = weak.upgrade() else {
+        let Some(t) = weak.upgrade() else { return };
+        let tile_id = t.get_tile_id();
+        if !super::tile_request_open(tile_id) {
             return;
-        };
-        // Toggle OFF — stop the in-flight recording; the thread finishes,
-        // transcribes, and ships the text to the drain.
-        if let Some(stop) = voice_stop.borrow_mut().take() {
-            // Normal toggle-OFF: we set the stop flag; the record thread finishes,
-            // transcribes, and ships the text to the drain.
-            if !stop.swap(true, Ordering::AcqRel) {
-                t.set_voice_recording(false);
-                t.set_followup_busy(true);
-                t.set_source_label(SharedString::from("STT · распознаю…"));
+        }
+        let ru = cfg_c.read().ui_is_ru();
+        if t.get_voice_recording() {
+            if let Some(stop) = voice_stop.take() {
+                stop.store(true, Ordering::Release);
+            }
+            show_transcribing(&t, ru);
+            return;
+        }
+        if t.get_followup_busy() {
+            return;
+        }
+        let (input, stop) = match Dictation::begin(&cfg_c.read()) {
+            Ok(input) => input,
+            Err(message) => {
+                t.set_source_label(message.into());
                 return;
             }
-            // The 30 s watchdog already fired (stop was already true): the prior
-            // recording has ended + shipped, so this is NOT a real toggle-off —
-            // fall through to start a FRESH recording instead of swallowing the
-            // click (audit #23: the first 🎤 click after a watchdog timeout was
-            // a dead-click that the user had to repeat).
-        }
-        // Toggle ON — snapshot STT config, then record on a thread.
-        let (mic_dev, stt_backend, stt_language, trigger_keywords, meeting_context) = {
-            let c = cfg_c.read();
-            (
-                c.mic_capture_device(),
-                c.stt_backend(),
-                c.stt_language.clone(),
-                c.trigger_keywords.clone(),
-                c.meeting_context.clone(),
-            )
         };
-        if matches!(&stt_backend, SttBackendCfg::Cloud { api_key, .. } if api_key.is_empty()) {
-            // No STT key — generic message (never leak endpoint/secret).
-            t.set_source_label(SharedString::from("STT · нет ключа"));
-            return;
-        }
-        let Some(tx) = VFU_TX.get().cloned() else {
-            return;
-        };
-        // M2 — only one mic capture at a time across all recorders.
-        let Some(mic_guard) = try_acquire_mic() else {
-            t.set_source_label(SharedString::from("STT · микрофон занят"));
-            return;
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        *voice_stop.borrow_mut() = Some(stop.clone());
-        spawn_ptt_watchdog(stop.clone());
+        voice_stop.replace(Some(stop));
+        t.set_followup_busy(true);
         t.set_voice_recording(true);
-        t.set_source_label(SharedString::from(if cfg_c.read().ui_is_ru() {
+        t.set_source_label(SharedString::from(if ru {
             "Запись… (нажмите значок остановки)"
         } else {
             "Recording… (click the stop icon)"
         }));
-        // V0.8.1 — snapshot the LIVE route NOW (UI thread, click time) into a
-        // plain Copy value; the worker thread can't hold the !Send Rc<Cell>. So
-        // a 🎤 follow-up after 🧠-escalation correctly routes to Cloud.
-        let route_now = route.get();
-        let ru = cfg_c.read().ui_is_ru();
-        std::thread::spawn(move || {
-            let recording = audio::record_source_until_stop(
-                audio::AudioSource::Mic,
-                mic_dev,
-                None,
-                stop.clone(),
-            );
-            // M2 — free the mic the instant recording ends (before STT, which
-            // doesn't touch the device) so the next recorder can start. RAII:
-            // dropping the guard also releases on a record-thread panic.
-            drop(mic_guard);
-            let pcm = match recording {
-                Ok(pcm) => pcm,
-                Err(error) => {
-                    eprintln!("[overlay-host] voice follow-up record failed: {error:#}");
-                    let result = super::diagnostics::mic_record_error(&error, ru)
-                        .map_or_else(|| Ok(String::new()), |message| Err(message.to_owned()));
-                    let _ = tx.send((convo_id, route_now, stop, result));
+        let weak = weak.clone();
+        let task = runtime.spawn(async move {
+            let task_id = tokio::task::id();
+            let progress = weak.clone();
+            let result = input
+                .transcribe(move || {
+                    let _ = progress.upgrade_in_event_loop(move |tile| {
+                        if super::tile_task_is_current(tile_id, task_id)
+                            && tile.get_voice_recording()
+                        {
+                            show_transcribing(&tile, ru);
+                        }
+                    });
+                })
+                .await;
+            let _ = weak.upgrade_in_event_loop(move |tile| {
+                if !super::tile_task_is_current(tile_id, task_id) {
                     return;
                 }
-            };
-            let text = if pcm.len() < 4800 {
-                String::new()
-            } else {
-                let whisper_prompt = stt::build_whisper_prompt(&trigger_keywords, &meeting_context);
-                match tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => match rt.block_on(stt::transcribe_once(
-                        &stt_backend,
-                        &pcm,
-                        stt_language.as_deref(),
-                        whisper_prompt.as_deref(),
-                    )) {
-                        Ok(text) => text,
-                        Err(error) => {
-                            if let Some(rate_limit) =
-                                error.downcast_ref::<overlay_backend::RateLimit>()
-                            {
-                                let message = slint_replay::app_state::speech_rate_limit_text(
-                                    *rate_limit,
-                                    ru,
-                                );
-                                let _ = tx.send((convo_id, route_now, stop, Err(message)));
-                                return;
-                            }
-                            String::new()
-                        }
-                    },
-                    Err(_) => String::new(),
+                tile.set_voice_recording(false);
+                tile.set_followup_busy(false);
+                match result {
+                    Ok(text) if !text.trim().is_empty() => {
+                        tile.invoke_followup_submitted(text.into())
+                    }
+                    Err(message) => tile.set_source_label(message.into()),
+                    _ => tile.set_source_label(SharedString::from(if ru {
+                        "STT · ничего не распознано"
+                    } else {
+                        "STT · no speech recognized"
+                    })),
                 }
-            };
-            let _ = tx.send((convo_id, route_now, stop, Ok(text)));
+            });
         });
+        super::register_tile_stream(tile_id, task.abort_handle());
     });
 }
 
-/// V0.8.0 (Поток D, item B) — wire the per-tile 🧠 "ask the smart cloud model"
-/// button. Shown ONLY when this tile's answer came from the LOCAL model (cloud→
-/// cloud escalation is pointless); clicking re-runs the SAME question on the
-/// cloud bridge via `fire_regenerate(.., Cloud)`, replacing the answer in place.
-/// One-shot — does not change the persistent provider.
-///
-/// V0.8.1 — also flips the tile's shared `route` cell to Cloud, so the rest of
-/// the conversation (text follow-up / 🔄 / 🎤) stays in the cloud after one
-/// escalation — sticky-cloud, matching Shift+F9. (The user noticed continuing
-/// the dialog fell back to the local model.)
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn wire_escalate(
+/// All conversational tiles read the current route at click time. A selected
+/// passage, local OCR and an incomplete summary can be discussed but not rerun.
+pub(crate) fn wire_answer_dialog(
     tile: &TileWindow,
-    convo_id: i32,
-    route: &LiveRoute,
+    initial: AskRoute,
+    can_reask: bool,
     bridge: &Arc<OverlayBarBridge>,
     events: &Arc<dyn RuntimeEvents>,
-    cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
     rt_handle: &tokio::runtime::Handle,
 ) {
-    // Only offer escalation when the live answer endpoint is local (otherwise the
-    // answer is already cloud and 🧠 is a no-op upgrade) AND a cloud bearer is
-    // configured: escalation routes to the cloud bridge (`ai_endpoint_cloud`), so
-    // for a local-only user who never set `ai_bearer` the button would fail with a
-    // generic error every time — don't offer a dead affordance to that cohort.
-    {
-        let c = cfg.read();
-        if !c.ai_endpoint(false).is_local || c.ai_bearer.trim().is_empty() {
-            return;
+    let convo_id = tile.get_convo_id();
+    let live = super::live_route(initial);
+    wire_voice_followup(tile, &bridge.cfg, rt_handle);
+    super::wire_copy(tile, convo_id, bridge);
+    super::wire_speak(tile, convo_id, bridge);
+    tile.set_can_regenerate(can_reask);
+    if can_reask && initial == AskRoute::Text && bridge.cfg.read().ai_endpoint(false).is_local {
+        wire_escalate(
+            tile,
+            Some(live.clone()),
+            bridge,
+            events,
+            slint_rt,
+            rt_handle,
+        );
+    }
+
+    let weak = tile.as_weak();
+    let bridge = bridge.clone();
+    let events = events.clone();
+    let runtime = slint_rt.clone();
+    let handle = rt_handle.clone();
+    let send = move |question: Option<String>| {
+        let route = live.get();
+        if let Some(text) = question {
+            fire_followup_ask(
+                (convo_id, text),
+                weak.clone(),
+                &bridge,
+                &events,
+                &bridge.cfg,
+                &runtime,
+                &handle,
+                route,
+            );
+        } else {
+            fire_regenerate(
+                convo_id,
+                weak.clone(),
+                &bridge,
+                &events,
+                &bridge.cfg,
+                &runtime,
+                &handle,
+                route,
+            );
         }
+    };
+    if can_reask {
+        let regenerate = send.clone();
+        tile.on_regenerate_clicked(move || regenerate(None));
+    }
+    tile.on_followup_submitted(move |text| send(Some(text.to_string())));
+}
+
+/// Only text conversations stay in the cloud. Escalating a screenshot is a
+/// single request and must not reroute the next question or voice message.
+pub(crate) fn wire_escalate(
+    tile: &TileWindow,
+    sticky_route: Option<LiveRoute>,
+    bridge: &Arc<OverlayBarBridge>,
+    events: &Arc<dyn RuntimeEvents>,
+    slint_rt: &SharedSlintRuntime,
+    rt_handle: &tokio::runtime::Handle,
+) {
+    if bridge.cfg.read().ai_bearer.trim().is_empty() {
+        return;
     }
     tile.set_can_escalate(true);
     let weak = tile.as_weak();
-    let route_c = route.clone();
-    let bridge_c = bridge.clone();
-    let events_c = events.clone();
-    let cfg_c = cfg.clone();
-    let slint_rt_c = slint_rt.clone();
-    let rt_handle_c = rt_handle.clone();
+    let bridge = bridge.clone();
+    let events = events.clone();
+    let runtime = slint_rt.clone();
+    let handle = rt_handle.clone();
     tile.on_escalate_clicked(move || {
-        // V0.8.1 — make the WHOLE conversation sticky-cloud from here on.
-        route_c.set(AskRoute::Cloud);
-        // Mark the tile as cloud-escalated (review NIT-1) so it's visible the
-        // answer now came off-box — parity with the Shift+F9 🧠 badge. Egress is
-        // a conscious action (the user clicked 🧠); this just makes it legible.
-        if let Some(t) = weak.upgrade() {
-            t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
-                cfg_c.read().ui_is_ru(),
-            )));
-            t.set_trigger_tone(crate::ui::TileTone::Sky);
+        let Some(t) = weak.upgrade() else { return };
+        // A rejected escalation must not reroute an in-flight voice turn.
+        if t.get_followup_busy() || t.get_voice_recording() {
+            return;
         }
+        if let Some(route) = &sticky_route {
+            route.set(AskRoute::Cloud);
+        }
+        t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
+            bridge.cfg.read().ui_is_ru(),
+        )));
+        t.set_trigger_tone(crate::ui::TileTone::Sky);
         fire_regenerate(
-            convo_id,
+            t.get_convo_id(),
             weak.clone(),
-            &bridge_c,
-            &events_c,
-            &cfg_c,
-            &slint_rt_c,
-            &rt_handle_c,
+            &bridge,
+            &events,
+            &bridge.cfg,
+            &runtime,
+            &handle,
             AskRoute::Cloud,
         );
     });
@@ -895,6 +885,7 @@ pub(crate) fn fire_regenerate(
         let bearer = endpoint.bearer;
         let model = endpoint.model;
         let reasoning_effort = endpoint.reasoning_effort;
+        let local_policy = endpoint.local_policy;
         // BLOCKING — off the event loop, and ONLY on the ≥2-user-turn branch.
         let fast = fast && ai::uses_fast_answer_format(&messages);
         let mut send_messages = if messages.iter().filter(|m| m.role == "user").count() >= 2 {
@@ -974,6 +965,7 @@ pub(crate) fn fire_regenerate(
                         model: model.clone(),
                         reasoning_effort,
                         is_local,
+                        local_policy,
                     },
                     send_messages,
                     max_tokens,
@@ -1011,6 +1003,24 @@ mod tests {
     //! Vision dialogs stay multi-turn. Pure: no UI, no network.
     use super::*;
 
+    #[tokio::test]
+    async fn closing_during_voice_followup_signals_the_recorder() {
+        let id = crate::next_tile_id();
+        crate::open_tile_request(id);
+        let stop = Arc::new(AtomicBool::new(false));
+        let guard = crate::voice_input::StopRecording(stop.clone());
+        let task = tokio::spawn(async move {
+            let _guard = guard;
+            std::future::pending::<()>().await;
+        });
+        crate::register_tile_stream(id, task.abort_handle());
+        tokio::task::yield_now().await;
+        assert!(!stop.load(Ordering::Acquire));
+        crate::abort_tile_stream(id);
+        assert!(task.await.is_err());
+        assert!(stop.load(Ordering::Acquire));
+    }
+
     #[cfg(not(feature = "remote-ui"))]
     #[test]
     fn append_preserves_selection_and_marks_until_the_user_jumps(
@@ -1020,7 +1030,7 @@ mod tests {
         i_slint_backend_testing::init_no_event_loop();
         let tile = TileWindow::new()?;
         let blocks = to_md_blocks("Original answer");
-        let model = Rc::new(VecModel::from(blocks));
+        let model = std::rc::Rc::new(VecModel::from(blocks));
         if let Some(mut block) = model.row_data(0) {
             block.marked = true;
             model.set_row_data(0, block);

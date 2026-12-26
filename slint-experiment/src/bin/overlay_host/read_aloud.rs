@@ -6,15 +6,13 @@ use std::sync::Arc;
 use crate::ui::{OverlayBarWindow, TileWindow};
 use overlay_backend::ai;
 use overlay_backend::events::RuntimeEvents;
-use slint::{ComponentHandle, ModelRc, SharedString, Timer, VecModel};
+use slint::{ModelRc, SharedString, Timer, VecModel};
 use slint_replay::runtime_state::SharedSlintRuntime;
-use slint_replay::win32::grab_hwnd;
 
 use super::{
-    apply_tile_hwnd_with_monitor, fire_followup_ask, live_route, present_tile_window,
-    refresh_open_tiles, speak_explicit, stop_if_speaking, to_md_blocks, toggle_tile_maximize,
-    user_turn_markdown, wire_copy, wire_speak, wire_tile_drag, wire_voice_followup, AskRoute,
-    ConvoState, OverlayBarBridge, TileWindows, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    apply_tile_hwnd_with_monitor, present_tile_window, push_live_tile, speak_explicit,
+    to_md_blocks, user_turn_markdown, wire_tile_drag, AskRoute, ConvoState, OverlayBarBridge,
+    TileWindows, CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
 
 thread_local! {
@@ -24,6 +22,36 @@ thread_local! {
     pub(super) static LAST_CLOSED_READ_TILE: RefCell<Option<TileWindow>> = const { RefCell::new(None) };
 }
 
+/// Keep a single copy in flight from the first key-down through clipboard
+/// restoration. The last callback releases this token, including on timeout,
+/// permission refusal or cancellation before the delayed read.
+pub(super) struct SelectionRead(Rc<()>);
+
+impl SelectionRead {
+    pub(super) fn begin() -> Option<Self> {
+        thread_local! {
+            static ACTIVE: RefCell<std::rc::Weak<()>> = const { RefCell::new(std::rc::Weak::new()) };
+        }
+        ACTIVE.with_borrow_mut(|slot| {
+            if slot.strong_count() != 0 {
+                return None;
+            }
+            let token = Rc::new(());
+            *slot = Rc::downgrade(&token);
+            Some(Self(token))
+        })
+    }
+
+    pub(super) fn after_copy(&self, finish: impl FnOnce() + 'static) {
+        let token = self.0.clone();
+        Timer::single_shot(std::time::Duration::from_millis(140), move || {
+            finish();
+            drop(token);
+        });
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 pub(super) fn restore_text_clipboard(saved: &Option<String>) {
     // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
     // and format if non-text clipboard parity becomes a product requirement.
@@ -89,88 +117,113 @@ pub(super) fn spawn_text_tile(
         ),
     );
 
-    {
-        let weak_close = tile.as_weak();
-        let vec_for_close = tiles.clone();
-        let weak_overlay_close = weak_overlay.clone();
-        let bridge_for_close = bridge.clone();
-        tile.on_close_clicked(move || {
-            if let Some(t) = weak_close.upgrade() {
-                bridge_for_close.cancel_tile_request(&t);
-                t.set_followup_busy(false);
-                stop_if_speaking(t.get_convo_id());
-                let sequence = t.get_sequence();
-                let _ = t.hide();
-                slint_replay::win32::force_hide(t.window());
-                vec_for_close
-                    .borrow_mut()
-                    .retain(|item| item.get_sequence() != sequence);
-                refresh_open_tiles(&weak_overlay_close, &vec_for_close);
-                let replaced = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().replace(t));
-                if let Some(old) = replaced {
-                    bridge_for_close.drop_conversation(old.get_convo_id());
-                }
-                if let Some(o) = weak_overlay_close.upgrade() {
-                    o.set_can_restore_tile(true);
-                }
+    let owner = bridge.clone();
+    super::wire_tile_close(&tile, tiles, weak_overlay, move |tile| {
+        owner.cancel_tile_request(&tile);
+        if tile.get_followup_busy() {
+            // The stream temporarily renders a draft with an ellipsis. Only
+            // completed answers are part of the conversation that Undo restores.
+            let previous = owner
+                .conversations
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&tile.get_convo_id())
+                .map(|state| state.rendered.clone());
+            if let Some(text) = previous {
+                tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(&text))));
             }
-        });
-    }
-    {
-        let weak_pin = tile.as_weak();
-        tile.on_pin_clicked(move || {
-            if let Some(t) = weak_pin.upgrade() {
-                let new = !t.get_pinned();
-                t.set_pinned(new);
-            }
-        });
-    }
-    {
-        let weak_max = tile.as_weak();
-        tile.on_maximize_clicked(move || {
-            if let Some(t) = weak_max.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(t.window()) {
-                    toggle_tile_maximize(hwnd, &t);
-                }
-            }
-        });
-    }
-    // A selected-text tile is a real Text conversation: the selected passage
-    // becomes reference context and the next typed/voice turn asks about it.
-    let live = live_route(AskRoute::Text);
-    {
-        let weak_fu = tile.as_weak();
-        let bridge_fu = bridge.clone();
-        let events_fu = events.clone();
-        let cfg_fu = cfg.clone();
-        let slint_rt_fu = slint_rt.clone();
-        let rt_handle_fu = rt_handle.clone();
-        let live_fu = live.clone();
-        tile.on_followup_submitted(move |q| {
-            fire_followup_ask(
-                (convo_id, q.to_string()),
-                weak_fu.clone(),
-                &bridge_fu,
-                &events_fu,
-                &cfg_fu,
-                &slint_rt_fu,
-                &rt_handle_fu,
-                live_fu.get(),
-            );
-        });
-    }
-    wire_voice_followup(&tile, convo_id, live, cfg);
-    wire_copy(&tile, convo_id, bridge);
-    wire_speak(&tile, convo_id, bridge);
+            tile.set_followup_busy(false);
+            tile.set_source_label(SharedString::from(if owner.cfg.read().ui_is_ru() {
+                "озвучка"
+            } else {
+                "read-aloud"
+            }));
+        }
+        let replaced = LAST_CLOSED_READ_TILE.with(|slot| slot.borrow_mut().replace(tile));
+        if let Some(old) = replaced {
+            owner.drop_conversation(old.get_convo_id());
+        }
+        if let Some(bar) = owner.overlay_weak.upgrade() {
+            bar.set_can_restore_tile(true);
+        }
+    });
+    super::wire_answer_dialog(
+        &tile,
+        AskRoute::Text,
+        false,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
+    );
     present_tile_window(&tile);
     apply_tile_hwnd_with_monitor(&tile);
-    tiles.borrow_mut().push(tile);
-    refresh_open_tiles(weak_overlay, tiles);
+    push_live_tile(tiles, tile, weak_overlay);
 
     // Auto-start the read (mirror wire_speak's click handler). Mark the tile as
     // speaking ONLY when playback is accepted — a missing sidecar/voice must not
     // show as speaking nor falsely suppress STT (F2).
     speak_explicit(text, convo_id);
+}
+
+#[cfg(any(target_os = "macos", all(test, not(feature = "remote-ui"))))]
+fn copy_slint_selection(window: &slint::Window) {
+    use slint::platform::{Key, WindowEvent};
+    use slint::private_unstable_api::re_exports::WindowInner;
+
+    // macOS has confirmed all modifiers are up, but Slint may still be
+    // waiting for Shift-up. A stale Shift turns Copy into a different chord.
+    WindowInner::from_pub(window).release_modifiers_not_held(Default::default());
+    // Slint translates Command to Control before delivering input.
+    let send = |event| window.dispatch_event_with_result(event);
+    if send(WindowEvent::KeyPressed {
+        text: Key::Control.into(),
+    })
+    .is_ok()
+    {
+        let _ = send(WindowEvent::KeyPressed { text: "c".into() });
+        let _ = send(WindowEvent::KeyReleased { text: "c".into() });
+    }
+    let _ = send(WindowEvent::KeyReleased {
+        text: Key::Control.into(),
+    });
+}
+
+/// macOS may consume Command+C as a menu shortcut before it reaches the
+/// Slint field. Deliver the normalized copy chord directly to our key window.
+/// Even an empty or protected selection is handled locally: never fall
+/// through and type a second C into a different foreground application.
+#[cfg(target_os = "macos")]
+pub(super) fn copy_in_own_window(windows: &super::WindowRegistry) -> bool {
+    use slint::winit_030::WinitWindowAccessor;
+    use slint::ComponentHandle;
+
+    fn copy(window: &slint::Window) -> bool {
+        if !window.is_visible() || window.with_winit_window(|w| w.has_focus()) != Some(true) {
+            return false;
+        }
+        copy_slint_selection(window);
+        true
+    }
+
+    fn focused<W: ComponentHandle>(slot: &RefCell<Option<W>>) -> bool {
+        let win = slot.borrow().as_ref().map(ComponentHandle::clone_strong);
+        win.is_some_and(|w| copy(w.window()))
+    }
+
+    focused(&windows.settings)
+        || focused(&windows.text_ask)
+        || focused(&windows.palette)
+        || focused(&windows.wizard)
+        || focused(&windows.archive)
+        || focused(&windows.transcript)
+        || focused(&windows.help)
+        || focused(&windows.questions)
+        || windows
+            .tiles
+            .borrow()
+            .iter()
+            .any(|tile| copy(tile.window()))
 }
 
 pub(super) fn after_read_aloud_hotkey_release(attempts_left: u8, action: Rc<dyn Fn()>) {
@@ -269,4 +322,111 @@ pub(super) fn fill_ocr_error_tile(
     tile.set_can_copy(false);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));
+}
+
+#[cfg(test)]
+mod selection_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn timeout_and_denied_access_release_the_copy_slot_without_a_timer() {
+        let prepare = || {
+            let request = SelectionRead::begin().unwrap();
+            Rc::new(move |permitted: bool| {
+                assert!(SelectionRead::begin().is_none());
+                if !permitted {
+                    return;
+                }
+                request.after_copy(|| panic!("a denied copy must not read the clipboard"));
+            })
+        };
+        let pending = prepare();
+        assert!(SelectionRead::begin().is_none());
+        drop(pending); // modifier release timed out before the callback ran
+        let denied = prepare();
+        denied(false);
+        drop(denied);
+        assert!(SelectionRead::begin().is_some());
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn rapid_repeats_keep_the_input_selection_focus_and_original_clipboard(
+    ) -> Result<(), slint::PlatformError> {
+        use i_slint_core::{platform::Clipboard::DefaultClipboard, window::WindowInner};
+        use slint::platform::{Key, WindowEvent};
+        use slint::ComponentHandle;
+        use std::time::Duration;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let field = crate::ui::TextAskWindow::new()?;
+        field.set_query("Suflyor-1234".into());
+        field.show()?;
+        let window = field.window();
+        window.dispatch_event_with_result(WindowEvent::WindowActiveChanged(true))?;
+        let inner = WindowInner::from_pub(window);
+        assert!(inner.text_input_focused());
+        let platform = inner.context().platform();
+        platform.set_clipboard_text("previous", DefaultClipboard);
+        for text in [Key::Control.into(), slint::SharedString::from("a")] {
+            window.dispatch_event_with_result(WindowEvent::KeyPressed { text })?;
+        }
+        for text in [slint::SharedString::from("a"), Key::Control.into()] {
+            window.dispatch_event_with_result(WindowEvent::KeyReleased { text })?;
+        }
+
+        let request = SelectionRead::begin().unwrap();
+        let saved = platform.clipboard_text(DefaultClipboard).unwrap();
+        platform.set_clipboard_text("", DefaultClipboard);
+        copy_slint_selection(window);
+        let read_back = Rc::new(RefCell::new(Vec::new()));
+        let results = read_back.clone();
+        let target = field.clone_strong();
+        request.after_copy(move || {
+            let clipboard = WindowInner::from_pub(target.window()).context().platform();
+            results
+                .borrow_mut()
+                .push(clipboard.clipboard_text(DefaultClipboard).unwrap());
+            clipboard.set_clipboard_text(&saved, DefaultClipboard);
+        });
+        drop(request);
+        for _ in 0..3 {
+            i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(40));
+            assert!(SelectionRead::begin().is_none());
+            assert_eq!(field.get_query(), "Suflyor-1234");
+            assert!(inner.text_input_focused());
+        }
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(25));
+        assert_eq!(*read_back.borrow(), vec!["Suflyor-1234"]);
+        assert_eq!(
+            platform.clipboard_text(DefaultClipboard).as_deref(),
+            Some("previous")
+        );
+        assert!(SelectionRead::begin().is_some());
+        // A second copy without selecting again proves the selection survived.
+        copy_slint_selection(window);
+        assert_eq!(
+            platform.clipboard_text(DefaultClipboard).as_deref(),
+            Some("Suflyor-1234")
+        );
+        assert_eq!(field.get_query(), "Suflyor-1234");
+        assert!(inner.text_input_focused());
+        // The physical key is already up when the copy callback runs.
+        // Its release can reach the focused Slint field after the chord.
+        for shift in [Key::Shift, Key::ShiftR] {
+            platform.set_clipboard_text("", DefaultClipboard);
+            window.dispatch_event_with_result(WindowEvent::KeyPressed { text: shift.into() })?;
+            copy_slint_selection(window);
+            window.dispatch_event_with_result(WindowEvent::KeyReleased { text: shift.into() })?;
+            assert_eq!(
+                platform.clipboard_text(DefaultClipboard).as_deref(),
+                Some("Suflyor-1234")
+            );
+            assert_eq!(field.get_query(), "Suflyor-1234");
+            assert!(inner.text_input_focused());
+        }
+        field.hide()?;
+        Ok(())
+    }
 }

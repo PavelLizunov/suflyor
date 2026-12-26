@@ -28,8 +28,7 @@
 //! glob): the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
 //! entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
 //! `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-//! `fire_regenerate`/`wire_escalate`/`wire_voice_followup` + its `VFU_TX`
-//! drain sender), the PTT helpers (`spawn_ptt_watchdog`/`ptt_tile_error`), and
+//! `fire_regenerate`/`wire_escalate`/`wire_voice_followup`), the PTT error helper (`ptt_tile_error`), and
 //! the cost/transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
 //! `select_recent_labeled`).
 //!
@@ -893,7 +892,7 @@ pub(crate) fn sync_open_tiles_to_semantic(
 ) {
     let generation = {
         let state = lock(runtime);
-        state.semantic_session.as_ref().map(|_| state.session_gen)
+        state.active_semantic().map(|_| state.session_gen)
     };
     let Some(generation) = generation else {
         bridge
@@ -908,24 +907,15 @@ pub(crate) fn sync_open_tiles_to_semantic(
         .semantic_tiles
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if previous.as_ref().is_some_and(|(gen, old)| {
-        *gen == generation
-            && old.len() == snapshots.len()
-            && old.iter().zip(&snapshots).all(|(old, new)| {
-                old.tile_id == new.tile_id
-                    && old.convo_id == new.convo_id
-                    && old.tile_number == new.tile_number
-                    && old.title == new.title
-                    && old.excerpt == new.excerpt
-                    && old.last_updated_ms == new.last_updated_ms
-                    && old.busy == new.busy
-            })
-    }) {
+    if previous
+        .as_ref()
+        .is_some_and(|(gen, old)| *gen == generation && old == &snapshots)
+    {
         return;
     }
     let state = lock(runtime);
     if state.session_gen == generation {
-        if let Some(semantic) = &state.semantic_session {
+        if let Some(semantic) = state.active_semantic() {
             semantic.set_open_tiles(snapshots.clone());
             *previous = Some((generation, snapshots));
         }
@@ -985,6 +975,8 @@ impl OverlayBarBridge {
     pub(crate) fn cancel_tile_request(&self, tile: &TileWindow) {
         let id = tile.get_tile_id();
         super::abort_tile_stream(id);
+        super::stop_if_speaking(tile);
+        tile.set_voice_recording(false);
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())

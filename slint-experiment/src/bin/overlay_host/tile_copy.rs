@@ -809,9 +809,13 @@ fn set_speak_error(convo_id: i32, failed: bool) {
 
 /// Start local read-aloud immediately. SA1/SA2 never upload captured content;
 /// with an online engine selected the user starts playback via the tile instead.
+/// The local ZONOS voice is on-device, so it auto-plays like Piper/Tera.
 pub(crate) fn speak_explicit(text: &str, convo_id: i32) -> bool {
     if subscription_tts::selected() {
-        return false;
+        if !subscription_tts::zonos_selected() {
+            return false;
+        }
+        return start_online_read(text, convo_id, Some(overlay_backend::zonos::ENGINE), |_| {});
     }
     subscription_tts::stop();
     if !overlay_backend::tts::speak(text) {
@@ -853,6 +857,20 @@ pub(crate) fn play_subscription_sample(on_complete: impl FnOnce(bool) + Send + '
     )
 }
 
+const ZONOS_SAMPLE: &str = "Привет! Это проверка озвучки: раз, два, три.";
+
+/// Settings test-play hook for the local ZONOS voice: plays the sample through
+/// the host WAV player and reports acceptance through `on_complete`.
+pub(crate) fn play_zonos_sample(on_complete: impl FnOnce(bool) + Send + 'static) -> bool {
+    let convo_id = super::CONVO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as i32;
+    start_online_read(
+        ZONOS_SAMPLE,
+        convo_id,
+        Some(overlay_backend::zonos::ENGINE),
+        on_complete,
+    )
+}
+
 pub(crate) fn play_online_sample(
     engine: &str,
     on_complete: impl FnOnce(bool) + Send + 'static,
@@ -871,10 +889,9 @@ pub(crate) fn stop_read_aloud() {
     clear_speaking_tile();
 }
 
-/// Stop the read-aloud iff `convo_id` is the tile currently being spoken — called
-/// from each tile's close handler so closing the speaking tile silences it.
-pub(crate) fn stop_if_speaking(convo_id: i32) {
-    if SPEAKING_CONVO.load(std::sync::atomic::Ordering::Acquire) == convo_id as i64 {
+/// Archive cards also own a speaker, even though they have no conversation.
+pub(crate) fn stop_if_speaking(tile: &TileWindow) {
+    if tile.get_speak_active() {
         stop_read_aloud();
     }
 }
@@ -949,11 +966,10 @@ pub(crate) fn wire_speak(tile: &TileWindow, convo_id: i32, bridge: &Arc<OverlayB
 }
 
 /// Archived content has no AI conversation, but can use the same read controls.
-pub(crate) fn wire_speak_text(tile: &TileWindow, text: &str) -> i32 {
+pub(crate) fn wire_speak_text(tile: &TileWindow, text: &str) {
     let speaker_id = super::CONVO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as i32;
     let text = text.to_string();
     wire_speak_source(tile, speaker_id, move || text.clone());
-    speaker_id
 }
 
 fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String + 'static) {
@@ -1031,6 +1047,25 @@ mod copy_tests {
     //! copy pulling in the raw Mic/System transcript, and follow-ups being
     //! re-answered as the original question. Pure: no bridge, no UI, no network.
     use super::*;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn archive_speech_stops_only_for_the_card_that_started_it() -> Result<(), slint::PlatformError>
+    {
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new()?;
+        let other = TileWindow::new()?;
+        let id = super::super::CONVO_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as i32;
+        wire_speak_source(&tile, id, String::new);
+        assert_ne!(tile.get_convo_id(), id);
+        mark_speaking(id);
+        stop_if_speaking(&other);
+        assert_eq!(current_speaking_convo(), id);
+        stop_if_speaking(&tile);
+        assert_eq!(current_speaking_convo(), -1);
+        assert!(!tile.get_speak_active());
+        Ok(())
+    }
 
     #[test]
     fn tile_player_speed_cycle_returns_to_normal() {

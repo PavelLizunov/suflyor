@@ -16,7 +16,7 @@ use std::path::Path;
 /// A session id is a journal file stem (e.g. `2026-06-04_10-00-00_ab12`). Reject
 /// anything that could escape the data dirs (defense-in-depth before we join it
 /// onto `sessions/` / `recordings/`).
-fn is_safe_id(session_id: &str) -> bool {
+pub(crate) fn is_safe_id(session_id: &str) -> bool {
     !session_id.is_empty()
         && !session_id.contains('/')
         && !session_id.contains('\\')
@@ -89,6 +89,7 @@ pub fn delete_session_everywhere(store: &mut Store, session_id: &str) -> Result<
     }
     let sessions_dir = crate::journal::sessions_dir()?;
     let recordings_dir = crate::recorder::recordings_dir()?;
+    crate::recording_storage::change(session_id, crate::recording_storage::Operation::RemoveAudio)?;
     delete_session_files_in(&sessions_dir, &recordings_dir, session_id)?;
     // Conspect + debrief sidecars: self-guarded + idempotent, carry no data the
     // journal lacks — best-effort, never block the catalog delete.

@@ -254,10 +254,9 @@ pub async fn run_meeting_summary(
         ui_is_ru,
         preferred_monitor,
         stealth,
-        base_url,
-        bearer,
-        model,
-        is_local,
+        endpoint,
+        local_recipe,
+        local_ownership,
         prefer_quality,
         local_context,
     ) = {
@@ -270,14 +269,14 @@ pub async fn run_meeting_summary(
             c.ui_is_ru(),
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.is_local,
+            ep,
+            c.ai_local_recipe.clone(),
+            c.ai_local_ownership,
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
     };
+    let is_local = endpoint.is_local;
     let is_ru = response_language == "ru";
     let tile_title = summary_tile_title(ui_is_ru);
     let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
@@ -332,8 +331,14 @@ pub async fn run_meeting_summary(
     };
     // Build a fresh conspect. The part SOURCES are recorded up front and
     // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
-    let context_tokens =
-        managed_summary_context(is_local, &base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &endpoint.base_url,
+        local_recipe.as_deref(),
+        local_ownership,
+        prefer_quality,
+        &local_context,
+    );
     let direct_memory_ref = crate::memory::summary_reference_for_transcript(&formatted);
     let direct_messages = build_summary_seed_from_formatted(
         &formatted,
@@ -342,9 +347,7 @@ pub async fn run_meeting_summary(
         direct_memory_ref.as_deref(),
     );
     let direct = summary_request_fits(
-        &base_url,
-        &bearer,
-        &model,
+        &endpoint,
         &direct_messages,
         SUMMARY_MAX_TOKENS,
         context_tokens,
@@ -454,7 +457,7 @@ impl ManagedPrepSession {
             let c = cfg.read();
             let ep = c.ai_endpoint(true);
             (
-                ep.is_local && crate::local_ai::is_managed_llama_endpoint(&ep.base_url),
+                ep.is_local && crate::local_ai::is_managed_llama_config(&c),
                 crate::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality),
                 crate::local_ai::LocalContextPreset::from_config(&c.ai_local_context),
             )
@@ -581,26 +584,22 @@ impl Drop for ManagedPrepSession {
 }
 
 async fn summary_complete(
-    protocol: ai::AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     messages: Vec<ai::ChatMessage>,
     max_tokens: u32,
     exclusive: bool,
 ) -> anyhow::Result<String> {
     if exclusive {
-        ai::complete_exclusive(base_url, bearer, model, messages, max_tokens).await
+        ai::complete_exclusive(
+            &endpoint.base_url,
+            &endpoint.bearer,
+            &endpoint.model,
+            messages,
+            max_tokens,
+        )
+        .await
     } else {
-        let endpoint = ai::AiEndpoint {
-            protocol,
-            base_url: base_url.to_string(),
-            bearer: bearer.to_string(),
-            model: model.to_string(),
-            reasoning_effort: None,
-            is_local: false,
-        };
-        let request = ai::complete_endpoint(&endpoint, messages, max_tokens);
+        let request = ai::complete_endpoint(endpoint, messages, max_tokens);
         ai::with_priority(ai::AiPriority::Background, request).await
     }
 }
@@ -625,9 +624,7 @@ fn split_map_source(source: &str) -> Option<(String, String)> {
 
 async fn ensure_map_parts_fit(
     cs: &mut Conspect,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
 ) -> bool {
     let mut index = 0;
@@ -648,9 +645,7 @@ async fn ensure_map_parts_fit(
             },
         ];
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -685,12 +680,10 @@ async fn ensure_map_parts_fit(
 async fn pack_reduce_batches(
     partials: Vec<String>,
     is_ru: bool,
-    is_local: bool,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
 ) -> anyhow::Result<Vec<Vec<String>>> {
+    let is_local = endpoint.is_local;
     let mut batches = Vec::new();
     let mut current = Vec::new();
     for partial in partials {
@@ -698,9 +691,7 @@ async fn pack_reduce_batches(
         candidate.push(partial.clone());
         let messages = build_summary_reduce_seed(&candidate, is_ru, is_local, None);
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -717,9 +708,7 @@ async fn pack_reduce_batches(
         let single = vec![partial];
         let messages = build_summary_reduce_seed(&single, is_ru, is_local, None);
         if !summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &messages,
             SUMMARY_PARTIAL_MAX_TOKENS,
             context_tokens,
@@ -740,37 +729,23 @@ async fn pack_reduce_batches(
 async fn reduce_summary_full(
     mut partials: Vec<String>,
     is_ru: bool,
-    is_local: bool,
     memory_ref: Option<&str>,
-    protocol: ai::AiProtocol,
-    base_url: &str,
-    bearer: &str,
-    model: &str,
+    endpoint: &ai::AiEndpoint,
     context_tokens: Option<u32>,
     exclusive: bool,
 ) -> anyhow::Result<String> {
+    let is_local = endpoint.is_local;
     loop {
         let final_messages = build_summary_reduce_seed(&partials, is_ru, is_local, memory_ref);
         if summary_request_fits(
-            base_url,
-            bearer,
-            model,
+            endpoint,
             &final_messages,
             SUMMARY_MAX_TOKENS,
             context_tokens,
         )
         .await
         {
-            return summary_complete(
-                protocol,
-                base_url,
-                bearer,
-                model,
-                final_messages,
-                SUMMARY_MAX_TOKENS,
-                exclusive,
-            )
-            .await;
+            return summary_complete(endpoint, final_messages, SUMMARY_MAX_TOKENS, exclusive).await;
         }
         if partials.len() < 2 {
             anyhow::bail!("summary reduce cannot fit the active context");
@@ -778,30 +753,12 @@ async fn reduce_summary_full(
 
         let old_len = partials.len();
         let old_chars: usize = partials.iter().map(String::len).sum();
-        let batches = pack_reduce_batches(
-            partials,
-            is_ru,
-            is_local,
-            base_url,
-            bearer,
-            model,
-            context_tokens,
-        )
-        .await?;
+        let batches = pack_reduce_batches(partials, is_ru, endpoint, context_tokens).await?;
         let mut next = Vec::with_capacity(batches.len());
         for batch in batches {
             let messages = build_summary_reduce_seed(&batch, is_ru, is_local, None);
             next.push(
-                summary_complete(
-                    protocol,
-                    base_url,
-                    bearer,
-                    model,
-                    messages,
-                    SUMMARY_PARTIAL_MAX_TOKENS,
-                    exclusive,
-                )
-                .await?,
+                summary_complete(endpoint, messages, SUMMARY_PARTIAL_MAX_TOKENS, exclusive).await?,
             );
         }
         let next_chars: usize = next.iter().map(String::len).sum();
@@ -869,28 +826,32 @@ async fn finish_summary_from_conspect_inner(
     ui_is_ru: bool,
     exclusive: bool,
 ) {
-    let (protocol, base_url, bearer, model, is_local, prefer_quality, local_context) = {
+    let (endpoint, local_recipe, local_ownership, prefer_quality, local_context) = {
         let c = cfg.read();
-        let ep = c.ai_endpoint(true);
         (
-            ep.protocol,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.is_local,
+            c.ai_endpoint(true),
+            c.ai_local_recipe.clone(),
+            c.ai_local_ownership,
             c.ai_local_quality,
             c.ai_local_context.clone(),
         )
     };
+    let is_local = endpoint.is_local;
     let is_ru = cs.is_ru;
-    let context_tokens =
-        managed_summary_context(is_local, &base_url, prefer_quality, &local_context);
+    let context_tokens = managed_summary_context(
+        is_local,
+        &endpoint.base_url,
+        local_recipe.as_deref(),
+        local_ownership,
+        prefer_quality,
+        &local_context,
+    );
 
     // MAP — fill every part still missing its conspectus (no-op for a single
     // pass or an already-mapped conspect). Never reduce an incomplete map:
     // completed parts stay persisted and Retry resumes from the first gap.
     if !cs.single_pass {
-        if !ensure_map_parts_fit(&mut cs, &base_url, &bearer, &model, context_tokens).await {
+        if !ensure_map_parts_fit(&mut cs, &endpoint, context_tokens).await {
             log::warn!("meeting summary: a map part cannot fit the active context");
             spawn_summary_error_tile(
                 events,
@@ -923,17 +884,7 @@ async fn finish_summary_from_conspect_inner(
                     content: ai::MessageContent::Text(source),
                 },
             ];
-            match summary_complete(
-                protocol,
-                &base_url,
-                &bearer,
-                &model,
-                msgs,
-                SUMMARY_PARTIAL_MAX_TOKENS,
-                exclusive,
-            )
-            .await
-            {
+            match summary_complete(&endpoint, msgs, SUMMARY_PARTIAL_MAX_TOKENS, exclusive).await {
                 Ok(t) => {
                     log::info!("meeting summary: part {n}/{total} done ({} chars)", t.len());
                     cs.parts[idx].summary = Some(t);
@@ -974,30 +925,12 @@ async fn finish_summary_from_conspect_inner(
     let result = if cs.single_pass {
         let messages =
             build_summary_seed_from_formatted(&joined, is_ru, is_local, memory_ref.as_deref());
-        if !summary_request_fits(
-            &base_url,
-            &bearer,
-            &model,
-            &messages,
-            SUMMARY_MAX_TOKENS,
-            context_tokens,
-        )
-        .await
-        {
+        if !summary_request_fits(&endpoint, &messages, SUMMARY_MAX_TOKENS, context_tokens).await {
             Err(anyhow::anyhow!(
                 "single-pass summary no longer fits the active context"
             ))
         } else {
-            summary_complete(
-                protocol,
-                &base_url,
-                &bearer,
-                &model,
-                messages,
-                SUMMARY_MAX_TOKENS,
-                exclusive,
-            )
-            .await
+            summary_complete(&endpoint, messages, SUMMARY_MAX_TOKENS, exclusive).await
         }
     } else {
         let summaries = cs.usable_summaries();
@@ -1018,12 +951,8 @@ async fn finish_summary_from_conspect_inner(
         reduce_summary_full(
             summaries,
             is_ru,
-            is_local,
             memory_ref.as_deref(),
-            protocol,
-            &base_url,
-            &bearer,
-            &model,
+            &endpoint,
             context_tokens,
             exclusive,
         )
@@ -1247,6 +1176,7 @@ pub async fn reask_last(
         model,
         reasoning_effort,
         is_local,
+        local_policy,
         response_language,
         ui_is_ru,
         meeting_context,
@@ -1262,6 +1192,7 @@ pub async fn reask_last(
             ep.model,
             ep.reasoning_effort,
             ep.is_local,
+            ep.local_policy,
             c.response_language.clone(),
             c.ui_is_ru(),
             c.meeting_context.clone(),
@@ -1334,6 +1265,7 @@ pub async fn reask_last(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let (answer, usage) = match ai::complete_with_usage_endpoint(&endpoint, messages, 512).await {
         Ok(t) => {
@@ -1519,6 +1451,7 @@ pub async fn manual_spawn_tile(
         model,
         reasoning_effort,
         is_local,
+        local_policy,
         response_language,
         ui_is_ru,
         deep_locked,
@@ -1535,6 +1468,7 @@ pub async fn manual_spawn_tile(
             ep.model,
             ep.reasoning_effort,
             ep.is_local,
+            ep.local_policy,
             c.response_language.clone(),
             c.ui_is_ru(),
             c.deep_lock && crate::deep_lock::cfg_is_managed_local(&c),
@@ -1557,9 +1491,9 @@ pub async fn manual_spawn_tile(
         let _ = events.spawn_tile_full(
             TileSpec {
                 question: if ui_is_ru {
-                    "Ручной запрос (F6)"
+                    "Ручной запрос"
                 } else {
-                    "Manual ask (F6)"
+                    "Manual ask"
                 }
                 .into(),
                 answer: crate::deep_lock::blocked_notice(ui_is_ru).into(),
@@ -1583,15 +1517,15 @@ pub async fn manual_spawn_tile(
         let _ = events.spawn_tile_full(
             TileSpec {
                 question: if ui_is_ru {
-                    "Ручной запрос (F6)"
+                    "Ручной запрос"
                 } else {
-                    "Manual ask (F6)"
+                    "Manual ask"
                 }
                 .into(),
                 answer: if ui_is_ru {
-                    "Стенограмма пустая — нечего спрашивать. Запустите сессию (захват аудио), дождитесь реплик и снова нажмите F6."
+                    "Стенограмма пустая — нечего спрашивать. Запустите сессию (захват аудио), дождитесь реплик и повторите запрос."
                 } else {
-                    "Transcript is empty — nothing to ask. Start a session (audio capture), wait for lines, then press F6 again."
+                    "Transcript is empty — nothing to ask. Start a session (audio capture), wait for lines, then try again."
                 }
                 .into(),
                 source: "manual_spawn".into(),
@@ -1658,6 +1592,7 @@ pub async fn manual_spawn_tile(
         model: model.clone(),
         reasoning_effort,
         is_local,
+        local_policy,
     };
     let (answer, usage) = match ai::complete_with_usage_endpoint(&endpoint, messages, 512).await {
         Ok(t) => {

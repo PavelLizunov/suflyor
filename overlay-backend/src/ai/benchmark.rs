@@ -56,7 +56,11 @@ async fn measure(
         bail!("select and load a model first");
     }
     let blocked = || {
-        crate::deep_lock::endpoint_blocked(crate::deep_lock::deep_lock_active(), &endpoint.base_url)
+        crate::deep_lock::endpoint_blocked_for_policy(
+            crate::deep_lock::deep_lock_active(),
+            &endpoint.base_url,
+            endpoint.local_policy.as_ref(),
+        )
     };
     if blocked() {
         bail!(crate::deep_lock::BLOCKED_ERROR);
@@ -125,15 +129,13 @@ async fn measure(
         body["reasoning_budget_tokens"] = json!(0);
         let _done = super::local_server::request_started(&endpoint.base_url, &messages);
         let start = Instant::now();
-        let request = control::http_client()
+        let request = control::http_client_for_endpoint(&endpoint)
             .post(format!(
                 "{}/chat/completions",
                 endpoint.base_url.trim_end_matches('/')
             ))
             .timeout(Duration::from_secs(170));
-        let mut response = provider::authorize(request, endpoint.protocol, &endpoint.bearer)
-            .json(&body)
-            .send()
+        let mut response = provider::send(request.json(&body), &endpoint)
             .await
             .map_err(|_| anyhow::anyhow!("model did not answer"))?;
         if !response.status().is_success() {
@@ -296,9 +298,9 @@ pub struct SavedModelSpeed {
 fn scope(cfg: &crate::config::Config) -> (String, Option<String>) {
     use sha2::{Digest, Sha256};
     let root = crate::local_ai::default_root();
-    let engine = if crate::local_ai::is_managed_strata_endpoint(&cfg.ai_local_base_url) {
+    let engine = if crate::local_ai::is_managed_strata_config(cfg) {
         crate::local_ai::strata_engine_version(&root).map(|v| format!("Strata {v}"))
-    } else if crate::local_ai::is_managed_llama_endpoint(&cfg.ai_local_base_url) {
+    } else if crate::local_ai::is_managed_llama_config(cfg) {
         crate::local_ai::installed_engine_build(&root).map(|v| format!("llama.cpp b{v}"))
     } else {
         None

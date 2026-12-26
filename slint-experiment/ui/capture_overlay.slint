@@ -167,17 +167,15 @@ export component CaptureOverlay inherits Window {
                     root.ey = self.mouse-y;
                     root.dragging = true;
                 } else if (ev.kind == PointerEventKind.up) {
-                    // Emit ONLY for a real drag started in THIS session
-                    // (root.dragging) that covers a deliberate area. A stray up, a
-                    // plain click, or a tiny accidental drag cancels — never a
-                    // spurious 1×1 capture. (4px was far too low: normal click
-                    // jitter exceeded it and fired a vision request on noise.)
                     if (!root.dragging) {
                         // A newly shown native window can receive the release
                         // that completed the hotkey chord. It did not start a
                         // selection, so keep the overlay open and ignore it.
                         return;
                     }
+                    // A fast drag can end before the last move event arrives.
+                    root.ex = self.mouse-x;
+                    root.ey = self.mouse-y;
                     if (root.rw >= 16px && root.rh >= 16px) {
                         root.dragging = false;
                         root.region-selected(root.rx, root.ry, root.rx + root.rw, root.ry + root.rh);
@@ -256,6 +254,9 @@ export component CaptureOverlay inherits Window {
     // Esc to cancel (best-effort — needs keyboard focus, which the host grabs
     // via SetForegroundWindow when it shows this overlay).
     fs := FocusScope {
+        // This full-window scope handles Escape only. Leave the first press
+        // to the picker even if Windows has not granted keyboard focus yet.
+        focus-on-click: false;
         key-pressed(ev) => {
             if (ev.text == Key.Escape) {
                 root.cancelled();

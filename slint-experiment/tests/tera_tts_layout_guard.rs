@@ -15,6 +15,17 @@ fn settings_source() -> String {
 }
 
 #[test]
+fn voice_pickers_follow_host_updates_after_a_local_selection() {
+    let source = settings_source();
+    for (name, count) in [("engine", 1), ("voice", 3), ("rate", 1)] {
+        // ComboBox writes its index on selection. A one-way binding then
+        // stops reflecting catalogue reordering, rejected writes and reopen.
+        let binding = format!("current-index <=> root.tts-{name}-index;");
+        assert_eq!(source.matches(&binding).count(), count, "{binding}");
+    }
+}
+
+#[test]
 fn tera_install_controls_keep_natural_height_before_speed_picker() {
     let source = settings_source();
     let marker = "if root.tts-engine-index == 1 : WrapBlock {";

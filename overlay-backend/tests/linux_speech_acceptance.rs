@@ -160,19 +160,10 @@ async fn verify_both_streams(model_dir: String) {
         seen.iter().all(|v| *v),
         "speech did not reach both transcript paths"
     );
-    for name in ["mic.wav", "system.wav"] {
-        let mut recording =
-            hound::WavReader::open(temporary.path().join("speech").join(name)).unwrap();
-        assert_eq!(recording.spec().sample_rate, 16000);
-        assert_eq!(recording.spec().channels, 1);
-        assert!(
-            recording.duration() >= 32000,
-            "short recorded channel {name}"
-        );
-        let recorded = recording
-            .samples::<i16>()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
+    for name in ["mic.opus", "system.opus"] {
+        let path = temporary.path().join("speech").join(name);
+        let recorded = overlay_backend::re_transcribe::load_wav_pcm(&path).unwrap();
+        assert!(recorded.len() >= 32000, "short recorded channel {name}");
         assert!(
             recorded.iter().any(|sample| sample.unsigned_abs() > 500),
             "silent recorded channel: {name}"

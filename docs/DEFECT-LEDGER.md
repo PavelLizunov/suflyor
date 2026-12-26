@@ -8,6 +8,362 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-216 Startup diagnostics include the speech address or model directory   Severity: P2   Status: Candidate
+
+On `85a66c11`, starting the host with a custom Whisper or GigaAM configuration inserts the full server address or folder into the local startup log. An older configuration can even contain a URL with credentials. Log the backend and configuration state only. Verify on a synthetic profile without printing any URL or directory.
+
+### D-215 An external speech service can start the bundled Whisper process   Severity: P1   Status: Candidate
+
+On `85a66c11`, the host checks for a port substring when deciding whether to launch or restore Whisper. With the bundled model installed, a remote endpoint on that port or an unrelated URL containing that text can load a second local model at startup or when switching answer models. Require the local API route and an unauthenticated configuration. The bundled process uses no token.
+
+### D-214 Switching Whisper servers can forward a key to the wrong service   Severity: **P0**   Status: Candidate
+
+On `3abf9396`, switch the address of an authenticated Whisper server to another loopback test server. The saved settings still contain the first server's test key. The connection check at the new address receives it. The local setup path can also replace the address without clearing the key. Scope each key to its saved address, reject key edits for an unsaved address, and ignore stale connection results. Use only synthetic credentials for this test.
+
+### D-213 Failed speech settings can be silently committed by a later save   Severity: **P1**   Status: Candidate
+
+On `3abf9396`, deny a settings write. Select the cloud service from Whisper and change recognition from Russian to English. Both selectors show unsaved choices. Saving the provider after storage recovers also writes the previously rejected language. Keep the previous configuration on failure, restore the selectors and show a warning.
+
+### D-212 Profile selector can show the wrong owner of the notes   Severity: **P1**   Status: Candidate
+
+On `3abf9396` in both languages, start in profile A. Deny a switch to B, select C successfully, move it to the trash and restore it. The picker displays B while the editor and configuration point to A or C. Adding D after selecting A also leaves the label on A, even after reopening. Keep the displayed name synchronized with the committed selection and the refreshed list, including a rejected switch.
+
+### D-211 A failed speed change affects the next read   Severity: **P1**   Status: Candidate
+
+On `b9497aa9`, refuse a settings write while selecting 1.5x instead of 1.0x. The window shows 1.5x without a warning even after reopening and the in-memory setting differs from disk. Only publish a speed after a successful write. Restore the previous preset and report a failed write. A later successful choice must clear that warning.
+
+### D-210 The voice controls can show a local engine for a subscription voice   Severity: **P1**   Status: Candidate
+
+On `b9497aa9`, open the online catalogue from Tera. The engine field shows the local Nini label after the list changes order. A denied voice stays on screen and reopening can label Tera as online. Keep engine, voice and speed controls bound to the host on selection, rejection and reuse. Check both languages with empty and populated catalogues and a denied voice trial.
+
+### D-209 A delayed Shift release can leave a Mac selection unread   Severity: **P1**   Status: Candidate
+
+On `7bc04077`, a focused field kept its 12 selected characters but the read-aloud shortcut copied none. In the Slint event trace the synthetic copy chord arrived after macOS reported all modifiers up and before Slint received Shift release. Reconcile the window's modifier state with the physical release before copying. Test both Shift keys, retained selection and clipboard restoration.
+
+### D-208 Archiving a small recording misstates its size and savings   Severity: P2   Status: Candidate
+
+On `3381afdc`, archiving a quiet minute of WAV audio shows a nonempty recording as 0.0 MB. The same command offers to compress Opus even though archiving preserves its bytes. Use smaller units, explain both formats and report the net size change across the selection, including files that grew.
+
+### D-207 A screenshot test can report success for the wrong settings   Severity: P1   Status: Candidate
+
+In `b2a466df`, the test button probes the last saved server even when the editor shows another one. A late reply can also overwrite a newer result. Probe the visible draft without committing it, scope the key as on save and only display the result while the same check is still current.
+
+### D-206 A recording can fail silently   Severity: P1   Status: Candidate
+
+In `fe34224a`, recording startup, write, back-pressure and finalization failures are logged only. Report incomplete recordings independently of speech recognition and always finish the unaffected channel.
+
+### D-205 A late projector download can reroute screenshots   Severity: P1   Status: Candidate
+
+In `fe34224a`, changing the answer or screenshot server during a 26B projector download can restart the old model and enable the wrong route. Recheck the selected managed process and both routes before activation and before saving.
+
+### D-204 A repeated read-selection shortcut can read the old clipboard   Severity: P1   Status: Candidate
+
+In `fe34224a`, two overlapping delayed clipboard restores can read one another's contents. Serialize selection requests through the final callback, including early returns.
+
+### D-203 Reassigning redo can break editing   Severity: P2   Status: Candidate
+
+In `fe34224a`, the shortcut editor accepts the modified Z combinations that Slint uses for redo. Reserve them alongside undo and copy.
+
+### D-202 A legacy WAV repair can interpret metadata as sound   Severity: P2   Status: Candidate
+
+In `fe34224a`, extra RIFF chunks after the data block are counted as PCM by the repair sweep. Preserve valid trailing metadata without searching for arbitrary markers inside samples.
+
+### D-201 Local engine activation can report success after a failed save   Severity: P1   Status: Candidate
+
+In `fe34224a`, the local model, context and engine handlers can publish a new model before persistence succeeds, or mark an obsolete start as ready. Commit the current route only after it is saved and recover the owned process on failure.
+
+### D-200 A separate screenshot key can follow a changed bridge   Severity: P0   Status: Candidate
+
+In `fe34224a`, the macOS bridge editor forgets the previous address of a separate screenshot token, including when screenshot analysis is off. Pin the old address before publishing the new bridge.
+
+### D-199 Long pauses shift one recording relative to the other   Severity: P1   Status: Candidate
+
+On `fe34224a`, the legacy ten-minute gap and thirty-minute total padding caps in `recorder.rs` discard time on only one track. A fifteen-minute pause can advance later speech by five minutes.
+
+### D-198 Delayed PTT commands can outlive a compositor reload   Severity: P2   Status: Candidate
+
+In `fe34224a`, a delayed press sender can arrive after the reload handler ran with an empty hold and Hyprland lost the release. The binding ID still matches. Reject commands from the old registration.
+
+### D-197 A failed unbind check can leave a shortcut falsely active   Severity: P2   Status: Candidate
+
+In `fe34224a`, a failed query after a successful unbind can roll back the replacement without restoring the old binding. Reconcile the actual binding before advertising success.
+
+### D-196 Installer can leave mixed Omarchy versions on failure   Severity: P1   Status: Candidate
+
+In `fe34224a`, installation replaces the daemon before parsing the plugin manifest and accepts incomplete packaged speech files. Stage and validate the package before replacing the installed files.
+
+### D-195 Cleanup can remove an unrelated branch or a newer remote tip   Severity: P0   Status: Candidate
+
+In `fe34224a`, the cleanup script accepts a merge to any branch and deletes by name only. Restrict proof to the default branch and check the expected tip when deleting. Preserve independent prerelease families.
+
+### D-194 Windows release can pick an old binary   Severity: P1   Status: Candidate
+
+In `fe34224a`, a custom Cargo target directory redirects the host build while the installer still packages the default output. Use a single explicit build directory.
+
+### D-193 Interrupted recordings can abort a summary after starting speech recognition   Severity: P1   Status: Candidate
+
+In `fe34224a`, a zero-length Opus track from a crash before the first page makes the reader fail even when the other channel is valid. The second file is only opened after processing the first. Protect both tracks from maintenance and check them before sending audio.
+
+### D-192 Changing the screenshot server can retain another server's key   Severity: **P0**   Status: Candidate
+
+In `fe34224a`, a verified change of the local answers server on macOS pins the prior image route on disk but leaves its address blank in the open form. Saving the unchanged form drops the pinned address and keeps its key. Reproduced with synthetic profiles in both languages. Save the connection together, match the effective addresses, and refresh the form after a switch.
+
+### D-191 A lost Hyprland release leaves a recording shortcut held   Severity: P2   Status: Candidate
+
+On 4483d76e the compositor can clear a push-to-talk binding on reload. The host still remembers its press after recording has stopped. A delayed press can also follow its release because the two bindings start independent senders. Cancel a pending keyboard recording on reload without submitting the partial recording. Clear the hold after the recording deadline and do not let an unrelated key release stop a recording started on the panel.
+
+### D-190 Reading selected text can overwrite a macOS input   Severity: **P0**   Status: Candidate
+
+On `23e65e43` and `4483d76e`, select the 12-character sample in the profile name field and press Shift+Option+1. Slint replaces the selection with a single letter and reports zero characters copied. A native AppKit text view keeps the text intact. Send the normalized copy chord directly to the focused Slint window. For other applications, send both Command modifier transitions around C. Verify that each view retains the sample and copies all 12 characters.
+
+### D-189 IPv4-mapped loopback aliases bypass managed Vision credential cleanup   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `local_ai/model_state.rs` tests IPv6 loopback without examining mapped IPv4. Classify mapped IPv4 loopback on the same port as local when protecting credentials. Keep the server ownership allowlist separate.
+
+### D-188 A managed listener can receive a previous server's Vision key during a switch   Severity: P0   Status: Candidate
+
+In `e83cd44b`, `settings_local_ai.rs` starts Strata before saving the new settings. `settings_vision.rs` can resolve the previous key during loading. The earlier 0.42 code also has separate launch and save operations. Reserve the port before spawning, protect in-flight authenticated requests and recheck at send time. Pin or clear saved keys on route changes. Use fixture credentials only.
+
+### D-187 A live gateway model masks an edit to the saved route   Severity: P2   Status: Candidate
+
+On `5dd5a328`, `config.rs::same_answer_and_vision_routes` resolves both saved models to the same live value. A delayed check can then accept an edited route. Compare the saved gateway fields as well when either active channel uses Ninitux AI.
+
+### D-186 Subscription routing test depends on concurrent gateway tests   Severity: P2   Status: Candidate
+
+On `5dd5a328`, `ai/subscription_answers.rs` checks the saved model through a resolver that prefers the live model. Guard reads with the same test mutex as the live-state writers.
+
+### D-185 A successful retry after HTTP 503 can leave Ninitux AI unavailable   Severity: P1   Status: Candidate
+
+On `5dd5a328`, `ai/control.rs` discards the generation of a failed or non-replacing probe. The regular retry in `ai/completion.rs` cannot publish its success. Carry the generation for every accepted probe, keeping an immediate retry exclusive to a changed model.
+
+### D-184 Weekly gitleaks scan fails on 10 historical DLL SHA-256 hashes   Severity: P2   Status: Candidate
+
+Full-history `security.yml` gitleaks runs failed on 2026-12-07, 2026-12-14, and 2026-12-21 on ten 64-hex DLL SHA-256 checksums in commit `0d1f9e214d418e251e6d8bcd65eae72ab9e5ad95` (`docs/agent-map/reconciliation/powershell-parser-provenance.json`, lines 43, 75, 85, 90, 262, 334, 369, 506, 513, 572). Added `.gitleaksignore` with those exact 10 fingerprints while keeping `generic-api-key` active everywhere else (verified locally: 0 leaks on that commit, synthetic secret still rejected).
+
+### D-183 F8 capture overlay accumulates duplicate adapter entries in Slint MCP   Severity: P3   Status: Candidate
+
+Repeated F8 opens accumulate duplicate window entries in `i-slint-backend-testing` (`scripts/slint_mcp.py windows` reported 92 rows while one bar was visible). Deduplicated `windows()` in `scripts/slint_mcp.py` by `rootElementHandle`, retaining the newest entry per unique window.
+
+### D-182 Failed tile opacity save mutates in-memory config and UI slider   Severity: P3   Status: Candidate
+
+In `settings_controller.rs`, `on_tile_body_opacity_changed` mutated `c.tile_body_opacity` before `config::save(&c)` and returned on disk error without reverting the UI slider or config, leaving them out of sync with live tiles. Now saves a cloned `Config` first and reverts `tile-body-opacity` on failure.
+
+### D-181 Post-release cleanup can auto-merge unrelated open green PRs   Severity: P2   Status: Candidate
+
+`scripts/post-release-cleanup.ps1` iterated all open PRs and merged any non-draft green `CLEAN` PR during `-Apply`, risking unintended merges of unrelated feature or Dependabot PRs. Removed automatic merging from cleanup: it now only closes open PRs whose exact head SHA is already an ancestor of `origin/master`, and leaves all other open PRs untouched.
+
+### D-180 TeraTTS broken-pipe writes bypass the crash counter and fallback limit   Severity: P2   Status: Candidate
+
+In `overlay-backend/src/tts.rs`, `Sidecar::write_raw` cleared `stdin` and `proc` on broken pipe without reaping the child or incrementing `crashes`, preventing repeated pipe failures from reaching `TERA_CRASH_LIMIT` and falling back to Piper. Unified dead/broken-pipe child handling in `record_dead_child`, refused Tera respawn once `crashed_out()`, and added a unit test with a fake sidecar closing stdin.
+
+### D-179 Journal queue is unbounded and recovery skips journals over 16 MiB   Severity: P2   Status: Candidate
+
+`overlay-backend/src/journal/writer.rs` used an unbounded `mpsc` channel, updated counters before flush durability, and ignored send errors; `recovery.rs` returned `None` whenever a journal exceeded 16 MiB. Replaced the writer queue with a bounded queue (`1024` events / `8 MiB`) with a dedicated shutdown slot, async backpressure (`write_async`), post-flush counter updates, explicit unsaved status + UI error tiles on stall/shutdown failure, and streaming `BufReader` recovery with a 2 MiB per-line cap (covering unfinished and completed journals > 16 MiB).
+
+### D-178 Managed local-AI servers on macOS survive parent SIGKILL   Severity: P2   Status: Candidate
+
+On macOS (`overlay-backend/src/local_ai.rs`), `spawn_owned` had no parent-death mechanism, so fake `llama-server` and `whisper-server` children survived parent `SIGKILL` (confirmed on `b780a6fd`). Added a per-child macOS `/bin/zsh` `zselect` pipe supervisor in `spawn_owned` that verifies `lstart` + `pgid == pid` before terminating `-pgid` on parent pipe EOF, cancels cleanly in `terminate_child_tree`, and added macOS unit tests.
+
+### D-177 Retention can remove the just-opened transcript   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a previous file dated in the future can sort ahead of the
+new session. With a one-session limit the open journal can disappear.
+Reserve a place for the new session before pruning the older files.
+
+### D-176 Restoring a card revives a cancelled question   Severity: P1   Status: Candidate
+
+On Windows `1b237c13` closing a read-aloud card during an answer and
+restoring it leaves the cancelled question and a permanent ellipsis in
+both languages. Restore the last completed conversation and ignore any
+callbacks queued before closing.
+
+### D-175 A pronoun can attach to another card on two generic verbs   Severity: P2   Status: Candidate
+
+On `5bc40fa5`, “What does it use and how does it work?” can prefer an
+unrelated card containing “use” and “work”. A bare reference should take
+its subject from the preceding turn. Do not use those verbs as evidence.
+
+### D-174 Reusing a session name can mix unrelated recordings   Severity: P1   Status: Candidate
+
+On `5bc40fa5` a repeated timestamp can append to an older journal and
+a recorder reports success even if a previous channel prevents creation.
+A microphone from one recording and the system channel of another can
+then appear together. Allocate a unique journal and reject existing
+recordings before starting a writer.
+
+### D-173 Closing Settings can leave the microphone recording   Severity: P1   Status: Candidate
+
+On `bdad39ad` closing the reusable Settings window during dictation hides
+the only Stop button. End capture on close and let the pending transcript
+reach the same unsaved draft. Reopening or closing again must never start
+another recording.
+
+### D-172 Profile editing assumes an interview in Russian   Severity: P2   Status: Candidate
+
+On `5f0c5d07` automatic editing requests an interview profile in Russian
+for every template and language. The local endpoint check also rejects
+subscription answers, which have no user-entered address. Keep the
+original purpose and language and use the Settings readiness check.
+
+### D-171 The follow-up guard looks in the old controller   Severity: P3   Status: Candidate
+
+The Windows check on `1b237c13` still expects a separate submission
+callback in the host. Verify that both ordinary and read-aloud tiles use
+the shared text and voice handlers and retain restoration coverage.
+
+### D-170 Push-to-talk errors can look like a silent recording   Severity: P2   Status: Candidate
+
+On `5f0c5d07` a system recording failure becomes an empty sample and most
+microphone failures end without a visible message. Show a short error for
+the current recording, keep device details out of logs and avoid polling
+a result queue while idle.
+
+### D-169 Failed connection tests can log private details   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the connection test logs the original error, including
+addresses and local paths. Log only the same generic reason that the
+user can see. Keep the existing failure categories.
+
+### D-168 An open editor can address a different profile after import   Severity: P1   Status: Candidate
+
+On `e410ee1f` replacing profiles A and B with A and C can leave B in
+the picker while a click selects C. A pending trash action can also
+target a replacement. A missing active name can block every selection.
+Clear dangling names, refresh idle editors and reject outdated selections
+without discarding a pending draft.
+
+### D-167 Import can drop the first saved notes from an older version   Severity: P1   Status: Candidate
+
+On `e410ee1f` importing a full settings file bypasses the migration of
+unnamed notes. Creating a new profile then overwrites them. Apply the
+same migration as at startup before saving the imported settings.
+
+### D-166 Dictation can land in the wrong profile   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, Stop releases the profile picker before transcription
+finishes. The reply appends to whichever profile is visible at that time.
+Dictation and automatic editing can also run together and overwrite each
+other's results. Keep the editor assigned to one task until its result arrives.
+
+### D-165 Automatic recording maintenance can change unrelated files   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, startup attempts to repair every WAV file in each session
+directory. Automatic cleanup recursively removes that directory, including
+personal notes or imported audio. Restrict maintenance to the two recorder
+channels and their playback metadata. Keep unrelated files out of the budget.
+
+### D-164 A late connection can cancel Quit on Omarchy   Severity: P2   Status: Candidate
+
+On `5f0c5d07` the service clears the saved stop request on any connection.
+The first attempt also ignores auto-connect, and pressing Start again can
+replace a live connection with pending replies. Keep the stop request until
+an explicit Start and finish stopping a daemon still starting up.
+
+### D-163 Preparing a profile can discard a newer draft   Severity: P1   Status: Candidate
+
+On `5f0c5d07` the Hermes callback repopulates the editor even after an
+error. A delayed reply can overwrite another profile with the same name
+and the status ignores write failures. Preserve edits, isolate collisions
+and announce success only after a successful save.
+
+### D-162 External profile updates can report success without saving   Severity: P1   Status: Candidate
+
+On `5f0c5d07` a bridge update changes the in-memory profile even if the
+write fails. Editing an already active profile without a new activation
+also leaves its previous text in use. Persist and publish the change together.
+
+### D-161 First saved notes can disappear on profile creation   Severity: P1   Status: Candidate
+
+On `5f0c5d07` saving text without a named profile does not create one
+until restart. Adding a profile before restarting replaces the only copy.
+Keep the first saved notes available in the picker immediately.
+
+### D-160 Closing all cards can leave archived speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an archive card owns a speaker ID but has no AI conversation.
+Bulk close and eviction ignore that speech. Check the active card itself
+when closing a card and keep unrelated playback running.
+
+### D-159 A closed card can continue recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, closing a card during voice follow-up does not signal its
+microphone. The watchdog can stop it much later, transcribe it and route
+a delayed result into a reopened conversation. Cancel the recording and
+transcription with the card and reject results from a previous request.
+
+### D-158 A follow-up can lose its topic or reuse the wrong card   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, the hybrid detector opens a separate card for a reference
+classified as a task. It can also attach a new topic on one shared word.
+The local 0.8B replay picked 26 of 36 expected destinations. Check current
+and previous speech against recent cards, keep ties separate, and preserve
+the original transcript and readiness decision.
+
+### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, an old Maya recipe overrides a new model's request format.
+The fit check also ignores engine restrictions and can require GPU memory
+for a supported CPU fallback. Resolve the current model and backend first.
+
+### D-156 Cancelling a gateway connection can stall   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, resolving the automatic model waits on the gateway even after
+cancellation. Include the model list request in the readiness cancellation
+path and keep the previous engine on a cancelled switch.
+
+### D-155 Switching a managed model can cancel its own launch   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, legacy llama.cpp and Strata launchers invalidate the pending
+catalog operation when stopping the old engine. Separate releasing a previous
+engine under the lifecycle lock from an explicit stop. The latter must also
+cancel pending work. Keep ownership if the engine refuses to stop.
+
+### D-154 Earlier playback masks can overflow at a later seek   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a mask ending before the requested audio block subtracts a
+larger window start before the overlap check discards it. A short WAV with
+a large declared length also makes the decoder repeat errors until the
+declared sample count is reached. Stop at the first incomplete sample.
+
+### D-153 An incomplete WAV header can outlive startup repair   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, a correct data length hides an incorrect RIFF length. Share
+the PCM format checks with the lossless archive and repair only whole frames
+under the recording lock.
+
+### D-152 An old directory can contain a live recording   Severity: P1   Status: Candidate
+
+On `5f0c5d07`, retention checks the directory timestamp alone. Writing more
+samples does not necessarily change that timestamp. The recording thread
+also holds no archive lock. Exclude busy or ambiguous paths, include channel
+timestamps and recheck immediately before deletion.
+
+### D-151 Closing an automatic answer can leave speech playing   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, automatic and F3 answers close without stopping their
+speech. The separate voice tile handler stops speech for the conversation.
+Use the same cancellation path for every live answer.
+
+### D-150 The last desktop remains in memory after F8   Severity: P2   Status: Candidate
+
+On `5f0c5d07`, hiding the persistent picker retains the Slint image and the
+raw desktop captured by the callback. Both survive even after cancellation.
+Release both on selection, Esc, right-click, a tiny drag and repeated F8.
+
+### D-149 Windows F8 selection fails on the first drag   Severity: **P1**   Status: Candidate
+
+On `5f0c5d07` the Windows picker opens, but a native drag from (145,246)
+to (505,366) shows no outline and sends no image in either language.
+Right-click and Esc work. A separate Slint input test also lost a fast
+drag when no intermediate movement was delivered.
+
+### D-148 Basalt command targets a different CLI   Severity: P1   Status: Candidate
+
+The catalog candidate based on `aa73507d` supplies a directory as the model
+and uses unsupported server flags. Basalt 0.7.3 expects a .basalt file,
+`--alias` and `--max-context`. Its CLI rejects the doctor subcommand.
+Verify the installed runtime with a real answer before selecting the model.
+
 ### D-147 Cancelling a first local STT download can strand a cloud user   Severity: P1   Status: Candidate
 
 On `db2a9ae16`, selecting GigaAM in Settings persists the provider before any
@@ -178,9 +534,10 @@ Evidence: base ba45f0ef313dd87580f4c972e3ece53c6702b350 locks libsqlite3-sys 0.3
 Fix: pin compatible patched releases, regenerate the application lockfile, and retain the published spin_on executor as a licensed local patch using core::pin::pin! instead of the archived pin-utils macro. Keep deny.toml unchanged and verify native exact-SHA tests, supply-chain checks, independent review and required CI before merge.
 Closed by: #341 (master 25b9f15f; complete post-merge CI/security pass verified 2026-11-16).
 
-### D-094 Closing streaming tiles does not cancel their queued or active requests   Severity: **P1**   Status: Open
+### D-094 Closing streaming tiles does not cancel their queued or active requests   Severity: **P1**   Status: Candidate
 Evidence: the owner reports accumulated questions and a wanted answer waiting after unwanted tiles are closed. Exact f6b6037 native reproduction opens an actual speech-triggered auto tile against a bounded silent HTTP provider, closes it through its real Close button and observes zero tile windows while its streaming HTTP connection remains active after three seconds. The existing backend correctly cancels on receiver loss, but the detached auto/PTT and shared F9/follow-up tasks keep that receiver alive. Only initial Vision and non-streaming +tile requests register task abort handles; most streaming tiles retain tile-id=-1. Auto streaming checks session generation, not tile closure. Close-all and cap eviction consequently miss those requests, and prompt-building callbacks can start work after their tile has closed. The native baseline is retained privately under queue-baseline-f6b6037; failed speech-detection setup and unrelated local health probes are not counted as accepted stream evidence.
 Fix: connect every streaming tile to the existing synchronous tile-id/task registry, cancel active/queued work on close and eviction, invalidate pending shared-slot callbacks and propagate auto-tile label closure back to its stream/retry loop. Clear pending auto spawns on close-all and keep independent requests and pulse ownership intact. Verify multiple simultaneous questions with actual GUI closes, provider disconnects, prompt callback races and prompt admission of the remaining question; do not increase concurrency to conceal orphaned work. Admission also ignored who asked: a FIFO semaphore let auto tiles, session names and summaries hold both slots ahead of F9/typed/PTT/Vision. The shared AI queue now admits user requests first, caps background work at one of the two slots, and lets a newer waiting auto-tile question replace an older one that has not started.
+Audit 2026-12-24 (`b780a6fd`): original auto-tile (90 replies on Mac) and F9 (90 replies on Windows) paths left 0 active requests, but inline term lookup (`tile_terms.rs`) still spawned untracked tasks without tile cancellation. Candidate fix registers per-tile term tasks in `TILE_TERM_STREAMS`, aborts them on term close, tile close, cap eviction, and close-all, and rejects late registration for closed tiles.
 Closed by:
 
 ### D-093 Managed Linux service stop bypasses application cleanup   Severity: P2   Status: Open
@@ -231,6 +588,7 @@ Closed by:
 ### D-084 Closing a Wayland tile keeps its strong live-list entry   Severity: P2   Status: Open
 Evidence: every affected tile-close path records a native address, hides the Slint surface, then removes entries by resolving that address again. Wayland hide destroys the native surface, so the just-hidden tile can no longer resolve its address and remains in the live Vec. The same order exists in poll/drop, summary retry, F9, PTT, read-aloud, Vision and archive content tiles. New tiles already carry a process-unique sequence before native mapping.
 Fix: remove entries by their existing sequence rather than a destroyed OS handle; keep request abort, conversation cleanup and live tile-count refresh. Verify actual close/count/cap behavior in the native UI, including close before first mapping.
+Audit 2026-12-24 (`b780a6fd`): source confirms all close paths now remove by `sequence` (`wire_tile_close`); entry stays open pending live Wayland close verification.
 Closed by:
 
 ### D-083 Linux provider discovery and managed restart retain Windows assumptions   Severity: P2   Status: Open
@@ -371,12 +729,14 @@ Closed by: PR #294, merge b3211e39770960152f5a75e561e28162aab5ed3c.
 Evidence: `apply_download_result` at a5abc4a replaces local answer URL/model; `Config::vision_endpoint` inherits those fields for local Vision when specific fields are blank.
 Scenario: cloud answers plus an external local Vision route silently switch screenshots to the managed server after an asset-only download, although that server was not started.
 Fix proposed: discover downloaded models from disk; preserve saved endpoints/model choices until explicit successful activation. Regression compares the resolved Vision endpoint before and after application.
+Audit 2026-12-24 (`b780a6fd`): root cause fixed in source (`local_ai.rs` + `settings_local_ai.rs`, download-only preserves providers; regression test passed). Full live run with real model weights remains separate.
 Closed by:
 
 ### D-058 Cloud boot may load downloaded weights through automatic engine maintenance   Severity: P1   Status: Open
 Evidence: the boot engine-update condition at a5abc4a checks deep lock, Strata and throttle, but not the active answer provider; an update verifies its engine by launching installed weights.
 Scenario: downloading ahead of time while using cloud answers can cause a later boot update to load a local model without Use.
 Fix proposed: run model-loading boot maintenance only for the active managed llama.cpp answer route.
+Audit 2026-12-24 (`b780a6fd`): root cause fixed in source (`overlay_host_windows.rs` requires local provider + managed endpoint; `macos_settings_guard` passes). Full live run with real weights remains separate.
 Closed by:
 
 ### D-059 CPU-first partial releases can displace complete accelerated builds   Severity: P2   Status: Open
@@ -389,6 +749,7 @@ Closed by:
 Evidence: the new footer at a5abc4a invokes only provider selection, unlike the existing built-in activation callback. Switching the provider before async activation can also replace cloud answers when activation fails.
 Scenario: a saved external local endpoint wins over the downloaded model; Now answering stays stale. A ready fallback may otherwise be mistaken for success of the requested model.
 Fix proposed: every card Use action invokes built-in activation; switch cloud answers only after the requested choice succeeds. Existing local fallback must persist the model actually serving.
+Audit 2026-12-24 (`b780a6fd`): root cause fixed in source (`settings_catalogue.rs` + `settings_local_ai.rs` activate the selected model index and switch only after confirmed start). Full live run with real weights remains separate.
 Closed by:
 
 ### D-001 Secret redaction of diagnostics and log exports is bypassed by case and delimiters   Severity: **P1**   Status: Closed
@@ -419,11 +780,11 @@ Found by: reading the code next to the `.env` fix at 8a38bac. Not demonstrated b
 Fix plan: decide with the owner whether Suflyor should tighten a file that Hermes owns; if yes, reuse the helper from D-002.
 Closed by:
 
-### D-005 Two shipped crates are never compiled or dependency-checked for Windows in CI   Severity: P2   Status: Open
-Evidence: .github/workflows/ci.yml - the `rust` job names only `overlay-backend`, `slint-experiment` and `suflyor-tts`; .github/workflows/security.yml - `crate: [overlay-backend, slint-experiment, suflyor-tts]`
-Scenario: `suflyor-teratts` (a sidecar the installer ships, 4658 lines, uses wasapi on Windows) and `suflyor-wsola` are built and tested only by the advisory macOS job, where the Windows-only code is compiled out. A change that breaks the Windows build of the sidecar, or a new advisory in its lockfile, reaches a release unnoticed until the manual packaging run.
-Found by: reading the workflows at 8a38bac.
-Fix plan: add both crates to the Windows job and to the cargo-deny matrix. This changes CI and needs the owner's decision.
+### D-005 Two shipped crates are never compiled or dependency-checked for Windows in CI   Severity: P2   Status: Candidate
+Evidence: .github/workflows/ci.yml - the `rust` job names only `overlay-backend`, `slint-experiment` and `suflyor-tts`; .github/workflows/security.yml - `crate: [overlay-backend, slint-experiment, suflyor-tts]`. On 2026-12-24 (`b780a6fd`), `cargo deny` on macOS also returned exit 1 on `suflyor-teratts/Cargo.lock` due to yanked `serde`/`serde_core`/`serde_derive` 1.0.229.
+Scenario: `suflyor-teratts` (a sidecar the installer ships, 4658 lines, uses wasapi on Windows) and `suflyor-wsola` were built and tested only by the macOS job, where the Windows-only code is compiled out. A change that breaks the Windows build of the sidecar, or a yanked/advisory dependency in its lockfile, reaches a release unnoticed.
+Found by: reading the workflows at 8a38bac; confirmed by 2026-12-24 `cargo deny` run on macOS.
+Fix plan: added `suflyor-teratts` and `suflyor-wsola` to `ci.yml` Windows `rust` job (fmt, full-mode clippy, locked tests), `security.yml` `cargo-deny` matrix, and `.github/dependabot.yml`; updated `ci.yml` `gate` to require `validate`, `rust`, `linux`, and `macos`; updating `suflyor-teratts/Cargo.lock` off yanked serde 1.0.229.
 Closed by:
 
 ### D-006 The packaging workflow names its artifact after an old version   Severity: P3   Status: Closed
@@ -466,6 +827,7 @@ Scenario: rustfmt follows `mod` declarations but not `include!`. `overlay_host_w
 Found by: preparing changes in `diagnostics.rs` at 8a38bac; confirmed on windows-worker at 2d55575248c5ea1c7e3008554325b98edbf13002: `cargo fmt --manifest-path slint-experiment\Cargo.toml --all -- --check -v` exits 0 and lists 155 files, among them `src\bin\overlay_host.rs` and none under `src\bin\overlay_host\`.
 Fix plan: pass those files to rustfmt explicitly in the gate, or replace the include with a module declaration. The first run will report existing drift, so it needs its own formatting-only pull request.
 Measured on windows-worker at 0e16f620ce433f5c4e0c04b4e37a33715b2f1900 on 2026-10-10: `rustfmt --edition 2021 --check` on each of the 41 files reports that 17 would change (list in the campaign evidence, `d010-files.txt`).
+Note 2026-12-24: D-032 is a duplicate of this entry and is consolidated here.
 Closed by:
 
 ### D-011 The sherpa-onnx patch bump does not compile   Severity: P3   Status: Open
@@ -533,6 +895,7 @@ Fix plan: on that error, retry with the software renderer and log the fallback.
 Fixed by pull request #241 (Slint 1.18.1). Seen on windows-worker: the 1.18.1 build starts without `SLINT_BACKEND=winit-software`, where the 1.17.1 build exits.
 Closed by: #241, merged through #243, master 4fc4fe286ce531525f4ccdf0ec5b48a856e56f83
 Reopened 2026-10-12: Slint is back at 1.17.1 because 1.18.1 cuts off the end of a scrolled Settings tab (the content height of a conditional block with word-wrapped text is under-reported; upstream names this limit in slint-ui/slint pull request 13124). With the same code, the real mouse wheel reaches the last control of "AI providers" on 1.17.1 and stops 63 px short on 1.18.1. The fix plan above (retry with the software renderer) is open again.
+Audit 2026-12-24 (`b780a6fd`, Slint 1.19.1): starts on Windows with system OpenGL 1.1 and reaches the last Settings toggle in RU and EN; stays open until tested on a host completely without OpenGL.
 
 ### D-019 `mask_host` keeps query values, fragments and a host behind extra slashes   Severity: P2   Status: Closed
 Evidence: overlay-backend/src/config.rs:1927 - `format!("{scheme}***{port}{path}")` (and overlay-backend/src/config/tests.rs:1744 - a test that expects `"http://***:18902?token=secret123"`)
@@ -625,7 +988,7 @@ Found by: the 13-key pass on windows-worker on 2026-10-11.
 Fix plan: a short status on the bar, as the other keys that cannot act already do.
 Closed by: #251, master 84a4173939f2f165d6e99e389dd4eb4dfdff1550; not released yet
 
-### D-032 `cargo fmt --check` does not see the modules of `overlay_host/`   Severity: P3   Status: Open
+### D-032 `cargo fmt --check` does not see the modules of `overlay_host/`   Severity: P3   Status: Duplicate of D-010
 Evidence: slint-experiment/src/bin/overlay_host/status_copy.rs:196 - a 109-character function signature, `pub(super) fn manual_tile_placeholder(deep_locked: bool, has_transcript: bool, is_ru: bool) -> &'static str {`, which rustfmt would wrap (master 1161c72); slint-experiment/src/bin/overlay_host.rs:19 - `include!("overlay_host_windows.rs");`
 Scenario: the host's modules are declared with `#[path]` inside a file that is pulled in with `include!`, and rustfmt does not follow `include!`. The format step of the gate therefore passes whatever those 36 files look like.
 Found by: the worker's `cargo fmt` on 2026-10-11 changed nothing in a new file with an over-long line under `overlay_host/`, while it reformatted files outside it.
@@ -656,11 +1019,11 @@ Scenario: a session contains more than 2,000 utterances. Copy all exports only t
 Found by: code-level map of the transcript window on 2026-10-11 (R1); confirmed by a second independent reading and citation checks against master 2a7c08d3165243093c15c637d2c9cd19f59be4d7. NOT reproduced live.
 Fix plan: pass the full utterance vector separately to Copy all while retaining the display-vector mapping for checked rows and playback.
 
-### D-037 Direct tile creation bypasses the sixteen-window limit   Severity: P2   Status: Open
+### D-037 Direct tile creation bypasses the sixteen-window limit   Severity: **P2**   Status: Candidate
 Evidence: slint-experiment/src/bin/overlay_host_windows.rs:1922,1925-1929 defines the sixteen-tile cap and applies it only after receiving a queued request. slint-experiment/src/bin/overlay_host/tile_ask.rs:541, slint-experiment/src/bin/overlay_host/read_aloud.rs:163 and slint-experiment/src/bin/overlay_host/aux_windows/archive.rs:932 push tiles directly. slint-experiment/src/bin/overlay_host/window_lifecycle.rs:439-449 updates the count without eviction.
 Scenario: the user opens tiles through direct creation paths. The live window count can exceed sixteen without evicting the oldest tile. A freeze is not established.
-Found by: code-level map of the tile window on 2026-10-11 (T1); confirmed by a second independent reading and citation checks against master 2a7c08d3165243093c15c637d2c9cd19f59be4d7. NOT reproduced live.
-Fix plan: apply the existing eviction policy at every tile registration through a shared registration path.
+Found by: code-level map of the tile window on 2026-10-11 (T1); confirmed live on Windows `b780a6fd` (2026-12-24): 18 windows opened via F9, F8, read-aloud, and archive without eviction.
+Fix plan: routed every tile spawn and restore path (auto-poll, F9, PTT, F8/Vision, read-aloud, archive, restore-tile, +tile) through a unified `push_live_tile` helper in `tile_window.rs` that enforces `MAX_LIVE_TILES = 16` and cancels evicted tile streams, term lookups, speech, and conversations.
 
 ### D-038 Busy tile menu actions close the menu without acting   Severity: P2   Status: Open
 Evidence: slint-experiment/ui/tile.slint:60-92 gives menu rows no disabled state; :495-518 shows Regenerate and Smart cloud but suppresses their callbacks while `followup-busy`, then closes the popup. slint-experiment/src/bin/overlay_host/tile_ask.rs:424,506 and slint-experiment/src/bin/overlay_host/tile_followup.rs:353 allow busy tiles to expose these actions.
@@ -740,17 +1103,17 @@ Scenario: the user changes the theme scheme. Delete keeps white text on every da
 Found by: code-level map of the archive window on 2026-10-11 (A6, colour); confirmed by a second independent reading and citation checks against master 2a7c08d3165243093c15c637d2c9cd19f59be4d7. NOT reproduced live.
 Fix plan: use a reviewed danger-foreground role for the button text.
 
-### D-051 macOS MLX installed state and buttons can refer to another selected model   Severity: P1   Status: Open
+### D-051 macOS MLX installed state and buttons can refer to another selected model   Severity: **P1**   Status: Candidate
 Evidence: current tree 26928b6, slint-experiment/src/bin/overlay_host/settings_controller.rs:156 calls `populate_token_status(&win, cfg)` before :477 calls `settings_mlx::wire(&win, cfg)`; :1615 calls `settings_mlx::populate(win)`. slint-experiment/ui/settings_panel.slint:212,226 defaults both model indices to 0. slint-experiment/src/bin/overlay_host/settings_mlx.rs:281-282 snapshots those indices, :312-318 starts their checks, and :209-216 later loads the saved indices. :192-199 checks `installed_snapshot(role.model())` and applies the result without comparing the current selection; :35-48 writes shared per-role booleans regardless of model index. slint-experiment/ui/settings_panel.slint:2177-2187,3169-3179 leaves both model selectors enabled during jobs; :2238,2247,3228,3237 enables buttons from the shared installed/busy/checking state. slint-experiment/src/bin/overlay_host/settings_mlx.rs:235 dispatches Enable for text using the current index, while :112 applies an install result for the captured role without a selection guard.
 Scenario: on macOS, save Gemma as the text model, install LFM but not Gemma, restart, then open Settings > AI providers. The selector shows Gemma, but the initial LFM check can mark it Installed, disable Download / Resume and enable Enable for text for the absent Gemma. Changing either role's model while a check or download is pending also allows an earlier model's completion to overwrite the selected model's state.
-Found by: Known, not fixed here in rc.7 release notes and regress-ui finding 1; re-read the initialization, asynchronous completion and button paths at 26928b6. NOT reproduced live.
-Fix plan: load saved model indices before the first populate; bind asynchronous state and progress updates to the selected model and request generation, rejecting stale completions; disable role selection during install/activation. Add coverage for first open with differing installation states and out-of-order completions for both roles.
+Found by: Known, not fixed here in rc.7 release notes and regress-ui finding 1; reproduced live on macOS `b780a6fd` (2026-12-24).
+Fix plan: `settings_mlx::sync_model_indices` now loads saved text/vision model indices before `settings_mlx::populate(win)`; `refresh`, `install`, and `enable` callbacks guard UI updates by per-slot generation and currently selected role, refreshing the active selection if it changed mid-operation.
 
-### D-052 macOS Enable for text overwrites an independently selected Vision provider   Severity: P1   Status: Open
+### D-052 macOS Enable for text overwrites an independently selected Vision provider   Severity: P1   Status: Candidate
 Evidence: current tree 26928b6, slint-experiment/ui/settings_panel.slint:2246-2248 dispatches `mlx-text-enable()` from Enable for text. slint-experiment/src/bin/overlay_host/settings_mlx.rs:233-236 passes the selected text role to `enable`; :143-147 sets `config.vision_provider = "same".into()` whenever that role is Gemma, without checking the prior Vision choice. :157 saves the configuration; :173-179 sets `window.set_vision_provider_index(1)` on success. slint-experiment/src/bin/overlay_host/settings_vision.rs:27-28 maps `"off" => 0` and `"same" => 1`.
 Scenario: on macOS, choose OpenAI or Off for Vision, select Gemma in the managed MLX text card and click Enable for text. If activation and saving succeed, the persisted Vision provider and its displayed selection become Same as text model instead of preserving the independent choice.
-Found by: Known, not fixed here in rc.7 release notes and regress-ui finding 2; re-read the callback, configuration save and UI completion at 26928b6. Actual inference NOT run.
-Fix plan: remove Gemma's forced Vision-provider and displayed-index assignments; update image-input availability without changing an independently chosen provider. Preserve the existing rejection of Same as text model for text-only models; add coverage that enabling Gemma preserves Off and a separate provider.
+Found by: Known, not fixed here in rc.7 release notes and regress-ui finding 2; confirmed in source at `b780a6fd` (2026-12-24).
+Fix plan: removed Gemma's forced `vision_provider = "same"` and UI index overwrite in `apply_mlx_enable_config`; updates `vision_same_available` and reflects the preserved Vision provider while still switching `"same"` to `"off"` when enabling text-only LFM. Added unit tests covering all Vision providers.
 
 ### D-053 Auto-tiles drop short question clauses after a statement   Severity: P2   Status: Open
 Evidence: current tree 26928b6, overlay-backend/src/runtime/trigger_detect.rs:225 requires an alphanumeric ratio of at least 0.60; :230 retains only tokens of at least 3 characters and :232-233 rejects fewer than 2 such tokens. :497,505 applies the speech filter to the full line before extracting a question. :393-396 splits at question marks and periods followed by whitespace; :425-426 reapplies the speech filter per clause before checking the leading interrogatives at :430-435 (including `"как "` at :299). :468-479 scans clauses backwards and returns None if none qualifies; :515,521-525 only falls back to configured keywords.

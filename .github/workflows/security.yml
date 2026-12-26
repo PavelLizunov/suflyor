@@ -56,7 +56,8 @@ jobs:
           GITLEAKS_CONFIG: .gitleaks.toml
 
   # Required contexts: "cargo-deny (overlay-backend)", "cargo-deny
-  # (slint-experiment)", "cargo-deny (suflyor-tts)".  The job always runs
+  # (slint-experiment)", "cargo-deny (suflyor-tts)", "cargo-deny
+  # (suflyor-teratts)", "cargo-deny (suflyor-wsola)".  The job always runs
   # (if: always()) so every matrix context is created and concludes for every
   # PR.  Docs-only: validate selector → succeed (no checkout/install/deny).
   # Code/mixed: validate selector → checkout → install → cargo-deny.
@@ -68,7 +69,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        crate: [overlay-backend, slint-experiment, suflyor-tts]
+        crate: [overlay-backend, slint-experiment, suflyor-tts, suflyor-teratts, suflyor-wsola]
     steps:
       - name: Validate path selector
         env:

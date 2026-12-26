@@ -152,14 +152,18 @@ mod posix_credentials {
         Ok(dir.join("credentials.json"))
     }
 
-    fn read_map() -> HashMap<String, String> {
-        let Ok(path) = credentials_path() else {
-            return HashMap::new();
+    pub(super) fn read_map_from_path(path: &Path) -> Result<HashMap<String, String>> {
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(HashMap::new()),
+            Err(err) => return Err(err.into()),
         };
-        let Ok(bytes) = fs::read(path) else {
-            return HashMap::new();
-        };
-        serde_json::from_slice(&bytes).unwrap_or_default()
+        serde_json::from_slice(&bytes).map_err(|err| anyhow!("parse credentials store: {err}"))
+    }
+
+    fn read_map() -> Result<HashMap<String, String>> {
+        let path = credentials_path()?;
+        read_map_from_path(&path)
     }
 
     pub(super) fn write_to_path(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -199,32 +203,34 @@ mod posix_credentials {
         }
     }
 
-    fn write_map(map: &HashMap<String, String>) -> Result<()> {
-        let path = credentials_path()?;
-        let bytes = serde_json::to_vec_pretty(map)?;
-        write_to_path(&path, &bytes)
-    }
-
-    pub fn write(slot: SecretSlot, secret: &str) -> Result<()> {
+    pub(super) fn write_slot_to_path(path: &Path, slot: SecretSlot, secret: &str) -> Result<()> {
         let trimmed = secret.trim();
-        let mut map = read_map();
+        let mut map = read_map_from_path(path)?;
         if trimmed.is_empty() {
             map.remove(slot.target());
         } else {
             map.insert(slot.target().to_string(), trimmed.to_string());
         }
-        write_map(&map)
+        let bytes = serde_json::to_vec_pretty(&map)?;
+        write_to_path(path, &bytes)
+    }
+
+    pub fn write(slot: SecretSlot, secret: &str) -> Result<()> {
+        let path = credentials_path()?;
+        write_slot_to_path(&path, slot, secret)
     }
 
     pub fn read(slot: SecretSlot) -> Result<Option<String>> {
-        let map = read_map();
+        let map = read_map()?;
         Ok(map.get(slot.target()).cloned())
     }
 
     pub fn delete(slot: SecretSlot) -> Result<()> {
-        let mut map = read_map();
+        let path = credentials_path()?;
+        let mut map = read_map_from_path(&path)?;
         map.remove(slot.target());
-        write_map(&map)
+        let bytes = serde_json::to_vec_pretty(&map)?;
+        write_to_path(&path, &bytes)
     }
 }
 
@@ -299,5 +305,36 @@ mod tests {
             std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
             0o700
         );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn posix_credentials_refuse_to_clobber_corrupt_or_unreadable_store() {
+        let temp = tempfile::tempdir().expect("create temp directory");
+        let missing = temp.path().join("missing.json");
+        assert!(posix_credentials::read_map_from_path(&missing)
+            .expect("missing store is empty")
+            .is_empty());
+
+        let path = temp.path().join("credentials.json");
+        posix_credentials::write_slot_to_path(&path, SecretSlot::Anthropic, "anth-secret")
+            .expect("write initial key");
+        posix_credentials::write_slot_to_path(&path, SecretSlot::OpenAi, "openai-secret")
+            .expect("write second key");
+        let map = posix_credentials::read_map_from_path(&path).expect("read valid store");
+        assert_eq!(
+            map.get(SecretSlot::Anthropic.target()).map(String::as_str),
+            Some("anth-secret")
+        );
+        assert_eq!(
+            map.get(SecretSlot::OpenAi.target()).map(String::as_str),
+            Some("openai-secret")
+        );
+
+        // Corrupt JSON MUST return Err on read AND refuse to overwrite on write.
+        std::fs::write(&path, b"{not valid json").expect("corrupt store");
+        assert!(posix_credentials::read_map_from_path(&path).is_err());
+        assert!(posix_credentials::write_slot_to_path(&path, SecretSlot::OpenAi, "new").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{not valid json");
     }
 }

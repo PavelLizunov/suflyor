@@ -6,10 +6,8 @@
 //! This module owns the V4 "vision channel" wiring previously inlined in
 //! `open_settings`: the provider dropdown (`on_vision_provider_changed`), the
 //! phonetics toggle, the cloud + local field saves (base_url / bearer / model),
-//! and the `on_vision_test_clicked` connection test. The blocks moved here
-//! VERBATIM — same captures (`cfg.clone()` + `win.as_weak()` for the test),
-//! same bodies, byte-for-byte identical behavior. `open_settings` now only
-//! CALLS `wire_vision_settings(&win, cfg)` at the same spot.
+//! and the `on_vision_test_clicked` connection test. The form saves its
+//! connection in one write, keeping keys bound to their original server.
 //!
 //! SECURITY: the vision test-result tile keeps generic messages so
 //! no `base_url` / LAN IP leaks into a screen-shared Settings window. The
@@ -20,6 +18,7 @@
 //! `overlay_backend` config + ai helpers). That is intentional for the move;
 //! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
+use slint::Model;
 
 /// The direct API profile that "Same as the answer model" stands for when the
 /// answers go through OpenAI or Anthropic. The Vision entries for those APIs
@@ -50,16 +49,142 @@ pub(crate) fn vision_provider_index_from_id(provider: &str) -> i32 {
         "anthropic" => 5,
         "codex" if !cfg!(target_os = "macos") => 6,
         "codex" => -1,
+        "p100" if !cfg!(target_os = "macos") => 7,
         "mlx" if cfg!(target_os = "macos") => 6,
         _ => 0,
     }
 }
 
-/// Wire the Vision-tab Settings callbacks onto the Settings window. Moved
-/// VERBATIM out of `open_settings` (P1 domain split) — same captures, same
-/// behavior. Needs only `win` (for the closures + the test's `as_weak()`) and
-/// `cfg` (cloned per closure); none of the Vision blocks touch `state` /
-/// `slint_rt` / `rt_handle`, so no extra params are threaded through.
+// Read the address, model and key as one draft. A blank address inherits
+// the text server, so compare the effective destinations before reusing a key.
+fn vision_draft(
+    cfg: &overlay_backend::config::Config,
+    local: bool,
+    address: &str,
+    model: &str,
+    key: &str,
+) -> anyhow::Result<overlay_backend::config::Config> {
+    let mut next = cfg.clone();
+    let (url, model_id, bearer, fallback) = if local {
+        (
+            &mut next.vision_local_base_url,
+            &mut next.vision_local_model,
+            &mut next.vision_local_bearer,
+            &next.ai_local_base_url,
+        )
+    } else {
+        (
+            &mut next.vision_base_url,
+            &mut next.vision_model,
+            &mut next.vision_bearer,
+            &next.ai_base_url,
+        )
+    };
+    let target = |v: &str| {
+        overlay_backend::ai::normalize_compatible_base_url(if v.trim().is_empty() {
+            fallback.as_str()
+        } else {
+            v
+        })
+    };
+    let destination = target(address)?;
+    if !key.trim().is_empty() {
+        *bearer = key.trim().to_owned();
+    } else if target(url).ok().as_ref() != Some(&destination) {
+        bearer.clear();
+    }
+    *url = address.trim().to_owned();
+    *model_id = model.trim().to_owned();
+    Ok(next)
+}
+
+pub(super) fn save_vision_form(
+    cfg: &mut overlay_backend::config::Config,
+    local: bool,
+    address: &str,
+    model: &str,
+    key: &str,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let next = vision_draft(cfg, local, address, model, key)?;
+    save(&next)?;
+    *cfg = next;
+    Ok(())
+}
+
+fn vision_inputs(w: &SettingsWindow, local: bool) -> (SharedString, SharedString, SharedString) {
+    if local {
+        (
+            w.get_vision_local_base_url_input(),
+            w.get_vision_local_model_input(),
+            w.get_vision_local_bearer_input(),
+        )
+    } else {
+        (
+            w.get_vision_base_url_input(),
+            w.get_vision_model_input(),
+            w.get_vision_bearer_input(),
+        )
+    }
+}
+
+fn vision_test_endpoint(
+    w: &SettingsWindow,
+    cfg: &overlay_backend::config::Config,
+) -> anyhow::Result<Option<overlay_backend::ai::AiEndpoint>> {
+    let provider = w.get_vision_provider_index();
+    anyhow::ensure!(
+        provider == vision_provider_index_from_id(&cfg.vision_provider),
+        "selection changed"
+    );
+    if !matches!(provider, 2 | 3) {
+        return Ok(cfg.vision_endpoint());
+    }
+    let local = provider == 3;
+    let (address, model, key) = vision_inputs(w, local);
+    let draft = vision_draft(cfg, local, address.as_str(), model.as_str(), key.as_str())?;
+    Ok(draft.vision_endpoint())
+}
+
+fn save_vision_inputs(
+    w: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+    local: bool,
+    address: &str,
+) {
+    let (draft_url, model, key) = vision_inputs(w, local);
+    if draft_url.as_str() != address {
+        return;
+    }
+    let saved = save_vision_form(
+        &mut cfg.write(),
+        local,
+        address,
+        model.as_str(),
+        key.as_str(),
+        overlay_backend::config::save,
+    );
+    if saved.is_err() {
+        w.set_vision_test_result(
+            if cfg.read().ui_is_ru() {
+                "Не удалось сохранить подключение. Проверьте адрес сервера."
+            } else {
+                "Could not save the connection. Check the server address."
+            }
+            .into(),
+        );
+        return;
+    }
+    if local {
+        w.set_vision_local_bearer_input(SharedString::default());
+    } else {
+        w.set_vision_bearer_input(SharedString::default());
+    }
+    w.set_vision_test_result(SharedString::default());
+    super::settings_ai::invalidate_pending_server(w);
+}
+
+/// Wire the screenshot provider, server editor and connection test.
 pub(crate) fn wire_vision_settings(
     win: &SettingsWindow,
     cfg: &overlay_backend::config::SharedConfig,
@@ -73,6 +198,9 @@ pub(crate) fn wire_vision_settings(
             // explicit Vision enable button owns that state change.
             if cfg!(target_os = "macos") && idx == 6 {
                 return;
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_vision_test_result("".into());
             }
             if idx == 1 {
                 let Some(window) = weak.upgrade() else {
@@ -95,6 +223,7 @@ pub(crate) fn wire_vision_settings(
                 4 => "openai",
                 5 => "anthropic",
                 6 => "codex",
+                7 if !cfg!(target_os = "macos") => "p100",
                 _ => "off",
             });
             let (leaving_mlx, text_uses_mlx) = {
@@ -110,28 +239,93 @@ pub(crate) fn wire_vision_settings(
                 }
                 return;
             }
-            let saved_provider = {
+            let (saved_provider, snap) = {
                 let mut c = cfg_c.write();
-                c.vision_provider = provider.to_string();
+                if provider == "p100" && c.p100_vision_endpoint().is_none() {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_vision_provider_index(vision_provider_index_from_id(
+                            &c.vision_provider,
+                        ));
+                        w.set_vision_test_result(
+                            if c.ui_is_ru() {
+                                "Сначала подключите Ninitux AI для ответов."
+                            } else {
+                                "Connect Ninitux AI for answers first."
+                            }
+                            .into(),
+                        );
+                    }
+                    return;
+                }
+                let mut next = c.clone();
+                next.vision_provider = provider.to_string();
                 if provider == "same" && c.ai_provider == "codex" {
-                    c.codex_vision_model = c.codex_model.clone();
+                    next.codex_vision_model = c.codex_model.clone();
                 }
                 // Re-apply the selected model's projector invariant so choosing
                 // "same" cannot route F8 to a managed text-only server.
                 overlay_backend::local_ai::repair_managed_model_state(
-                    &mut c,
+                    &mut next,
                     &overlay_backend::local_ai::default_root(),
                 );
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] vision_provider save failed: {e:#}");
+                if overlay_backend::config::save(&next).is_err() {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_vision_provider_index(vision_provider_index_from_id(
+                            &c.vision_provider,
+                        ));
+                        w.set_vision_test_result(
+                            if c.ui_is_ru() {
+                                "Не удалось сохранить выбор модели."
+                            } else {
+                                "Could not save the model selection."
+                            }
+                            .into(),
+                        );
+                    }
                     return;
                 }
-                c.vision_provider.clone()
+                *c = next;
+                (c.vision_provider.clone(), c.clone())
             };
-            if saved_provider != provider || direct_same.is_some() {
-                if let Some(w) = weak.upgrade() {
+            if let Some(w) = weak.upgrade() {
+                super::settings_ai::invalidate_pending_server(&w);
+                if saved_provider != provider || direct_same.is_some() {
                     w.set_vision_provider_index(vision_provider_index_from_id(&saved_provider));
                 }
+                if !w.get_openai_draft_dirty() {
+                    w.set_openai_use_for_vision(
+                        snap.vision_provider == "openai" || snap.vision_is_unconfigured_factory(),
+                    );
+                }
+                if !w.get_anthropic_draft_dirty() {
+                    w.set_anthropic_use_for_vision(
+                        snap.vision_provider == "anthropic"
+                            || snap.vision_is_unconfigured_factory(),
+                    );
+                }
+                if !w.get_codex_draft_dirty() {
+                    let verified = w.get_codex_catalog_verified();
+                    let accepts = w.get_codex_model_accepts_images();
+                    let selected_model = if w.get_codex_model_index() >= 0 {
+                        w.get_codex_model_ids()
+                            .row_data(w.get_codex_model_index() as usize)
+                            .map(|s| s.to_string())
+                            .unwrap_or_else(|| snap.codex_model.clone())
+                    } else {
+                        snap.codex_model.clone()
+                    };
+                    w.set_codex_use_for_vision(super::settings_ai::codex_suggested_vision_for_ui(
+                        &snap,
+                        &selected_model,
+                        verified,
+                        accepts,
+                    ));
+                }
+                w.set_server_vision(
+                    snap.vision_provider == "same"
+                        && ((w.get_model_source_page() == 2 && snap.ai_cloud_vision)
+                            || (w.get_model_source_page() != 2 && snap.ai_local_vision)),
+                );
             }
             if saved_provider == "codex" {
                 super::settings_ai::refresh_codex_account_status(weak.clone(), cfg_c.clone());
@@ -166,61 +360,19 @@ pub(crate) fn wire_vision_settings(
     }
     {
         let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_base_url_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_base_url = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_base_url save failed: {e:#}");
+            if let Some(w) = weak.upgrade() {
+                save_vision_inputs(&w, &cfg_c, false, v.as_str());
             }
         });
     }
     {
         let cfg_c = cfg.clone();
-        win.on_vision_bearer_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_bearer = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_bearer save failed: {e:#}");
-            }
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_vision_model_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_model = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_model save failed: {e:#}");
-            }
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
+        let weak = win.as_weak();
         win.on_vision_local_base_url_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_local_base_url = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_local_base_url save failed: {e:#}");
-            }
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_vision_local_bearer_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_local_bearer = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_local_bearer save failed: {e:#}");
-            }
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_vision_local_model_save(move |v| {
-            let mut c = cfg_c.write();
-            c.vision_local_model = v.trim().to_string();
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] vision_local_model save failed: {e:#}");
+            if let Some(w) = weak.upgrade() {
+                save_vision_inputs(&w, &cfg_c, true, v.as_str());
             }
         });
     }
@@ -231,17 +383,23 @@ pub(crate) fn wire_vision_settings(
         // HTTP round-trip can't freeze the UI.
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         win.on_vision_test_clicked(move || {
+            use std::sync::atomic::Ordering;
             let Some(w) = weak.upgrade() else { return };
-            let (ep, ui_is_ru) = {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
+            let (endpoint, ui_is_ru) = {
                 let c = cfg_c.read();
-                (c.vision_endpoint(), c.ui_is_ru())
+                (vision_test_endpoint(&w, &c), c.ui_is_ru())
             };
-            w.set_vision_test_result(SharedString::from(if ui_is_ru {
-                "Проверка…"
-            } else {
-                "Checking…"
-            }));
+            let Ok(ep) = endpoint else {
+                w.set_vision_test_result(SharedString::from(if ui_is_ru {
+                    "Проверьте адрес сервера и выбранную модель."
+                } else {
+                    "Check the server address and selected model."
+                }));
+                return;
+            };
             let Some(ep) = ep else {
                 w.set_vision_test_result(SharedString::from(if ui_is_ru {
                     "Анализ скриншотов выключен"
@@ -250,14 +408,24 @@ pub(crate) fn wire_vision_settings(
                 }));
                 return;
             };
+            let checking = if ui_is_ru {
+                "Проверка…"
+            } else {
+                "Checking…"
+            };
+            w.set_vision_test_result(SharedString::from(checking));
             let weak_res = w.as_weak();
+            let attempts = attempts.clone();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
                 let msg = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                 {
                     Ok(rt) => {
-                        match rt.block_on(overlay_backend::vision::test_connection_endpoint(ep)) {
+                        match rt.block_on(overlay_backend::vision::test_connection_endpoint(
+                            ep.clone(),
+                        )) {
                             Ok(_) => {
                                 if ui_is_ru {
                                     "Подключение работает".to_string()
@@ -284,7 +452,17 @@ pub(crate) fn wire_vision_settings(
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
-                        w.set_vision_test_result(SharedString::from(msg));
+                        if attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_vision_test_result().as_str() != checking
+                        {
+                            return;
+                        }
+                        let current = vision_test_endpoint(&w, &shared.read()).ok().flatten();
+                        if current.as_ref() == Some(&ep) {
+                            w.set_vision_test_result(SharedString::from(msg));
+                        } else {
+                            w.set_vision_test_result(SharedString::default());
+                        }
                     }
                 });
             });
@@ -475,5 +653,85 @@ mod tests {
             if cfg!(target_os = "macos") { -1 } else { 6 }
         );
         assert_eq!(vision_provider_index_from_id("retired-provider"), 0);
+    }
+
+    #[test]
+    fn screenshot_probe_uses_the_unsaved_server_without_mutating_the_saved_one(
+    ) -> anyhow::Result<()> {
+        let a = "http://127.0.0.1:19889/v1";
+        let b = "http://127.0.0.1:19890/v1";
+        for local in [true, false] {
+            let saved = overlay_backend::config::Config {
+                vision_provider: if local { "local" } else { "cloud" }.into(),
+                vision_base_url: a.into(),
+                vision_local_base_url: a.into(),
+                vision_bearer: "first".into(),
+                vision_local_bearer: "first".into(),
+                ..Default::default()
+            };
+            let first = saved.vision_endpoint();
+            for (key, expected) in [("", ""), ("second", "second")] {
+                let draft = super::vision_draft(&saved, local, b, "probe", key)?;
+                let endpoint = draft
+                    .vision_endpoint()
+                    .ok_or_else(|| anyhow::anyhow!("missing test endpoint"))?;
+                assert_eq!(endpoint.model, "probe");
+                assert_eq!(endpoint.base_url, b);
+                assert_eq!(endpoint.bearer, expected);
+                assert!(Some(endpoint) != first);
+                assert!(saved.vision_endpoint() == first);
+            }
+            assert!(super::vision_draft(&saved, local, "invalid", "probe", "").is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn vision_form_never_moves_the_old_key_or_publishes_a_failed_save() {
+        let a = "https://a.invalid/v1";
+        let b = "https://b.invalid/v1";
+        for local in [true, false] {
+            let mut cfg = overlay_backend::config::Config {
+                ai_local_base_url: b.into(),
+                ai_base_url: b.into(),
+                vision_provider: if local { "local" } else { "cloud" }.into(),
+                vision_base_url: a.into(),
+                vision_local_base_url: a.into(),
+                vision_bearer: "a-key".into(),
+                vision_local_bearer: "a-key".into(),
+                ..Default::default()
+            };
+            let selected = |cfg: &overlay_backend::config::Config| {
+                cfg.vision_endpoint()
+                    .map(|e| (e.base_url, e.bearer, e.model))
+            };
+            let before = selected(&cfg);
+            assert!(
+                super::save_vision_form(&mut cfg, local, b, "new", "b-key", |_| {
+                    anyhow::bail!("save failed")
+                })
+                .is_err()
+            );
+            assert_eq!(selected(&cfg), before);
+
+            let save = |cfg: &mut overlay_backend::config::Config, url: &str, key: &str| {
+                assert!(super::save_vision_form(cfg, local, url, "new", key, |_| Ok(())).is_ok());
+                cfg.vision_endpoint().map(|e| e.bearer)
+            };
+            assert_eq!(
+                save(&mut cfg, "https://a.invalid/v1/", ""),
+                Some("a-key".into())
+            );
+            assert_eq!(save(&mut cfg, "", ""), Some(String::new()));
+            assert_eq!(save(&mut cfg, b, "b-key"), Some("b-key".into()));
+            assert_eq!(save(&mut cfg, "", ""), Some("b-key".into()));
+            assert_eq!(save(&mut cfg, a, ""), Some(String::new()));
+            assert_eq!(save(&mut cfg, b, "new-b"), Some("new-b".into()));
+            let before_invalid = selected(&cfg);
+            assert!(
+                super::save_vision_form(&mut cfg, local, ":", "bad", "key", |_| Ok(())).is_err()
+            );
+            assert_eq!(selected(&cfg), before_invalid);
+        }
     }
 }
