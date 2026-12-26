@@ -57,14 +57,13 @@ pub(crate) fn vision_provider_index_from_id(provider: &str) -> i32 {
 
 // Read the address, model and key as one draft. A blank address inherits
 // the text server, so compare the effective destinations before reusing a key.
-pub(super) fn save_vision_form(
-    cfg: &mut overlay_backend::config::Config,
+fn vision_draft(
+    cfg: &overlay_backend::config::Config,
     local: bool,
     address: &str,
     model: &str,
     key: &str,
-    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<overlay_backend::config::Config> {
     let mut next = cfg.clone();
     let (url, model_id, bearer, fallback) = if local {
         (
@@ -96,18 +95,25 @@ pub(super) fn save_vision_form(
     }
     *url = address.trim().to_owned();
     *model_id = model.trim().to_owned();
+    Ok(next)
+}
+
+pub(super) fn save_vision_form(
+    cfg: &mut overlay_backend::config::Config,
+    local: bool,
+    address: &str,
+    model: &str,
+    key: &str,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let next = vision_draft(cfg, local, address, model, key)?;
     save(&next)?;
     *cfg = next;
     Ok(())
 }
 
-fn save_vision_inputs(
-    w: &SettingsWindow,
-    cfg: &overlay_backend::config::SharedConfig,
-    local: bool,
-    address: &str,
-) {
-    let (draft_url, model, key) = if local {
+fn vision_inputs(w: &SettingsWindow, local: bool) -> (SharedString, SharedString, SharedString) {
+    if local {
         (
             w.get_vision_local_base_url_input(),
             w.get_vision_local_model_input(),
@@ -119,7 +125,34 @@ fn save_vision_inputs(
             w.get_vision_model_input(),
             w.get_vision_bearer_input(),
         )
-    };
+    }
+}
+
+fn vision_test_endpoint(
+    w: &SettingsWindow,
+    cfg: &overlay_backend::config::Config,
+) -> anyhow::Result<Option<overlay_backend::ai::AiEndpoint>> {
+    let provider = w.get_vision_provider_index();
+    anyhow::ensure!(
+        provider == vision_provider_index_from_id(&cfg.vision_provider),
+        "selection changed"
+    );
+    if !matches!(provider, 2 | 3) {
+        return Ok(cfg.vision_endpoint());
+    }
+    let local = provider == 3;
+    let (address, model, key) = vision_inputs(w, local);
+    let draft = vision_draft(cfg, local, address.as_str(), model.as_str(), key.as_str())?;
+    Ok(draft.vision_endpoint())
+}
+
+fn save_vision_inputs(
+    w: &SettingsWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+    local: bool,
+    address: &str,
+) {
+    let (draft_url, model, key) = vision_inputs(w, local);
     if draft_url.as_str() != address {
         return;
     }
@@ -350,17 +383,23 @@ pub(crate) fn wire_vision_settings(
         // HTTP round-trip can't freeze the UI.
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let attempts = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         win.on_vision_test_clicked(move || {
+            use std::sync::atomic::Ordering;
             let Some(w) = weak.upgrade() else { return };
-            let (ep, ui_is_ru) = {
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
+            let (endpoint, ui_is_ru) = {
                 let c = cfg_c.read();
-                (c.vision_endpoint(), c.ui_is_ru())
+                (vision_test_endpoint(&w, &c), c.ui_is_ru())
             };
-            w.set_vision_test_result(SharedString::from(if ui_is_ru {
-                "Проверка…"
-            } else {
-                "Checking…"
-            }));
+            let Ok(ep) = endpoint else {
+                w.set_vision_test_result(SharedString::from(if ui_is_ru {
+                    "Проверьте адрес сервера и выбранную модель."
+                } else {
+                    "Check the server address and selected model."
+                }));
+                return;
+            };
             let Some(ep) = ep else {
                 w.set_vision_test_result(SharedString::from(if ui_is_ru {
                     "Анализ скриншотов выключен"
@@ -369,14 +408,24 @@ pub(crate) fn wire_vision_settings(
                 }));
                 return;
             };
+            let checking = if ui_is_ru {
+                "Проверка…"
+            } else {
+                "Checking…"
+            };
+            w.set_vision_test_result(SharedString::from(checking));
             let weak_res = w.as_weak();
+            let attempts = attempts.clone();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
                 let msg = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                 {
                     Ok(rt) => {
-                        match rt.block_on(overlay_backend::vision::test_connection_endpoint(ep)) {
+                        match rt.block_on(overlay_backend::vision::test_connection_endpoint(
+                            ep.clone(),
+                        )) {
                             Ok(_) => {
                                 if ui_is_ru {
                                     "Подключение работает".to_string()
@@ -403,7 +452,17 @@ pub(crate) fn wire_vision_settings(
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
-                        w.set_vision_test_result(SharedString::from(msg));
+                        if attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_vision_test_result().as_str() != checking
+                        {
+                            return;
+                        }
+                        let current = vision_test_endpoint(&w, &shared.read()).ok().flatten();
+                        if current.as_ref() == Some(&ep) {
+                            w.set_vision_test_result(SharedString::from(msg));
+                        } else {
+                            w.set_vision_test_result(SharedString::default());
+                        }
                     }
                 });
             });
@@ -594,6 +653,37 @@ mod tests {
             if cfg!(target_os = "macos") { -1 } else { 6 }
         );
         assert_eq!(vision_provider_index_from_id("retired-provider"), 0);
+    }
+
+    #[test]
+    fn screenshot_probe_uses_the_unsaved_server_without_mutating_the_saved_one(
+    ) -> anyhow::Result<()> {
+        let a = "http://127.0.0.1:19889/v1";
+        let b = "http://127.0.0.1:19890/v1";
+        for local in [true, false] {
+            let saved = overlay_backend::config::Config {
+                vision_provider: if local { "local" } else { "cloud" }.into(),
+                vision_base_url: a.into(),
+                vision_local_base_url: a.into(),
+                vision_bearer: "first".into(),
+                vision_local_bearer: "first".into(),
+                ..Default::default()
+            };
+            let first = saved.vision_endpoint();
+            for (key, expected) in [("", ""), ("second", "second")] {
+                let draft = super::vision_draft(&saved, local, b, "probe", key)?;
+                let endpoint = draft
+                    .vision_endpoint()
+                    .ok_or_else(|| anyhow::anyhow!("missing test endpoint"))?;
+                assert_eq!(endpoint.model, "probe");
+                assert_eq!(endpoint.base_url, b);
+                assert_eq!(endpoint.bearer, expected);
+                assert!(Some(endpoint) != first);
+                assert!(saved.vision_endpoint() == first);
+            }
+            assert!(super::vision_draft(&saved, local, "invalid", "probe", "").is_err());
+        }
+        Ok(())
     }
 
     #[test]

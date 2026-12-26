@@ -4327,7 +4327,10 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: @tr("blank = same as the answers bridge");
                                     text <=> root.vision-base-url-input;
-                                    edited(t) => { root.vision-bearer-input = ""; }
+                                    edited(t) => {
+                                        root.vision-bearer-input = "";
+                                        root.vision-test-result = "";
+                                    }
                                 }
                             }
                             SettingsRow {
@@ -4335,6 +4338,7 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: @tr("type a new key to replace it");
                                     text <=> root.vision-bearer-input;
+                                    edited(t) => { root.vision-test-result = ""; }
                                     input-type: password;
                                 }
                             }
@@ -4343,6 +4347,7 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: @tr("blank = claude-sonnet-4-6");
                                     text <=> root.vision-model-input;
+                                    edited(t) => { root.vision-test-result = ""; }
                                 }
                             }
                             // Save the whole draft in one operation.
@@ -4368,7 +4373,10 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: "http://127.0.0.1:8082/v1";
                                     text <=> root.vision-local-base-url-input;
-                                    edited(t) => { root.vision-local-bearer-input = ""; }
+                                    edited(t) => {
+                                        root.vision-local-bearer-input = "";
+                                        root.vision-test-result = "";
+                                    }
                                 }
                             }
                             SettingsRow {
@@ -4376,6 +4384,7 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: @tr("e.g. qwen2-vl");
                                     text <=> root.vision-local-model-input;
+                                    edited(t) => { root.vision-test-result = ""; }
                                 }
                             }
                             SettingsRow {
@@ -4383,6 +4392,7 @@ export component SettingsWindow inherits Window {
                                 SettingsLineEdit {
                                     placeholder-text: @tr("optional");
                                     text <=> root.vision-local-bearer-input;
+                                    edited(t) => { root.vision-test-result = ""; }
                                     input-type: password;
                                 }
                             }

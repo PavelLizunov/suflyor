@@ -1354,7 +1354,7 @@ fn parse_linux_proc_stat_starttime(content: &str) -> Option<u64> {
     after_comm.split_whitespace().nth(19)?.parse::<u64>().ok()
 }
 
-#[cfg(any(test, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 fn fnv1a_hash64(text: &str) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in text.as_bytes() {

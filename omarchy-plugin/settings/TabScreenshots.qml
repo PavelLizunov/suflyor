@@ -9,6 +9,13 @@ Column {
   id: root
   property var win: null
   property var service: null
+  function editConnection(field, value, clearKey) {
+    if (!win || !service) return
+    if (clearKey) service.client.set(win.winId, clearKey, "")
+    service.client.set(win.winId, "vision-test-result", "")
+    service.client.set(win.winId, field, value)
+  }
+
   readonly property int provider: win ? win.prop("vision-provider-index", 3) : 3
   readonly property bool sameAvailable: win ? win.prop("vision-same-available", false) : false
   readonly property bool installable: win ? win.prop("strata-vision-installable", false) : false
@@ -118,11 +125,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("blank = same as the answers bridge", []) : ""
           text: root.win ? root.win.prop("vision-base-url-input", "") : ""
-          onTextEdited: {
-            if (!root.win || !root.service) return
-            root.service.client.set(root.win.winId, "vision-bearer-input", "")
-            root.service.client.set(root.win.winId, "vision-base-url-input", text)
-          }
+          onTextEdited: root.editConnection("vision-base-url-input", text, "vision-bearer-input")
         }
       }
       C.SettingsRow {
@@ -131,7 +134,7 @@ Column {
           password: true
           placeholderText: root.service ? root.service.tr("type a new key to replace it", []) : ""
           text: root.win ? root.win.prop("vision-bearer-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-bearer-input", text)
+          onTextEdited: root.editConnection("vision-bearer-input", text, "")
         }
       }
       C.SettingsRow {
@@ -139,7 +142,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("blank = claude-sonnet-4-6", []) : ""
           text: root.win ? root.win.prop("vision-model-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-model-input", text)
+          onTextEdited: root.editConnection("vision-model-input", text, "")
         }
       }
       C.SettingsButton {
@@ -161,11 +164,7 @@ Column {
           // Literal URL in Slint; pass through the same visible-text route.
           placeholderText: root.service ? root.service.tr("http://127.0.0.1:8082/v1", []) : ""
           text: root.win ? root.win.prop("vision-local-base-url-input", "") : ""
-          onTextEdited: {
-            if (!root.win || !root.service) return
-            root.service.client.set(root.win.winId, "vision-local-bearer-input", "")
-            root.service.client.set(root.win.winId, "vision-local-base-url-input", text)
-          }
+          onTextEdited: root.editConnection("vision-local-base-url-input", text, "vision-local-bearer-input")
         }
       }
       C.SettingsRow {
@@ -173,7 +172,7 @@ Column {
         C.SettingsLineEdit {
           placeholderText: root.service ? root.service.tr("e.g. qwen2-vl", []) : ""
           text: root.win ? root.win.prop("vision-local-model-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-model-input", text)
+          onTextEdited: root.editConnection("vision-local-model-input", text, "")
         }
       }
       C.SettingsRow {
@@ -182,7 +181,7 @@ Column {
           password: true
           placeholderText: root.service ? root.service.tr("optional", []) : ""
           text: root.win ? root.win.prop("vision-local-bearer-input", "") : ""
-          onTextEdited: if (root.win && root.service) root.service.client.set(root.win.winId, "vision-local-bearer-input", text)
+          onTextEdited: root.editConnection("vision-local-bearer-input", text, "")
         }
       }
       C.SettingsButton {

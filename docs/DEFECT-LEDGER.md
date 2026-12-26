@@ -8,6 +8,10 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-207 A screenshot test can report success for the wrong settings   Severity: P1   Status: Candidate
+
+In `b2a466df`, the test button probes the last saved server even when the editor shows another one. A late reply can also overwrite a newer result. Probe the visible draft without committing it, scope the key as on save and only display the result while the same check is still current.
+
 ### D-206 A recording can fail silently   Severity: P1   Status: Candidate
 
 In `fe34224a`, recording startup, write, back-pressure and finalization failures are logged only. Report incomplete recordings independently of speech recognition and always finish the unaffected channel.

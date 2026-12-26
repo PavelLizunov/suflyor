@@ -42,7 +42,7 @@ impl AiProtocol {
 
 /// Fully resolved target for one request. The credential is held only in
 /// memory; direct-provider keys are loaded from Windows Credential Manager.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct AiEndpoint {
     pub protocol: AiProtocol,
     pub base_url: String,
