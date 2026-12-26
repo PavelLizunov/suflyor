@@ -3,6 +3,12 @@ import { Metrics } from "metrics.slint";
 
 // Same order as hotkeys/bindings.rs. The host supplies 13 or 16 labels.
 export global ShortcutText {
+    // Visual line breaks belong after a separator. Keep the actual chord
+    // unchanged for registration, persistence and accessibility.
+    public pure function wrap-chord(chord: string) -> string {
+        chord.replace-all("+", "+\u{200B}")
+    }
+
     out property <[string]> actions: [
         @tr("Ask AI now"),
         @tr("Ask the cloud model once"),
@@ -38,8 +44,7 @@ export component ShortcutKey inherits Rectangle {
     border-color: root.missing ? Theme.warning : hit.has-hover || focus-area.has-focus ? Theme.accent : Theme.border-strong;
     background: hit.pressed ? Theme.accent-subtle : hit.has-hover ? Theme.tint(Theme.accent) : Theme.bg-surface;
     key-name := Text {
-        // Break a long chord after a separator, never inside a key name.
-        text: root.label.replace-all("+", "+\u{200B}");
+        text: ShortcutText.wrap-chord(root.label);
         x: Metrics.space-xs;
         width: parent.width - 2 * self.x;
         height: parent.height;

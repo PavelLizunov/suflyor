@@ -106,7 +106,7 @@ component TableRow inherits Rectangle {
                 key-text := Text {
                     accessible-label: root.glyph;
                     visible: root.glyph != "";
-                    text: root.key-row ? root.glyph.replace-all("+", "+\u{200B}") : root.glyph;
+                    text: root.key-row ? ShortcutText.wrap-chord(root.glyph) : root.glyph;
                     x: 0px;
                     width: parent.width;
                     height: parent.height;
