@@ -442,7 +442,7 @@ fn prepare_system_audio_in(session_dir: &Path) -> Result<PreparedAudio> {
 fn decode_opus_for_diarization(opus: &Path) -> Result<PreparedAudio> {
     let mut reader = crate::recording_opus::Reader::open(opus)
         .with_context(|| format!("open {}", opus.display()))?;
-    guard_opus_len(reader.len_samples())?;
+    guard_recording_len(reader.len_samples(), crate::recorder::SAMPLE_RATE)?;
     let mut temp_builder = tempfile::Builder::new();
     #[cfg(unix)]
     {
@@ -487,26 +487,16 @@ fn decode_opus_for_diarization(opus: &Path) -> Result<PreparedAudio> {
 /// Refuse a `system.wav` over [`MAX_DIAR_SECS`] (cheap header read — no decode).
 fn guard_wav_len(wav: &Path) -> Result<()> {
     let reader = hound::WavReader::open(wav).with_context(|| format!("open {}", wav.display()))?;
-    let spec = reader.spec();
-    let secs = if spec.sample_rate > 0 {
-        u64::from(reader.duration()) / u64::from(spec.sample_rate)
-    } else {
-        0
-    };
-    if secs > MAX_DIAR_SECS {
-        bail!(
-            "запись слишком длинная для анализа (> {} ч)",
-            MAX_DIAR_SECS / 3600
-        );
-    }
-    Ok(())
+    guard_recording_len(u64::from(reader.duration()), reader.spec().sample_rate)
 }
 
-/// Refuse an Opus channel over [`MAX_DIAR_SECS`] from cheap metadata before
-/// decoding. Mirrors [`guard_wav_len`]'s whole-second boundary.
-fn guard_opus_len(total_samples: u64) -> Result<()> {
-    let secs = total_samples / u64::from(crate::recorder::SAMPLE_RATE);
-    if secs > MAX_DIAR_SECS {
+/// Compare channel samples directly so the first sample past three hours
+/// is rejected before either a WAV analysis or an Opus decode.
+fn guard_recording_len(samples: u64, sample_rate: u32) -> Result<()> {
+    if sample_rate == 0 {
+        bail!("invalid recording sample rate");
+    }
+    if samples > MAX_DIAR_SECS * u64::from(sample_rate) {
         bail!(
             "запись слишком длинная для анализа (> {} ч)",
             MAX_DIAR_SECS / 3600
@@ -552,10 +542,9 @@ fn run_sidecar(
         .arg("--seg")
         .arg(seg)
         .arg("--emb")
-        .arg(emb);
-    if num_speakers > 0 {
-        cmd.arg("--num-speakers").arg(num_speakers.to_string());
-    }
+        .arg(emb)
+        .arg("--num-speakers")
+        .arg(num_speakers.to_string());
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -684,9 +673,7 @@ fn filter_and_renumber(
 pub fn align_all(utts: &[Utterance], segments: &[DiarSegment]) -> Vec<Option<i32>> {
     let mut result = vec![None; utts.len()];
     for (idx, s, e) in system_windows(utts) {
-        if idx < result.len() {
-            result[idx] = max_overlap_speaker(s, e, segments);
-        }
+        result[idx] = max_overlap_speaker(s, e, segments);
     }
     result
 }
@@ -698,9 +685,7 @@ pub fn align_all(utts: &[Utterance], segments: &[DiarSegment]) -> Vec<Option<i32
 pub fn align_all_speakers(utts: &[Utterance], segments: &[DiarSegment]) -> Vec<Vec<i32>> {
     let mut result = vec![Vec::new(); utts.len()];
     for (idx, start, end) in system_windows(utts) {
-        if idx < result.len() {
-            result[idx] = overlap_speakers(start, end, segments);
-        }
+        result[idx] = overlap_speakers(start, end, segments);
     }
     result
 }
@@ -861,11 +846,15 @@ mod tests {
         let segs = [seg(0, 2000, 0), seg(2000, 5000, 1)];
         let utts = [
             utt("mic", Some(100)),     // → None (caller = «Вы»)
-            utt("system", Some(200)),  // window [200,2200)→ mostly sp0
+            utt("system", Some(200)),  // window [200,3000) → sp0 and sp1, mostly sp0
             utt("system", Some(3000)), // window [3000,..)→ sp1
         ];
         let a = align_all(&utts, &segs);
         assert_eq!(a, vec![None, Some(0), Some(1)]);
+        assert_eq!(
+            align_all_speakers(&utts, &segs),
+            vec![vec![], vec![0, 1], vec![1]]
+        );
     }
 
     #[test]
@@ -956,28 +945,30 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         let path = dir.join("system.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: crate::recorder::SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(&path, spec).unwrap();
-        for sample in [1i16, -2, 3] {
-            writer.write_sample(sample).unwrap();
-        }
-        writer.finalize().unwrap();
+        crate::session_audio::write_test_wav(&path, [1, -2, 3], crate::recorder::SAMPLE_RATE);
         let prepared = prepare_system_audio_in(dir).unwrap();
         assert!(prepared._temp.is_none());
         assert_eq!(prepared.wav, path);
     }
 
     #[test]
-    fn guard_opus_len_matches_whole_second_limit_and_rejects_missing_audio() {
-        let rate = u64::from(crate::recorder::SAMPLE_RATE);
-        assert!(guard_opus_len(MAX_DIAR_SECS * rate + rate - 1).is_ok());
-        assert!(guard_opus_len((MAX_DIAR_SECS + 1) * rate).is_err());
+    fn wav_and_opus_reject_the_first_sample_past_the_limit() {
+        for rate in [crate::recorder::SAMPLE_RATE, 48_000] {
+            let limit = MAX_DIAR_SECS * u64::from(rate);
+            assert!(guard_recording_len(limit, rate).is_ok());
+            assert!(guard_recording_len(limit + 1, rate).is_err());
+            assert!(guard_recording_len(limit + u64::from(rate) / 2, rate).is_err());
+        }
+        assert!(guard_recording_len(1, 0).is_err());
         let tmp = tempfile::tempdir().unwrap();
         assert!(prepare_system_audio_in(tmp.path()).is_err());
+        let wav = tmp.path().join("system.wav");
+        // 2 Hz keeps this WAV small while exercising a half-second excess.
+        let mut samples = vec![1; MAX_DIAR_SECS as usize * 2];
+        crate::session_audio::write_test_wav(&wav, samples.iter().copied(), 2);
+        assert!(guard_wav_len(&wav).is_ok());
+        samples.push(1);
+        crate::session_audio::write_test_wav(&wav, samples.iter().copied(), 2);
+        assert!(guard_wav_len(&wav).is_err());
     }
 }
