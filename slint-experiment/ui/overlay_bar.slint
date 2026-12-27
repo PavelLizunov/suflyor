@@ -115,9 +115,6 @@ component Chip inherits Rectangle {
         if root.has-icon : IconSlot {
             icon: root.icon;
             tint: active ? accent : Theme.text-secondary;
-            glyph-size: 14px;
-            slot-width: 14px;
-            slot-height: 22px;
         }
         if root.label != "" : Text {
             text: label;
@@ -222,16 +219,12 @@ component LockChip inherits Rectangle {
     // static state, distinct from the shaking "tiles held back" listening mode.
     in property <bool> deep: false;
     in property <string> a11y;
-    in property <bool> managed: false;
     // The full 1280px bar has no spare width once live tiles add their
     // controls. Keep the state explicit, but use the short label in that
     // deterministic tight layout instead of letting Slint clip this text
     // under the following action chips.
     in property <bool> tight: false;
-    // 0 = normal, 1 = listening, 2 = deep. Rust owns the durable transition.
-    in property <int> mode: 0;
     in property <color> accent: root.deep ? Theme.danger : #f59e0b;
-    callback mode-selected(int);
     callback menu-opened(length, length);
     property <bool> phase: false;
 
@@ -335,9 +328,6 @@ component LiveChip inherits Rectangle {
         if root.has-icon : IconSlot {
             icon: root.icon;
             tint: active ? accent : Theme.text-secondary;
-            glyph-size: 14px;
-            slot-width: 14px;
-            slot-height: 22px;
         }
         if root.label != "" : Text {
             text: label;
@@ -418,9 +408,6 @@ component RecordBtn inherits Rectangle {
         if root.has-icon : IconSlot {
             icon: root.icon;
             tint: root.recording ? Theme.danger : Theme.text-secondary;
-            glyph-size: 14px;
-            slot-width: 14px;
-            slot-height: 22px;
         }
         Text {
             text: root.label;
@@ -435,7 +422,6 @@ component RecordBtn inherits Rectangle {
             tint: root.locked ? Theme.danger : Theme.warning;
             glyph-size: 12px;
             slot-width: 12px;
-            slot-height: 22px;
         }
     }
     TouchArea {
@@ -835,7 +821,6 @@ export component OverlayBarWindow inherits Window {
                         tint: Theme.accent;
                         glyph-size: 12px;
                         slot-width: 12px;
-                        slot-height: 22px;
                     }
                     Text {
                         // I1/I4 — a verified stealth failure overrides the
@@ -967,10 +952,7 @@ export component OverlayBarWindow inherits Window {
                 unlocked: root.lock-icon-unlocked;
                 deep: root.deep-lock;
                 a11y: root.lock-a11y;
-                managed: root.lock-menu-managed;
                 tight: root.tight-open-tiles;
-                mode: root.deep-lock ? 2 : (root.suppress-tiles ? 1 : 0);
-                mode-selected(mode) => { root.lock-mode-selected(mode); }
                 menu-opened(x, y) => { root.lock-menu-opened(x, y); }
             }
             // 🗄 Session archive (also F7) — browse + search past sessions.
@@ -1013,7 +995,6 @@ export component OverlayBarWindow inherits Window {
             // which also hides this chip again.
             if root.open-tiles > 0 && !root.confirming : Chip {
                 label: @tr("close all");
-                a11y: @tr("close all");
                 accent: #fb7185;
                 clicked => { root.close-all-tiles-clicked(); }
             }
@@ -1035,7 +1016,6 @@ export component OverlayBarWindow inherits Window {
             }
             if !root.confirming : Chip {
                 label: @tr("+ tile ({})", root.open-tiles);
-                a11y: @tr("+ tile ({})", root.open-tiles);
                 accent: #f472b6;
                 clicked => { root.spawn-tile-clicked(); }
             }
@@ -1068,10 +1048,6 @@ export component OverlayBarWindow inherits Window {
             }
             // V0.8.0 (Поток B) — emergency restart, two-step like Quit. Use it
             // when the app/local AI gets stuck; settings (incl. stealth) survive.
-            // Label is the recycle EMOJI 🔄 (color-emoji font), NOT the text
-            // glyph ⟳ (U+27F3) — the latter renders as a missing-glyph box on
-            // the Slint+skia text-font fallback (same class as ✕, why Quit uses
-            // ASCII "X"). 🔄 renders fine (proven by tile.slint's regen button).
             if !root.restart-armed : Chip {
                 icon: @image-url("../assets/icons/restart.svg");
                 has-icon: true;
@@ -1124,9 +1100,7 @@ export component OverlayBarWindow inherits Window {
                 accent: #38bdf8;
                 clicked => { root.hide-to-tray-clicked(); }
             }
-            // Quit — two-step. Idle: a single ASCII "X" (Unicode ✕ renders
-            // as a missing-glyph box on the Slint+skia fallback). Armed:
-            // inline "Quit? [Yes] [No]" so a stray click can't kill the app.
+            // Confirm Quit inline so a stray click cannot close the app.
             if !root.quit-armed : Chip {
                 icon: @image-url("../assets/icons/x.svg");
                 has-icon: true;
@@ -1350,7 +1324,6 @@ export component OverlayBarWindow inherits Window {
                             tint: Theme.accent;
                             glyph-size: 12px;
                             slot-width: 12px;
-                            slot-height: 22px;
                         }
                         Text {
                             // I1/I4 — same translated stealth-failure override
@@ -1427,10 +1400,7 @@ export component OverlayBarWindow inherits Window {
                     unlocked: root.lock-icon-unlocked;
                     deep: root.deep-lock;
                     a11y: root.lock-a11y;
-                    managed: root.lock-menu-managed;
                     tight: true;
-                    mode: root.deep-lock ? 2 : (root.suppress-tiles ? 1 : 0);
-                    mode-selected(mode) => { root.lock-mode-selected(mode); }
                     menu-opened(x, y) => { root.lock-menu-opened(x, y); }
                 }
                 if root.questions-queue-visible : Chip {

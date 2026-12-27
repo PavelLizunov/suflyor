@@ -5476,6 +5476,7 @@ dependencies = [
  "ksni",
  "log",
  "overlay-backend",
+ "proc-macro2",
  "pulldown-cmark",
  "raw-window-handle",
  "rfd",

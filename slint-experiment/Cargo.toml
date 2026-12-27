@@ -180,6 +180,8 @@ clipboard-win = "5"
 zbus = { version = "5.19", default-features = false }
 
 [dev-dependencies]
+# Read Rust calls in the Settings reset guard without counting commented-out code.
+proc-macro2 = "1"
 # Exercise the actual patched calendar API in the host unit-test gate.
 i-slint-core = "=1.19.1"
 # i-slint-backend-testing is the OFFICIAL test framework (not

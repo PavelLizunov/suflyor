@@ -56,8 +56,32 @@ component StarMark inherits Rectangle {
     }
 }
 
-// `SelectableText` (ТЗ 2026-07-03) now lives in controls.slint — shared with the
-// transcript viewer (imported below).
+// A single selection can span multiple blocks. Keep the cursor in view while
+// dragging past the viewport, and expose the same byte offsets as a single block.
+component WholeAnswerSelection inherits ScrollView {
+    in property <string> text;
+    callback capture(int, int);
+    vertical-stretch: 1;
+    horizontal-stretch: 1;
+    min-height: 0px;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, answer.height);
+    answer := SelectableText {
+        width: root.visible-width;
+        text: root.text;
+        text-color: Theme.text-primary;
+        page-height: root.visible-height;
+        capture(anchor, cursor) => { root.capture(anchor, cursor); }
+        cursor-moved(y) => {
+            if (y + root.content-y < 0px) {
+                root.content-y = min(0px, max(root.visible-height - root.content-height, -y));
+            } else if (y + root.content-y > root.visible-height - Metrics.control-sm) {
+                root.content-y = min(0px, max(root.visible-height - root.content-height,
+                    root.visible-height - y - Metrics.control-sm));
+            }
+        }
+    }
+}
 
 // One row in a tile's «⋯» overflow popup — icon + label, hover-highlighted.
 component TileMenuRow inherits Rectangle {
@@ -553,13 +577,6 @@ export component TileWindow inherits Window {
                         }
                     }
                 }
-                // Phase E6 v9 — wrap buttons in fixed-min-width Rectangles
-                // with explicit TouchArea so the click target is larger
-                // than the default Slint Button intrinsic width. User
-                // reported "X не работает" on dragged tiles — root
-                // cause was pixel-perfect aim required (button ~15 px
-                // wide). Now each button is 44 px wide + 28 px tall so
-                // off-by-a-few-pixels clicks still land on the button.
                 // Pin button removed (audit #135): the `pinned` flag never
                 // actually protected a tile from "close all" / the live-tile
                 // cap, so the button was a misleading no-op. The property +
@@ -860,35 +877,13 @@ export component TileWindow inherits Window {
                     // User: "текст наслаивается друг на друге".
                     for block[i] in root.blocks: VerticalLayout {
 
-                        // H1
-                        if block.kind == 1 : SelectableText {
+                        // H1 to H3 share selection and capture behaviour.
+                        if block.kind >= 1 && block.kind <= 3 : SelectableText {
                             text: block.display-text;
                             source-text: block.text;
-                            font-size: Metrics.font-heading;
+                            font-size: block.kind == 1 ? Metrics.font-heading : block.kind == 2 ? 15px : 13px;
                             font-weight: 700;
-                            text-color: Theme.text-primary;
-                            wrap: word-wrap;
-                            capture(a, c) => { root.capture-selection(i, a, c); }
-                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
-                        }
-                        // H2
-                        if block.kind == 2 : SelectableText {
-                            text: block.display-text;
-                            source-text: block.text;
-                            font-size: 15px;
-                            font-weight: 700;
-                            text-color: Theme.text-secondary;
-                            wrap: word-wrap;
-                            capture(a, c) => { root.capture-selection(i, a, c); }
-                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
-                        }
-                        // H3
-                        if block.kind == 3 : SelectableText {
-                            text: block.display-text;
-                            source-text: block.text;
-                            font-size: 13px;
-                            font-weight: 700;
-                            text-color: Theme.text-secondary;
+                            text-color: block.kind == 1 ? Theme.text-primary : Theme.text-secondary;
                             wrap: word-wrap;
                             capture(a, c) => { root.capture-selection(i, a, c); }
                             selection-changed(selected) => { root.body-selection-changed(i, selected); }
@@ -1155,29 +1150,10 @@ export component TileWindow inherits Window {
                 }
             }
 
-            // R1/RS2 — whole-answer selection uses the standard scrollable TextEdit.
-            // Its cursor-position tracking auto-scrolls while the mouse is dragged
-            // below the viewport; the old SelectableText inside an outer ScrollView
-            // could only select the currently visible part. Hidden
-            // while EDITING a captured selection (capture-pending) — the editor below then gets the
-            // full space, so its «В память» save button can't be pushed off (the real RS2 bug: the
-            // big field + the editor + the button stacked past the window). min-height:0 so it takes
-            // only the leftover space here.
-            if root.select-mode && !root.capture-pending : TextEdit {
-                vertical-stretch: 1;
-                horizontal-stretch: 1;
-                min-height: 0px;
+            // Hide the selection field while the editor and Save button need the space.
+            if root.select-mode && !root.capture-pending : WholeAnswerSelection {
                 text: root.select-text;
-                read-only: true;
-                wrap: word-wrap;
-                font-size: Metrics.font-body;
-                key-pressed(e) => {
-                    if (e.modifiers.control && !e.modifiers.shift) {
-                        if (e.text == "с" || e.text == "С") { self.copy(); return accept; }
-                        if (e.text == "ф" || e.text == "Ф") { self.select-all(); return accept; }
-                    }
-                    return reject;
-                }
+                capture(a, c) => { root.capture-selection(-1, a, c); }
             }
 
             if root.has-unread-followup && !root.capture-pending : HorizontalLayout {

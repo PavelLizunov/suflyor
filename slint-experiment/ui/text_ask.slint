@@ -14,28 +14,8 @@
 
 import { LineEdit, Button, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { CloseButton, DragGrip, WindowHeader } from "controls.slint";
+import { WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
-
-component IconSlot inherits Rectangle {
-    in property <image> icon;
-    in property <color> tint: Theme.accent;
-    in property <length> glyph-size: 15px;
-    in property <length> slot-size: 18px;
-    width: slot-size;
-    height: slot-size;
-    horizontal-stretch: 0;
-
-    Image {
-        source: root.icon;
-        colorize: root.tint;
-        width: root.glyph-size;
-        height: root.glyph-size;
-        image-fit: contain;
-        x: (parent.width - self.width) / 2;
-        y: (parent.height - self.height) / 2;
-    }
-}
 
 export component TextAskWindow inherits Window {
     // std-widgets follow the active colour scheme instead of the light default.

@@ -26,6 +26,7 @@
 //!   they are out of scope (including them would false-positive).
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test asserts
 
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
 use std::fs;
 use std::path::Path;
 
@@ -103,6 +104,60 @@ fn function_body<'a>(rs_src: &'a str, name: &str) -> &'a str {
     &body[..end]
 }
 
+/// The three population routines are top-level functions with no return type.
+/// Tokens discard comments. Discard literals as well, including raw strings
+/// that might contain examples of the very calls we are looking for.
+fn reopen_code(source: &str, name: &str) -> String {
+    fn without_literals(tokens: TokenStream) -> TokenStream {
+        tokens
+            .into_iter()
+            .filter_map(|token| match token {
+                TokenTree::Literal(_) => None,
+                TokenTree::Group(g) => Some(TokenTree::Group(Group::new(
+                    g.delimiter(),
+                    without_literals(g.stream()),
+                ))),
+                other => Some(other),
+            })
+            .collect()
+    }
+    let items: Vec<_> = source
+        .parse::<TokenStream>()
+        .expect("parse Rust source")
+        .into_iter()
+        .collect();
+    for item in items.windows(4) {
+        if let [TokenTree::Ident(keyword), TokenTree::Ident(function), TokenTree::Group(args), TokenTree::Group(body)] =
+            item
+        {
+            if keyword == "fn"
+                && function == name
+                && args.delimiter() == Delimiter::Parenthesis
+                && body.delimiter() == Delimiter::Brace
+            {
+                return without_literals(body.stream()).to_string().replace(' ', "");
+            }
+        }
+    }
+    panic!("missing population routine {name}");
+}
+
+#[test]
+fn commented_out_or_quoted_resets_do_not_count() {
+    let source = r##"
+        fn populate_token_status() {
+            // win.set_stt_test_result(blank());
+            /* nested /* comment */ win.set_stt_test_result(blank()); */
+            let example = r#"win.set_stt_test_result(blank());"#;
+            if idle { win . set_mic_test_result (blank()); }
+        }
+        fn unrelated() { win.set_stt_test_result(blank()); }
+    "##;
+    let code = reopen_code(source, "populate_token_status");
+    assert!(!code.contains("win.set_stt_test_result("));
+    assert!(code.contains("win.set_mic_test_result("));
+}
+
 #[test]
 fn every_transient_status_prop_is_reset_on_reopen() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -110,11 +165,11 @@ fn every_transient_status_prop_is_reset_on_reopen() {
         .expect("read ui/settings_panel.slint");
     let rs = fs::read_to_string(root.join("src/bin/overlay_host/settings_controller.rs"))
         .expect("read settings_controller.rs");
-    let mut body = populate_body(&rs).to_owned();
+    let mut body = reopen_code(&rs, "populate_token_status");
     // Follow the exact helpers called on reopen, not unrelated action setters.
     for (call, module, function) in [
         (
-            "super::settings_model_speed::refresh(win, &c);",
+            "super::settings_model_speed::refresh(win,&c);",
             "settings_model_speed",
             "refresh",
         ),
@@ -127,13 +182,13 @@ fn every_transient_status_prop_is_reset_on_reopen() {
         assert!(body.contains(call), "missing reopen delegation: {call}");
         let helper = fs::read_to_string(root.join(format!("src/bin/overlay_host/{module}.rs")))
             .expect("read delegated population helper");
-        body.push_str(function_body(&helper, function));
+        body.push_str(&reopen_code(&helper, function));
     }
 
     let mut missing: Vec<String> = Vec::new();
     for prop in transient_string_props(&slint) {
         // Slint hyphen-name -> Rust setter: `ai-bearer-status` -> `set_ai_bearer_status(`.
-        let setter = format!("set_{}(", prop.replace('-', "_"));
+        let setter = format!("win.set_{}(", prop.replace('-', "_"));
         if !body.contains(&setter) {
             missing.push(format!(
                 "{prop} (expected `{setter}` in populate_token_status)"

@@ -156,8 +156,7 @@ export component TranscriptWindow inherits Window {
     in-out property <bool> confirm-rediar: false;
     // Progress / error line under the diarize controls.
     in-out property <string> diar-status: "";
-    // «Сколько собеседников (без вас)» — the PRIMARY control (auto is unreliable on VoIP
-    // audio). Default 2 (the common one-interviewer case).
+    // The host restores the saved speaker count or 0 (Auto) before showing the window.
     in-out property <int> speaker-count: 2;
     // The rename list, shown in «По голосам»: display id · label · colour.
     in-out property <[SpeakerRow]> speakers: [];
@@ -652,17 +651,11 @@ export component TranscriptWindow inherits Window {
                 // can't reference a conditional element from a function). Empty → stretch 0 so the
                 // "Transcript not saved" placeholder (above) fills instead; 0 rows render anyway.
                 lv := ListView {
-                    // Virtualized (only VISIBLE rows are instantiated) → the list height is no
-                    // longer bounded by the SW-renderer i16 (32767px) limit, so ALL utterances
-                    // show — no display cap. Per-row `max-height:120px` + clip still bounds any
-                    // single very long utterance.
+                    // Only visible rows are instantiated. The host separately caps
+                    // the display model to bound memory use for long recordings.
                     vertical-stretch: root.empty ? 0 : 1;
                     for line[i] in root.lines : Rectangle {
-                            // Баг5 — clamp + clip so ONE long utterance can't grow the
-                            // row unbounded; with TRANSCRIPT_DISPLAY_CAP this keeps the
-                            // un-virtualized list under the SW renderer's i16 (32767px)
-                            // coordinate limit (see the guard in aux_windows.rs). The
-                            // clipped tail is still in "Copy all".
+                            // Clip very long rows visually. Copying keeps the full line.
                             max-height: 120px;
                             clip: true;
                             // Active-line highlight (ТЗ2b) — the row whose timecode
@@ -807,9 +800,7 @@ export component TranscriptWindow inherits Window {
                     }
                 }
 
-                // ── Overflow footer (Баг5): the list is capped under the SW-renderer
-                // i16 limit; disclose the hidden tail so a long transcript isn't
-                // silently cut. "Copy all" still exports every line (full utterances).
+                // The host keeps a separate, uncapped list for Copy all.
                 if root.overflow-count > 0 : Text {
                     text: @tr("{} more lines not shown - use 'Copy all' for the full transcript", root.overflow-count);
                     font-size: Metrics.font-caption;

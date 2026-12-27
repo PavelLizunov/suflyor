@@ -679,6 +679,9 @@ msgstr "Копировать выделенное"
 msgid "Add selection to memory"
 msgstr "Выделенное в память"
 
+msgid "Select all"
+msgstr "Выделить всё"
+
 msgid "Copy"
 msgstr "Копировать"
 
@@ -1865,11 +1868,11 @@ msgstr "Та же, что отвечает (недоступно)"
 msgid "Which model looks at F8 screenshots. It is separate from the answer model: a local model can keep answering while images go to a model that understands them."
 msgstr "Какая модель смотрит скриншоты F8. Она отдельная от модели ответов: локальная модель продолжает отвечать, а картинки уходят в модель, которая их понимает."
 
-msgid "Screenshots use the OpenAI API connection and model set in AI providers. The answer and screenshot models stay independent."
-msgstr "Скриншоты идут через подключение и модель OpenAI API из вкладки AI-провайдеры. Модели для ответов и скриншотов выбираются независимо."
+msgid "Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both."
+msgstr "Для снимков экрана используется модель OpenAI API из настроек ИИ. Если вы используете OpenAI API и для ответов, смена модели повлияет на обе задачи."
 
-msgid "Screenshots use the Anthropic API connection and model set in AI providers. The answer and screenshot models stay independent."
-msgstr "Скриншоты идут через подключение и модель Anthropic API из вкладки AI-провайдеры. Модели для ответов и скриншотов выбираются независимо."
+msgid "Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both."
+msgstr "Для снимков экрана используется модель Anthropic API из настроек ИИ. Если вы используете Anthropic API и для ответов, смена модели повлияет на обе задачи."
 
 msgid "Speaker detection"
 msgstr "Определение говорящих"

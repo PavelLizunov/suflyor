@@ -422,9 +422,15 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains(
         "root.ai-provider-index = self.current-index;\n                                root.ai-provider-changed(self.current-index);"
     ));
-    assert!(ui.contains(
-        "root.vision-provider-index = self.current-index;\n                                root.vision-provider-changed(self.current-index);"
-    ));
+    let vision_binding = ui
+        .split_once("current-index <=> root.vision-provider-index;")
+        .expect("screenshot provider selection must update the shared index")
+        .1
+        .split_once('}')
+        .expect("screenshot provider handler")
+        .0;
+    assert!(vision_binding.contains("selected =>"));
+    assert!(vision_binding.contains("root.vision-provider-changed(self.current-index);"));
 
     assert_eq!(
         ui.matches("@tr(\"Version: {}\", root.app-version)").count(),
@@ -508,6 +514,24 @@ fn macos_mlx_models_are_opt_in_downloads_with_honest_state() {
     assert!(ui.contains("@tr(\"Download / Resume\")"));
     assert!(ui.contains("@tr(\"Enable for text\")"));
     assert!(ui.contains("@tr(\"Enable for Vision\")"));
+    // An installed model can fail on activation or while saving its route.
+    // A process that is still active must not mask the failure or block retry.
+    for role in ["text", "vision"] {
+        let status = ui
+            .split_once(&format!("text: root.mlx-{role}-checking ?"))
+            .expect("installation status")
+            .1
+            .split_once(';')
+            .expect("end of status binding")
+            .0;
+        let failed = status.find(&format!("root.mlx-{role}-failed ? @tr(\"Download or activation failed. Retry when ready.\")")).expect("actionable failure");
+        for state in ["active", "installed"] {
+            assert!(failed < status.find(&format!("root.mlx-{role}-{state} ?")).unwrap());
+        }
+        assert!(ui.contains(&format!(
+            "(!root.mlx-{role}-active || root.mlx-{role}-failed)"
+        )));
+    }
     assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == 4 : SettingsCard"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index == 6 : SettingsCard"));
     assert!(ui.contains("Download size: 4.52 GiB."));

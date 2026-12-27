@@ -195,11 +195,11 @@ Column {
     }
     C.SettingsCaption {
       visible: root.provider === 4
-      text: root.service ? root.service.tr("Screenshots use the OpenAI API connection and model set in AI providers. The answer and screenshot models stay independent.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both.", []) : ""
     }
     C.SettingsCaption {
       visible: root.provider === 5
-      text: root.service ? root.service.tr("Screenshots use the Anthropic API connection and model set in AI providers. The answer and screenshot models stay independent.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both.", []) : ""
     }
     C.WrapBlock {
       visible: root.provider === 6
