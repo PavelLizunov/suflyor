@@ -1,9 +1,6 @@
 //! Host-side route boundary for the one-resident-model macOS MLX sidecar.
 
-use super::{
-    markdown, AskRoute, MarkdownBlock, ModelRc, MonitorHint, RuntimeEvents, SharedString, TileKind,
-    TileSpec, TileWindow, VecModel,
-};
+use super::{AskRoute, MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use std::sync::Arc;
 
 static LIFECYCLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -135,33 +132,12 @@ pub(crate) fn start_mlx_for_unlock(
     Ok(())
 }
 
-fn mlx_runtime_error(is_ru: bool) -> &'static str {
+pub(crate) fn mlx_runtime_error(is_ru: bool) -> &'static str {
     if is_ru {
         "Не удалось запустить локальный AI. Проверьте установленную модель в Настройках."
     } else {
         "Couldn't start local AI. Check the installed model in Settings."
     }
-}
-
-pub(crate) fn show_mlx_runtime_error(weak: slint::Weak<TileWindow>, is_ru: bool) {
-    let message = mlx_runtime_error(is_ru);
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(tile) = weak.upgrade() {
-            tile.set_followup_busy(false);
-            tile.set_source_label(SharedString::from(if is_ru {
-                "ai · ошибка"
-            } else {
-                "ai · error"
-            }));
-            tile.set_blocks(ModelRc::new(VecModel::from(vec![MarkdownBlock {
-                kind: markdown::kind::PARAGRAPH,
-                text: SharedString::from(message),
-                display_text: SharedString::from(message),
-                lang: SharedString::from(""),
-                marked: false,
-            }])));
-        }
-    });
 }
 
 pub(crate) fn spawn_mlx_runtime_error(

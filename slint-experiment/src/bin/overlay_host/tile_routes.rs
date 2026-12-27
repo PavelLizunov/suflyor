@@ -1,29 +1,13 @@
-//! The per-tile ask ROUTE model carved out of `tile_ask.rs` (the `tile_ask`
-//! split — see `docs/overlay-host-modular-structure-current.md`, "P1: разрезать
-//! tile_ask.rs"). `AskRoute` (Text / Vision / Cloud) + its endpoint/token
-//! resolution, the per-tile MUTABLE `LiveRoute` (sticky-cloud after 🧠), and
-//! `live_route`. Pure config-driven routing — no UI, no network. Reached from
-//! `tile_ask.rs` + the other tile modules through the `use tile_routes::*;`
-//! re-export.
-//!
-//! NOTE (§7): only the crate-root symbols used are imported below; the `impl`
-//! methods are `pub(crate)` (were private) so the ask entrypoints — now in a
-//! SIBLING module — can still call `route.endpoint()` / `.max_tokens()`.
+//! Resolve text, screenshot and explicit cloud requests independently.
 use super::{vision, Rc, AI_STREAM_MAX_TOKENS};
 
-/// V0.8.0 (Поток D) — which AI endpoint an ask/follow-up/regenerate routes to.
-/// Replaces the old `use_vision: bool` so the three routes are explicit and the
-/// compiler enforces exhaustive handling (no silent bool transposition across
-/// the ~9 call sites of the central ask fns).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AskRoute {
     /// Default text model (local or cloud per `ai_provider`).
     Text,
     /// Vision endpoint — the stored conversation carries the screenshot (F8).
     Vision,
-    /// One-shot CLOUD escalation: the smart `prep_model` on the cloud bridge,
-    /// IGNORING `ai_provider`. For a single hard question without flipping the
-    /// persistent provider. Stronger reasoning, NOT live web.
+    /// The configured cloud endpoint, including a subscription when selected.
     Cloud,
 }
 
@@ -73,10 +57,6 @@ impl AskRoute {
             AskRoute::Vision => vision::VISION_MAX_TOKENS,
             AskRoute::Text | AskRoute::Cloud => AI_STREAM_MAX_TOKENS,
         }
-    }
-    /// True when the request carries a screenshot (journal flag).
-    pub(crate) fn attaches_screenshot(self) -> bool {
-        matches!(self, AskRoute::Vision)
     }
 }
 

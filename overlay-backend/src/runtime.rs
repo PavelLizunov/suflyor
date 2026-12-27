@@ -1760,8 +1760,7 @@ pub async fn ask_stream_loop(
     // zero the JOURNALED cost (mirrors reask_last / manual_spawn_tile).
     // `cost_microcents` maps an unknown local model id to Sonnet pricing, so a
     // non-zeroed `micro` would persist a phantom cost into the markdown export
-    // + debrief tally. The live meter is zeroed separately by the caller's
-    // `cost_apply` closure; billed cloud is unchanged.
+    // + debrief tally. The live meter receives the same amount below.
     let micro = if cost_free { 0 } else { micro };
     // Host-provided closure: lock rt, add micro to session_cost,
     // return new total in USD. Single call, FnOnce, no re-entry.

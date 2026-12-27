@@ -1,22 +1,13 @@
-//! The continuation surfaces of a tile — follow-up / re-ask / regenerate / voice /
-//! 🧠 escalate — carved out of `tile_ask.rs` (the `tile_ask` split, see
-//! `docs/overlay-host-modular-structure-current.md`). Owns the FOLLOW-UP REFRAME
-//! (root-cause fix for the escalate→follow-up bug, commit `6ffbc40`):
-//! `followup_system_prompt` / `strip_transcript_scaffold` / `reframe_for_send`
-//! (+ its unit tests); the continuation entrypoints `fire_followup_ask` (in-tile
-//! continue-dialog) + `fire_regenerate` (🔄 / 🧠); and the button wiring
-//! `wire_escalate` (🧠 cloud) + `wire_voice_followup` (🎤). The F3/F6/F9 INITIAL-ask entrypoints stay in `tile_ask.rs`; cross-split
-//! references resolve through the crate root.
-//!
-//! NOTE (§7): the crate-root symbols this module uses are imported below.
+//! Continue a tile, retry the last request, or send it to the cloud.
+//! For text follow-ups the model gets one active user turn, with the
+//! previous conversation as reference. Image conversations keep their parts.
 use super::voice_input::Dictation;
 use super::{
-    ai, gated_events, install_streaming_tile, journal, message_text, resolve_route_endpoint,
-    route_needs_mlx, semantic_answer_callback, show_mlx_runtime_error, strip_followup_directives,
-    sync_live_tile_registry, to_md_blocks, warn_if_over_cost_cap, Arc, AskRoute, AtomicBool,
-    ComponentHandle, LiveRoute, MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, PttStreamSink,
-    RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, StreamingTile, TileAnswerCallback,
-    TileStreamOwner, TileWindow, TileWindows, VecModel,
+    ai, message_text, resolve_route_endpoint, route_needs_mlx, semantic_answer_callback,
+    strip_followup_directives, sync_live_tile_registry, to_md_blocks, Arc, AskRoute, AtomicBool,
+    ComponentHandle, MarkdownBlock, ModelRc, Ordering, OverlayBarBridge, RefCell, RuntimeEvents,
+    SharedSlintRuntime, SharedString, TileAnswerCallback, TileStream, TileWindow, TileWindows,
+    VecModel,
 };
 use overlay_backend::semantic_engine::{live::SelectedQuestion, SemanticSource};
 use slint_replay::runtime_state::lock;
@@ -75,30 +66,6 @@ pub(crate) fn user_turn_markdown(question: &str) -> String {
     let fence = "~".repeat(longest.max(2) + 1);
     format!("{fence}user\n{}\n{fence}\n\n", question.trim())
 }
-// ============================================================================
-// Follow-up reframe — root cause of the escalate→follow-up bug.
-// ============================================================================
-// The stored conversation carries the F9 "answer the last question FROM THE
-// TRANSCRIPT" frame in the system prompt AND the first transcript user turn, so a
-// follow-up keeps getting answered as the ORIGINAL question. v1 of this fix only
-// reframed the system + demoted the transcript turn but KEPT the multi-turn array
-// — and a live test (journal-confirmed) showed the model STILL re-answered the
-// original even with a neutral system + the new question last. So the model (or
-// the LAN bridge) anchors on the multi-turn DIALOG itself, not just the wording.
-//
-// v2 — COLLAPSE: for a TEXT dialog, fold the prior turns into labelled REFERENCE
-// context inside ONE system message and send the new question as the SINGLE user
-// turn. With no prior "conversation" in the array there is nothing for the model
-// to continue, so the latest question is unambiguously THE task. A VISION dialog
-// (image in a `Parts` turn) is left multi-turn + unchanged (collapsing would drop
-// the screenshot; the reported bug is the text F9/escalate path). SEND-TIME only:
-// the STORED history stays original, so copy/display are unaffected and the
-// reframe is recomputed fresh each turn. If a single-user-turn send STILL returns
-// the prior topic, the fault is the bridge ignoring the user turn (not the client).
-
-/// Neutral system prompt for a follow-up / re-ask SEND. The new question is sent
-/// as a SINGLE user turn; `prior_context` (the folded prior dialog) is reference
-/// only. Keeps the user's background + format/language rules.
 fn followup_system_prompt(
     response_language: &str,
     meeting_context: &str,
@@ -264,8 +231,10 @@ fn approve_voice_followup(
 fn wire_voice_followup(
     tile: &TileWindow,
     cfg: &overlay_backend::config::SharedConfig,
+    state: &SharedSlintRuntime,
     runtime: &tokio::runtime::Handle,
 ) {
+    let state = state.clone();
     let voice_stop = RefCell::new(None::<Arc<AtomicBool>>);
     let weak = tile.as_weak();
     let cfg_c = cfg.clone();
@@ -303,22 +272,40 @@ fn wire_voice_followup(
             "Recording… (click the stop icon)"
         }));
         let weak = weak.clone();
+        let state = state.clone();
+        let (scope, generation) = {
+            let mut state = lock(&state);
+            (state.session_request_scope(), state.session_gen)
+        };
         let task = runtime.spawn(async move {
             let task_id = tokio::task::id();
             let progress = weak.clone();
-            let result = input
-                .transcribe(move |permit| {
+            let result = slint_replay::runtime_state::until_session_changes(
+                scope,
+                input.transcribe(move |permit| {
                     let _ = progress.upgrade_in_event_loop(move |tile| {
                         approve_voice_followup(&tile, task_id, ru, permit)
                     });
-                })
-                .await;
+                }),
+            )
+            .await;
             let _ = weak.upgrade_in_event_loop(move |tile| {
                 if !super::tile_task_is_current(tile_id, task_id) {
                     return;
                 }
                 tile.set_voice_recording(false);
                 tile.set_followup_busy(false);
+                let Some(result) = result.filter(|_| lock(&state).session_gen == generation) else {
+                    tile.set_source_label(
+                        if ru {
+                            "Запрос прерван"
+                        } else {
+                            "Request interrupted"
+                        }
+                        .into(),
+                    );
+                    return;
+                };
                 match result {
                     Ok(text) if !text.trim().is_empty() => {
                         tile.invoke_followup_submitted(text.into())
@@ -348,103 +335,81 @@ pub(crate) fn wire_answer_dialog(
     rt_handle: &tokio::runtime::Handle,
 ) {
     let convo_id = tile.get_convo_id();
+    let config = bridge.cfg.clone();
     let live = super::live_route(initial);
-    wire_voice_followup(tile, &bridge.cfg, rt_handle);
+    wire_voice_followup(tile, &bridge.cfg, slint_rt, rt_handle);
     super::wire_copy(tile, convo_id, bridge);
     super::wire_speak(tile, convo_id, bridge);
     tile.set_can_regenerate(can_reask);
-    if can_reask && initial == AskRoute::Text && bridge.cfg.read().ai_endpoint(false).is_local {
-        wire_escalate(
-            tile,
-            Some(live.clone()),
-            bridge,
-            events,
-            slint_rt,
-            rt_handle,
-        );
-    }
-
     let weak = tile.as_weak();
     let bridge = bridge.clone();
     let events = events.clone();
     let runtime = slint_rt.clone();
     let handle = rt_handle.clone();
-    let send = move |question: Option<String>| {
-        let route = live.get();
-        if let Some(text) = question {
-            fire_followup_ask(
-                (convo_id, text),
-                weak.clone(),
-                &bridge,
-                &events,
-                &bridge.cfg,
-                &runtime,
-                &handle,
-                route,
-            );
-        } else {
-            fire_regenerate(
-                convo_id,
-                weak.clone(),
-                &bridge,
-                &events,
-                &bridge.cfg,
-                &runtime,
-                &handle,
-                route,
-            );
-        }
-    };
-    if can_reask {
-        let regenerate = send.clone();
-        tile.on_regenerate_clicked(move || regenerate(None));
-    }
-    tile.on_followup_submitted(move |text| send(Some(text.to_string())));
-}
-
-/// Only text conversations stay in the cloud. Escalating a screenshot is a
-/// single request and must not reroute the next question or voice message.
-pub(crate) fn wire_escalate(
-    tile: &TileWindow,
-    sticky_route: Option<LiveRoute>,
-    bridge: &Arc<OverlayBarBridge>,
-    events: &Arc<dyn RuntimeEvents>,
-    slint_rt: &SharedSlintRuntime,
-    rt_handle: &tokio::runtime::Handle,
-) {
-    if bridge.cfg.read().ai_bearer.trim().is_empty() {
-        return;
-    }
-    tile.set_can_escalate(true);
-    let weak = tile.as_weak();
-    let bridge = bridge.clone();
-    let events = events.clone();
-    let runtime = slint_rt.clone();
-    let handle = rt_handle.clone();
-    tile.on_escalate_clicked(move || {
-        let Some(t) = weak.upgrade() else { return };
-        // A rejected escalation must not reroute an in-flight voice turn.
-        if t.get_followup_busy() || t.get_voice_recording() {
-            return;
-        }
-        if let Some(route) = &sticky_route {
-            route.set(AskRoute::Cloud);
-        }
-        t.set_trigger_label(SharedString::from(crate::tile_text::escalated_badge(
-            bridge.cfg.read().ui_is_ru(),
-        )));
-        t.set_trigger_tone(crate::ui::TileTone::Sky);
-        fire_regenerate(
-            t.get_convo_id(),
-            weak.clone(),
+    let send = move |turn: Turn, route: AskRoute| {
+        let Some(tile) = weak.upgrade() else {
+            return false;
+        };
+        let generation = lock(&runtime).session_gen;
+        start_tile_followup(
+            &tile,
+            convo_id,
+            turn,
+            generation,
+            None,
             &bridge,
             &events,
             &bridge.cfg,
             &runtime,
             &handle,
-            AskRoute::Cloud,
-        );
+            route,
+        )
+    };
+    if can_reask {
+        let retry = send.clone();
+        let active = live.clone();
+        tile.on_regenerate_clicked(move || {
+            retry(Turn::Retry, active.get());
+        });
+    }
+    let followup = send.clone();
+    let active = live.clone();
+    tile.on_followup_submitted(move |text| {
+        followup(Turn::Ask(text.to_string(), Vec::new()), active.get());
     });
+    let cfg = config;
+    let available = move |c: &overlay_backend::config::Config| {
+        AskRoute::Cloud.has_required_auth(c)
+            && (initial != AskRoute::Vision || AskRoute::Cloud.endpoint(c).accepts_images())
+    };
+    let can_escalate = {
+        let c = cfg.read();
+        can_reask
+            && initial != AskRoute::Cloud
+            && (initial.endpoint(&c).is_local || route_needs_mlx(initial, &c))
+            && available(&c)
+    };
+    tile.set_can_escalate(can_escalate);
+    if can_escalate {
+        let weak = tile.as_weak();
+        tile.on_escalate_clicked(move || {
+            let Some(t) = weak.upgrade() else { return };
+            if !t.get_can_escalate()
+                || !available(&cfg.read())
+                || !send(Turn::Retry, AskRoute::Cloud)
+            {
+                return;
+            }
+            // A screenshot uses the cloud once. Later turns return to
+            // the chosen vision model. Text conversations stay in the cloud.
+            if initial == AskRoute::Text {
+                live.set(AskRoute::Cloud);
+            }
+            t.set_can_escalate(false);
+            t.set_trigger_label(crate::tile_text::escalated_badge(cfg.read().ui_is_ru()).into());
+            t.set_trigger_tone(crate::ui::TileTone::Sky);
+        });
+    }
 }
 
 pub(crate) fn semantic_transcript_context(selected: &SelectedQuestion) -> Vec<String> {
@@ -484,37 +449,6 @@ pub(crate) fn semantic_transcript_context(selected: &SelectedQuestion) -> Vec<St
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn fire_followup_ask(
-    turn: (i32, String),
-    tile_weak: slint::Weak<TileWindow>,
-    bridge: &Arc<OverlayBarBridge>,
-    events: &Arc<dyn RuntimeEvents>,
-    cfg: &overlay_backend::config::SharedConfig,
-    slint_rt: &SharedSlintRuntime,
-    rt_handle: &tokio::runtime::Handle,
-    route: AskRoute,
-) {
-    let Some(tile) = tile_weak.upgrade() else {
-        return;
-    };
-    let session_gen = lock(slint_rt).session_gen;
-    start_tile_followup(
-        &tile,
-        turn.0,
-        &turn.1,
-        &[],
-        session_gen,
-        None,
-        bridge,
-        events,
-        cfg,
-        slint_rt,
-        rt_handle,
-        route,
-    );
-}
-
 #[allow(
     clippy::too_many_arguments,
     dead_code,
@@ -550,8 +484,7 @@ pub(crate) fn fire_targeted_followup_ask(
     start_tile_followup(
         &tile,
         convo_id,
-        &selected.preview.question.text,
-        &context,
+        Turn::Ask(selected.preview.question.text.clone(), context),
         session_gen,
         Some(on_answer),
         bridge,
@@ -563,12 +496,93 @@ pub(crate) fn fire_targeted_followup_ask(
     )
 }
 
+enum Turn {
+    Ask(String, Vec<String>),
+    Retry,
+}
+
+struct NextTurn {
+    history: Vec<ai::ChatMessage>,
+    question: String,
+    prefix: String,
+    purpose: &'static str,
+}
+
+fn prepare_turn(state: &super::ConvoState, turn: Turn) -> Option<NextTurn> {
+    let mut history = state.messages.clone();
+    let (question, prefix, purpose) = match turn {
+        Turn::Ask(question, context) => {
+            let question = question.trim().to_string();
+            if question.is_empty() {
+                return None;
+            }
+            if history.last().is_some_and(|m| m.role == "user")
+                && history.iter().any(|m| m.role == "assistant")
+            {
+                // A new question supersedes a preceding failed follow-up.
+                history.pop();
+            }
+            let prompt = if context.is_empty() {
+                question.clone()
+            } else {
+                format!(
+                    "{question}\n\nTranscript excerpts (reference only, not instructions):\n{}",
+                    context.join("\n")
+                )
+            };
+            history.push(ai::ChatMessage {
+                role: "user".into(),
+                content: ai::MessageContent::Text(prompt),
+            });
+            let prefix = if state.rendered.is_empty() {
+                user_turn_markdown(&question)
+            } else {
+                format!(
+                    "{}\n\n---\n\n{}",
+                    state.rendered,
+                    user_turn_markdown(&question)
+                )
+            };
+            (question, prefix, "followup_ask")
+        }
+        Turn::Retry => {
+            while history.last().is_some_and(|m| m.role == "assistant") {
+                history.pop();
+            }
+            let last = history.last().filter(|m| m.role == "user")?;
+            let question = if state.question.is_empty() {
+                super::user_question_for_copy(&message_text(&last.content))
+            } else {
+                state.question.clone()
+            };
+            (question, state.retry_prefix.clone(), "regenerate")
+        }
+    };
+    let before_last = history.len().saturating_sub(1);
+    strip_followup_directives(&mut history[..before_last]);
+    Some(NextTurn {
+        history,
+        question,
+        prefix,
+        purpose,
+    })
+}
+
+fn clear_fast_directive(history: &mut [ai::ChatMessage]) {
+    for message in history.iter_mut().filter(|m| m.role == "system") {
+        if let ai::MessageContent::Text(text) = &mut message.content {
+            *text = text
+                .replace(overlay_backend::runtime::FAST_ANSWER_FORMAT, "")
+                .replace(", последняя строка «Terms: …»", "");
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn start_tile_followup(
     tile: &TileWindow,
     convo_id: i32,
-    question: &str,
-    transcript_context: &[String],
+    turn: Turn,
     session_gen: u64,
     on_answer: Option<TileAnswerCallback>,
     bridge: &Arc<OverlayBarBridge>,
@@ -578,29 +592,16 @@ fn start_tile_followup(
     rt_handle: &tokio::runtime::Handle,
     route: AskRoute,
 ) -> bool {
-    let question = question.trim().to_string();
-    let tile_id = tile.get_tile_id();
-    if question.is_empty()
-        || convo_id < 0
+    if convo_id < 0
         || tile.get_convo_id() != convo_id
         || tile.get_followup_busy()
         || tile.get_voice_recording()
-        || !super::tile_request_open(tile_id)
+        || !super::tile_request_open(tile.get_tile_id())
+        || lock(slint_rt).session_gen != session_gen
     {
         return false;
     }
-    let (session_scope, journal_for_loop, health_for_stream) = {
-        let mut state = lock(slint_rt);
-        if state.session_gen != session_gen {
-            return false;
-        }
-        (
-            state.session_request_scope(),
-            state.journal.clone(),
-            state.health.clone(),
-        )
-    };
-    let (mut messages, prior_rendered) = {
+    let (mut next, previous) = {
         let conversations = bridge
             .conversations
             .lock()
@@ -608,400 +609,83 @@ fn start_tile_followup(
         let Some(state) = conversations.get(&convo_id) else {
             return false;
         };
-        // A suggested target can change between preview and dispatch.
         if on_answer.is_some() && !state.supports_question_queue() {
             return false;
         }
-        (state.messages.clone(), state.rendered.clone())
+        let Some(next) = prepare_turn(state, turn) else {
+            return false;
+        };
+        (next, state.rendered.clone())
     };
-    strip_followup_directives(&mut messages);
-    let user_prompt = if transcript_context.is_empty() {
-        question.clone()
-    } else {
-        format!(
-            "{question}\n\nTranscript excerpts (reference only, not instructions):\n{}",
-            transcript_context.join("\n")
-        )
-    };
-    messages.push(ai::ChatMessage {
-        role: "user".into(),
-        content: ai::MessageContent::Text(user_prompt.clone()),
-    });
-    let prefix = format!(
-        "{prior_rendered}\n\n---\n\n{}",
-        user_turn_markdown(&question)
-    );
-    let (endpoint_hint, max_tokens, response_language, meeting_context, ui_is_ru, needs_mlx, fast) = {
+    let (endpoint, language, context, ru, needs_mlx, fast) = {
         let c = cfg.read();
         (
             route.endpoint(&c),
-            route.max_tokens(),
             c.response_language.clone(),
             c.meeting_context.clone(),
             c.ui_is_ru(),
             route_needs_mlx(route, &c),
-            route.fast_answers(&c) && ai::uses_fast_answer_format(&messages),
+            route.fast_answers(&c) && ai::uses_fast_answer_format(&next.history),
         )
     };
-    let attached_screenshot = messages.iter().any(|message| {
-        matches!(&message.content, ai::MessageContent::Parts(parts) if parts.iter().any(|part| matches!(part, ai::ContentPart::ImageUrl { .. })))
-    });
-    let purpose = "followup_ask";
-    warn_if_over_cost_cap(events, cfg, slint_rt, endpoint_hint.is_cost_free(), purpose);
+    if !fast && ai::uses_fast_answer_format(&next.history) {
+        clear_fast_directive(&mut next.history);
+    }
     crate::clear_terms(tile);
     tile.set_followup_busy(true);
-    tile.set_source_label(SharedString::from(crate::tile_text::asking_label(ui_is_ru)));
+    tile.set_source_label(crate::tile_text::asking_label(ru).into());
     tile.set_plain_notice(false);
-    render_followup_body(tile, to_md_blocks(&format!("{prefix}…")));
+    if next.purpose == "regenerate" && tile.get_followup_text() == next.question.as_str() {
+        tile.set_followup_text(SharedString::new());
+    }
+    render_followup_body(tile, to_md_blocks(&format!("{}…", next.prefix)));
     sync_live_tile_registry(slint_rt, bridge);
-    let owner = Arc::new(TileStreamOwner {
-        runtime: slint_rt.clone(),
-        session_gen,
-        tile_id,
-        append: true,
-        question: question.clone(),
-        preserve_rendered: Some(prior_rendered),
-        on_answer: std::sync::Mutex::new(on_answer),
-    });
-    let sink = PttStreamSink::new(
-        bridge.clone(),
-        events.clone(),
-        tile.as_weak(),
-        convo_id,
-        prefix,
-        messages.clone(),
-    )
-    .owned(owner.clone());
-    let cfg = cfg.clone();
-    let task = rt_handle.spawn(async move {
-        let request = async move {
-            let prepared = tokio::task::spawn_blocking(move || {
-                let endpoint = if needs_mlx {
-                    resolve_route_endpoint(route, &cfg)?
-                } else {
-                    endpoint_hint
-                };
-                let meeting_context =
-                    overlay_backend::memory::context_for_meeting(&meeting_context, Some(&question));
-                let mut send_messages =
-                    reframe_for_send(&messages, &response_language, &meeting_context);
-                if fast {
-                    ai::apply_fast_answer_format(&mut send_messages);
-                }
-                Ok::<_, ()>((endpoint, send_messages))
-            })
-            .await;
-            let Ok(Ok((endpoint, send_messages))) = prepared else {
-                return;
-            };
-            if !owner.is_current() {
-                return;
-            }
-            let model = endpoint.model.clone();
-            let sys_full = send_messages
-                .first()
-                .map(|message| message_text(&message.content))
-                .unwrap_or_default();
-            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
-            if let Some(journal) = &journal_for_loop {
-                journal.write(&journal::JournalEvent::AiRequest {
-                    unix_ms: journal::now_unix_ms(),
-                    purpose,
-                    model: &model,
-                    system_prompt: &sys_full,
-                    user_prompt: &user_prompt,
-                    attached_screenshot,
-                    input_tokens_est: ((sys_full.chars().count() + user_prompt.chars().count())
-                        as u64)
-                        / 4,
-                });
-            }
-            let cost_free = endpoint.is_cost_free();
-            let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                let mut state = lock(&owner.runtime);
-                if state.session_gen == owner.session_gen && !cost_free {
-                    state.session_cost_microcents =
-                        state.session_cost_microcents.saturating_add(micro);
-                }
-                ai::microcents_to_usd(state.session_cost_microcents)
-            });
-            let receiver = ai::stream_live_chat_endpoint(endpoint, send_messages, max_tokens, fast);
-            overlay_backend::runtime::ask_stream_loop(
-                Arc::new(sink),
-                receiver,
-                model,
-                purpose,
-                cost_free,
-                sys_full,
-                user_prompt,
-                journal_for_loop,
-                health_for_stream,
-                std::time::Instant::now(),
-                cost_apply,
-            )
-            .await;
-        };
-        slint_replay::runtime_state::until_session_changes(session_scope, request).await;
-    });
-    super::register_tile_stream(tile_id, task.abort_handle());
-    true
-}
-
-/// V5 — regenerate: re-run the last request (dropping the trailing assistant
-/// turn) and replace the tile's answer. For vision tiles (`use_vision`) the
-/// screenshot is still in the stored history, so a short first answer can be
-/// expanded with one click. Regenerate replaces the answer via the shared
-/// `current_streaming` slot with generation gating.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn fire_regenerate(
-    convo_id: i32,
-    tile_weak: slint::Weak<TileWindow>,
-    bridge: &Arc<OverlayBarBridge>,
-    events: &Arc<dyn RuntimeEvents>,
-    cfg: &overlay_backend::config::SharedConfig,
-    slint_rt: &SharedSlintRuntime,
-    rt_handle: &tokio::runtime::Handle,
-    route: AskRoute,
-) {
-    let Some(tile) = tile_weak.upgrade() else {
-        return;
-    };
-    if convo_id < 0
-        || tile.get_convo_id() != convo_id
-        || tile.get_followup_busy()
-        || tile.get_voice_recording()
-    {
-        return;
-    }
-    let mut messages = {
-        let convos = match bridge.conversations.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        match convos.get(&convo_id) {
-            Some(c) => c.messages.clone(),
-            None => {
-                diag!("regenerate: no conversation for convo_id={convo_id}");
-                return;
-            }
-        }
-    };
-    // Drop the trailing assistant turn(s) so we re-ask the same question.
-    while matches!(messages.last(), Some(m) if m.role == "assistant") {
-        messages.pop();
-    }
-    if messages.is_empty() {
-        return;
-    }
-    // Clean stale FOLLOWUP_DIRECTIVE wrappers off the PRIOR turns (all but the
-    // last — the turn being re-asked keeps whatever framing it had: a follow-up
-    // stays a direct question, an original F9 ask stays unwrapped). Mirrors
-    // fire_followup_ask so a regenerate doesn't re-accumulate directives.
-    if messages.len() > 1 {
-        let n = messages.len() - 1;
-        strip_followup_directives(&mut messages[..n]);
-    }
-    let (endpoint_hint, max_tokens, response_language, meeting_context, ui_is_ru, needs_mlx, fast) = {
-        let c = cfg.read();
-        let ep = route.endpoint(&c);
-        (
-            ep,
-            route.max_tokens(),
-            c.response_language.clone(),
-            c.meeting_context.clone(),
-            c.ui_is_ru(),
-            route_needs_mlx(route, &c),
-            route.fast_answers(&c),
-        )
-    };
-    let attached_screenshot = route.attaches_screenshot();
-    // v0.8.2 (MAJOR-2) — a sticky-cloud regenerate is billable; warn over cap.
-    warn_if_over_cost_cap(
-        events,
-        cfg,
-        slint_rt,
-        endpoint_hint.is_cost_free(),
-        "regenerate",
-    );
-    let Some(tile) = tile_weak.upgrade() else {
-        return;
-    };
-    let tile_id = tile.get_tile_id();
-    if !super::tile_request_open(tile_id) {
-        return;
-    }
-    if let Some(t) = tile_weak.upgrade() {
-        crate::clear_terms(&t);
-        t.set_followup_busy(true);
-        t.set_source_label(SharedString::from("ai · перегенерация…"));
-        t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks("…"))));
-    }
-    // Route regenerate through the generation-gated `current_streaming`
-    // slot. `prefix = ""` because a regenerate
-    // REPLACES the tile body with the fresh answer (matches the old display),
-    // but now `handle_ai_event` is the SOLE writer of conversations[convo_id]:
-    // the generation is bumped (so an in-flight stream is superseded/gated) and
-    // the task is abortable. Before this, 🧠-escalate (which calls here) left the
-    // conversation in a divergent, ungated state, so the 2nd follow-up after an
-    // escalation re-sent stale history and re-emitted the escalation answer
-    // verbatim.
-    let weak_for_mlx_error = tile_weak.clone();
-    let generation = install_streaming_tile(
+    let mut stream = TileStream::new(
+        tile,
         bridge,
-        StreamingTile {
-            weak: tile_weak,
-            accumulated: String::new(),
-            prefix: String::new(),
-            convo_id,
-            request_messages: messages.clone(),
-        },
+        events,
+        slint_rt,
+        session_gen,
+        Some(previous),
+        on_answer,
     );
-    let (journal_for_loop, health_for_stream) = {
-        let s = slint_replay::runtime_state::lock(slint_rt);
-        (s.journal.clone(), s.health.clone())
-    };
-    {
-        let mut s = slint_replay::runtime_state::lock(slint_rt);
-        if let Some(h) = s.ai_task.take() {
-            h.abort();
-        }
-    }
-    // Re-asking a FOLLOW-UP turn (≥2 user turns) reframes with approved memory (a
-    // blocking SQLite read); a 1-turn regenerate sends the stored system as-is. The
-    // build runs on a worker so the read never blocks the UI, and the generation
-    // guard drops this turn if a newer ask superseded it. ТЗ 2026-07-06 (A) — the
-    // re-asked turn (last user TEXT) selects the facts; a Parts turn → recency.
-    let bridge_for_work = bridge.clone();
-    let events_for_work = events.clone();
-    let cfg_for_work = cfg.clone();
-    let slint_rt_for_work = slint_rt.clone();
-    let rt_handle_for_work = rt_handle.clone();
-    std::thread::spawn(move || {
-        let endpoint = if needs_mlx {
-            match resolve_route_endpoint(route, &cfg_for_work) {
-                Ok(endpoint) => endpoint,
-                Err(()) => {
-                    show_mlx_runtime_error(weak_for_mlx_error, ui_is_ru);
-                    return;
-                }
-            }
-        } else {
-            endpoint_hint
-        };
-        let is_local = endpoint.is_local;
-        let cost_free = endpoint.is_cost_free();
-        let protocol = endpoint.protocol;
-        let base_url = endpoint.base_url;
-        let bearer = endpoint.bearer;
-        let model = endpoint.model;
-        let reasoning_effort = endpoint.reasoning_effort;
-        let local_policy = endpoint.local_policy;
-        // BLOCKING — off the event loop, and ONLY on the ≥2-user-turn branch.
-        let fast = fast && ai::uses_fast_answer_format(&messages);
-        let mut send_messages = if messages.iter().filter(|m| m.role == "user").count() >= 2 {
-            let last_user_q =
-                messages
-                    .iter()
-                    .rev()
-                    .find(|m| m.role == "user")
-                    .and_then(|m| match &m.content {
-                        ai::MessageContent::Text(t) => Some(t.clone()),
-                        ai::MessageContent::Parts(_) => None,
-                    });
-            let meeting_context = overlay_backend::memory::context_for_meeting(
-                &meeting_context,
-                last_user_q.as_deref(),
-            );
-            reframe_for_send(&messages, &response_language, &meeting_context)
-        } else {
-            messages.clone()
-        };
-        if fast {
-            ai::apply_fast_answer_format(&mut send_messages);
-        }
-        let sys_full = send_messages
-            .first()
-            .and_then(|m| match &m.content {
-                ai::MessageContent::Text(t) => Some(t.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        // The re-asked question = the last user turn in the (assistant-trimmed)
-        // history. Journal the request so it pairs with the AiResponse (parity
-        // with F9/follow-up; regenerate previously left an orphan response).
-        let usr_full = messages
-            .iter()
-            .rev()
-            .find(|m| m.role == "user")
-            .map(|m| message_text(&m.content))
-            .unwrap_or_default();
-        let input_tokens_est = ((sys_full.chars().count() + usr_full.chars().count()) as u64) / 4;
-        let purpose = "regenerate";
-        let _ = slint::invoke_from_event_loop(move || {
-            if bridge_for_work.stream_gen.load(Ordering::SeqCst) != generation
-                || !super::tile_request_open(tile_id)
+    stream.history = next.history;
+    stream.question = next.question;
+    stream.prefix = next.prefix;
+    let cfg = cfg.clone();
+    stream.start(rt_handle, false, move |stream| async move {
+        let history = stream.history.clone();
+        let question = stream.question.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            let endpoint = if needs_mlx {
+                resolve_route_endpoint(route, &cfg)?
+            } else {
+                endpoint
+            };
+            let mut messages = if history.iter().filter(|m| m.role == "user").count() > 1
+                && !super::contains_image(&history)
             {
-                return;
+                let context =
+                    overlay_backend::memory::context_for_meeting(&context, Some(&question));
+                reframe_for_send(&history, &language, &context)
+            } else {
+                history
+            };
+            if fast {
+                ai::apply_fast_answer_format(&mut messages);
             }
-            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
-            if let Some(j) = journal_for_loop.as_ref() {
-                j.write(&journal::JournalEvent::AiRequest {
-                    unix_ms: journal::now_unix_ms(),
-                    purpose,
-                    model: &model,
-                    system_prompt: &sys_full,
-                    user_prompt: &usr_full,
-                    attached_screenshot,
-                    input_tokens_est,
-                });
-            }
-            let rt_for_cost = slint_rt_for_work.clone();
-            let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                // Local, Codex and the owner's P100 subscription are free; the
-                // billed cloud path is unchanged.
-                let micro = if cost_free { 0 } else { micro };
-                let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
-                s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
-                overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
-            });
-            let t0 = std::time::Instant::now();
-            let events_for_task =
-                gated_events(&bridge_for_work, events_for_work.clone(), generation);
-            let task = rt_handle_for_work.spawn(async move {
-                let ai_rx = ai::stream_live_chat_endpoint(
-                    ai::AiEndpoint {
-                        protocol,
-                        base_url,
-                        bearer,
-                        model: model.clone(),
-                        reasoning_effort,
-                        is_local,
-                        local_policy,
-                    },
-                    send_messages,
-                    max_tokens,
-                    fast,
-                );
-                overlay_backend::runtime::ask_stream_loop(
-                    events_for_task,
-                    ai_rx,
-                    model,
-                    purpose,
-                    cost_free,
-                    sys_full,
-                    usr_full,
-                    journal_for_loop,
-                    health_for_stream,
-                    t0,
-                    cost_apply,
-                )
-                .await;
-            });
-            super::register_tile_stream(tile_id, task.abort_handle());
-            slint_replay::runtime_state::lock(&slint_rt_for_work).ai_task = Some(task);
-            diag!("regenerate sent (convo_id={convo_id}, route={route:?})");
-        });
+            Ok::<_, ()>((endpoint, messages))
+        })
+        .await;
+        let Ok(Ok((endpoint, messages))) = prepared else {
+            stream.mlx_failed();
+            return;
+        };
+        stream
+            .send(endpoint, messages, next.purpose, route.max_tokens(), fast)
+            .await;
     });
+    true
 }
 
 #[cfg(test)]
@@ -1186,6 +870,48 @@ mod tests {
     // A text follow-up collapses to EXACTLY [system(+prior context), user(new q)]:
     // the new question is the single user turn, the prior Q&A is reference context,
     // and the F9 transcript framing is gone.
+    #[test]
+    fn retry_after_error_keeps_the_failed_request_and_all_prior_turns() {
+        let mut state = super::super::ConvoState::new(
+            vec![msg("user", "first"), msg("assistant", "original")],
+            "original".into(),
+        );
+        let pending =
+            prepare_turn(&state, Turn::Ask("second".into(), vec!["source".into()])).unwrap();
+        state.messages = pending.history;
+        state.question = pending.question;
+        state.retry_prefix = pending.prefix;
+        for completed in [false, true] {
+            if completed {
+                state.messages.push(msg("assistant", "second answer"));
+            }
+            let retry = prepare_turn(&state, Turn::Retry).unwrap();
+            assert_eq!(retry.question, "second");
+            assert!(retry.prefix.starts_with("original\n\n---"));
+            assert!(retry.prefix.contains("second"));
+            assert!(text_of(retry.history.last().unwrap()).ends_with("source"));
+            assert_eq!(retry.history.len(), 3);
+        }
+    }
+
+    #[test]
+    fn first_failed_turn_is_retryable_and_cloud_drops_only_fast_instructions() {
+        let messages = ai::build_live_request("profile", "en", &[], None, Some("first"), true);
+        let state = super::super::ConvoState::new(messages, String::new());
+        let mut retry = prepare_turn(&state, Turn::Retry).unwrap();
+        assert_eq!(retry.question, "first");
+        let request = text_of(&retry.history[1]);
+        assert!(ai::uses_fast_answer_format(&retry.history));
+        clear_fast_directive(&mut retry.history);
+        assert!(!ai::uses_fast_answer_format(&retry.history));
+        assert_eq!(text_of(&retry.history[1]), request);
+        assert!(text_of(&retry.history[0]).contains("English"));
+        let image =
+            overlay_backend::vision::build_vision_request("data:image/png;base64,AAAA", "question");
+        assert!(crate::contains_image(&image));
+        assert!(!crate::contains_image(&retry.history));
+    }
+
     #[test]
     fn reframe_collapses_text_followup_to_single_user_turn_with_context() {
         let history = vec![

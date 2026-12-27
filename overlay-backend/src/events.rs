@@ -7,10 +7,7 @@
 //!   primary production adapter; routes `emit` channel names to Slint
 //!   property setters via `invoke_from_event_loop`, and `spawn_tile_full`
 //!   to the tile-spawn queue drained by the overlay-host UI timer.
-//! - `GenGatedEvents` / `PttStreamSink` in
-//!   `slint-experiment/src/bin/overlay_host/tile_controller.rs` —
-//!   specialised sinks for generation-gated tile spawns and
-//!   push-to-talk streaming.
+//! - TileStream in the Slint host binds a request to its original tile.
 //! - `Noop` (this file) — headless default for backend tests and
 //!   one-shot AI calls that don't need a UI sink.
 

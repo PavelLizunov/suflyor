@@ -752,11 +752,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         tile_seq: AtomicU64::new(0),
         spawn_generation: AtomicU64::new(0),
         auto_requests: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-        current_streaming: std::sync::Mutex::new(None),
         ai_in_flight: Arc::new(std::sync::atomic::AtomicI32::new(0)),
         conversations: std::sync::Mutex::new(std::collections::HashMap::new()),
         semantic_tiles: std::sync::Mutex::new(None),
-        stream_gen: Arc::new(AtomicU64::new(0)),
         transcript_preview: Default::default(),
         // Backdate so the first cap hit is visible immediately.
         last_cap_notice: std::sync::Mutex::new(
@@ -2675,12 +2673,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         fire_f6_manual_spawn(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
                     }
                 } else if command == "f9" {
-                    // Phase E3 slice 2 — F9 live AI ask via overlay-backend's
-                    // `ask_stream_loop`. Synchronously creates a placeholder
-                    // tile + registers it in the bridge's current_streaming
-                    // slot, then spawns the streaming AI task. Deltas land
-                    // back through the bridge's ai:event handler and update
-                    // the tile body live.
                     diag!("[overlay-host] F9 pressed — live ask streaming");
                     fire_f9_ask(
                         &hp_bridge,

@@ -1,65 +1,17 @@
-//! AI-ask INITIAL ENTRYPOINTS — the F3 / F6 / F9 hotkey actions that START a
-//! fresh ask. Originally carved out of `tile_controller.rs` (Wave 2 of the
-//! `tile_controller` split) and since slimmed by the `tile_ask` split (see
-//! `docs/overlay-host-modular-structure-current.md`): the route model, the cost
-//! helpers, the PTT flow, and the follow-up / escalate flow each moved to a
-//! sibling module, leaving this file the INITIAL-ask side only.
-//!
-//! This module owns:
-//!
-//! - `fire_f3_reask` — F3 reask of the last Q&A;
-//! - `fire_f6_manual_spawn` — F6 manual tile from the recent transcript;
-//! - `fire_f9_ask` — F9 / Shift+F9 / typed "✏ Написать" ask (the primary ask).
-//!
-//! Sibling split modules it leans on (reached through the crate root):
-//!
-//! - `tile_routes` — `AskRoute` (Text / Vision / Cloud) + its `impl`
-//!   (`endpoint` / `max_tokens` / `attaches_screenshot`), the per-tile mutable
-//!   `LiveRoute` (sticky-cloud after 🧠 / Shift+F9) + `live_route`;
-//! - `tile_followup` — `fire_followup_ask` (in-tile continue-dialog),
-//!   `fire_regenerate` (🔄 / 🧠), `wire_escalate` (🧠 cloud), `wire_voice_followup`
-//!   (🎤), and the send-time `reframe_for_send` (the escalate→
-//!   follow-up root-cause fix, commit `6ffbc40`);
-//! - `tile_ptt` — `fire_ptt_ask` (push-to-talk) and `ptt_tile_error`;
-//! - `voice_input` — recording, automatic stop and dictation;
-//! - `tile_cost` — `warn_if_over_cost_cap`, `cost_cap_reason`,
-//!   `select_recent_labeled`.
-//!
-//! What STAYS in `tile_controller.rs` (the STREAM-WRITE side — which messages
-//! get STORED — reached through the crate root): the `OverlayBarBridge` (the
-//! SOLE `handle_ai_event` conversation-writer, plus `store_conversation` /
-//! `drop_conversation` and the in-flight counters); `StreamingTile` /
-//! `ConvoState` / `SpawnTileRequest`; `install_streaming_tile` with
-//! `GenGatedEvents` / `gated_events` (the wrong-tile-race generation guard); and
-//! `PttStreamSink` / `PttSinkState` (the per-tile PTT stream SINK).
-//!
-//! SECURITY (unchanged): AI error tiles route the raw error chain through
-//! `classify_ai_error` → a generic message, so the local AI server's LAN IP:port
-//! can never leak into a screen-shared tile.
-//!
-//! Imports: explicit `use super::{…}` (narrowed from the original extraction
-//! glob).
+//! F3 and F6 produce completed tiles. F9, typed and queue questions
+//! open their own tile before preparing the prompt off the UI thread.
 use super::{
-    ai, apply_tile_hwnd_with_monitor, cost_cap_reason, gated_events, install_streaming_tile,
-    journal, present_tile_window, push_live_tile, resolve_route_endpoint, route_needs_mlx,
-    select_recent_labeled, semantic_answer_callback, semantic_transcript_context,
-    show_mlx_runtime_error, spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks,
+    ai, apply_tile_hwnd_with_monitor, cost_cap_reason, present_tile_window, push_live_tile,
+    resolve_route_endpoint, route_needs_mlx, select_recent_labeled, semantic_answer_callback,
+    semantic_transcript_context, spawn_mlx_runtime_error, sync_live_tile_registry, to_md_blocks,
     user_turn_markdown, wire_tile_drag, Arc, AskRoute, ComponentHandle, ModelRc, MonitorHint,
-    Ordering, OverlayBarBridge, OverlayBarWindow, PttStreamSink, RuntimeEvents, SharedSlintRuntime,
-    SharedString, StreamingTile, TileAnswerCallback, TileKind, TileSpec, TileStreamOwner,
-    TileWindow, TileWindows, VecModel, AI_STREAM_MAX_TOKENS, CONVO_SEQ, TILE_DISPLAY_SEQ,
+    Ordering, OverlayBarBridge, OverlayBarWindow, RuntimeEvents, SharedSlintRuntime, SharedString,
+    TileAnswerCallback, TileKind, TileSpec, TileStream, TileWindow, TileWindows, VecModel,
+    CONVO_SEQ, TILE_DISPLAY_SEQ,
 };
 use overlay_backend::semantic_engine::live::SelectedQuestion;
 use slint_replay::runtime_state::{lock, until_session_changes};
 
-/// Phase E3 slice 3 — F3 reask handler.
-///
-/// Snapshots SlintRuntime into ReaskInputs, spawns the ported
-/// `reask_last` async fn, applies the outcome writeback
-/// (session_cost plus last_qa) under the rt lock, then emits
-/// `cost:update` so the bar updates. Wire-for-wire equivalent of
-/// src-tauri's reask_last shim but using SlintEvents and
-/// SharedSlintRuntime instead of TauriEvents and SharedRuntime.
 pub(crate) fn fire_f3_reask(
     events: &Arc<dyn RuntimeEvents>,
     cfg: &overlay_backend::config::SharedConfig,
@@ -118,70 +70,31 @@ pub(crate) fn fire_f3_reask(
         }
         return;
     }
-    let events_c = events.clone();
-    let cfg_c = cfg.clone();
-    let rt_c = slint_rt.clone();
-    let request = async move {
-        let needs_mlx = {
-            let config = cfg_c.read();
-            route_needs_mlx(AskRoute::Text, &config)
-        };
-        let cfg_for_resolve = cfg_c.clone();
-        if needs_mlx
-            && !matches!(
-                tokio::task::spawn_blocking(move || {
-                    resolve_route_endpoint(AskRoute::Text, &cfg_for_resolve)
-                })
-                .await,
-                Ok(Ok(_))
-            )
-        {
-            spawn_mlx_runtime_error(&events_c, &cfg_c);
-            return;
-        }
-        let outcome = overlay_backend::runtime::reask_last(events_c.clone(), cfg_c, inputs).await;
-        if let Some(out) = outcome {
-            let total = {
-                let mut s = slint_replay::runtime_state::lock(&rt_c);
-                if s.session_gen != session_gen {
-                    return;
-                }
-                s.session_cost_microcents = s
-                    .session_cost_microcents
-                    .saturating_add(out.cost_microcents_delta);
-                s.last_question = Some(out.display_question);
-                s.last_answer = Some(out.answer_trimmed);
-                overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
-            };
-            events_c.emit("cost:update", serde_json::json!({ "session_usd": total }));
-        }
-    };
-    rt_handle.spawn(slint_replay::runtime_state::until_session_changes(
-        scope, request,
-    ));
+    run_manual(
+        ManualAsk::Reask(inputs),
+        events,
+        cfg,
+        slint_rt,
+        rt_handle,
+        scope,
+        session_gen,
+    );
 }
 
-/// Phase E3 slice 3 — F6 manual spawn handler.
-///
-/// Snapshots rt into ManualSpawnInputs (recent 8 labeled lines +
-/// last line + cost cap), spawns the ported `manual_spawn_tile`
-/// async fn, applies outcome writeback. Same shape as F3 reask.
 pub(crate) fn fire_f6_manual_spawn(
     events: &Arc<dyn RuntimeEvents>,
     cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
     rt_handle: &tokio::runtime::Handle,
 ) {
+    let (cap_usd, cost_free) = {
+        let c = cfg.read();
+        (c.max_session_cost_usd, c.ai_endpoint(false).is_cost_free())
+    };
     let (inputs, scope, session_gen) = {
-        let mut s = slint_replay::runtime_state::lock(slint_rt);
+        let mut s = lock(slint_rt);
         let recent = select_recent_labeled(&s.transcript, 8);
         let last_line = s.transcript.back().cloned();
-        // A cost-free route (local, Codex, the owner's P100 subscription) must
-        // not carry a monetary cap warning into the tile.
-        let (cap_usd, cost_free) = {
-            let c = cfg.read();
-            (c.max_session_cost_usd, c.ai_endpoint(false).is_cost_free())
-        };
         let cost_cap = if cost_free {
             None
         } else {
@@ -196,48 +109,89 @@ pub(crate) fn fire_f6_manual_spawn(
         };
         (inputs, s.session_request_scope(), s.session_gen)
     };
-    let events_c = events.clone();
-    let cfg_c = cfg.clone();
-    let rt_c = slint_rt.clone();
+    run_manual(
+        ManualAsk::Spawn(inputs),
+        events,
+        cfg,
+        slint_rt,
+        rt_handle,
+        scope,
+        session_gen,
+    );
+}
+
+enum ManualAsk {
+    Reask(overlay_backend::runtime::ReaskInputs),
+    Spawn(overlay_backend::runtime::ManualSpawnInputs),
+}
+
+fn run_manual(
+    ask: ManualAsk,
+    events: &Arc<dyn RuntimeEvents>,
+    cfg: &overlay_backend::config::SharedConfig,
+    runtime: &SharedSlintRuntime,
+    handle: &tokio::runtime::Handle,
+    scope: tokio::sync::watch::Receiver<()>,
+    generation: u64,
+) {
+    let events = events.clone();
+    let cfg = cfg.clone();
+    let runtime = runtime.clone();
     let request = async move {
-        let needs_mlx = {
-            let config = cfg_c.read();
-            route_needs_mlx(AskRoute::Text, &config)
-        };
-        let cfg_for_resolve = cfg_c.clone();
+        let needs_mlx = route_needs_mlx(AskRoute::Text, &cfg.read());
+        let resolve = cfg.clone();
         if needs_mlx
             && !matches!(
-                tokio::task::spawn_blocking(move || {
-                    resolve_route_endpoint(AskRoute::Text, &cfg_for_resolve)
-                })
+                tokio::task::spawn_blocking(move || resolve_route_endpoint(
+                    AskRoute::Text,
+                    &resolve
+                ))
                 .await,
                 Ok(Ok(_))
             )
         {
-            spawn_mlx_runtime_error(&events_c, &cfg_c);
+            spawn_mlx_runtime_error(&events, &cfg);
             return;
         }
-        let outcome =
-            overlay_backend::runtime::manual_spawn_tile(events_c.clone(), cfg_c, inputs).await;
-        if let Some(out) = outcome {
+        let result = match ask {
+            ManualAsk::Reask(inputs) => {
+                overlay_backend::runtime::reask_last(events.clone(), cfg, inputs)
+                    .await
+                    .map(|out| {
+                        (
+                            out.display_question,
+                            out.answer_trimmed,
+                            out.cost_microcents_delta,
+                        )
+                    })
+            }
+            ManualAsk::Spawn(inputs) => {
+                overlay_backend::runtime::manual_spawn_tile(events.clone(), cfg, inputs)
+                    .await
+                    .map(|out| {
+                        (
+                            out.display_question,
+                            out.answer_trimmed,
+                            out.cost_microcents_delta,
+                        )
+                    })
+            }
+        };
+        if let Some((question, answer, cost)) = result {
             let total = {
-                let mut s = slint_replay::runtime_state::lock(&rt_c);
-                if s.session_gen != session_gen {
+                let mut state = lock(&runtime);
+                if state.session_gen != generation || state.capture_stopping {
                     return;
                 }
-                s.session_cost_microcents = s
-                    .session_cost_microcents
-                    .saturating_add(out.cost_microcents_delta);
-                s.last_question = Some(out.display_question);
-                s.last_answer = Some(out.answer_trimmed);
-                overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
+                state.session_cost_microcents = state.session_cost_microcents.saturating_add(cost);
+                state.last_question = Some(question);
+                state.last_answer = Some(answer);
+                ai::microcents_to_usd(state.session_cost_microcents)
             };
-            events_c.emit("cost:update", serde_json::json!({ "session_usd": total }));
+            events.emit("cost:update", serde_json::json!({ "session_usd": total }));
         }
     };
-    rt_handle.spawn(slint_replay::runtime_state::until_session_changes(
-        scope, request,
-    ));
+    handle.spawn(until_session_changes(scope, request));
 }
 
 fn nothing_to_reask_copy(is_ru: bool) -> (String, String) {
@@ -265,104 +219,54 @@ fn fallback_question(is_ru: bool) -> &'static str {
     }
 }
 
-/// Stores a finished manual ask as the last question and answer, so F3 has
-/// something to re-ask. Sits inside the generation gate: a superseded stream
-/// is dropped before it reaches this sink. An answer that finished just before
-/// a newer ask replaced it may still be stored; it is a complete answer, and
-/// the newer ask overwrites it when it finishes.
-struct RememberAnswer {
-    inner: Arc<dyn RuntimeEvents>,
-    rt: SharedSlintRuntime,
-    question: String,
-    answer: std::sync::Mutex<String>,
-}
-
-impl RuntimeEvents for RememberAnswer {
-    fn tile_request_open(&self, label: &str) -> bool {
-        self.inner.tile_request_open(label)
-    }
-
-    fn emit(&self, channel: &str, payload: serde_json::Value) {
-        if channel == "ai:event" {
-            match payload.get("type").and_then(serde_json::Value::as_str) {
-                Some("delta") => {
-                    if let Some(text) = payload.get("text").and_then(serde_json::Value::as_str) {
-                        self.answer
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .push_str(text);
-                    }
-                }
-                Some("done") => {
-                    let answer = self
-                        .answer
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .trim()
-                        .to_string();
-                    if !answer.is_empty() {
-                        let mut s = slint_replay::runtime_state::lock(&self.rt);
-                        s.last_question = Some(self.question.clone());
-                        s.last_answer = Some(answer);
-                    }
-                }
-                _ => {}
-            }
+fn missing_cloud_auth_copy(is_ru: bool, route: AskRoute, typed: bool) -> (String, String) {
+    let action = if typed {
+        if is_ru {
+            "Текстовый вопрос".to_owned()
+        } else {
+            "Text question".to_owned()
         }
-        self.inner.emit(channel, payload);
-    }
-    fn spawn_tile_full(
-        &self,
-        spec: TileSpec,
-        monitor: MonitorHint,
-        stealth: bool,
-        kind: TileKind,
-    ) -> Result<String, String> {
-        self.inner.spawn_tile_full(spec, monitor, stealth, kind)
-    }
-}
-
-fn missing_cloud_auth_copy(is_ru: bool) -> (String, String) {
-    let cloud = crate::hotkeys::label("sf9");
+    } else {
+        crate::hotkeys::label(if route == AskRoute::Cloud {
+            "sf9"
+        } else {
+            "f9"
+        })
+    };
     if is_ru {
-        (
-            format!("Облачный запрос ({cloud})"),
-            format!("Облачный AI не настроен. Добавьте токен доступа в Настройки → AI-провайдеры и снова нажмите {cloud}."),
-        )
+        (action, "Проверьте доступ и выбранную модель в разделе «Настройки → AI-провайдеры». Затем повторите вопрос.".into())
     } else {
         (
-            format!("Cloud ask ({cloud})"),
-            format!("Cloud AI is not configured. Add its access token in Settings → AI providers, then press {cloud} again."),
+            action,
+            "Check access and the selected model in Settings → AI providers, then ask again."
+                .into(),
         )
     }
 }
 
-/// Phase E3 slice 2 — F9 ask handler.
-///
-/// Runs on the Slint UI thread (called from the hotkey poll Timer
-/// closure). Synchronously creates a placeholder TileWindow, registers
-/// its Weak in the bridge's `current_streaming` slot so subsequent
-/// `ai:event` payloads from `ask_stream_loop` land in this tile, then
-/// spawns a tokio task that:
-///   1. Snapshots cfg + transcript + screenshot under brief rt locks.
-///   2. Builds messages via `ai::build_request` (same prompt builder
-///      the src-tauri ask shim uses).
-///   3. Writes `JournalEvent::AiRequest`.
-///   4. Aborts any in-flight `ai_task` (rapid-F9 protection — matches
-///      src-tauri behavior).
-///   5. Starts `ai::stream_chat` → gets the receiver.
-///   6. Builds the `cost_apply` closure (locks rt, accumulates
-///      session_cost, returns new USD total).
-///   7. Spawns `overlay_backend::runtime::ask_stream_loop` which drives
-///      the stream + emits per-Delta `ai:event` payloads back through
-///      `SlintEvents` → `OverlayBarBridge::handle_ai_event` → tile
-///      body re-renders live.
-///
-/// Wire-parity invariants matched to src-tauri:
-/// - F9 always proceeds even when over budget (cost:cap-hit is a warn
-///   chip, not a gate).
-/// - last_screenshot is CONSUMED (taken) on F9 so it ships once.
-/// - In-flight ai_task aborted BEFORE the new spawn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn present_answer_tile(
+    tile: &TileWindow,
+    route: AskRoute,
+    can_reask: bool,
+    bridge: &Arc<OverlayBarBridge>,
+    events: &Arc<dyn RuntimeEvents>,
+    runtime: &SharedSlintRuntime,
+    handle: &tokio::runtime::Handle,
+    tiles: &TileWindows,
+    overlay: &slint::Weak<OverlayBarWindow>,
+) {
+    tile.set_convo_id(CONVO_SEQ.fetch_add(1, Ordering::Relaxed) as i32);
+    tile.set_followup_busy(true);
+    wire_tile_drag(tile);
+    super::wire_answer_close(tile, bridge, tiles);
+    super::wire_answer_dialog(tile, route, can_reask, bridge, events, runtime, handle);
+    present_tile_window(tile);
+    apply_tile_hwnd_with_monitor(tile);
+    push_live_tile(tiles, tile.clone_strong(), overlay);
+    sync_live_tile_registry(runtime, bridge);
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fire_f9_ask(
     bridge: &Arc<OverlayBarBridge>,
@@ -459,14 +363,31 @@ fn fire_f9_ask_inner(
     typed_question: Option<String>,
     semantic: Option<SemanticNewTile>,
 ) -> Option<i32> {
-    let semantic_scope = if let Some(semantic) = &semantic {
-        let mut state = lock(slint_rt);
-        if state.session_gen != semantic.session_gen {
+    let (generation, transcript, last_line) = {
+        let state = lock(slint_rt);
+        if state.capture_stopping
+            || semantic
+                .as_ref()
+                .is_some_and(|s| s.session_gen != state.session_gen)
+        {
             return None;
         }
-        Some(state.session_request_scope())
-    } else {
-        None
+        if typed_question.is_some() {
+            (state.session_gen, Vec::new(), None)
+        } else {
+            let last_line = state
+                .transcript
+                .iter()
+                .rev()
+                .find(|line| line.source == overlay_backend::audio::AudioSource::System)
+                .or_else(|| state.transcript.back())
+                .map(|line| line.text.clone());
+            (
+                state.session_gen,
+                select_recent_labeled(&state.transcript, 8),
+                last_line,
+            )
+        }
     };
     let missing_cloud_auth = {
         let c = cfg.read();
@@ -474,7 +395,7 @@ fn fire_f9_ask_inner(
             .then(|| (c.ui_is_ru(), c.tile_monitor_name.clone(), c.stealth_enabled))
     };
     if let Some((is_ru, preferred_monitor, stealth)) = missing_cloud_auth {
-        let (title, answer) = missing_cloud_auth_copy(is_ru);
+        let (title, answer) = missing_cloud_auth_copy(is_ru, route, typed_question.is_some());
         let monitor = match preferred_monitor.as_deref() {
             Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
             _ => MonitorHint::Auto,
@@ -483,7 +404,14 @@ fn fire_f9_ask_inner(
             TileSpec {
                 question: title,
                 answer,
-                source: "shift_f9".into(),
+                source: if route == AskRoute::Cloud {
+                    "shift_f9"
+                } else if typed_question.is_some() {
+                    "text_ask"
+                } else {
+                    "live_ask"
+                }
+                .into(),
                 is_translation: false,
                 highlights: vec![],
                 summary_session: None,
@@ -492,7 +420,7 @@ fn fire_f9_ask_inner(
             stealth,
             TileKind::Error,
         ) {
-            eprintln!("[overlay-host] Shift+F9 notice tile spawn failed: {e}");
+            eprintln!("[overlay-host] AI access notice tile spawn failed: {e}");
         }
         return None;
     }
@@ -545,11 +473,6 @@ fn fire_f9_ask_inner(
     }
     // Phase E6 v45 — this tile carries a conversation, so it shows the
     // continue-dialog input. busy=true until the first answer completes.
-    let convo_id = CONVO_SEQ.fetch_add(1, Ordering::Relaxed) as i32;
-    tile.set_convo_id(convo_id);
-    tile.set_followup_busy(true);
-    wire_tile_drag(&tile);
-    // Plain text, no hourglass glyph (tofu on the skia font fallback).
     let initial_prefix = typed_question
         .as_deref()
         .map(user_turn_markdown)
@@ -558,395 +481,79 @@ fn fire_f9_ask_inner(
         "{initial_prefix}{}",
         crate::tile_text::asking_body(tile_is_ru)
     )))));
-    super::wire_answer_close(&tile, bridge, tiles);
-    super::wire_answer_dialog(&tile, route, true, bridge, events, slint_rt, rt_handle);
-    present_tile_window(&tile);
-    apply_tile_hwnd_with_monitor(&tile);
-    let tile_id = tile.get_tile_id();
-    let weak_for_stream = tile.as_weak();
-    let weak_for_mlx_error = weak_for_stream.clone();
-    push_live_tile(tiles, tile, weak_overlay);
-    sync_live_tile_registry(slint_rt, bridge);
-
-    // ===== 2. Register the tile in the bridge's streaming slot =====
-    // request_messages is filled once `messages` is built below (before
-    // the stream task spawns, so no event can fold an empty history).
-    let generation = if semantic.is_none() {
-        Some(install_streaming_tile(
-            bridge,
-            StreamingTile {
-                weak: weak_for_stream.clone(),
-                accumulated: String::new(),
-                prefix: initial_prefix.clone(),
-                convo_id,
-                request_messages: Vec::new(),
-            },
-        ))
-    } else {
-        None
+    present_answer_tile(
+        &tile,
+        route,
+        true,
+        bridge,
+        events,
+        slint_rt,
+        rt_handle,
+        tiles,
+        weak_overlay,
+    );
+    let (transcript, callback) = match semantic {
+        Some(selected) => (selected.transcript, Some(selected.on_answer)),
+        None => (transcript, None),
     };
-
-    // ===== 3. Snapshot cfg + cost-cap + transcript + screenshot =====
-    let (
-        endpoint_hint,
-        meeting_context,
-        response_language,
-        cap_usd,
-        local_vision,
-        p100_text,
-        ui_is_ru,
-        needs_mlx,
-        fast,
-    ) = {
+    let replace_f9 = callback.is_none();
+    let mut stream = TileStream::new(&tile, bridge, events, slint_rt, generation, None, callback);
+    stream.prefix = initial_prefix;
+    stream.question = typed_question
+        .clone()
+        .or(last_line)
+        .unwrap_or_else(|| fallback_question(tile_is_ru).to_string());
+    stream.remember = replace_f9;
+    let (endpoint, context, language, needs_mlx, fast) = {
         let c = cfg.read();
-        // V0.8.0 (Поток D) — route picks the endpoint: normal F9 = Text (local
-        // or cloud per provider), Shift+F9 = Cloud (smart model, one-shot).
-        let endpoint = route.endpoint(&c);
-        let needs_mlx = route_needs_mlx(route, &c);
-        let local_vision = if needs_mlx {
-            c.same_text_model_accepts_images_declared()
-        } else {
-            overlay_backend::local_ai::local_vision_enabled(
-                &c,
-                &overlay_backend::local_ai::default_root(),
-            )
-        };
         (
-            endpoint,
+            route.endpoint(&c),
             c.meeting_context.clone(),
             c.response_language.clone(),
-            c.max_session_cost_usd,
-            local_vision,
-            // The P100 gateway is text-only: a normal F9 must not carry a
-            // screenshot to it. Shift+F9 still targets the separate cloud
-            // bridge, so keep its existing route behavior.
-            route == AskRoute::Text && c.text_route_rejects_screenshots(),
-            c.ui_is_ru(),
-            needs_mlx,
+            route_needs_mlx(route, &c),
             route.fast_answers(&c),
         )
     };
-    let is_local_hint = endpoint_hint.is_local;
-    // Cost-free routes (local, Codex, the owner's P100 subscription) never
-    // trip the monetary soft cap; billed cloud keeps the existing warning.
-    if !endpoint_hint.is_cost_free() {
-        let current_micro = slint_replay::runtime_state::lock(slint_rt).session_cost_microcents;
-        if let Some(reason) = cost_cap_reason(cap_usd, current_micro) {
-            events.emit(
-                "cost:cap-hit",
-                serde_json::json!({
-                    "reason": reason,
-                    "source": "live_ask",
-                    "blocking": false,
-                }),
+    let cfg = cfg.clone();
+    stream.start(rt_handle, replace_f9, move |mut stream| async move {
+        let prepared = tokio::task::spawn_blocking(move || {
+            let context =
+                overlay_backend::memory::context_for_meeting(&context, typed_question.as_deref());
+            let messages = ai::build_live_request(
+                &context,
+                &language,
+                &transcript,
+                None,
+                typed_question.as_deref(),
+                fast,
             );
-        }
-    }
-
-    let (transcript_lines, screenshot, last_line, owner) = if let Some(semantic) = semantic {
-        let owner = Arc::new(TileStreamOwner {
-            runtime: slint_rt.clone(),
-            session_gen: semantic.session_gen,
-            tile_id,
-            append: false,
-            question: typed_question.clone().unwrap_or_default(),
-            preserve_rendered: None,
-            on_answer: std::sync::Mutex::new(Some(semantic.on_answer)),
-        });
-        (semantic.transcript, None, None, Some(owner))
-    } else {
-        let mut s = slint_replay::runtime_state::lock(slint_rt);
-        let lines = select_recent_labeled(&s.transcript, 8);
-        let shot = s.last_screenshot.take();
-        // Taken under the same lock as the lines the request is built from.
-        let last_line = s
-            .transcript
-            .iter()
-            .rev()
-            .find(|line| line.source == overlay_backend::audio::AudioSource::System)
-            .or_else(|| s.transcript.back())
-            .map(|line| line.text.clone());
-        (lines, shot, last_line, None)
-    };
-    // What F3 re-asks after this answer: the typed text, or the line the ask is about.
-    let remembered_question = typed_question
-        .clone()
-        .or(last_line)
-        .unwrap_or_else(|| fallback_question(ui_is_ru).to_string());
-    // A local TEXT model can't accept an image_url part — drop the
-    // screenshot unless the user flagged the local model as vision-capable.
-    // The P100 gateway is text-only, so its normal ask never carries one.
-    let screenshot = if matches!(endpoint_hint.protocol, ai::AiProtocol::CodexSubscription)
-        || p100_text
-        || (is_local_hint && !local_vision)
-    {
-        None
-    } else {
-        screenshot
-    };
-    let attached_screenshot = screenshot.is_some();
-    let fast = fast && !attached_screenshot;
-
-    let (journal_for_loop, health_for_stream) = {
-        let s = slint_replay::runtime_state::lock(slint_rt);
-        (s.journal.clone(), s.health.clone())
-    };
-    // ===== 4. Cancel in-flight (UI thread, immediate — same as before) =====
-    if generation.is_some() {
-        let mut s = slint_replay::runtime_state::lock(slint_rt);
-        if let Some(h) = s.ai_task.take() {
-            h.abort();
-        }
-    }
-
-    // `context_for_meeting` is a blocking SQLite read, so the prompt is built on a
-    // worker and the slot-fill + journal + stream spawn return to the event loop.
-    // The generation guard drops this ask if a newer one superseded it mid-read.
-    // ТЗ 2026-07-06 (A) — a typed ✏ question selects the RELEVANT facts; a plain
-    // F9 keeps the recency block.
-    let bridge_for_work = bridge.clone();
-    let events_for_work = events.clone();
-    let cfg_for_work = cfg.clone();
-    let slint_rt_for_work = slint_rt.clone();
-    let rt_handle_for_work = rt_handle.clone();
-    std::thread::spawn(move || {
-        let endpoint = if needs_mlx {
-            match resolve_route_endpoint(route, &cfg_for_work) {
-                Ok(endpoint) => endpoint,
-                Err(()) => {
-                    if owner.is_some() {
-                        TileStreamOwner::on_tile(
-                            owner,
-                            weak_for_mlx_error,
-                            convo_id,
-                            true,
-                            move |tile, _| {
-                                show_mlx_runtime_error(tile.as_weak(), ui_is_ru);
-                            },
-                        );
-                    } else {
-                        show_mlx_runtime_error(weak_for_mlx_error, ui_is_ru);
-                    }
-                    return;
-                }
-            }
-        } else {
-            endpoint_hint
-        };
-        let is_local = endpoint.is_local;
-        let cost_free = endpoint.is_cost_free();
-        let protocol = endpoint.protocol;
-        let base_url = endpoint.base_url;
-        let bearer = endpoint.bearer;
-        let model = endpoint.model;
-        let reasoning_effort = endpoint.reasoning_effort;
-        let local_policy = endpoint.local_policy;
-        // BLOCKING — off the event loop: fold in approved memory + build prompt.
-        let meeting_context = overlay_backend::memory::context_for_meeting(
-            &meeting_context,
-            typed_question.as_deref(),
-        );
-        // V0.8.3 — a typed "✏ Написать" question is answered DIRECTLY (the typed
-        // text IS the question; no live-transcript / screenshot noise). A normal
-        // F9 ask is built from the live transcript as before.
-        let messages = match typed_question.as_deref() {
-            Some(q) => ai::build_live_request(
-                &meeting_context,
-                &response_language,
-                if owner.is_some() {
-                    &transcript_lines
-                } else {
-                    &[]
-                },
-                None,
-                Some(q),
-                fast,
-            ),
-            None => ai::build_live_request(
-                &meeting_context,
-                &response_language,
-                &transcript_lines,
-                screenshot.as_deref(),
-                None,
-                fast,
-            ),
-        };
-        let sys_full = messages
-            .first()
-            .and_then(|m| match &m.content {
-                ai::MessageContent::Text(t) => Some(t.clone()),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let usr_full = match messages.get(1).map(|m| &m.content) {
-            Some(ai::MessageContent::Text(t)) => t.clone(),
-            Some(ai::MessageContent::Parts(parts)) => parts
-                .iter()
-                .find_map(|p| match p {
-                    ai::ContentPart::Text { text } => Some(text.clone()),
-                    _ => None,
-                })
-                .unwrap_or_default(),
-            None => String::new(),
-        };
-        let input_tokens_est = ((sys_full.chars().count() + usr_full.chars().count()) as u64) / 4;
-        // The request and response must carry the same journal purpose.
-        let purpose = if is_text { "text_ask" } else { "live_ask" };
-        let _ = slint::invoke_from_event_loop(move || {
-            // A newer ask may have superseded this one while the worker ran; the
-            // generation check skips the fill/stream so the latest ask wins (the
-            // same invariant gated_events enforces on the stream's emits).
-            if !super::tile_request_open(tile_id)
-                || generation.is_some_and(|generation| {
-                    bridge_for_work.stream_gen.load(Ordering::SeqCst) != generation
-                })
-            {
-                return;
-            }
-            if let Some(owner) = &owner {
-                if !owner.is_current() {
-                    TileStreamOwner::on_tile(
-                        Some(owner.clone()),
-                        weak_for_stream,
-                        convo_id,
-                        true,
-                        |_, _| {},
-                    );
-                    return;
-                }
-            }
-            // Phase E6 v45 — record the sent messages in the streaming slot so
-            // AiEvent::Done can fold this turn into the tile's conversation for
-            // follow-ups. Filled before the stream task spawns → no race.
-            if generation.is_some() {
-                let mut slot = match bridge_for_work.current_streaming.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                if let Some(s) = slot.as_mut() {
-                    s.request_messages = messages.clone();
-                }
-            }
-            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
-            if let Some(j) = journal_for_loop.as_ref() {
-                j.write(&journal::JournalEvent::AiRequest {
-                    unix_ms: journal::now_unix_ms(),
-                    purpose,
-                    model: &model,
-                    system_prompt: &sys_full,
-                    user_prompt: &usr_full,
-                    attached_screenshot,
-                    input_tokens_est,
-                });
-            }
-            let rt_for_cost = slint_rt_for_work.clone();
-            let semantic_gen = owner.as_ref().map(|owner| owner.session_gen);
-            let cost_apply: overlay_backend::runtime::CostApplyFn = Box::new(move |micro| {
-                // Local, Codex and the owner's P100 subscription are free; the
-                // billed cloud path is unchanged.
-                let micro = if cost_free { 0 } else { micro };
-                let mut s = slint_replay::runtime_state::lock(&rt_for_cost);
-                if semantic_gen.is_none_or(|generation| generation == s.session_gen) {
-                    s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
-                }
-                overlay_backend::ai::microcents_to_usd(s.session_cost_microcents)
-            });
-            let t0 = std::time::Instant::now();
-            let events_for_task: Arc<dyn RuntimeEvents> = if let Some(owner) = owner {
-                Arc::new(
-                    PttStreamSink::new(
-                        bridge_for_work.clone(),
-                        events_for_work.clone(),
-                        weak_for_stream,
-                        convo_id,
-                        initial_prefix,
-                        messages.clone(),
-                    )
-                    .owned(owner),
-                )
-            } else if let Some(generation) = generation {
-                gated_events(
-                    &bridge_for_work,
-                    Arc::new(RememberAnswer {
-                        inner: events_for_work.clone(),
-                        rt: slint_rt_for_work.clone(),
-                        question: remembered_question,
-                        answer: std::sync::Mutex::new(String::new()),
-                    }),
-                    generation,
-                )
+            let endpoint = if needs_mlx {
+                resolve_route_endpoint(route, &cfg)
             } else {
-                return;
+                Ok(endpoint)
             };
-            // CRITICAL: `ai::stream_chat` internally calls `tokio::spawn`, which
-            // panics with "there is no reactor running" off a tokio thread; the
-            // rt_handle.spawn future provides the runtime context.
-            let task = rt_handle_for_work.spawn(async move {
-                let request = async move {
-                    let ai_rx = ai::stream_live_chat_endpoint(
-                        ai::AiEndpoint {
-                            protocol,
-                            base_url,
-                            bearer,
-                            model: model.clone(),
-                            reasoning_effort,
-                            is_local,
-                            local_policy,
-                        },
-                        messages,
-                        AI_STREAM_MAX_TOKENS,
-                        fast,
-                    );
-                    overlay_backend::runtime::ask_stream_loop(
-                        events_for_task,
-                        ai_rx,
-                        model,
-                        purpose,
-                        cost_free,
-                        sys_full,
-                        usr_full,
-                        journal_for_loop,
-                        health_for_stream,
-                        t0,
-                        cost_apply,
-                    )
-                    .await;
-                };
-                if let Some(scope) = semantic_scope {
-                    until_session_changes(scope, request).await;
-                } else {
-                    request.await;
-                }
-            });
-            super::register_tile_stream(tile_id, task.abort_handle());
-            if generation.is_some() {
-                lock(&slint_rt_for_work).ai_task = Some(task);
-            }
-        });
+            (endpoint, messages)
+        })
+        .await;
+        let Ok((endpoint, messages)) = prepared else {
+            return;
+        };
+        let Ok(endpoint) = endpoint else {
+            stream.history = messages;
+            stream.mlx_failed();
+            return;
+        };
+        let purpose = if is_text { "text_ask" } else { "live_ask" };
+        stream
+            .send(endpoint, messages, purpose, route.max_tokens(), fast)
+            .await;
     });
     Some(seq as i32)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{missing_cloud_auth_copy, nothing_to_reask_copy, RememberAnswer, RuntimeEvents};
-    use std::sync::Arc;
-
-    fn remember(
-        question: &str,
-    ) -> (
-        RememberAnswer,
-        slint_replay::runtime_state::SharedSlintRuntime,
-    ) {
-        let rt = slint_replay::runtime_state::shared_runtime();
-        let sink = RememberAnswer {
-            inner: Arc::new(overlay_backend::events::Noop),
-            rt: rt.clone(),
-            question: question.to_string(),
-            answer: std::sync::Mutex::new(String::new()),
-        };
-        (sink, rt)
-    }
+    use super::{missing_cloud_auth_copy, nothing_to_reask_copy, AskRoute};
 
     #[test]
     fn the_f3_notice_has_both_ui_languages() {
@@ -955,66 +562,15 @@ mod tests {
     }
 
     #[test]
-    fn a_finished_ask_becomes_the_last_question_and_answer() {
-        let (sink, rt) = remember("What is an index?");
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "start", "id": "1" }),
-        );
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "delta", "text": " An index " }),
-        );
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "delta", "text": "speeds up reads.\n" }),
-        );
-        assert!(slint_replay::runtime_state::lock(&rt).last_answer.is_none());
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "done", "reason": "stop" }),
-        );
-        let s = slint_replay::runtime_state::lock(&rt);
-        assert_eq!(s.last_question.as_deref(), Some("What is an index?"));
-        assert_eq!(s.last_answer.as_deref(), Some("An index speeds up reads."));
-    }
-
-    #[test]
-    fn a_failed_or_empty_ask_is_not_remembered() {
-        let (sink, rt) = remember("q");
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "delta", "text": "partial" }),
-        );
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "error", "message": "x" }),
-        );
-        assert!(slint_replay::runtime_state::lock(&rt)
-            .last_question
-            .is_none());
-        let (sink, rt) = remember("q");
-        sink.emit(
-            "ai:event",
-            serde_json::json!({ "type": "done", "reason": "stop" }),
-        );
-        assert!(slint_replay::runtime_state::lock(&rt).last_answer.is_none());
-    }
-
-    #[test]
-    fn cloud_auth_notice_has_both_ui_languages() {
-        assert_eq!(missing_cloud_auth_copy(false).0, "Cloud ask (Shift+F9)");
-        assert!(missing_cloud_auth_copy(false).1.starts_with("Cloud AI"));
-        assert!(missing_cloud_auth_copy(false)
-            .1
-            .contains("Settings → AI providers"));
-        assert_eq!(
-            missing_cloud_auth_copy(true).0,
-            "Облачный запрос (Shift+F9)"
-        );
-        assert!(missing_cloud_auth_copy(true).1.starts_with("Облачный AI"));
-        assert!(missing_cloud_auth_copy(true)
-            .1
-            .contains("Настройки → AI-провайдеры"));
+    fn auth_notice_names_only_the_action_that_failed() {
+        for ru in [true, false] {
+            let (normal, hint) = missing_cloud_auth_copy(ru, AskRoute::Text, false);
+            assert_eq!(normal, crate::hotkeys::label("f9"));
+            assert!(hint.contains(if ru { "Настройки" } else { "Settings" }));
+            let (cloud, _) = missing_cloud_auth_copy(ru, AskRoute::Cloud, false);
+            assert_eq!(cloud, crate::hotkeys::label("sf9"));
+            let (typed, _) = missing_cloud_auth_copy(ru, AskRoute::Text, true);
+            assert!(!typed.contains("F9"));
+        }
     }
 }

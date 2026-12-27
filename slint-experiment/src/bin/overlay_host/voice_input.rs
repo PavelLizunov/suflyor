@@ -119,10 +119,14 @@ impl Dictation {
         }
         stt::transcribe_once(&backend, &pcm, language.as_deref(), prompt.as_deref())
             .await
-            .map_err(|e| match e.downcast_ref::<overlay_backend::RateLimit>() {
-                Some(limit) => slint_replay::app_state::speech_rate_limit_text(*limit, ru),
-                None if ru => "Не удалось распознать речь. Проверьте настройки STT.".into(),
-                None => "Could not transcribe. Check the STT settings.".into(),
-            })
+            .map_err(|e| transcription_error(&e, ru))
+    }
+}
+
+pub(super) fn transcription_error(error: &anyhow::Error, ru: bool) -> String {
+    match error.downcast_ref::<overlay_backend::RateLimit>() {
+        Some(limit) => slint_replay::app_state::speech_rate_limit_text(*limit, ru),
+        None if ru => "Не удалось распознать речь. Проверьте настройки STT.".into(),
+        None => "Could not transcribe. Check the STT settings.".into(),
     }
 }
