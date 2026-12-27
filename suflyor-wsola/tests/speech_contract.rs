@@ -31,7 +31,7 @@ fn identity_is_deterministic_and_preserves_length() {
 #[test]
 fn speech_speed_ratios_stay_within_timeline_bounds() {
     let input = speech_like_input();
-    for speed in [1.0_f64, 1.5, 2.0, 3.0] {
+    for speed in [0.5_f64, 1.0, 1.5, 2.0, 3.0] {
         let output = Wsola::new(SEGMENT, SEARCH, 1.0 / speed)
             .process(&input)
             .unwrap();
@@ -44,4 +44,12 @@ fn speech_speed_ratios_stay_within_timeline_bounds() {
         );
         assert!(output.iter().all(|sample| sample.is_finite()));
     }
+}
+
+#[test]
+fn half_speed_does_not_fade_each_segment_in_from_silence() {
+    let input = vec![0.25_f32; SEGMENT * 6];
+    let output = Wsola::new(SEGMENT, SEARCH, 2.0).process(&input).unwrap();
+    assert!(output.len() > input.len());
+    assert!(output.iter().all(|sample| (*sample - 0.25).abs() < 1e-6));
 }

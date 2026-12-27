@@ -46,12 +46,23 @@ pub struct Playback {
     eos: Arc<AtomicBool>,
     stop: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
     handle: Option<JoinHandle<()>>,
 }
 
 enum PlaybackControl {
     SeekSeconds(i32),
     SetSpeed(f32),
+}
+
+struct ExitNotifier(Option<Box<dyn FnOnce() + Send>>);
+
+impl Drop for ExitNotifier {
+    fn drop(&mut self) {
+        if let Some(notify) = self.0.take() {
+            notify();
+        }
+    }
 }
 
 /// Keep the public 30-second rewind horizon without retaining an unbounded
@@ -135,17 +146,19 @@ impl Playback {
         let eos = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
+        // A thread unwinding before normal completion is also a failure.
+        let failed = Arc::new(AtomicBool::new(true));
+        let render_failed = failed.clone();
 
         let (eos2, stop2, paused2) = (eos.clone(), stop.clone(), paused.clone());
         let handle = std::thread::Builder::new()
             .name("teratts-playback".into())
             .spawn(move || {
+                let _exit_notifier = ExitNotifier(on_exit);
                 let result = render_loop(sample_rate, feed_rx, control_rx, eos2, stop2, paused2);
-                if let Some(notify) = on_exit {
-                    notify();
-                }
-                if let Err(e) = result {
-                    eprintln!("[suflyor-teratts] playback render loop ended: {e:#}");
+                render_failed.store(result.is_err(), Ordering::Release);
+                if result.is_err() {
+                    eprintln!("[speech] WASAPI playback failed");
                 }
             })
             .map_err(|e| anyhow!("spawn playback thread: {e}"))?;
@@ -156,8 +169,13 @@ impl Playback {
             eos,
             stop,
             paused,
+            failed,
             handle: Some(handle),
         })
+    }
+
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
     pub fn feed(&self, samples: Vec<f32>) {
@@ -255,24 +273,22 @@ fn render_loop(
         .start_stream()
         .map_err(|e| anyhow!("start_stream: {e}"))?;
 
+    let mut missed_events = 0;
     loop {
         if stop.load(Ordering::Acquire) {
             break;
         }
         if event.wait_for_event(200).is_err() {
-            drain_feed(&feed_rx, &mut timeline);
-            drain_controls(
-                &control_rx,
-                sample_rate,
-                &mut timeline,
-                &mut output,
-                &mut output_checkpoint,
-                &mut speed,
-                &mut stretcher,
-                &mut stretch_finished,
-            );
+            missed_events += 1;
+            if missed_events >= 25 {
+                return Err(anyhow!("WASAPI device stopped responding"));
+            }
             continue;
         }
+        missed_events = 0;
+        // Acquire EOS before draining. If the last send races the drain,
+        // this iteration cannot finish and will drain again.
+        let ended = eos.load(Ordering::Acquire);
         drain_feed(&feed_rx, &mut timeline);
         drain_controls(
             &control_rx,
@@ -285,17 +301,18 @@ fn render_loop(
             &mut stretch_finished,
         );
 
-        let padding = match client.get_current_padding() {
-            Ok(p) => p as usize,
-            Err(_) => break,
-        };
+        let padding = client
+            .get_current_padding()
+            .map_err(|_| anyhow!("WASAPI padding"))? as usize;
         let avail = buffer_frames.saturating_sub(padding);
         if avail == 0 {
             continue;
         }
 
         if paused.load(Ordering::Acquire) {
-            let _ = render_client.write_to_device(avail, &silence[..avail * 8], None);
+            render_client
+                .write_to_device(avail, &silence[..avail * 8], None)
+                .map_err(|_| anyhow!("WASAPI silence write"))?;
             continue;
         }
 
@@ -304,7 +321,7 @@ fn render_loop(
             fill_output(
                 sample_rate,
                 speed,
-                eos.load(Ordering::Acquire),
+                ended,
                 &mut timeline,
                 &mut output,
                 &mut output_checkpoint,
@@ -315,7 +332,7 @@ fn render_loop(
 
         if output.is_empty() {
             match empty_queue_action(
-                eos.load(Ordering::Acquire) && timeline.available() == 0,
+                ended && timeline.available() == 0 && stretch_finished,
                 padding,
             ) {
                 EmptyQueueAction::Finish => break,
@@ -323,7 +340,9 @@ fn render_loop(
                 // non-zero forever and prevents DONE from being emitted.
                 EmptyQueueAction::Drain => continue,
                 EmptyQueueAction::WriteSilence => {
-                    let _ = render_client.write_to_device(avail, &silence[..avail * 8], None);
+                    render_client
+                        .write_to_device(avail, &silence[..avail * 8], None)
+                        .map_err(|_| anyhow!("WASAPI silence write"))?;
                     continue;
                 }
             }
@@ -338,15 +357,16 @@ fn render_loop(
             }
         }
         let bytes = samples_to_bytes(&buf);
-        let _ = render_client.write_to_device(take, &bytes, None);
+        render_client
+            .write_to_device(take, &bytes, None)
+            .map_err(|_| anyhow!("WASAPI audio write"))?;
         if output.is_empty() {
             output_checkpoint = None;
             timeline.prune_played_history(sample_rate);
         }
     }
 
-    let _ = client.stop_stream();
-    Ok(())
+    client.stop_stream().map_err(|_| anyhow!("WASAPI stop"))
 }
 
 fn drain_feed(feed_rx: &Receiver<Vec<f32>>, timeline: &mut BufferedTimeline) {

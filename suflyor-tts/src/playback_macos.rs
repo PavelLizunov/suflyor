@@ -1,4 +1,4 @@
-//! CoreAudio render transport for synthesized speech via `cpal` (macOS sidecar).
+//! CPAL output for synthesized speech on macOS and Linux.
 //!
 //! Continuous linear interpolation resampler + pre-buffered ring queue to prevent
 //! buffer underruns, popping, or phase discontinuities.
@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use suflyor_wsola::ContinuousResampler;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EmptyQueueAction {
@@ -132,15 +133,14 @@ impl Playback {
         let eos = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let paused = Arc::new(AtomicBool::new(false));
-        let failed = Arc::new(AtomicBool::new(false));
-        let startup_ok = Arc::new(AtomicBool::new(false));
+        let failed = Arc::new(AtomicBool::new(true));
 
         let (eos2, stop2, paused2, failed2, startup_ok2) = (
             eos.clone(),
             stop.clone(),
             paused.clone(),
             failed.clone(),
-            startup_ok.clone(),
+            Arc::new(AtomicBool::new(false)),
         );
         let mut handle = Some(
             std::thread::Builder::new()
@@ -162,26 +162,23 @@ impl Playback {
                             ready: startup_ok2,
                         },
                     );
-                    if let Err(e) = result {
-                        eprintln!("[suflyor-tts] macOS playback error: {e:#}");
-                        failed2.store(true, Ordering::Release);
+                    failed2.store(result.is_err(), Ordering::Release);
+                    if result.is_err() {
+                        eprintln!("[speech] CPAL playback failed");
                     }
                 })?,
         );
 
         match startup_rx.recv_timeout(std::time::Duration::from_secs(5)) {
-            Ok(Ok(())) => {
-                startup_ok.store(true, Ordering::Release);
-                Ok(Self {
-                    feed_tx,
-                    control_tx,
-                    eos,
-                    stop,
-                    paused,
-                    failed,
-                    handle,
-                })
-            }
+            Ok(Ok(())) => Ok(Self {
+                feed_tx,
+                control_tx,
+                eos,
+                stop,
+                paused,
+                failed,
+                handle,
+            }),
             Ok(Err(err)) => {
                 stop.store(true, Ordering::Release);
                 if let Some(h) = handle.take() {
@@ -326,64 +323,6 @@ fn fill_output(
     }
 }
 
-/// Continuous fractional-phase linear resampler. Maintains exact phase `src_phase`
-/// and previous edge sample across consecutive processing blocks.
-struct ContinuousResampler {
-    src_rate: u32,
-    dst_rate: u32,
-    src_phase: f64,
-    prev_sample: f32,
-}
-
-impl ContinuousResampler {
-    fn new(src_rate: u32, dst_rate: u32) -> Self {
-        Self {
-            src_rate,
-            dst_rate,
-            src_phase: 0.0,
-            prev_sample: 0.0,
-        }
-    }
-
-    fn process(&mut self, input: &[f32], output: &mut VecDeque<f32>) {
-        if input.is_empty() {
-            return;
-        }
-        if self.src_rate == self.dst_rate || self.src_rate == 0 || self.dst_rate == 0 {
-            output.extend(input.iter().copied());
-            if let Some(&last) = input.last() {
-                self.prev_sample = last;
-            }
-            return;
-        }
-
-        let ratio = self.dst_rate as f64 / self.src_rate as f64;
-        let step = 1.0 / ratio;
-
-        while self.src_phase < input.len() as f64 {
-            let idx0_i = self.src_phase.floor() as i64;
-            let frac = (self.src_phase - idx0_i as f64) as f32;
-
-            let s0 = if idx0_i < 0 {
-                self.prev_sample
-            } else {
-                input[idx0_i as usize]
-            };
-
-            let idx1 = (idx0_i + 1) as usize;
-            let s1 = if idx1 < input.len() { input[idx1] } else { s0 };
-
-            output.push_back(s0 + frac * (s1 - s0));
-            self.src_phase += step;
-        }
-
-        self.src_phase -= input.len() as f64;
-        if let Some(&last) = input.last() {
-            self.prev_sample = last;
-        }
-    }
-}
-
 fn choose_f32_config(device: &cpal::Device) -> Result<cpal::SupportedStreamConfig> {
     if let Ok(default) = device.default_output_config() {
         if default.sample_format() == cpal::SampleFormat::F32 {
@@ -450,15 +389,25 @@ fn render_loop(
     let mut stretcher: Option<suflyor_wsola::StreamingWsola> = None;
     let mut stretch_finished = false;
 
-    let pcm_queue = Arc::new(std::sync::Mutex::new(VecDeque::<f32>::new()));
+    let queue_target = 16_384_usize;
+    let pcm_queue = Arc::new(std::sync::Mutex::new(VecDeque::<f32>::with_capacity(
+        queue_target,
+    )));
     let pcm_queue_callback = Arc::clone(&pcm_queue);
+    let stream_failed = Arc::new(AtomicBool::new(false));
+    let callback_failed = stream_failed.clone();
 
     let stream = match device.build_output_stream(
         &config,
         move |data: &mut [f32], _: &cpal::OutputCallbackInfo| {
-            let mut guard = pcm_queue_callback
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = match pcm_queue_callback.try_lock() {
+                Ok(guard) => guard,
+                Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    data.fill(0.0);
+                    return;
+                }
+            };
             for frame in data.chunks_mut(channels) {
                 let sample = guard.pop_front().unwrap_or(0.0);
                 for out in frame.iter_mut() {
@@ -466,7 +415,7 @@ fn render_loop(
                 }
             }
         },
-        |err| eprintln!("[suflyor-tts] cpal error: {err}"),
+        move |_| callback_failed.store(true, Ordering::Release),
         None,
     ) {
         Ok(s) => s,
@@ -489,10 +438,16 @@ fn render_loop(
     let mut resampler = ContinuousResampler::new(sample_rate, device_rate);
 
     loop {
+        if stream_failed.load(Ordering::Acquire) {
+            return Err(anyhow!("CPAL output stream failed"));
+        }
         if stop.load(Ordering::Acquire) {
             break;
         }
 
+        // A true EOS snapshot guarantees that all earlier sends are visible
+        // to this drain. If EOS races it, the next iteration drains again.
+        let ended = eos.load(Ordering::Acquire);
         drain_feed(&feed_rx, &mut timeline);
         drain_controls(
             &control_rx,
@@ -518,7 +473,7 @@ fn render_loop(
             fill_output(
                 sample_rate,
                 speed,
-                eos.load(Ordering::Acquire),
+                ended,
                 &mut timeline,
                 &mut output,
                 &mut output_checkpoint,
@@ -527,39 +482,49 @@ fn render_loop(
             );
         }
 
+        let source_drained =
+            ended && timeline.available() == 0 && output.is_empty() && stretch_finished;
         let pending_samples = {
-            let guard = pcm_queue
+            let mut guard = pcm_queue
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if source_drained {
+                resampler.finish(&mut guard);
+            }
             guard.len()
         };
 
         if output.is_empty() {
-            let is_eos = eos.load(Ordering::Acquire) && timeline.available() == 0;
-            match empty_queue_action(is_eos, pending_samples) {
+            match empty_queue_action(source_drained, pending_samples) {
                 EmptyQueueAction::Finish => break,
                 EmptyQueueAction::Drain | EmptyQueueAction::WriteSilence => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
             }
         } else {
-            let mut guard = pcm_queue
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            while guard.len() < 16384 && !output.is_empty() {
-                let mut chunk = Vec::with_capacity(2048);
-                while chunk.len() < 2048 && !output.is_empty() {
-                    if let Some(s) = output.pop_front() {
-                        chunk.push(s);
-                    }
-                }
-                resampler.process(&chunk, &mut guard);
+            // Keep interpolation and the polling delay outside the queue lock.
+            let space = queue_target.saturating_sub(pending_samples);
+            let mut resampled = VecDeque::with_capacity(space.min(STRETCH_INPUT_CHUNK));
+            while resampled.len() < space && !output.is_empty() {
+                let (front, _) = output.as_slices();
+                let n = front.len().min(2048);
+                resampler.process(&front[..n], &mut resampled);
+                output.drain(..n);
+            }
+            if !resampled.is_empty() {
+                pcm_queue
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .extend(resampled);
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
     drop(stream);
+    if stream_failed.load(Ordering::Acquire) {
+        return Err(anyhow!("CPAL output stream failed"));
+    }
     Ok(())
 }
 

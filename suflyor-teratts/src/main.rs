@@ -121,9 +121,8 @@ struct SynthOutcome {
     audio: Result<Vec<Vec<f32>>, String>,
 }
 
-/// Audio sink for one utterance. Real builds wrap the WASAPI
-/// [`playback::Playback`]; tests drive a fake to observe feed/stop
-/// deterministically.
+/// Audio sink for one utterance. Real builds wrap WASAPI or CPAL.
+/// Tests drive a fake player to observe feed and stop deterministically.
 trait Player {
     fn feed(&mut self, samples: Vec<f32>);
     fn end_of_stream(&mut self);
@@ -132,9 +131,7 @@ trait Player {
     fn seek_seconds(&mut self, seconds: i32);
     fn set_speed(&mut self, speed: f32);
     fn stop(self);
-    fn failed(&self) -> bool {
-        false
-    }
+    fn failed(&self) -> bool;
 }
 
 /// Where [`SynthJob`]s go. Real builds hand them to the synth worker thread;
@@ -172,7 +169,7 @@ fn reason_token(err: &anyhow::Error, fallback: &str) -> String {
     }
 }
 
-/// Protocol state machine, decoupled from threads and WASAPI so STOP /
+/// Protocol state machine, decoupled from threads and device I/O so STOP /
 /// newer-SPEAK / stale-result handling is unit-testable without timing
 /// sleeps.
 ///
@@ -427,7 +424,7 @@ impl<P: Player> Controller<P> {
     }
 }
 
-/// Real WASAPI-backed player.
+/// Native playback uses WASAPI on Windows and CPAL on other platforms.
 struct RealPlayer(playback::Playback);
 
 impl Player for RealPlayer {
@@ -452,7 +449,6 @@ impl Player for RealPlayer {
     fn stop(self) {
         self.0.stop();
     }
-    #[cfg(not(windows))]
     fn failed(&self) -> bool {
         self.0.failed()
     }
