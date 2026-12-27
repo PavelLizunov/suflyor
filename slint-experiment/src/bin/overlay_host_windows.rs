@@ -2192,6 +2192,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 &answer_terms,
                 req.spec.question.clone(),
                 &cfg_for_poll,
+                &slint_rt_for_poll,
+                &events_for_poll,
                 &rt_handle_for_poll,
             );
             // Phase E6 v20 — apply saved tile opacity from config so
@@ -2287,7 +2289,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let bridge_seed = bridge_for_poll.clone();
                     let weak_seed = tile.as_weak();
                     let rendered = display_answer.into_owned();
-                    let original = req.spec.answer;
                     let transcript_context = if matches!(
                         req.kind,
                         TileKind::Auto | TileKind::Manual | TileKind::System | TileKind::Mic
@@ -2312,7 +2313,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         );
                         messages.push(ai::ChatMessage {
                             role: "assistant".into(),
-                            content: ai::MessageContent::Text(original),
+                            content: ai::MessageContent::Text(rendered.clone()),
                         });
                         let _ = slint::invoke_from_event_loop(move || {
                             // Seed + un-busy ONLY if that exact tile still exists — a tile

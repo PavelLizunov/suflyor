@@ -333,6 +333,7 @@ impl TileStream {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
+        let events = self.inner.clone();
         let handle = tokio::runtime::Handle::try_current().ok();
         self.target.update(true, move |tile| {
             let append = target.previous.is_some();
@@ -366,7 +367,15 @@ impl TileStream {
             }
             render_tile_stream(tile, to_md_blocks(&body), append);
             if let Some(handle) = handle {
-                super::tile_terms::wire_terms(tile, &terms, question, &bridge.cfg, &handle);
+                super::tile_terms::wire_terms(
+                    tile,
+                    &terms,
+                    question,
+                    &bridge.cfg,
+                    &target.runtime,
+                    &events,
+                    &handle,
+                );
             }
             tile.set_source_label(label.into());
             sync_live_tile_registry(&target.runtime, &bridge);
@@ -1322,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn completed_auto_tile_keeps_original_terms_for_followups() {
+    fn completed_auto_tile_separates_terms_from_the_visible_answer() {
         let original = "Answer.\r\n**Terms:** etcd, Raft\r\n".to_string();
         let (shown, terms) = completed_tile_body(TileKind::Auto, &original);
         assert_eq!(shown.into_owned(), "Answer.");

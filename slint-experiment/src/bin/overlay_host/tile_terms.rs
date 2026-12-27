@@ -14,7 +14,12 @@ use overlay_backend::runtime::{
     build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line, term_rows,
     StreamFrames, StreamUpdate, TERM_DEFINITION_MAX_TOKENS,
 };
+use overlay_backend::{
+    events::RuntimeEvents,
+    journal::{self, JournalEvent},
+};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use slint_replay::runtime_state::{lock, until_session_changes, SharedSlintRuntime};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -85,6 +90,13 @@ fn path_of(tile: &TileWindow) -> Vec<String> {
     tile.get_term_path().iter().map(|s| s.to_string()).collect()
 }
 
+fn next_path(mut path: Vec<String>, term: String) -> Vec<String> {
+    if path.last() != Some(&term) {
+        path.push(term);
+    }
+    path
+}
+
 fn error_text(is_ru: bool) -> &'static str {
     if is_ru {
         "Не удалось получить определение. Нажмите на термин ещё раз."
@@ -101,9 +113,11 @@ pub(crate) fn wire_terms(
     terms: &[String],
     question: String,
     cfg: &SharedConfig,
+    runtime: &SharedSlintRuntime,
+    events: &Arc<dyn RuntimeEvents>,
     rt_handle: &tokio::runtime::Handle,
 ) {
-    crate::abort_tile_term_stream(tile.get_tile_id());
+    tile.invoke_term_closed();
     tile.set_answer_terms(rows_model(terms));
     tile.set_term_path(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
     tile.set_term_definition(SharedString::new());
@@ -120,6 +134,8 @@ pub(crate) fn wire_terms(
     let open = {
         let weak = tile.as_weak();
         let cfg = cfg.clone();
+        let runtime = runtime.clone();
+        let events = events.clone();
         let rt_handle = rt_handle.clone();
         let generation = generation.clone();
         move |path: Vec<String>| {
@@ -156,6 +172,29 @@ pub(crate) fn wire_terms(
             tile.set_term_definition(SharedString::new());
             tile.set_term_subterms(rows_model(&[]));
             let (system, user) = build_term_prompts(&term, earlier, &question, &language);
+            let free = endpoint.is_cost_free();
+            let model = endpoint.model.clone();
+            let (session, scope, journal) = {
+                let mut state = lock(&runtime);
+                (
+                    state.session_gen,
+                    state.session_request_scope(),
+                    state.journal.clone().map(journal::Journal::for_ai_request),
+                )
+            };
+            super::warn_if_over_cost_cap(&events, &cfg, &runtime, free, "term_definition");
+            let input_tokens = ((system.chars().count() + user.chars().count()) as u64) / 4;
+            if let Some(journal) = &journal {
+                journal.write(&JournalEvent::AiRequest {
+                    unix_ms: journal::now_unix_ms(),
+                    purpose: "term_definition",
+                    model: &model,
+                    system_prompt: &system,
+                    user_prompt: &user,
+                    attached_screenshot: false,
+                    input_tokens_est: input_tokens,
+                });
+            }
             let messages = vec![
                 ai::ChatMessage {
                     role: "system".into(),
@@ -168,63 +207,94 @@ pub(crate) fn wire_terms(
             ];
             let weak = tile.as_weak();
             let generation = generation.clone();
+            let runtime = runtime.clone();
             let task = rt_handle.spawn(async move {
-                let rx = ai::stream_chat_endpoint_plain(
-                    endpoint,
-                    messages,
-                    TERM_DEFINITION_MAX_TOKENS,
-                    true,
-                );
-                let mut text = String::new();
-                let mut frames = StreamFrames::new(rx, TERM_STREAM_PUSH);
-                let outcome = loop {
-                    match frames.recv().await {
-                        Some(StreamUpdate::Event(ai::AiEvent::Delta { text: delta })) => {
-                            text.push_str(&delta);
-                            if generation.load(Ordering::SeqCst) != gen {
-                                return;
-                            }
-                        }
-                        Some(StreamUpdate::Repaint) => {
-                            let shown = hide_terms_line_while_streaming(&text);
-                            let weak = weak.clone();
-                            let generation = generation.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
+                let started = std::time::Instant::now();
+                let result = until_session_changes(scope, async {
+                    let rx = ai::stream_chat_endpoint_plain(
+                        endpoint,
+                        messages,
+                        TERM_DEFINITION_MAX_TOKENS,
+                        true,
+                    );
+                    let mut text = String::new();
+                    let mut frames = StreamFrames::new(rx, TERM_STREAM_PUSH);
+                    let reason = loop {
+                        match frames.recv().await {
+                            Some(StreamUpdate::Event(ai::AiEvent::Delta { text: delta })) => {
+                                text.push_str(&delta);
                                 if generation.load(Ordering::SeqCst) != gen {
-                                    return;
+                                    return None;
                                 }
-                                if let Some(t) = weak.upgrade() {
-                                    t.set_term_definition(SharedString::from(shown));
-                                }
-                            });
+                            }
+                            Some(StreamUpdate::Repaint) => {
+                                let shown = hide_terms_line_while_streaming(&text);
+                                let weak = weak.clone();
+                                let generation = generation.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if generation.load(Ordering::SeqCst) != gen {
+                                        return;
+                                    }
+                                    if let Some(t) = weak.upgrade() {
+                                        t.set_term_definition(SharedString::from(shown));
+                                    }
+                                });
+                            }
+                            Some(StreamUpdate::Event(ai::AiEvent::Done { reason })) => {
+                                break Some(reason)
+                            }
+                            Some(StreamUpdate::Event(ai::AiEvent::Error { .. })) | None => {
+                                break None
+                            }
+                            Some(_) => {}
                         }
-                        Some(StreamUpdate::Event(ai::AiEvent::Done { .. })) => {
-                            break !text.trim().is_empty()
-                        }
-                        Some(StreamUpdate::Event(ai::AiEvent::Error { message, .. })) => {
-                            log::warn!("term definition failed: {message}");
-                            break false;
-                        }
-                        Some(_) => {}
-                        None => break !text.trim().is_empty(),
+                    };
+                    let reason = reason?;
+                    let output_tokens = (text.chars().count() as u64) / 4;
+                    let cost = if free {
+                        0
+                    } else {
+                        ai::cost_microcents(&model, input_tokens, output_tokens)
+                    };
+                    if !super::record_manual_cost(&runtime, session, cost) {
+                        return None;
                     }
-                };
-                let (body, terms) = split_terms_line(&text);
-                if outcome {
-                    remember(key, &body, &terms);
-                }
+                    if let Some(journal) = &journal {
+                        journal.write(&JournalEvent::AiResponse {
+                            unix_ms: journal::now_unix_ms(),
+                            purpose: "term_definition",
+                            model: &model,
+                            latency_ms: started.elapsed().as_millis() as u64,
+                            finish_reason: &reason,
+                            text: &text,
+                            output_tokens_est: output_tokens,
+                            cost_microcents: cost,
+                        });
+                    }
+                    let (body, terms) = split_terms_line(&text);
+                    (!body.trim().is_empty()).then_some((body, terms))
+                })
+                .await
+                .flatten();
                 let _ = slint::invoke_from_event_loop(move || {
-                    if generation.load(Ordering::SeqCst) != gen {
+                    if generation.load(Ordering::SeqCst) != gen
+                        || !crate::tile_request_open(tile_id)
+                    {
                         return;
                     }
                     let Some(t) = weak.upgrade() else { return };
                     t.set_term_busy(false);
-                    if outcome {
+                    if let Some((body, terms)) =
+                        result.filter(|_| lock(&runtime).session_gen == session)
+                    {
+                        remember(key, &body, &terms);
                         let path = path_of(&t);
                         t.set_term_definition(SharedString::from(body));
                         t.set_term_subterms(rows_model(&new_terms(terms, &path)));
                     } else {
                         t.set_term_definition(SharedString::from(error_text(is_ru)));
+                        // The parent list is gone. Keep the failed term clickable here.
+                        t.set_term_subterms(rows_model(&[term]));
                     }
                 });
             });
@@ -239,11 +309,7 @@ pub(crate) fn wire_terms(
         tile.on_term_opened(move |term, deeper| {
             let Some(tile) = weak.upgrade() else { return };
             let term = term.to_string();
-            let mut path = if deeper { path_of(&tile) } else { Vec::new() };
-            if path.last().is_some_and(|last| *last == term) {
-                return;
-            }
-            path.push(term);
+            let path = next_path(if deeper { path_of(&tile) } else { Vec::new() }, term);
             open(path);
         });
     }
@@ -278,6 +344,13 @@ pub(crate) fn wire_terms(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn retrying_a_nested_definition_uses_the_same_path() {
+        let first = next_path(vec!["StatefulSet".into()], "PVC".into());
+        assert_eq!(first, ["StatefulSet", "PVC"]);
+        assert_eq!(next_path(first.clone(), "PVC".into()), first);
+    }
 
     #[test]
     fn a_definition_is_remembered_per_language_and_question() {
