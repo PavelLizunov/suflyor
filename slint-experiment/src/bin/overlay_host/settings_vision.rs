@@ -228,12 +228,17 @@ pub(crate) fn wire_vision_settings(
                     current.ai_provider == "mlx",
                 )
             };
-            if leaving_mlx && !text_uses_mlx && !overlay_backend::mlx_runtime::stop_if_idle() {
-                if let Some(window) = weak.upgrade() {
-                    window.set_vision_provider_index(6);
-                }
-                return;
-            }
+            let retiring_mlx = if leaving_mlx && !text_uses_mlx {
+                let Some(generation) = overlay_backend::mlx_runtime::idle_generation() else {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_vision_provider_index(6);
+                    }
+                    return;
+                };
+                Some(generation)
+            } else {
+                None
+            };
             let (saved_provider, snap) = {
                 let mut c = cfg_c.write();
                 if provider == "p100" && c.p100_vision_endpoint().is_none() {
@@ -282,6 +287,9 @@ pub(crate) fn wire_vision_settings(
                 *c = next;
                 (c.vision_provider.clone(), c.clone())
             };
+            if let Some(generation) = retiring_mlx {
+                super::stop_unused_mlx(cfg_c.clone(), generation);
+            }
             if let Some(w) = weak.upgrade() {
                 super::settings_ai::invalidate_pending_server(&w);
                 if saved_provider != provider || direct_same.is_some() {

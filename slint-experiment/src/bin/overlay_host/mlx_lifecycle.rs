@@ -59,6 +59,31 @@ pub(crate) fn stop_mlx_model() {
     overlay_backend::ai::clear_request_perf();
 }
 
+fn still_unused(config: &overlay_backend::config::Config, retiring: u64, current: u64) -> bool {
+    retiring == current && config.ai_provider != "mlx" && config.vision_provider != "mlx"
+}
+
+/// Only after the new provider was saved. Neither the host lock, sidecar
+/// startup nor process teardown may block the Settings event loop.
+pub(crate) fn stop_unused_mlx(config: overlay_backend::config::SharedConfig, generation: u64) {
+    if std::thread::Builder::new()
+        .name("mlx-provider-stop".into())
+        .spawn(move || {
+            let _guard = LIFECYCLE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if overlay_backend::mlx_runtime::stop_if_idle_when(|current| {
+                still_unused(&config.read(), generation, current)
+            }) {
+                overlay_backend::ai::clear_request_perf();
+            }
+        })
+        .is_err()
+    {
+        eprintln!("[overlay-host] could not schedule idle MLX shutdown");
+    }
+}
+
 /// Stop a superseded prewarm only while that exact model is still resident.
 #[cfg(target_os = "macos")]
 pub(crate) fn stop_mlx_model_if_active(model: &str) {
@@ -180,6 +205,20 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn delayed_stop_rechecks_generation_and_both_providers() {
+        let mut config = overlay_backend::config::Config::defaults();
+        config.ai_provider = "cloud".into();
+        config.vision_provider = "off".into();
+        assert!(still_unused(&config, 12, 12));
+        assert!(!still_unused(&config, 12, 13));
+        config.vision_provider = "mlx".into();
+        assert!(!still_unused(&config, 12, 12));
+        config.vision_provider = "same".into();
+        config.ai_provider = "mlx".into();
+        assert!(!still_unused(&config, 12, 12));
+    }
 
     #[test]
     fn selection_covers_text_vision_same_and_cloud_without_fallback() {

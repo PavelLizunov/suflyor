@@ -1614,12 +1614,17 @@ pub(crate) fn wire_ai_settings(
                     current.vision_provider == "mlx",
                 )
             };
-            if leaving_mlx && !vision_uses_mlx && !overlay_backend::mlx_runtime::stop_if_idle() {
-                if let Some(window) = weak.upgrade() {
-                    window.set_ai_provider_index(4);
-                }
-                return;
-            }
+            let retiring_mlx = if leaving_mlx && !vision_uses_mlx {
+                let Some(generation) = overlay_backend::mlx_runtime::idle_generation() else {
+                    if let Some(window) = weak.upgrade() {
+                        window.set_ai_provider_index(4);
+                    }
+                    return;
+                };
+                Some(generation)
+            } else {
+                None
+            };
             let mut saved = cfg_c.write();
             let mut c = saved.clone();
             if provider == "local" && !cfg!(target_os = "macos") {
@@ -1698,6 +1703,9 @@ pub(crate) fn wire_ai_settings(
             overlay_backend::ai::set_local_no_think(provider == "local" && !c.ai_local_thinking);
             *saved = c;
             drop(saved);
+            if let Some(generation) = retiring_mlx {
+                super::stop_unused_mlx(cfg_c.clone(), generation);
+            }
             if let Some(o) = overlay.upgrade() {
                 refresh_lock_chip(&o, &cfg_c);
             }
