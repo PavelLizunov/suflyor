@@ -99,3 +99,6 @@ jobs:
       # A per-crate manifest does not auto-find the repo-root deny.toml.
       - run: cargo deny --manifest-path ${{ matrix.crate }}/Cargo.toml --config deny.toml check advisories bans sources licenses
         if: success() && needs.changes.outputs.docs_only == 'false'
+      - name: Check the zbus backport against the fetched RustSec database
+        if: success() && needs.changes.outputs.docs_only == 'false' && matrix.crate == 'slint-experiment'
+        run: python3 .github/scripts/check-zbus-backport.py

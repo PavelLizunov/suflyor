@@ -127,3 +127,47 @@ fn wayland_clipboard_round_trip() {
     assert!(write.is_ok());
     assert_eq!(read.as_deref(), Some(text));
 }
+
+// Exercise the actual decoder used by Slint, accessibility and the tray.
+// Serialize typed headers in memory. No bus, desktop or session data is involved.
+#[test]
+fn dbus_header_extensions_preserve_known_fields_and_flags() {
+    use zbus::message::{Flags, Header, Type};
+    use zbus::zvariant::{serialized::Context, to_bytes, Value, BE, LE};
+
+    for (endian, order) in [(LE, b'l'), (BE, b'B')] {
+        let ctx = Context::new_dbus(endian, 0);
+        let known = Flags::NoAutoStart as u8;
+        let primary = (order, Type::MethodCall, known | 0x80, 1u8, 0u32, 1u32);
+        let fields = vec![
+            (2u8, Value::from("org.example.App")),
+            (10, Value::from(vec![1u32, 2, 3])),
+            (255, Value::from("extension")),
+            (3, Value::from("Status")),
+        ];
+        let bytes = to_bytes(ctx, &(primary, fields)).unwrap();
+        let (header, used) = bytes.deserialize::<Header<'_>>().unwrap();
+        assert_eq!(used, bytes.len());
+        assert_eq!(header.primary().flags().bits(), known);
+        assert_eq!(header.interface().unwrap().as_str(), "org.example.App");
+        assert_eq!(header.member().unwrap().as_str(), "Status");
+    }
+}
+
+#[test]
+fn dbus_reserved_codes_and_invalid_known_values_still_fail() {
+    use zbus::message::{Header, Type};
+    use zbus::zvariant::{serialized::Context, to_bytes, Value, LE};
+
+    let ctx = Context::new_dbus(LE, 0);
+    let primary = (b'l', Type::MethodCall, 0u8, 1u8, 0u32, 1u32);
+    // Zero is reserved. The member field must be a string, and reply serials are nonzero.
+    for field in [
+        (0u8, Value::from("reserved")),
+        (3, Value::from(1u32)),
+        (5, Value::from(0u32)),
+    ] {
+        let bytes = to_bytes(ctx, &(primary, vec![field])).unwrap();
+        assert!(bytes.deserialize::<Header<'_>>().is_err());
+    }
+}
