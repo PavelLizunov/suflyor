@@ -6,7 +6,7 @@ use slint_replay::lock_menu::{FocusState as LockMenuFocusState, FocusTransition}
 use slint_replay::markdown;
 use slint_replay::runtime_state::{shared_runtime, SharedSlintRuntime};
 use slint_replay::slint_events::{SlintEvents, SlintUiBridge};
-use slint_replay::slint_session;
+use slint_replay::slint_session::{self, SystemAudioInput};
 #[allow(unused_imports)]
 use slint_replay::win32::{
     drag_begin, drag_update, enum_monitors, focus_window, get_window_rect, grab_hwnd,
@@ -1722,21 +1722,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
-            // During a session the production capture already owns the macOS
-            // process tap. Reuse its System chunks instead of opening a second
-            // aggregate device with the same UID. Outside a session the bounded
-            // standalone probe remains unchanged.
-            let session_active = slint_replay::runtime_state::lock(&slint_rt_sys)
-                .capture
-                .is_some();
-            let use_session_stream =
-                session_active && slint_session::begin_system_audio_collector(&slint_rt_sys);
-            let aux_guard = if session_active {
-                None
-            } else {
-                slint_session::try_acquire_system_audio_aux()
-            };
-            if (session_active && !use_session_stream) || (!session_active && aux_guard.is_none()) {
+            let Some(input) = slint_session::system_audio_input(&slint_rt_sys) else {
                 match s.lock() {
                     Ok(mut st) => st.sys_probe_in_flight = false,
                     Err(poisoned) => poisoned.into_inner().sys_probe_in_flight = false,
@@ -1744,24 +1730,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 o.set_status_text(SharedString::from("sys test failed"));
                 o.set_status_tone(crate::ui::StatusTone::Danger);
                 return;
-            }
+            };
             let sys_device = cfg_sys.read().system_capture_device();
             let weak_for_status = weak.clone();
             let s_for_status = s.clone();
-            let slint_rt_for_probe = slint_rt_sys.clone();
             rt_sys.spawn_blocking(move || {
-                let _aux_guard = aux_guard;
-                let samples = if use_session_stream {
-                    eprintln!("[overlay-host] sys test 3s — reusing session stream");
-                    std::thread::sleep(Duration::from_millis(PROBE_DURATION_MS));
-                    slint_session::finish_system_audio_collector(&slint_rt_for_probe)
-                } else {
-                    match audio::record_sys_blocking(PROBE_DURATION_MS, sys_device) {
-                        Ok(samples) => Some(samples),
-                        Err(e) => {
-                            eprintln!("[overlay-host] sys test failed: {e:#}");
-                            None
-                        }
+                let samples = match input {
+                    SystemAudioInput::Session(collector) => {
+                        std::thread::sleep(Duration::from_millis(PROBE_DURATION_MS));
+                        collector.finish()
+                    }
+                    SystemAudioInput::Standalone(_guard) => {
+                        audio::record_sys_blocking(PROBE_DURATION_MS, sys_device).ok()
                     }
                 };
                 let peak_dbfs = match samples {
@@ -3170,20 +3150,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             if ptt_state.borrow().is_some() {
                 return;
             }
-            let session_active = slint_replay::runtime_state::lock(&slint_rt_p)
-                .capture
-                .is_some();
-            let use_session_stream =
-                session_active && slint_session::begin_system_audio_collector(&slint_rt_p);
-            let aux_guard = if session_active {
-                None
-            } else {
-                slint_session::try_acquire_system_audio_aux()
-            };
-            if (session_active && !use_session_stream) || (!session_active && aux_guard.is_none()) {
+            let Some(input) = slint_session::system_audio_input(&slint_rt_p) else {
                 eprintln!("[overlay-host] PTT sys unavailable — system capture is busy");
                 return;
-            }
+            };
 
             let stop = Arc::new(AtomicBool::new(false));
             *ptt_state.borrow_mut() = Some(PttRec {
@@ -3199,33 +3169,30 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             let tx = tx.clone();
             let id = stop.clone();
-            let slint_rt_for_record = slint_rt_p.clone();
             record_rt.spawn(async move {
-                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
-                    let _aux_guard = aux_guard;
-                    if use_session_stream {
-                        while !signal.load(Ordering::Acquire) {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
-                        Ok(
-                            slint_session::finish_system_audio_collector(&slint_rt_for_record)
-                                .unwrap_or_default(),
-                        )
-                    } else {
-                        audio::record_source_until_stop(
-                            audio::AudioSource::System,
-                            mic_dev,
-                            sys_dev,
-                            signal,
-                        )
-                    }
-                })
-                .await;
+                let pcm =
+                    voice_input::record(
+                        voice_input::StopRecording(stop),
+                        move |signal| match input {
+                            SystemAudioInput::Session(collector) => {
+                                while !signal.load(Ordering::Acquire) {
+                                    std::thread::sleep(Duration::from_millis(20));
+                                }
+                                Ok(collector.finish().unwrap_or_default())
+                            }
+                            SystemAudioInput::Standalone(_guard) => {
+                                audio::record_source_until_stop(
+                                    audio::AudioSource::System,
+                                    mic_dev,
+                                    sys_dev,
+                                    signal,
+                                )
+                            }
+                        },
+                    )
+                    .await;
                 let _ = tx.send((audio::AudioSource::System, id, pcm));
             });
-            eprintln!(
-                "[overlay-host] PTT sys — recording (hold, session_stream={use_session_stream})…"
-            );
         });
     }
     {

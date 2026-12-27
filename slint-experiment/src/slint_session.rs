@@ -405,23 +405,52 @@ fn release_system_audio_session() {
     );
 }
 
-/// Start copying the already-owned session system stream for one explicit
-/// probe/PTT consumer. Returns false when no session capture is active or a
-/// consumer already owns the bounded collector.
-#[must_use]
-pub fn begin_system_audio_collector(rt: &SharedSlintRuntime) -> bool {
-    let mut state = lock(rt);
-    if state.capture.is_none() || state.system_audio_collector.is_some() {
-        return false;
-    }
-    state.system_audio_collector = Some(Vec::new());
-    true
+/// Probes and push-to-talk share the native tap with the live session.
+pub enum SystemAudioInput {
+    Standalone(SystemAudioAuxGuard),
+    Session(SystemAudioCollector),
 }
 
-/// Finish the current in-session system collector and return its PCM.
-#[must_use]
-pub fn finish_system_audio_collector(rt: &SharedSlintRuntime) -> Option<Vec<i16>> {
-    lock(rt).system_audio_collector.take()
+/// A delayed Stop from a previous meeting must never take the current buffer.
+pub struct SystemAudioCollector {
+    rt: Option<SharedSlintRuntime>,
+    generation: u64,
+}
+
+impl SystemAudioCollector {
+    fn take(&mut self) -> Option<Vec<i16>> {
+        let rt = self.rt.take()?;
+        let mut state = lock(&rt);
+        if state.session_gen != self.generation {
+            return None;
+        }
+        state.system_audio_collector.take()
+    }
+
+    pub fn finish(mut self) -> Option<Vec<i16>> {
+        self.take()
+    }
+}
+
+impl Drop for SystemAudioCollector {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
+pub fn system_audio_input(rt: &SharedSlintRuntime) -> Option<SystemAudioInput> {
+    let mut state = lock(rt);
+    if state.capture_stopping || state.system_audio_collector.is_some() {
+        return None;
+    }
+    if state.capture.is_none() {
+        return try_acquire_system_audio_aux().map(SystemAudioInput::Standalone);
+    }
+    state.system_audio_collector = Some(Vec::new());
+    Some(SystemAudioInput::Session(SystemAudioCollector {
+        rt: Some(rt.clone()),
+        generation: state.session_gen,
+    }))
 }
 
 fn collect_system_audio(state: &mut SlintRuntime, chunk: &AudioChunk) {
@@ -3065,6 +3094,27 @@ mod tests {
         assert!(!meeting_ending_phrase_match("Thanks for explaining that."));
         assert!(!meeting_ending_phrase_match("Спасибо за объяснение."));
         assert!(!meeting_ending_phrase_match(""));
+    }
+
+    #[test]
+    fn late_finish_cannot_take_the_next_meetings_system_audio() {
+        let rt = crate::runtime_state::shared_runtime();
+        let collector = |generation| SystemAudioCollector {
+            rt: Some(rt.clone()),
+            generation,
+        };
+        let first = collector(1);
+        {
+            let mut state = lock(&rt);
+            state.session_gen = 2;
+            state.system_audio_collector = Some(vec![13, 15]);
+        }
+        let second = collector(2);
+        assert_eq!(first.finish(), None);
+        assert_eq!(second.finish(), Some(vec![13, 15]));
+        lock(&rt).system_audio_collector = Some(Vec::new());
+        drop(collector(2));
+        assert!(lock(&rt).system_audio_collector.is_none());
     }
 
     #[test]
