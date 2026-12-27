@@ -326,6 +326,8 @@ fn server_preview_lines(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::panic)]
+
     use super::{cancelled_import, commit_import, server_preview_lines};
     use overlay_backend::config::{self, Config, PreviewGroup, ServerSettingsPreview};
 
@@ -412,7 +414,7 @@ mod tests {
             &shared,
             &before,
             replacement.clone(),
-            |_| { anyhow::bail!("stale import must not write") }
+            |_| panic!("stale import must not write")
         )?);
         let current = shared.read().clone();
         assert_eq!(current.ai_bearer, "rotated");

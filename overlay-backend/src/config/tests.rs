@@ -541,11 +541,14 @@ fn failed_import_save_returns_no_replacement_and_leaves_existing_bytes_untouched
     let original = std::fs::read(&target).unwrap();
     export_to(&input, &imported_with_secret_tokens()).unwrap();
     for kind in [ExportKind::Profile, ExportKind::Servers] {
-        // A regular file cannot be the parent of a temporary file.
+        let mut attempted = false;
         let err = import_with(&input, &local, kind, |cfg| {
+            attempted = true;
+            // A regular file cannot be the parent of a temporary file.
             save_to_path(&target.join("config.json"), cfg)
         })
         .unwrap_err();
+        assert!(attempted);
         assert!(err.is::<std::io::Error>());
         assert!(std::fs::read(&target).unwrap() == original);
     }
