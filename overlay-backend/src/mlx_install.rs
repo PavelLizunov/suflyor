@@ -1,22 +1,17 @@
 //! Pinned, on-demand MLX model installer for the macOS sidecar.
 
-use anyhow::{bail, Result};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
-
-#[cfg(any(target_os = "macos", test))]
-use anyhow::Context;
-#[cfg(any(target_os = "macos", test))]
+use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::path::Component;
+use std::path::{Path, PathBuf};
 #[cfg(target_os = "macos")]
 use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
 #[cfg(any(target_os = "macos", test))]
 use std::sync::atomic::Ordering;
 #[cfg(target_os = "macos")]
 use std::time::Duration;
-#[cfg(any(target_os = "macos", test))]
 use std::{fs::File, io::Read};
 
 pub const DEFAULT_TEXT_MODEL: &str = "LiquidAI/LFM2.5-8B-A1B-MLX-4bit";
@@ -48,6 +43,15 @@ pub struct CatalogModel {
     pub supports_images: bool,
     pub license: &'static str,
     pub files: &'static [CatalogFile],
+}
+
+impl CatalogModel {
+    #[must_use]
+    pub fn total_size(&self) -> Option<u64> {
+        self.files
+            .iter()
+            .try_fold(0_u64, |sum, file| sum.checked_add(file.size))
+    }
 }
 
 const TEXT_FILES: &[CatalogFile] = &[
@@ -280,6 +284,16 @@ pub fn installed_snapshot(id: &str) -> Option<PathBuf> {
     check_snapshot_fast(model, &path).then_some(path)
 }
 
+/// Run on a worker after a failed cold start. A bad file of unchanged
+/// length must make repair available, while an intact model can be retried.
+#[must_use]
+pub fn verify_installation(id: &str) -> bool {
+    let (Some(model), Some(root)) = (catalog_model(id), crate::paths::data_root()) else {
+        return false;
+    };
+    check_snapshot_verified(model, &snapshot_path_in(&root, model))
+}
+
 pub fn install(id: &str, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     #[cfg(not(target_os = "macos"))]
     {
@@ -289,20 +303,9 @@ pub fn install(id: &str, cancel: &AtomicBool, progress: &dyn Fn(u64, u64)) -> Re
     #[cfg(target_os = "macos")]
     {
         let root = crate::paths::data_root().context("managed data directory unavailable")?;
-        install_in(&root, id, cancel, progress, &curl_download)
+        let model = catalog_model(id).context("unsupported MLX model")?;
+        install_model_in(&root, model, cancel, progress, &curl_download)
     }
-}
-
-#[cfg(target_os = "macos")]
-fn install_in(
-    data_root: &Path,
-    id: &str,
-    cancel: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
-    download: &DownloadFn,
-) -> Result<PathBuf> {
-    let model = catalog_model(id).context("unsupported MLX model")?;
-    install_model_in(data_root, model, cancel, progress, download)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -314,6 +317,9 @@ fn install_model_in(
     download: &DownloadFn,
 ) -> Result<PathBuf> {
     validate_catalog_model(model)?;
+    if cancel.load(Ordering::Acquire) {
+        bail!("MLX installation cancelled");
+    }
     let final_dir = snapshot_path_in(data_root, model);
     if check_snapshot_verified(model, &final_dir) {
         return Ok(final_dir);
@@ -334,21 +340,11 @@ fn install_model_in(
         .to_string();
     let staging = prepare_child_dir(&model_root, &staging_name)?;
 
-    let remaining = remaining_bytes(model, &staging)?;
-    ensure_disk_space(data_root, remaining)?;
-    let total = model.files.iter().try_fold(0_u64, |sum, f| {
-        sum.checked_add(f.size).context("MLX catalog size overflow")
-    })?;
-    let mut done: u64 = model
-        .files
-        .iter()
-        .filter(|file| file_matches(&staging.join(file.path), file))
-        .map(|file| file.size)
-        .sum();
-    progress(
-        done.saturating_add(first_partial_bytes(model, &staging)),
-        total,
-    );
+    let total = model.total_size().context("MLX catalog size overflow")?;
+    let resumed = resume_status(model, &staging, cancel)?;
+    ensure_disk_space(data_root, resumed.remaining)?;
+    let mut done = resumed.verified;
+    progress(done.saturating_add(resumed.first_partial), total);
     for file in model.files {
         if cancel.load(Ordering::Acquire) {
             bail!("MLX installation cancelled");
@@ -391,6 +387,9 @@ fn install_model_in(
             progress(done.saturating_add(partial_done.min(file.size)), total);
         };
         download(&url, &partial, cancel, &report_partial)?;
+        if cancel.load(Ordering::Acquire) {
+            bail!("MLX installation cancelled");
+        }
         if !file_matches(&partial, file) {
             remove_exact_file(&staging, &partial)?;
             bail!("MLX model verification failed");
@@ -398,6 +397,9 @@ fn install_model_in(
         std::fs::rename(&partial, &target).context("publish verified MLX file")?;
         done = done.saturating_add(file.size);
         progress(done, total);
+    }
+    if cancel.load(Ordering::Acquire) {
+        bail!("MLX installation cancelled");
     }
     let marker = staging.join(MARKER);
     reject_symlink_if_present(&marker)?;
@@ -462,11 +464,10 @@ fn file_matches(path: &Path, file: &CatalogFile) -> bool {
         && hash_file(path).is_ok_and(|hash| hash == file.sha256)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn hash_file(path: &Path) -> Result<String> {
     let mut input = File::open(path).context("read MLX model file")?;
     let mut hasher = Sha256::new();
-    let mut buf = [0_u8; 1024 * 1024];
+    let mut buf = vec![0_u8; 64 * 1024];
     loop {
         let read = input.read(&mut buf).context("verify MLX model file")?;
         if read == 0 {
@@ -478,23 +479,42 @@ fn hash_file(path: &Path) -> Result<String> {
 }
 
 fn check_snapshot_fast(model: &CatalogModel, path: &Path) -> bool {
-    let marker = path.join(MARKER);
-    std::fs::symlink_metadata(&marker).is_ok_and(|metadata| metadata.file_type().is_file())
-        && std::fs::read_to_string(marker)
-            .is_ok_and(|value| value == format!("{}\n{}\n", model.id, model.revision))
-        && model.files.iter().all(|file| {
-            std::fs::symlink_metadata(path.join(file.path))
-                .is_ok_and(|metadata| metadata.file_type().is_file() && metadata.len() == file.size)
-        })
+    check_snapshot(model, path, false)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn check_snapshot_verified(model: &CatalogModel, path: &Path) -> bool {
-    check_snapshot_fast(model, path)
-        && model
-            .files
-            .iter()
-            .all(|file| file_matches(&path.join(file.path), file))
+    check_snapshot(model, path, true)
+}
+
+fn check_snapshot(model: &CatalogModel, path: &Path, full: bool) -> bool {
+    let marker = path.join(MARKER);
+    let Ok(metadata) = std::fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !metadata.file_type().is_file()
+        || !std::fs::read_to_string(marker)
+            .is_ok_and(|value| value == format!("{}\n{}\n", model.id, model.revision))
+    {
+        return false;
+    }
+    let published = metadata.modified().ok();
+    model.files.iter().all(|file| {
+        let file_path = path.join(file.path);
+        let Ok(metadata) = std::fs::symlink_metadata(&file_path) else {
+            return false;
+        };
+        if !metadata.file_type().is_file() || metadata.len() != file.size {
+            return false;
+        }
+        // Always hash the small pinned configuration, index and template
+        // files. For a quick lookup trust large weights and tokenizers only
+        // if they have not changed since the verified install was published.
+        let unchanged = published
+            .zip(metadata.modified().ok())
+            .is_some_and(|(published, modified)| modified <= published);
+        (!full && file.size > 256 * 1024 && unchanged)
+            || hash_file(&file_path).is_ok_and(|hash| hash == file.sha256)
+    })
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -503,17 +523,43 @@ fn path_present(path: &Path) -> bool {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn remaining_bytes(model: &CatalogModel, staging: &Path) -> Result<u64> {
-    model.files.iter().try_fold(0_u64, |sum, file| {
-        let target = staging.join(file.path);
-        let present = if file_matches(&target, file) {
-            file.size
-        } else {
-            partial_bytes(&staging.join(format!("{}.part", file.path)), file)
-        };
-        sum.checked_add(file.size - present)
-            .context("MLX catalog size overflow")
-    })
+#[derive(Default, Debug, PartialEq, Eq)]
+struct ResumeStatus {
+    remaining: u64,
+    verified: u64,
+    first_partial: u64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resume_status(
+    model: &CatalogModel,
+    staging: &Path,
+    cancel: &AtomicBool,
+) -> Result<ResumeStatus> {
+    let mut status = ResumeStatus::default();
+    for file in model.files {
+        if cancel.load(Ordering::Acquire) {
+            bail!("MLX installation cancelled");
+        }
+        if file_matches(&staging.join(file.path), file) {
+            status.verified = status
+                .verified
+                .checked_add(file.size)
+                .context("MLX catalog size overflow")?;
+            continue;
+        }
+        let bytes = partial_bytes(&staging.join(format!("{}.part", file.path)), file);
+        if status.first_partial == 0 {
+            status.first_partial = bytes;
+        }
+        // All resumable partials save disk space. Only the first one is
+        // included in the initial sequential download progress.
+        status.remaining = status
+            .remaining
+            .checked_add(file.size - bytes)
+            .context("MLX catalog size overflow")?;
+    }
+    Ok(status)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -532,23 +578,8 @@ fn partial_bytes(path: &Path, file: &CatalogFile) -> u64 {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn first_partial_bytes(model: &CatalogModel, staging: &Path) -> u64 {
-    model
-        .files
-        .iter()
-        .find_map(|file| {
-            if file_matches(&staging.join(file.path), file) {
-                return None;
-            }
-            let bytes = partial_bytes(&staging.join(format!("{}.part", file.path)), file);
-            (bytes > 0).then_some(bytes)
-        })
-        .unwrap_or(0)
-}
-
-#[cfg(any(target_os = "macos", test))]
 fn required_with_headroom(bytes: u64) -> Option<u64> {
-    bytes.checked_add(bytes.checked_div(10)?)
+    bytes.checked_add(bytes / 10)
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -814,7 +845,113 @@ mod tests {
                 sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             }],
         };
-        assert_eq!(remaining_bytes(&model, root.path()).unwrap(), 3);
+        assert_eq!(
+            resume_status(&model, root.path(), &AtomicBool::new(false))
+                .unwrap()
+                .remaining,
+            3
+        );
+    }
+
+    #[test]
+    fn resume_counts_all_partials_for_disk_and_only_the_first_for_progress() {
+        const FILE: CatalogFile = CatalogFile {
+            path: "ready",
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        };
+        let model = CatalogModel {
+            files: &[
+                FILE,
+                CatalogFile {
+                    path: "empty",
+                    ..FILE
+                },
+                CatalogFile {
+                    path: "first",
+                    ..FILE
+                },
+                CatalogFile {
+                    path: "second",
+                    ..FILE
+                },
+                CatalogFile {
+                    path: "complete",
+                    ..FILE
+                },
+            ],
+            ..CATALOG[0]
+        };
+        let root = tempfile::tempdir().unwrap();
+        let staging = root.path();
+        std::fs::write(staging.join("ready"), b"abc").unwrap();
+        std::fs::write(staging.join("ready.part"), b"ab").unwrap();
+        std::fs::write(staging.join("empty.part"), b"").unwrap();
+        std::fs::write(staging.join("first.part"), b"a").unwrap();
+        std::fs::write(staging.join("second.part"), b"ab").unwrap();
+        std::fs::write(staging.join("complete.part"), b"abc").unwrap();
+        let cancel = AtomicBool::new(false);
+        assert_eq!(model.total_size(), Some(15));
+        assert_eq!(
+            resume_status(&model, staging, &cancel).unwrap(),
+            ResumeStatus {
+                verified: 3,
+                first_partial: 1,
+                remaining: 6
+            }
+        );
+        cancel.store(true, Ordering::Release);
+        assert!(resume_status(&model, staging, &cancel).is_err());
+        let overflow = CatalogModel {
+            files: &[
+                CatalogFile {
+                    size: u64::MAX,
+                    ..FILE
+                },
+                FILE,
+            ],
+            ..model
+        };
+        assert_eq!(overflow.total_size(), None);
+    }
+
+    #[test]
+    fn cancelled_download_does_not_publish_a_complete_partial() {
+        let model = CatalogModel {
+            files: &[CatalogFile {
+                path: "config.json",
+                size: 3,
+                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            }],
+            ..CATALOG[0]
+        };
+        let root = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        assert!(install_model_in(
+            root.path(),
+            &model,
+            &cancel,
+            &|_, _| {},
+            &|_, path, cancel, _| {
+                std::fs::write(path, b"abc")?;
+                cancel.store(true, Ordering::Release);
+                Ok(())
+            }
+        )
+        .is_err());
+        let published = snapshot_path_in(root.path(), &model);
+        assert!(!published.exists());
+        let staging = published.with_file_name(format!("{}.staging", model.revision));
+        assert_eq!(
+            std::fs::read(staging.join("config.json.part")).unwrap(),
+            b"abc"
+        );
+        cancel.store(false, Ordering::Release);
+        let restored = install_model_in(root.path(), &model, &cancel, &|_, _| {}, &|_, _, _, _| {
+            unreachable!("verified partial should not be downloaded again")
+        })
+        .unwrap();
+        assert!(check_snapshot_verified(&model, &restored));
     }
 
     #[test]
@@ -837,7 +974,12 @@ mod tests {
             .with_file_name(format!("{}.staging", model.revision));
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("config.json.part"), b"a").unwrap();
-        assert_eq!(remaining_bytes(&model, &staging).unwrap(), 2);
+        assert_eq!(
+            resume_status(&model, &staging, &AtomicBool::new(false))
+                .unwrap()
+                .remaining,
+            2
+        );
         let cancel = AtomicBool::new(false);
         let download =
             |_url: &str, path: &Path, _cancel: &AtomicBool, progress: &dyn Fn(u64)| -> Result<()> {
@@ -927,7 +1069,12 @@ mod tests {
             .with_file_name(format!("{}.staging", model.revision));
         std::fs::create_dir_all(&staging).unwrap();
         std::fs::write(staging.join("config.json.part"), b"bad").unwrap();
-        assert_eq!(remaining_bytes(&model, &staging).unwrap(), 3);
+        assert_eq!(
+            resume_status(&model, &staging, &AtomicBool::new(false))
+                .unwrap()
+                .remaining,
+            3
+        );
         let cancel = AtomicBool::new(false);
         let final_dir = install_model_in(
             root.path(),
@@ -945,8 +1092,23 @@ mod tests {
         assert!(check_snapshot_fast(&model, &final_dir));
         assert!(check_snapshot_verified(&model, &final_dir));
         std::fs::write(final_dir.join("config.json"), b"abd").unwrap();
-        assert!(check_snapshot_fast(&model, &final_dir));
+        assert!(!check_snapshot_fast(&model, &final_dir));
         assert!(!check_snapshot_verified(&model, &final_dir));
+        // The same UI action can now restore the damaged file.
+        let recovered = install_model_in(
+            root.path(),
+            &model,
+            &cancel,
+            &|_, _| {},
+            &|_, path, _, _| {
+                std::fs::write(path, b"abc")?;
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(recovered, final_dir);
+        assert!(check_snapshot_fast(&model, &recovered));
+        assert!(check_snapshot_verified(&model, &recovered));
         std::fs::write(final_dir.join(MARKER), b"wrong\nmarker\n").unwrap();
         assert!(!check_snapshot_fast(&model, &final_dir));
     }
