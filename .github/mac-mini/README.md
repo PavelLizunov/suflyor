@@ -41,7 +41,8 @@ public HTTPS Git fetches and needs no GitHub login.
    Create `~/suflyor-gates/mac-mini-ci/` with a dedicated `target` directory
    or symlink to an existing build volume. Allow space for SwiftPM in the
    checkout and Cargo on the target volume. The worker refuses a missing
-   volume, active builds or models, or less than 40% free memory.
+   volume, active builds or models, or less than 40% free memory. A running
+   native gate or DMG build counts as busy even between compiler invocations.
    Run `/usr/bin/python3 -I ~/.local/lib/suflyor-mac-ci/worker.py --check`
    when idle. Exit 0 indicates readiness, 2 indicates insufficient capacity.
 2. Install `bridge.py` and `controller.py` under `~/.local/lib/suflyor-mac-ci/`

@@ -32,6 +32,12 @@ def check(*cmd, cwd=None):
 def ready():
     if platform.system() != "Darwin" or platform.machine() != "arm64":
         return False
+    # A native gate or DMG build can be between compiler invocations. Only
+    # pgrep's explicit "no matches" means that the Mac is free to reserve.
+    wrappers = r"(^|[[:space:]/])(git-gate-macos|build-macos-dmg)[.]sh([[:space:]]|$)"
+    if subprocess.run(["pgrep", "-f", wrappers], stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, timeout=5).returncode != 1:
+        return False
     processes = check("ps", "-Aco", "comm=").splitlines()
     free = re.search(r"System-wide memory free percentage:\s*(\d+)%", check("memory_pressure"))
     return (not BUSY.intersection(Path(p.strip()).name for p in processes)

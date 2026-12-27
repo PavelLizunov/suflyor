@@ -222,9 +222,20 @@ class Worker(unittest.TestCase):
             kill.assert_called_with(555, worker.signal.SIGKILL)
             process.wait.assert_called_once()
 
+    def test_between_compiler_invocations_and_unknown_process_state_are_busy(self):
+        with patch.object(worker.platform, "system", return_value="Darwin"), \
+                patch.object(worker.platform, "machine", return_value="arm64"), \
+                patch.object(worker.subprocess, "run") as probe, patch.object(worker, "check") as check:
+            for code in (0, 2, 3):
+                probe.return_value.returncode = code
+                self.assertFalse(worker.ready())
+            self.assertEqual(probe.call_args.args[0][:2], ["pgrep", "-f"])
+            check.assert_not_called()
+
     def test_memory_and_busy_process_guard(self):
         with patch.object(worker.platform, "system", return_value="Darwin"), \
                 patch.object(worker.platform, "machine", return_value="arm64"), \
+                patch.object(worker.subprocess, "run", return_value=Mock(returncode=1)), \
                 patch.object(worker, "check") as check, patch.object(worker, "TARGET") as target, \
                 patch.object(worker, "SWIFT"), patch.object(worker.shutil, "disk_usage") as space:
             target.is_dir.return_value = True
