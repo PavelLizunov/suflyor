@@ -11,6 +11,10 @@ on:
         description: Download and run both GigaAM v4 models on a pinned speech sample
         type: boolean
         default: false
+      clean_build:
+        description: Build the installer without restoring or saving Rust dependencies
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -69,6 +73,24 @@ jobs:
       - name: Install Rust 1.97.1
         uses: dtolnay/rust-toolchain@766a42937d994bd78bb4591385445c188ccb3f09 # 1.97.1
 
+      # Use a separate release cache. A manual run on master seeds new
+      # release branches. Only the host's dependency graph is reusable.
+      - name: Restore installer dependencies
+        if: ${{ !inputs.clean_build }}
+        id: installer-cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: slint-experiment
+          key: windows-installer-deps-v1
+          cache-bin: false
+
+      # sherpa-onnx-sys 1.13.5 trusts an existing lib directory even when
+      # cache pruning left it empty. Discard that tree on partial hits too.
+      - name: Discard incomplete Sherpa downloads before building
+        if: ${{ !inputs.clean_build }}
+        shell: bash
+        run: rm -rf -- slint-experiment/target/sherpa-onnx-prebuilt
+
       - name: Install NSIS
         shell: powershell
         run: choco install nsis --no-progress -y
@@ -116,3 +138,15 @@ jobs:
             slint-experiment/target/release/bundle/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
+
+      # rust-cache saves in a post step. Its dependency filter drops the
+      # app and sidecars, but ort-sys can retain absolute DirectML paths
+      # and Sherpa needs its native download. Rebuild both on every runner.
+      - name: Exclude packaged files and native runtime state from the cache
+        if: ${{ !inputs.clean_build && steps.installer-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        working-directory: slint-experiment/target/release
+        run: |
+          rm -rf -- bundle ../sherpa-onnx-prebuilt {build,.fingerprint}/{ort-sys,sherpa-onnx-sys}-*
+          rm -f -- overlay-host.exe suflyor-tts.exe suflyor-teratts.exe DirectML.dll
+          rm -f -- deps/{lib,}{ort_sys,sherpa_onnx_sys}-* deps/DirectML.dll
