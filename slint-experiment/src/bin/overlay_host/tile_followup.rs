@@ -702,6 +702,7 @@ fn start_tile_followup(
                 .first()
                 .map(|message| message_text(&message.content))
                 .unwrap_or_default();
+            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
             if let Some(journal) = &journal_for_loop {
                 journal.write(&journal::JournalEvent::AiRequest {
                     unix_ms: journal::now_unix_ms(),
@@ -942,6 +943,7 @@ pub(crate) fn fire_regenerate(
             {
                 return;
             }
+            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
             if let Some(j) = journal_for_loop.as_ref() {
                 j.write(&journal::JournalEvent::AiRequest {
                     unix_ms: journal::now_unix_ms(),

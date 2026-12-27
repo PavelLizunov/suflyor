@@ -1693,6 +1693,7 @@ async fn maybe_spawn_auto_tile(
     if !allowed() {
         return;
     }
+    let journal = journal.for_ai_request();
     journal.write(&JournalEvent::AiRequest {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",

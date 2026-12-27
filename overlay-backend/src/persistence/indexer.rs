@@ -54,9 +54,7 @@ pub fn index_journal_file(store: &mut Store, path: &Path) -> Result<Option<Sessi
     // Set on the first recognized event; stays false for an empty / all-corrupt
     // journal so we skip it instead of inserting a permanent empty crashed row.
     let mut has_event = false;
-    // An ai_request awaiting its ai_response, so a turn carries both the
-    // question and the answer.
-    let mut pending: Option<AiTurn> = None;
+    let mut pending = crate::journal::PendingAi::default();
 
     for line in content.lines() {
         let line = line.trim();
@@ -93,12 +91,8 @@ pub fn index_journal_file(store: &mut Store, path: &Path) -> Result<Option<Sessi
             }
             "ai_request" => {
                 has_event = true;
-                // A new request before the prior one got a response → flush the
-                // prior as an answer-less (errored / incomplete) turn.
-                if let Some(p) = pending.take() {
-                    ai_turns.push(p);
-                }
-                pending = Some(AiTurn {
+                pending.request(&v, ai_turns.len());
+                ai_turns.push(AiTurn {
                     session_id: id.clone(),
                     unix_ms: num(&v, "unix_ms").unwrap_or(0),
                     purpose: text(&v, "purpose"),
@@ -114,14 +108,14 @@ pub fn index_journal_file(store: &mut Store, path: &Path) -> Result<Option<Sessi
                 cost_sum = cost_sum.saturating_add(num(&v, "cost_microcents").unwrap_or(0));
                 let answer = text(&v, "text");
                 let latency = num(&v, "latency_ms");
-                match pending.take() {
-                    Some(mut p) => {
+                match pending.response(&v) {
+                    Some(index) => {
+                        let p = &mut ai_turns[index];
                         p.answer = answer;
                         p.latency_ms = latency;
                         if p.model.is_empty() {
                             p.model = text(&v, "model");
                         }
-                        ai_turns.push(p);
                     }
                     None => ai_turns.push(AiTurn {
                         session_id: id.clone(),
@@ -138,10 +132,6 @@ pub fn index_journal_file(store: &mut Store, path: &Path) -> Result<Option<Sessi
             _ => {}
         }
     }
-    if let Some(p) = pending.take() {
-        ai_turns.push(p);
-    }
-
     // G3: an empty / all-corrupt journal has no usable event → skip it WITHOUT
     // inserting a row, so it never becomes a permanent empty crashed session and
     // is re-scanned (and indexed) once real content lands.
@@ -185,10 +175,16 @@ pub fn index_all(
 ) -> Result<IndexStats> {
     let mut stats = IndexStats::default();
     let finalized = store.finalized_session_ids()?;
-    let Ok(entries) = std::fs::read_dir(sessions_dir) else {
-        return Ok(stats); // no sessions dir yet → nothing to index
+    let entries = match std::fs::read_dir(sessions_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(stats),
+        Err(e) => return Err(e).context("open sessions directory"),
     };
-    for entry in entries.flatten() {
+    for entry in entries {
+        let Ok(entry) = entry else {
+            stats.failed += 1;
+            continue;
+        };
         let path = entry.path();
         if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
             continue;
@@ -379,8 +375,12 @@ mod tests {
     #[test]
     fn index_all_on_missing_dir_is_empty_not_error() {
         let mut store = Store::open_in_memory().unwrap();
-        let stats = index_all(&mut store, Path::new("C:/no/such/dir/here"), None).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sessions");
+        let stats = index_all(&mut store, &path, None).unwrap();
         assert_eq!(stats, IndexStats::default());
+        std::fs::write(&path, b"not a directory").unwrap();
+        assert!(index_all(&mut store, &path, None).is_err());
     }
 
     /// G1 — a row indexed as 'crashed' (no stop marker yet) must HEAL to

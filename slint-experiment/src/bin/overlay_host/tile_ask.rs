@@ -827,6 +827,7 @@ fn fire_f9_ask_inner(
                     s.request_messages = messages.clone();
                 }
             }
+            let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
             if let Some(j) = journal_for_loop.as_ref() {
                 j.write(&journal::JournalEvent::AiRequest {
                     unix_ms: journal::now_unix_ms(),

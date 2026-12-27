@@ -1281,7 +1281,8 @@ pub async fn reask_last(
         },
     ];
 
-    if let Some(j) = inputs.journal.as_ref() {
+    let journal = inputs.journal.map(Journal::for_ai_request);
+    if let Some(j) = journal.as_ref() {
         j.write(&JournalEvent::AiRequest {
             unix_ms: crate::journal::now_unix_ms(),
             purpose: "reask",
@@ -1313,7 +1314,7 @@ pub async fn reask_last(
         }
         Err(e) => {
             log::warn!("reask_last AI failed: {e:#}");
-            if let Some(j) = inputs.journal.as_ref() {
+            if let Some(j) = journal.as_ref() {
                 j.write(&JournalEvent::Error {
                     unix_ms: crate::journal::now_unix_ms(),
                     module: "reask",
@@ -1367,7 +1368,7 @@ pub async fn reask_last(
     // pre-port ordering (emit fires AFTER the mutation, carrying the
     // new session total).
 
-    if let Some(j) = inputs.journal.as_ref() {
+    if let Some(j) = journal.as_ref() {
         j.write(&JournalEvent::AiResponse {
             unix_ms: crate::journal::now_unix_ms(),
             purpose: "reask",
@@ -1608,7 +1609,8 @@ pub async fn manual_spawn_tile(
             content: ai::MessageContent::Text(usr_full.clone()),
         },
     ];
-    if let Some(j) = inputs.journal.as_ref() {
+    let journal = inputs.journal.map(Journal::for_ai_request);
+    if let Some(j) = journal.as_ref() {
         j.write(&JournalEvent::AiRequest {
             unix_ms: crate::journal::now_unix_ms(),
             purpose: "manual_spawn",
@@ -1639,7 +1641,7 @@ pub async fn manual_spawn_tile(
         }
         Err(e) => {
             log::warn!("manual_spawn_tile AI failed: {e:#}");
-            if let Some(j) = inputs.journal.as_ref() {
+            if let Some(j) = journal.as_ref() {
                 j.write(&JournalEvent::Error {
                     unix_ms: crate::journal::now_unix_ms(),
                     module: "manual_spawn",
@@ -1679,7 +1681,7 @@ pub async fn manual_spawn_tile(
     let micro = endpoint.billed_microcents(usage.input, usage.output);
     let answer_trimmed = answer.trim().to_string();
 
-    if let Some(j) = inputs.journal.as_ref() {
+    if let Some(j) = journal.as_ref() {
         j.write(&JournalEvent::AiResponse {
             unix_ms: crate::journal::now_unix_ms(),
             purpose: "manual_spawn",
@@ -1717,7 +1719,7 @@ pub async fn manual_spawn_tile(
         TileKind::Manual,
     ) {
         Ok(label) => {
-            if let Some(j) = inputs.journal.as_ref() {
+            if let Some(j) = journal.as_ref() {
                 j.write(&JournalEvent::TileSpawn {
                     unix_ms: crate::journal::now_unix_ms(),
                     label: &label,

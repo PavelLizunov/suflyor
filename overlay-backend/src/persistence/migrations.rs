@@ -8,7 +8,7 @@
 //! taken by [`super::sqlite_store::Store::open`] BEFORE migrating).
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 /// The newest schema version this build knows how to produce.
 pub(crate) const LATEST_VERSION: i32 = 6;
@@ -26,19 +26,37 @@ const MIGRATIONS: &[(i32, &str)] = &[
     (6, include_str!("../../migrations/0006_diarization.sql")),
 ];
 
-/// Apply every migration newer than the DB's current `user_version`, each in its
-/// own transaction, bumping `user_version` on success. Idempotent: a DB already
-/// at the latest version is left untouched. Returns the version after migrating.
-pub(crate) fn run_migrations(conn: &mut Connection) -> Result<i32> {
-    let current: i32 = conn
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .context("read user_version")?;
-    let mut at = current;
+pub(super) fn user_version(conn: &Connection) -> Result<i32> {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .context("read user_version")
+}
+
+/// Use the observed version for the fast path only. Each step checks again
+/// after acquiring the write lock, as another opener can migrate in between.
+pub(super) fn run_migrations(
+    conn: &mut Connection,
+    observed: i32,
+    before_first: impl FnOnce(),
+) -> Result<()> {
+    if observed >= LATEST_VERSION {
+        return Ok(());
+    }
+    let mut snapshot = Some(before_first);
     for (version, sql) in MIGRATIONS {
-        if *version <= current {
+        if *version <= observed {
             continue;
         }
-        let tx = conn.transaction().context("begin migration tx")?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .context("begin migration tx")?;
+        if *version <= user_version(&tx)? {
+            // Keep the snapshot taken by the opener that got here first.
+            snapshot = None;
+            continue;
+        }
+        if let Some(backup) = snapshot.take() {
+            backup();
+        }
         tx.execute_batch(sql)
             .with_context(|| format!("apply migration {version}"))?;
         // `user_version` takes a literal, not a bound param; `version` is a
@@ -47,7 +65,24 @@ pub(crate) fn run_migrations(conn: &mut Connection) -> Result<i32> {
             .with_context(|| format!("bump user_version to {version}"))?;
         tx.commit()
             .with_context(|| format!("commit migration {version}"))?;
-        at = *version;
     }
-    Ok(at)
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn stale_opener_does_not_repeat_schema_change_or_replace_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("catalog.sqlite");
+        let mut first = Connection::open(&path).unwrap();
+        let mut second = Connection::open(&path).unwrap();
+        let observed = user_version(&second).unwrap();
+        run_migrations(&mut first, observed, || {}).unwrap();
+        run_migrations(&mut second, observed, || panic!("unexpected second backup")).unwrap();
+        assert_eq!(user_version(&second).unwrap(), LATEST_VERSION);
+    }
 }

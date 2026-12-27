@@ -6,7 +6,7 @@ Operational guide for Suflyor's database persistence, declarative schema migrati
 - **Declarative Migration Files**: SQL schema migrations live as immutable files under `overlay-backend/migrations/` (`0001_session_catalog.sql` through `0006_diarization.sql`).
 - **Embedding & Dispatch**: `migrations.rs` embeds SQL files via `include_str!` into the `MIGRATIONS` array and tracks `PRAGMA user_version` against `LATEST_VERSION`.
 - **Immutability Rule**: Shipped migration files are **IMMUTABLE**. Never edit an existing migration file. Any schema change requires creating a new `.sql` file in `overlay-backend/migrations/`, incrementing `LATEST_VERSION`, and adding the new tuple to `MIGRATIONS` in `migrations.rs`.
-- **Transaction Safety**: Each migration step executes inside its own connection transaction (`conn.transaction()`), bumping `PRAGMA user_version` on success. Failure rolls back the individual transaction and bails before applying subsequent migrations.
+- **Transaction Safety**: Each migration step rechecks the current version under its own `BEGIN IMMEDIATE` transaction, bumping `PRAGMA user_version` on success. Failure rolls back the individual transaction and bails before applying subsequent migrations.
 - **Model Abstraction**: `models.rs` defines clean Rust models (`Session`, `Utterance`, `AiTurn`, `MemoryCandidate`, `MemoryItem`, `Diarization`, `DiarSegment`, `SearchHit`). Public API callers never interact directly with `rusqlite` connections, statement handles, or raw SQL.
 
 ## SQLite Invariants
@@ -15,7 +15,7 @@ Operational guide for Suflyor's database persistence, declarative schema migrati
   - `PRAGMA journal_mode = WAL;`: Enables concurrent non-blocking reads while background worker writes.
   - `PRAGMA foreign_keys = ON;`: Enables relational constraints and `ON DELETE CASCADE` cleanup.
   - `PRAGMA busy_timeout = 2000;`: Prevents instant `SQLITE_BUSY` errors during write contention between background indexing and archive UI queries.
-- **Rebuildable Projection & Rotation**: SQLite (`catalog.sqlite`) is a queryable projection over JSONL append-only session journals (`sessions/`). While journals are pruned by retention policies, catalog session records are additive and deliberate long-term history. If `catalog.sqlite` is removed, re-indexing reconstructs the database from surviving journals.
+- **Recovery and retention**: Re-indexing restores transcript lines and AI turns from surviving JSONL journals only. Keep a backup of `catalog.sqlite` to recover older sessions, approved memory, suggestion decisions and speaker labels.
 - **Atomic Session Replacement**: `Store::replace_session` replaces a session and its child utterances/AI turns within a single transaction, clearing prior FTS index rows and re-populating them via triggers.
 
 ## Recovery & Security Risk
@@ -23,9 +23,9 @@ Operational guide for Suflyor's database persistence, declarative schema migrati
 - **Non-Destructive Maintenance & Repair** (`maintenance.rs`):
   - Diagnostics run `PRAGMA integrity_check(50)` and `PRAGMA foreign_key_check`.
   - Repair operations (`wal_checkpoint`, `REINDEX`, FTS `rebuild`, `VACUUM`) are strictly non-destructive and **NEVER** issue `DROP`, `DELETE`, `CREATE`, or `UPDATE` on user data tables.
-  - **Strict Backup Guarantee**: Repair and targeted table clears require a published standalone `VACUUM INTO` snapshot at `backups/catalog-<millis>.sqlite`. If the snapshot fails, skip catalog repair, table clears, and backup pruning. The snapshot reflects its own SQLite read transaction. A later writer may commit before repair or clear. After a successful operation, retain the current snapshot and up to four previous backups.
+  - **Strict Backup Guarantee**: Repair and targeted table clears require a published standalone `VACUUM INTO` snapshot at `backups/catalog-<millis>.sqlite`. If the snapshot fails, skip catalog repair, table clears, and backup pruning. A later writer may commit before repair. Clears reserve the database writer before taking the snapshot on a separate reader and hold it through the delete and commit. After a successful operation, retain the current snapshot and up to four previous backups.
 - **Unix Path Boundary**: Permission updates assume a stable directory layout and trusted writers, including access granted by ACLs. The default Suflyor data root and its managed `backups` directory must be user-owned directories with real final components. Symlinked ancestors and custom roots may resolve through the user's existing layout. Custom database and SQLite sidecar names must be reserved for SQLite. Tightening live catalog file modes and staging snapshots require directories controlled by the effective user.
-- **Targeted Table Clears**: `clear_memory_candidates_default` and `clear_memory_items_default` issue purges on memory tables only. They strictly check a hardcoded whitelist (`memory_candidates`, `memory_items`) and reject any other table name to prevent SQL injection or unintended table truncation.
+- **Targeted Table Clears**: `clear_memory_candidates_default` and `clear_memory_items_default` target the default profile only. Clearing suggestions removes pending rows and preserves earlier approvals and rejections. They strictly check a hardcoded whitelist (`memory_candidates`, `memory_items`) and reject any other table name to prevent SQL injection or unintended table truncation.
 - **Security Boundary**: Raw credentials (`groq_api_key`, `ai_bearer`) and Windows Credential Manager secrets **MUST NEVER** be stored in SQLite catalog tables. Search indexing sanitizes text, and diagnostics reporting uses generic error descriptors to avoid path or secret leakage.
 
 ## Gate Classification Requirement

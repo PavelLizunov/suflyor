@@ -8,7 +8,7 @@
 //! before running write operations.
 
 use anyhow::{bail, Context, Result};
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
 use std::path::{Path, PathBuf};
 
 use super::catalog_files;
@@ -87,7 +87,7 @@ pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
 
     // (4) CHECK (pre-repair) — result feeds the log only; the FINAL verdict is the
     // post-repair re-check in (6).
-    let _pre = run_checks(&conn);
+    let before = run_checks(&conn).len();
 
     // (5) REPAIR — non-destructive ops only, each best-effort.
     let mut actions = Vec::new();
@@ -95,6 +95,10 @@ pub fn diagnose_and_repair_at(path: &Path, backups: &Path) -> Result<DbHealth> {
 
     // (6) RE-CHECK → final verdict.
     let issues = run_checks(&conn);
+    log::info!(
+        "maintenance: issue count before repair {before}, after {}",
+        issues.len()
+    );
     prune_backups(backups, 5, Some(&backup_path));
 
     Ok(DbHealth {
@@ -113,10 +117,7 @@ fn open_main(path: &Path, backups: &Path, default_catalog: Option<&Path>) -> Res
         bail!("catalog disappeared after the snapshot");
     }
     let conn = catalog_files::open_existing(path).context("open catalog")?;
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;",
-    )
-    .context("set pragmas")?;
+    catalog_files::configure(&conn, true)?;
     Ok(conn)
 }
 
@@ -181,8 +182,11 @@ fn run_checks(conn: &Connection) -> Vec<String> {
 fn repair(conn: &Connection, actions: &mut Vec<String>) {
     // WAL checkpoint (TRUNCATE) — folds the -wal back into the main file. Returns
     // a row, so query_row, not execute.
-    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())) {
-        Ok(()) => actions.push("wal_checkpoint(TRUNCATE)".to_string()),
+    match conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+        r.get::<_, i32>(0)
+    }) {
+        Ok(0) => actions.push("wal_checkpoint(TRUNCATE)".to_string()),
+        Ok(_) => log::warn!("maintenance: wal_checkpoint busy"),
         Err(e) => log::warn!("maintenance: wal_checkpoint failed: {e}"),
     }
 
@@ -239,14 +243,8 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// VACUUM INTO includes committed WAL data in a standalone snapshot. SQLite
-/// may use WAL/SHM coordination even in read-only mode. The snapshot represents
-/// its own read transaction; later writers can commit before repair or clear.
-fn backup_before_repair(
-    path: &Path,
-    backups: &Path,
-    default_catalog: Option<&Path>,
-) -> Result<PathBuf> {
+/// Check the source and sidecar names before opening any SQLite connection.
+fn check_snapshot_source(path: &Path, default_catalog: Option<&Path>) -> Result<()> {
     if !catalog_files::check_existing(path)? {
         bail!("catalog disappeared before the snapshot");
     }
@@ -258,6 +256,19 @@ fn backup_before_repair(
             bail!("snapshot requires a user-controlled catalog directory");
         }
     }
+    #[cfg(not(unix))]
+    let _ = default_catalog;
+    Ok(())
+}
+
+/// VACUUM INTO includes committed WAL data in a standalone snapshot. SQLite
+/// may use WAL/SHM coordination even in read-only mode.
+fn backup_before_repair(
+    path: &Path,
+    backups: &Path,
+    default_catalog: Option<&Path>,
+) -> Result<PathBuf> {
+    check_snapshot_source(path, default_catalog)?;
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .context("open catalog read-only for snapshot")?;
     // Detect an unreadable catalog before creating the backup directory.
@@ -329,8 +340,7 @@ fn is_backup_file(p: &Path) -> bool {
 //      WITHOUT deleting anything.
 //   2. Delete the ONE requested table ONLY — `table` is a FIXED whitelist of the
 //      two memory tables; nothing else ever reaches SQL. Sessions/utterances/
-//      ai_turns/FTS are NEVER touched. Grep this block: the only DELETE is
-//      `DELETE FROM memory_candidates|memory_items WHERE profile_id = ?1`.
+//      ai_turns/FTS and previous candidate decisions are never touched.
 
 /// Outcome of a targeted clear: how many rows went, and where the pre-delete
 /// backup landed (`backup_path` empty iff there was no DB to clear).
@@ -340,7 +350,7 @@ pub struct ClearResult {
 }
 
 /// Clear the pending "Suggestions" queue (`memory_candidates`) for profile
-/// `default`. Backs up first; deletes ONLY that table's `default` rows.
+/// `default`. Keeps approved and rejected suggestions for deduplication.
 ///
 /// # Errors
 /// If paths can't be resolved, or (STRICT) if the pre-delete backup couldn't be
@@ -364,8 +374,7 @@ pub fn clear_memory_items_default() -> Result<ClearResult> {
 
 /// Testable core of the targeted clear. `table` MUST be one of the two memory
 /// tables — any other value bails BEFORE any I/O, so no arbitrary name is ever
-/// interpolated into SQL. Sequence: whitelist → (no DB → no-op) → BACKUP FIRST
-/// (bail if it fails) → `DELETE FROM <table> WHERE profile_id = 'default'`.
+/// interpolated into SQL. A missing database is a no-op.
 ///
 /// # Errors
 /// Non-whitelisted `table`; the backups dir can't be created; the backup fails
@@ -373,9 +382,13 @@ pub fn clear_memory_items_default() -> Result<ClearResult> {
 fn clear_table_at(path: &Path, backups: &Path, table: &str) -> Result<ClearResult> {
     // (0) WHITELIST — the ONLY table names that may reach SQL. Reject everything
     // else up front (sessions/utterances/ai_turns/FTS can never be passed here).
-    if !matches!(table, "memory_candidates" | "memory_items") {
-        bail!("отказ: очистка разрешена только для таблиц памяти, не «{table}»");
-    }
+    let sql = match table {
+        "memory_candidates" => {
+            "DELETE FROM memory_candidates WHERE profile_id = ?1 AND status = 'pending'"
+        }
+        "memory_items" => "DELETE FROM memory_items WHERE profile_id = ?1",
+        _ => bail!("отказ: очистка разрешена только для таблиц памяти, не «{table}»"),
+    };
 
     // (1) Nothing to clear if the DB was never created.
     if !path.try_exists().context("check catalog path")? {
@@ -385,24 +398,45 @@ fn clear_table_at(path: &Path, backups: &Path, table: &str) -> Result<ClearResul
         });
     }
 
-    // (2) BACKUP FIRST — before the DELETE. STRICT: no backup ⇒ no delete.
     let default_catalog = super::Store::default_path();
-    let backup = backup_before_repair(path, backups, default_catalog.as_deref()).map_err(|e| {
-        log::warn!("maintenance: SQLite snapshot failed ({e})");
-        anyhow::anyhow!("резервная копия не создана — очистка отменена")
+    let default_catalog = default_catalog.as_deref();
+    check_snapshot_source(path, default_catalog)?;
+    let mut conn = catalog_files::open_existing(path).context("open catalog for clear")?;
+    catalog_files::configure(&conn, false)?;
+    let (cleared, backup) = clear_with_snapshot(&mut conn, sql, || {
+        let backup = backup_before_repair(path, backups, default_catalog).map_err(|e| {
+            log::warn!("maintenance: SQLite snapshot failed ({e})");
+            anyhow::anyhow!("резервная копия не создана — очистка отменена")
+        })?;
+        prepare_backup_dir(path, backups, default_catalog, true)?;
+        if !catalog_files::prepare(path, false)? {
+            bail!("catalog disappeared after the snapshot");
+        }
+        Ok(backup)
     })?;
-    // (3) DELETE the ONE whitelisted table's `default` rows — nothing else.
-    let conn = open_main(path, backups, default_catalog.as_deref())?;
-    let sql = format!("DELETE FROM {table} WHERE profile_id = ?1");
-    let cleared = conn
-        .execute(&sql, params!["default"])
-        .with_context(|| format!("clear {table}"))?;
     prune_backups(backups, 5, Some(&backup));
 
     Ok(ClearResult {
         cleared,
         backup_path: backup.to_string_lossy().into_owned(),
     })
+}
+
+/// Reserve the writer before the snapshot. VACUUM INTO requires a second
+/// connection outside the transaction. No new fact can commit between the
+/// snapshot and the DELETE, and a failed snapshot rolls back the reservation.
+fn clear_with_snapshot(
+    conn: &mut Connection,
+    sql: &str,
+    snapshot: impl FnOnce() -> Result<PathBuf>,
+) -> Result<(usize, PathBuf)> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let backup = snapshot()?;
+    let cleared = tx
+        .execute(sql, params!["default"])
+        .context("clear memory")?;
+    tx.commit().context("commit memory clear")?;
+    Ok((cleared, backup))
 }
 
 fn prepare_backup_dir(
@@ -500,12 +534,6 @@ mod tests {
         }
     }
 
-    fn row_count(path: &Path) -> i64 {
-        let conn = Connection::open(path).unwrap();
-        conn.query_row("SELECT COUNT(*) FROM notes", [], |r| r.get(0))
-            .unwrap()
-    }
-
     #[test]
     fn repair_is_healthy_backs_up_and_preserves_rows() {
         let tmp = catalog_fixture_dir();
@@ -518,7 +546,7 @@ mod tests {
             set_mode(&db, 0o644);
             set_mode(&backups, 0o755);
         }
-        assert_eq!(row_count(&db), 3, "precondition: 3 user rows");
+        assert_eq!(count_of(&db, "notes"), 3, "precondition: 3 user rows");
 
         let health = diagnose_and_repair_at(&db, &backups).unwrap();
 
@@ -531,7 +559,7 @@ mod tests {
         // A backup was written and exists on disk.
         let bp = health.backup_path.expect("backup path recorded");
         assert!(Path::new(&bp).exists(), "backup file exists at {bp}");
-        assert_eq!(row_count(Path::new(&bp)), 3);
+        assert_eq!(count_of(Path::new(&bp), "notes"), 3);
         #[cfg(unix)]
         {
             assert_eq!(mode(&db), 0o600);
@@ -555,7 +583,31 @@ mod tests {
             health.actions
         );
         // NO DATA LOSS — every user row still present after repair.
-        assert_eq!(row_count(&db), 3, "repair must not lose any user row");
+        assert_eq!(
+            count_of(&db, "notes"),
+            3,
+            "repair must not lose any user row"
+        );
+    }
+
+    #[test]
+    fn busy_checkpoint_is_not_reported_as_completed() {
+        let tmp = catalog_fixture_dir();
+        let db = tmp.path().join("catalog.sqlite");
+        seed_db(&db);
+        let writer = Connection::open(&db).unwrap();
+        writer.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let reader = Connection::open(&db).unwrap();
+        reader.execute_batch("BEGIN; SELECT * FROM notes;").unwrap();
+        writer
+            .execute_batch("INSERT INTO notes VALUES (4, 'new');")
+            .unwrap();
+        let mut actions = Vec::new();
+        repair(&writer, &mut actions);
+        assert!(!actions.iter().any(|a| a.starts_with("wal_checkpoint")));
+        reader.execute_batch("ROLLBACK").unwrap();
+        repair(&writer, &mut actions);
+        assert!(actions.iter().any(|a| a.starts_with("wal_checkpoint")));
     }
 
     #[cfg(unix)]
@@ -677,7 +729,9 @@ mod tests {
         let keeper = backups.join("catalog.sqlite");
         std::fs::write(&keeper, b"live").unwrap();
 
-        prune_backups(&backups, 5, None);
+        // A clock rollback can give the current snapshot the oldest stamp.
+        let current = backups.join("catalog-1000000000000.sqlite");
+        prune_backups(&backups, 5, Some(&current));
 
         let remaining: Vec<String> = std::fs::read_dir(&backups)
             .unwrap()
@@ -686,10 +740,10 @@ mod tests {
             .filter(|p| is_backup_file(p))
             .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
             .collect();
-        assert_eq!(remaining.len(), 5, "pruned to newest 5: {remaining:?}");
-        // Kept the newest (highest millis), dropped the oldest.
+        assert_eq!(remaining.len(), 5, "current + newest four: {remaining:?}");
+        assert!(current.exists());
         assert!(remaining.iter().any(|n| n.contains("1000000000007")));
-        assert!(!remaining.iter().any(|n| n.contains("1000000000000")));
+        assert!(!remaining.iter().any(|n| n.contains("1000000000003")));
         // The live DB (not a catalog-<digits> file) survived.
         assert!(
             keeper.exists(),
@@ -699,12 +753,12 @@ mod tests {
 
     /// Seed a DB with the two memory tables (3 candidates + 2 items, all
     /// profile 'default') plus a `sessions` table (1 row) that the clears must
-    /// NEVER touch. Minimal schema — the clears only read `profile_id`.
+    /// NEVER touch.
     fn seed_memory_db(path: &Path) {
         let conn = Connection::open(path).unwrap();
         conn.execute_batch(
             "CREATE TABLE sessions (id INTEGER PRIMARY KEY, title TEXT);
-             CREATE TABLE memory_candidates (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, text TEXT);
+             CREATE TABLE memory_candidates (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, text TEXT, status TEXT NOT NULL DEFAULT 'pending');
              CREATE TABLE memory_items (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, text TEXT);
              INSERT INTO sessions (title) VALUES ('a meeting');",
         )
@@ -741,15 +795,69 @@ mod tests {
         let res = clear_table_at(&db, &backups, "memory_candidates").unwrap();
 
         assert_eq!(res.cleared, 3, "all 3 pending candidates removed");
-        assert!(
-            Path::new(&res.backup_path).exists(),
-            "backup taken before delete at {}",
-            res.backup_path
+        assert_eq!(
+            count_of(Path::new(&res.backup_path), "memory_candidates"),
+            3
         );
         assert_eq!(count_of(&db, "memory_candidates"), 0, "queue emptied");
         // The OTHER tables are untouched — proves only the queue was cleared.
         assert_eq!(count_of(&db, "memory_items"), 2, "curated items untouched");
         assert_eq!(count_of(&db, "sessions"), 1, "sessions untouched");
+    }
+
+    #[test]
+    fn clear_queue_preserves_previous_decisions_and_other_profiles() {
+        let tmp = catalog_fixture_dir();
+        let db = tmp.path().join("catalog.sqlite");
+        seed_memory_db(&db);
+        let reader = Connection::open(&db).unwrap();
+        reader
+            .execute_batch(
+                "UPDATE memory_candidates SET status = 'approved' WHERE id = 1;
+             UPDATE memory_candidates SET status = 'rejected' WHERE id = 2;
+             INSERT INTO memory_candidates (profile_id, text) VALUES ('other', 'keep');",
+            )
+            .unwrap();
+        let res = clear_table_at(&db, &tmp.path().join("backups"), "memory_candidates").unwrap();
+        assert_eq!(res.cleared, 1);
+        let ids: String = reader
+            .query_row(
+                "SELECT group_concat(id) FROM (SELECT id FROM memory_candidates ORDER BY id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ids, "1,2,4");
+    }
+
+    #[test]
+    fn clear_excludes_competing_writers_until_commit() {
+        let tmp = catalog_fixture_dir();
+        let db = tmp.path().join("catalog.sqlite");
+        seed_memory_db(&db);
+        let mut writer = Connection::open(&db).unwrap();
+        catalog_files::configure(&writer, true).unwrap();
+        let other = Connection::open(&db).unwrap();
+        other.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let insert = "INSERT INTO memory_items (profile_id, text) VALUES ('default', 'new')";
+        let (cleared, backup) = clear_with_snapshot(
+            &mut writer,
+            "DELETE FROM memory_items WHERE profile_id = ?1",
+            || {
+                let backup = backup_before_repair(&db, &tmp.path().join("backups"), None)?;
+                let error = other.execute(insert, []).unwrap_err();
+                assert_eq!(
+                    error.sqlite_error_code(),
+                    Some(rusqlite::ErrorCode::DatabaseBusy)
+                );
+                Ok(backup)
+            },
+        )
+        .unwrap();
+        assert_eq!(cleared, 2);
+        assert_eq!(count_of(&backup, "memory_items"), 2);
+        other.execute(insert, []).unwrap();
+        assert_eq!(count_of(&db, "memory_items"), 1);
     }
 
     #[test]
@@ -829,7 +937,7 @@ mod tests {
         let res = clear_table_at(&db, &backups, "memory_items").unwrap();
 
         assert_eq!(res.cleared, 2, "both curated items removed");
-        assert!(Path::new(&res.backup_path).exists(), "backup taken");
+        assert_eq!(count_of(Path::new(&res.backup_path), "memory_items"), 2);
         assert_eq!(count_of(&db, "memory_items"), 0, "items emptied");
         assert_eq!(count_of(&db, "memory_candidates"), 3, "queue untouched");
         assert_eq!(count_of(&db, "sessions"), 1, "sessions untouched");
@@ -843,12 +951,11 @@ mod tests {
         seed_memory_db(&db);
 
         // A real, populated table — the whitelist, not a missing table, must reject it.
-        assert!(
-            clear_table_at(&db, &backups, "sessions").is_err(),
-            "whitelist must reject any non-memory table"
-        );
+        let error = clear_table_at(&db, &backups, "sessions").err().unwrap();
+        assert!(error.to_string().contains("только для таблиц памяти"));
         assert!(clear_table_at(&db, &backups, "utterances").is_err());
         assert!(clear_table_at(&db, &backups, "memory_candidates; DROP TABLE sessions").is_err());
+        assert!(!backups.exists());
         // The rejected attempt deleted nothing.
         assert_eq!(count_of(&db, "sessions"), 1, "reject must not delete");
     }

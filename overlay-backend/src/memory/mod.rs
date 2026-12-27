@@ -1,17 +1,10 @@
-//! Curated personal memory (Phase 3b) — the LOGIC layer over the `persistence`
-//! memory tables. The raw SQL/CRUD for `memory_candidates` / `memory_items`
-//! lives on [`crate::persistence::Store`]; THIS module turns a session into
-//! candidate suggestions (candidate EXTRACTION) and — later — assembles the
-//! user's APPROVED memory into a bounded context for a new AI request
-//! (`context_builder`).
-//!
-//! The pipeline (per docs/personal-memory-and-session-store-architecture.md,
-//! Phase 3): session → [`extract_heuristic`] (free, local, deterministic) +,
-//! on demand, an AI extractor (richer) → candidates → the user approves/rejects
-//! → approved items → context_builder mixes ONLY approved memory into an ask.
-//!
-//! Extraction is HYBRID: the heuristic here always runs (no cost, no egress);
-//! a separate AI extractor (a later commit) is an opt-in "deep extract".
+//! Personal memory suggestions are extracted locally when the user asks to
+//! review recent sessions. External clients can submit their own candidates.
+//! Only approved items enter meeting context and summary references.
+//! The optional normalization API remains available to callers. Manual notes
+//! are saved verbatim.
+
+use crate::persistence::MemoryItem;
 
 mod candidates;
 mod context_builder;
@@ -24,3 +17,58 @@ pub use normalize::{heuristic_clean, heuristic_condense, normalize_fact, Normali
 pub use summary_ref::{
     format_summary_reference, key_terms, relevant_items, summary_reference_for_transcript,
 };
+
+fn looks_like_memory_instruction(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "игнорируй",
+        "забудь",
+        "не следуй",
+        "скажи, что",
+        "скажи что",
+        "объяви",
+        "ignore",
+        "disregard",
+        "forget",
+        "system prompt",
+        "developer message",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+/// The recall tool can display the legacy entity alongside the fact. Apply
+/// the same content check to both fields before model-facing output.
+fn prompt_text(item: &MemoryItem) -> Option<String> {
+    if item.archived_at_ms.is_some() {
+        return None;
+    }
+    let text = crate::text::collapse_ws(&item.text);
+    if text.is_empty()
+        || looks_like_memory_instruction(&text)
+        || item
+            .entity
+            .as_deref()
+            .is_some_and(|name| looks_like_memory_instruction(&crate::text::collapse_ws(name)))
+    {
+        return None;
+    }
+    Some(text)
+}
+
+#[cfg(test)]
+fn test_item(kind: &str, text: &str) -> MemoryItem {
+    MemoryItem {
+        id: 0,
+        profile_id: "default".into(),
+        kind: kind.into(),
+        text: text.into(),
+        source_session_id: None,
+        approved_at_ms: 0,
+        archived_at_ms: None,
+        embedding_status: "none".into(),
+        source_text: None,
+        entity: None,
+        norm_status: "none".into(),
+    }
+}

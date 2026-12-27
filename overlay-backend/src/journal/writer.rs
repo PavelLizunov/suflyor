@@ -311,6 +311,7 @@ impl BoundedQueue {
 
 #[derive(Clone, Default)]
 pub struct Journal {
+    pub(crate) request_id: Option<u64>,
     pub(crate) path: Option<Arc<PathBuf>>,
     pub(crate) counters: Option<Arc<Mutex<SessionCounters>>>,
     pub(crate) writer: Option<Arc<Mutex<WriterState>>>,
@@ -338,9 +339,36 @@ pub(crate) enum ShutdownState {
 }
 
 impl Journal {
+    /// Tag just the request and response written through this handle. A
+    /// journal file belongs to one process, so a process-local counter suffices.
+    #[must_use]
+    pub fn for_ai_request(mut self) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        self.request_id = Some(NEXT.fetch_add(1, Ordering::Relaxed));
+        self
+    }
+
+    fn serialize(&self, event: &JournalEvent<'_>) -> serde_json::Result<String> {
+        #[derive(serde::Serialize)]
+        struct Tagged<'a, 'b> {
+            #[serde(flatten)]
+            event: &'a JournalEvent<'b>,
+            request_id: u64,
+        }
+        match (self.request_id, event) {
+            (
+                Some(request_id),
+                JournalEvent::AiRequest { .. } | JournalEvent::AiResponse { .. },
+            ) => serde_json::to_string(&Tagged { event, request_id }),
+            _ => serde_json::to_string(event),
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn counting_for_test() -> Self {
         Self {
+            request_id: None,
             path: None,
             counters: Some(Arc::new(Mutex::new(SessionCounters::default()))),
             writer: None,
@@ -351,6 +379,7 @@ impl Journal {
     pub(crate) fn capturing_for_test() -> (Self, mpsc::UnboundedReceiver<WriterCmd>) {
         let (tx, rx) = mpsc::unbounded_channel::<WriterCmd>();
         let journal = Self {
+            request_id: None,
             path: None,
             counters: Some(Arc::new(Mutex::new(SessionCounters::default()))),
             writer: Some(Arc::new(Mutex::new(WriterState {
@@ -415,6 +444,7 @@ impl Journal {
             .context("spawn journal writer thread")?;
 
         Ok(Self {
+            request_id: None,
             path: Some(Arc::new(path)),
             counters: Some(counters),
             writer: Some(Arc::new(Mutex::new(WriterState {
@@ -439,7 +469,7 @@ impl Journal {
             }
             return Ok(());
         };
-        let line = match serde_json::to_string(event) {
+        let line = match self.serialize(event) {
             Ok(line) => line,
             Err(e) => {
                 let err = JournalWriteError::Serialize(e.to_string());
@@ -483,7 +513,7 @@ impl Journal {
             }
             return Ok(());
         };
-        let mut line = match serde_json::to_string(event) {
+        let mut line = match self.serialize(event) {
             Ok(line) => line,
             Err(e) => {
                 let err = JournalWriteError::Serialize(e.to_string());

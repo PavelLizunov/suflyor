@@ -850,6 +850,7 @@ pub(crate) fn launch_vision_for_bgra(
         // Audit D1 — the SAME purpose must tag the paired AiResponse that
         // ask_stream_loop journals (previously hardcoded "live_ask" there).
         let purpose = "vision_ask";
+        let journal_for_loop = journal_for_loop.map(journal::Journal::for_ai_request);
         if let Some(j) = journal_for_loop.as_ref() {
             j.write(&journal::JournalEvent::AiRequest {
                 unix_ms: journal::now_unix_ms(),

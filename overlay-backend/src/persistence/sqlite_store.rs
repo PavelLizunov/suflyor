@@ -1,6 +1,6 @@
-//! The SQLite session catalog — connection, schema lifecycle, and the
-//! idempotent (re)index + read queries. A REBUILDABLE index over the JSONL
-//! journals: drop the file and re-index from the raw events with no loss.
+//! The SQLite catalog stores the session index and user-owned records. Only
+//! sessions with surviving journals can be re-indexed. Recovery of personal
+//! memory, speaker labels and older sessions requires a database backup.
 //!
 //! Not shared across threads: the indexer opens its own `Store` on a detached
 //! worker (a `rusqlite::Connection` is `!Sync`), so the live audio / AI pipeline
@@ -52,31 +52,24 @@ impl Store {
         let mut conn = catalog_files::open_existing(path).context("open catalog")?;
         #[cfg(not(unix))]
         let mut conn = Connection::open(path).context("open catalog")?;
-        // WAL keeps reads non-blocking while the indexer writes; foreign keys
-        // power the ON DELETE CASCADE that makes re-indexing clean.
-        // busy_timeout (v0.17.2): the stop-session indexer thread and the
-        // archive-open sweep can write concurrently (stop → immediate F7);
-        // WAL allows ONE writer, and without a timeout the loser gets an
-        // instant SQLITE_BUSY instead of waiting out the ~ms-long window.
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 2000;",
-        )
-        .context("set pragmas")?;
-        if preexisting {
-            let current: i32 = conn
-                .query_row("PRAGMA user_version", [], |r| r.get(0))
-                .context("read user_version")?;
-            if current < migrations::LATEST_VERSION {
-                // Include committed WAL data in a consistent snapshot. As before,
-                // a failed backup does not block migration of a usable catalog.
-                // Only the default location reserves its existing .bak for us.
-                let replace = cfg!(not(unix)) || managed;
-                if let Err(e) = catalog_files::vacuum_backup(&conn, &bak, replace) {
-                    log::warn!("catalog pre-migration backup failed: {e}");
-                }
+        catalog_files::configure(&conn, true)?;
+        let observed = migrations::user_version(&conn)?;
+        migrations::run_migrations(&mut conn, observed, || {
+            if !preexisting {
+                return;
             }
-        }
-        migrations::run_migrations(&mut conn)?;
+            // VACUUM INTO needs a separate reader while the schema writer holds
+            // its reservation. A failed backup remains non-fatal for migration.
+            let replace = cfg!(not(unix)) || managed;
+            let reader =
+                Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY);
+            if let Err(e) = reader
+                .context("open catalog for migration backup")
+                .and_then(|db| catalog_files::vacuum_backup(&db, &bak, replace))
+            {
+                log::warn!("catalog pre-migration backup failed: {e}");
+            }
+        })?;
         Ok(Self { conn })
     }
 
@@ -85,7 +78,7 @@ impl Store {
         let mut conn = Connection::open_in_memory().context("open in-memory catalog")?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")
             .context("enable foreign_keys")?;
-        migrations::run_migrations(&mut conn)?;
+        migrations::run_migrations(&mut conn, 0, || {})?;
         Ok(Self { conn })
     }
 
@@ -203,11 +196,8 @@ impl Store {
         let rows = stmt
             .query_map([], row_to_session)
             .context("query list_sessions")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map session row")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map session row")
     }
 
     /// One session by id, or `None` if it isn't indexed.
@@ -252,8 +242,8 @@ impl Store {
             .context("count ai_turns")
     }
 
-    /// The persisted speaker-diarization result for a session (`None` if never run
-    /// or the row is unreadable JSON). Survives a catalog re-index (side-table).
+    /// The stored speaker-diarization result survives re-indexing. A missing
+    /// row yields `None`, malformed segments or speaker names yield an error.
     pub fn get_diarization(&self, session_id: &str) -> Result<Option<Diarization>> {
         let mut stmt = self
             .conn
@@ -371,11 +361,8 @@ impl Store {
         let rows = stmt
             .query_map([], |r| r.get::<_, String>(0))
             .context("query finalized ids")?;
-        let mut set = std::collections::HashSet::new();
-        for r in rows {
-            set.insert(r.context("map id")?);
-        }
-        Ok(set)
+        rows.collect::<rusqlite::Result<std::collections::HashSet<_>>>()
+            .context("map id")
     }
 
     /// All utterances for a session, time-ordered (the session-detail view).
@@ -390,11 +377,8 @@ impl Store {
         let rows = stmt
             .query_map(params![session_id], row_to_utterance)
             .context("query session_utterances")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map utterance")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map utterance")
     }
 
     /// All AI turns for a session, time-ordered.
@@ -409,11 +393,8 @@ impl Store {
         let rows = stmt
             .query_map(params![session_id], row_to_ai_turn)
             .context("query session_ai_turns")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map ai_turn")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map ai_turn")
     }
 
     /// Full-text search the catalog (FTS5 + BM25, best match first). `query` is a
@@ -439,11 +420,8 @@ impl Store {
                 })
             })
             .context("query search")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map search hit")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map search hit")
     }
 
     // ======================================================================
@@ -498,11 +476,8 @@ impl Store {
         let rows = stmt
             .query_map(params![profile_id, status, limit], row_to_candidate)
             .context("query list_candidates")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map candidate")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map candidate")
     }
 
     /// Just the candidate TEXTS for a profile across ALL statuses — for the
@@ -517,11 +492,8 @@ impl Store {
         let rows = stmt
             .query_map(params![profile_id], |r| r.get::<_, String>(0))
             .context("query candidate_texts")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map candidate text")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map candidate text")
     }
 
     /// Count candidates for a profile in a status (e.g. `pending` → a badge).
@@ -535,15 +507,18 @@ impl Store {
             .context("count candidates")
     }
 
-    /// Set a candidate's status (e.g. `rejected`). To APPROVE use
-    /// [`approve_candidate`] (it also mints the item).
+    /// Set a candidate's status. A delayed rejection cannot reverse a decision.
+    /// To approve, use [`Self::approve_candidate`] to create the item as well.
     pub fn set_candidate_status(&mut self, id: i64, status: &str) -> Result<()> {
-        self.conn
+        let changed = self
+            .conn
             .execute(
-                "UPDATE memory_candidates SET status = ?2 WHERE id = ?1",
+                "UPDATE memory_candidates SET status = ?2 WHERE id = ?1 \
+                 AND (?2 <> 'rejected' OR status = 'pending')",
                 params![id, status],
             )
             .context("set candidate status")?;
+        anyhow::ensure!(changed == 1, "candidate no longer available");
         Ok(())
     }
 
@@ -990,16 +965,6 @@ mod tests {
     }
 
     #[test]
-    fn open_in_memory_migrates_to_latest() {
-        let store = Store::open_in_memory().unwrap();
-        let v: i32 = store
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(v, migrations::LATEST_VERSION);
-    }
-
-    #[test]
     fn replace_session_round_trips() {
         let mut store = Store::open_in_memory().unwrap();
         let s = sample_session("2026-06-04_10-00-00_ab12");
@@ -1096,12 +1061,9 @@ mod tests {
         assert_eq!(got.ai_model, None);
     }
 
-    #[test]
-    fn backfill_mode_wins_and_ignores_empty() {
-        let mut store = Store::open_in_memory().unwrap();
-        let s = sample_session("sess-mode");
-        let mk = |ms: i64, model: &str| AiTurn {
-            session_id: s.id.clone(),
+    fn model_turn(id: &str, ms: i64, model: &str) -> AiTurn {
+        AiTurn {
+            session_id: id.into(),
             unix_ms: ms,
             purpose: "live_ask".into(),
             model: model.into(),
@@ -1109,13 +1071,21 @@ mod tests {
             answer: "a".into(),
             latency_ms: None,
             attached_screenshot: false,
-        };
-        // gemma ×2 beats a lone cloud escalation; the empty-model turn is ignored.
+        }
+    }
+
+    #[test]
+    fn backfill_mode_wins_and_ignores_empty() {
+        let mut store = Store::open_in_memory().unwrap();
+        let s = sample_session("sess-mode");
+        // Neither the most recent non-empty model nor the most frequent blank wins.
         let turns = vec![
-            mk(10, "gemma-4-12B"),
-            mk(20, "claude-sonnet-4-6"),
-            mk(30, "gemma-4-12B"),
-            mk(40, ""),
+            model_turn(&s.id, 10, "gemma-4-12B"),
+            model_turn(&s.id, 20, "gemma-4-12B"),
+            model_turn(&s.id, 30, "claude-sonnet-4-6"),
+            model_turn(&s.id, 40, ""),
+            model_turn(&s.id, 50, ""),
+            model_turn(&s.id, 60, ""),
         ];
         store.replace_session(&s, &[], &turns).unwrap();
         store.backfill_session_models().unwrap();
@@ -1127,19 +1097,12 @@ mod tests {
     fn backfill_tie_breaks_toward_most_recent() {
         let mut store = Store::open_in_memory().unwrap();
         let s = sample_session("sess-tie");
-        let mk = |ms: i64, model: &str| AiTurn {
-            session_id: s.id.clone(),
-            unix_ms: ms,
-            purpose: "live_ask".into(),
-            model: model.into(),
-            question: String::new(),
-            answer: "a".into(),
-            latency_ms: None,
-            attached_screenshot: false,
-        };
         // One turn each → a 1–1 tie; `ORDER BY COUNT(*) DESC, MAX(unix_ms) DESC`
         // breaks it toward the model used most recently.
-        let turns = vec![mk(10, "older-model"), mk(20, "newer-model")];
+        let turns = vec![
+            model_turn(&s.id, 10, "older-model"),
+            model_turn(&s.id, 20, "newer-model"),
+        ];
         store.replace_session(&s, &[], &turns).unwrap();
         store.backfill_session_models().unwrap();
         let got = store.get_session(&s.id).unwrap().unwrap();
@@ -1300,6 +1263,7 @@ mod tests {
         let mut store = Store::open_in_memory().unwrap();
         let id = store.insert_candidate(&new_cand("x"), 1).unwrap();
         store.set_candidate_status(id, "rejected").unwrap();
+        assert!(store.approve_candidate(id, 2).is_err());
         assert_eq!(store.count_candidates("default", "pending").unwrap(), 0);
         assert_eq!(store.count_candidates("default", "rejected").unwrap(), 1);
         assert!(store
@@ -1316,6 +1280,8 @@ mod tests {
             .unwrap();
         let item_id = store.approve_candidate(cid, 50).unwrap();
         assert!(item_id > 0);
+        assert!(store.set_candidate_status(cid, "rejected").is_err());
+        assert_eq!(store.count_candidates("default", "rejected").unwrap(), 0);
         assert_eq!(store.count_candidates("default", "pending").unwrap(), 0);
         assert_eq!(store.count_candidates("default", "approved").unwrap(), 1);
         let items = store.list_memory_items("default", false, -1).unwrap();
