@@ -6,7 +6,55 @@ use super::{
     TILE_DISPLAY_SEQ,
 };
 use overlay_backend::config::SttBackendCfg;
-use slint_replay::runtime_state::lock;
+use slint_replay::runtime_state::{lock, SlintRuntime};
+use std::sync::atomic::AtomicBool;
+
+/// A press belongs to the meeting active before the device opened. A finished
+/// buffer can still wait in the UI queue after this subscription has closed.
+pub(super) struct PttSession {
+    generation: u64,
+    session: tokio::sync::watch::Receiver<()>,
+}
+
+impl PttSession {
+    pub(super) fn begin(runtime: &SharedSlintRuntime) -> Option<Self> {
+        let mut state = lock(runtime);
+        if state.capture_stopping {
+            return None;
+        }
+        Some(Self {
+            generation: state.session_gen,
+            session: state.session_request_scope(),
+        })
+    }
+
+    pub(super) fn current(&self, state: &SlintRuntime) -> bool {
+        state.accepts_request(self.generation) && matches!(self.session.has_changed(), Ok(false))
+    }
+
+    pub(super) async fn record(
+        &mut self,
+        stop: Arc<AtomicBool>,
+        capture: impl FnOnce(Arc<AtomicBool>) -> anyhow::Result<Vec<i16>> + Send + 'static,
+    ) -> anyhow::Result<Vec<i16>> {
+        if self.session.has_changed().is_err() {
+            stop.store(true, Ordering::Release);
+            return Ok(Vec::new());
+        }
+        let recording =
+            super::voice_input::record(super::voice_input::StopRecording(stop.clone()), capture);
+        tokio::pin!(recording);
+        tokio::select! {
+            biased;
+            _ = self.session.changed() => {
+                stop.store(true, Ordering::Release);
+                // Wait for device cleanup even though the UI will discard the result.
+                recording.await
+            }
+            result = &mut recording => result,
+        }
+    }
+}
 
 fn ptt_initial_copy(is_ru: bool) -> (&'static str, &'static str, &'static str, &'static str) {
     if is_ru {
@@ -28,7 +76,7 @@ fn ptt_initial_copy(is_ru: bool) -> (&'static str, &'static str, &'static str, &
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn fire_ptt_ask(
-    recording: (audio::AudioSource, Vec<i16>),
+    recording: (PttSession, audio::AudioSource, Vec<i16>),
     bridge: &Arc<OverlayBarBridge>,
     events: &Arc<dyn RuntimeEvents>,
     cfg: &overlay_backend::config::SharedConfig,
@@ -37,7 +85,14 @@ pub(crate) fn fire_ptt_ask(
     tiles: &TileWindows,
     weak_overlay: &slint::Weak<OverlayBarWindow>,
 ) {
-    let (source, pcm) = recording;
+    let (session, source, pcm) = recording;
+    let transcript = {
+        let state = lock(slint_rt);
+        if !session.current(&state) {
+            return;
+        }
+        select_recent_labeled(&state.transcript, 8)
+    };
     let ui_is_ru = cfg.read().ui_is_ru();
     let icon = match source {
         audio::AudioSource::Mic => "mic",
@@ -120,14 +175,15 @@ pub(crate) fn fire_ptt_ask(
             c.trigger_keywords.clone(),
         )
     };
-    let (generation, transcript) = {
-        let state = lock(slint_rt);
-        (
-            state.session_gen,
-            select_recent_labeled(&state.transcript, 8),
-        )
-    };
-    let stream = TileStream::new(&tile, bridge, events, slint_rt, generation, None, None);
+    let stream = TileStream::new(
+        &tile,
+        bridge,
+        events,
+        slint_rt,
+        session.generation,
+        None,
+        None,
+    );
     let cfg = cfg.clone();
     stream.start(rt_handle, false, move |mut stream| async move {
         let stt_error = if ui_is_ru {
@@ -225,7 +281,60 @@ pub(crate) fn fire_ptt_ask(
 
 #[cfg(test)]
 mod tests {
-    use super::ptt_initial_copy;
+    use super::{lock, ptt_initial_copy, Arc, Ordering, PttSession};
+    use anyhow::Context;
+    use slint_replay::runtime_state::shared_runtime;
+    use std::sync::atomic::AtomicBool;
+
+    #[tokio::test]
+    async fn a_finished_hold_queued_before_stop_cannot_use_the_next_transcript(
+    ) -> anyhow::Result<()> {
+        let rt = shared_runtime();
+        let mut press = PttSession::begin(&rt).context("press rejected")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let pcm = press.record(stop, |_| Ok(vec![1; 8000])).await;
+        assert!(pcm.is_ok_and(|pcm| pcm.len() == 8000));
+        assert!(press.current(&lock(&rt)));
+        lock(&rt).begin_stop();
+        assert!(!press.current(&lock(&rt)));
+        assert!(PttSession::begin(&rt).is_none());
+        {
+            let mut state = lock(&rt);
+            state.capture_stopping = false;
+            state.session_gen += 1;
+        }
+        let next = PttSession::begin(&rt).context("next press rejected")?;
+        assert!(next.current(&lock(&rt)));
+        assert!(!press.current(&lock(&rt)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn stopping_a_held_key_signals_the_device_without_waiting_for_release(
+    ) -> anyhow::Result<()> {
+        let rt = shared_runtime();
+        let mut press = PttSession::begin(&rt).context("press rejected")?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let (start, ready) = tokio::sync::oneshot::channel();
+        let capture = press.record(stop.clone(), move |signal| {
+            let _ = start.send(());
+            for _ in 0..200 {
+                if signal.load(Ordering::Acquire) {
+                    return Ok(Vec::new());
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            anyhow::bail!("held device did not receive Stop")
+        });
+        let (result, ()) = tokio::join!(capture, async {
+            assert!(ready.await.is_ok());
+            lock(&rt).begin_stop();
+        });
+        assert!(result.is_ok());
+        assert!(stop.load(Ordering::Acquire));
+        assert!(!press.current(&lock(&rt)));
+        Ok(())
+    }
 
     #[test]
     fn ptt_initial_copy_has_both_ui_languages() {

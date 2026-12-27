@@ -2909,6 +2909,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let (ptt_pcm_tx, mut ptt_pcm_rx) = tokio_mpsc::unbounded_channel::<(
         audio::AudioSource,
         Arc<AtomicBool>,
+        PttSession,
         anyhow::Result<Vec<i16>>,
     )>();
     {
@@ -2917,12 +2918,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_p = cfg.clone();
         let tx = ptt_pcm_tx.clone();
         let state_busy = state.clone();
+        let slint_rt_p = slint_rt.clone();
         let record_rt = rt_handle.clone();
         overlay.on_ptt_mic_pressed(move || {
             if ptt_state.borrow().is_some() {
                 return; // one PTT at a time
             }
             // M2 — single-mic guard (shared with voice follow-up + dictation).
+            let Some(mut session) = PttSession::begin(&slint_rt_p) else {
+                return;
+            };
             let Some(mic_guard) = try_acquire_mic() else {
                 // Suflyor E1 — mic held by a tile voice follow-up / dictation.
                 // Used to return SILENTLY; now flash the same generic notice
@@ -2961,17 +2966,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let tx = tx.clone();
             let id = stop.clone();
             record_rt.spawn(async move {
-                let pcm = voice_input::record(voice_input::StopRecording(stop), move |signal| {
-                    let _mic = mic_guard;
-                    audio::record_source_until_stop(
-                        audio::AudioSource::Mic,
-                        mic_dev,
-                        sys_dev,
-                        signal,
-                    )
-                })
-                .await;
-                let _ = tx.send((audio::AudioSource::Mic, id, pcm));
+                let pcm = session
+                    .record(stop, move |signal| {
+                        let _mic = mic_guard;
+                        audio::record_source_until_stop(
+                            audio::AudioSource::Mic,
+                            mic_dev,
+                            sys_dev,
+                            signal,
+                        )
+                    })
+                    .await;
+                let _ = tx.send((audio::AudioSource::Mic, id, session, pcm));
             });
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
         });
@@ -3004,6 +3010,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             if ptt_state.borrow().is_some() {
                 return;
             }
+            let Some(mut session) = PttSession::begin(&slint_rt_p) else {
+                return;
+            };
             let Some(input) = slint_session::system_audio_input(&slint_rt_p) else {
                 eprintln!("[overlay-host] PTT sys unavailable — system capture is busy");
                 return;
@@ -3024,28 +3033,23 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let tx = tx.clone();
             let id = stop.clone();
             record_rt.spawn(async move {
-                let pcm =
-                    voice_input::record(
-                        voice_input::StopRecording(stop),
-                        move |signal| match input {
-                            SystemAudioInput::Session(collector) => {
-                                while !signal.load(Ordering::Acquire) {
-                                    std::thread::sleep(Duration::from_millis(20));
-                                }
-                                Ok(collector.finish().unwrap_or_default())
+                let pcm = session
+                    .record(stop, move |signal| match input {
+                        SystemAudioInput::Session(collector) => {
+                            while !signal.load(Ordering::Acquire) {
+                                std::thread::sleep(Duration::from_millis(20));
                             }
-                            SystemAudioInput::Standalone(_guard) => {
-                                audio::record_source_until_stop(
-                                    audio::AudioSource::System,
-                                    mic_dev,
-                                    sys_dev,
-                                    signal,
-                                )
-                            }
-                        },
-                    )
+                            Ok(collector.finish().unwrap_or_default())
+                        }
+                        SystemAudioInput::Standalone(_guard) => audio::record_source_until_stop(
+                            audio::AudioSource::System,
+                            mic_dev,
+                            sys_dev,
+                            signal,
+                        ),
+                    })
                     .await;
-                let _ = tx.send((audio::AudioSource::System, id, pcm));
+                let _ = tx.send((audio::AudioSource::System, id, session, pcm));
             });
         });
     }
@@ -3078,7 +3082,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let state_p = state.clone();
         let weak = overlay.as_weak();
         slint::spawn_local(async move {
-            while let Some((source, rec_id, recording)) = ptt_pcm_rx.recv().await {
+            while let Some((source, rec_id, session, recording)) = ptt_pcm_rx.recv().await {
                 // Self-heal: if this finished recording is still the active
                 // slot (e.g. a pointer-up was lost mid-hold and the 30 s
                 // watchdog stopped it), clear the guard so PTT isn't
@@ -3100,6 +3104,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 #[cfg(target_os = "linux")]
                 if hotkeys::HOLD.with_borrow_mut(|h| h.finished(&rec_id)) {
                     diag!("[overlay-host] PTT canceled during compositor reload");
+                    continue;
+                }
+                if !session.current(&slint_replay::runtime_state::lock(&rt_p)) {
                     continue;
                 }
                 let pcm = match recording {
@@ -3136,7 +3143,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     continue; // record error or empty hold — nothing to ask
                 }
                 fire_ptt_ask(
-                    (source, pcm),
+                    (session, source, pcm),
                     &bridge_p,
                     &events_p,
                     &cfg_p,
