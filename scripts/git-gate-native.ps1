@@ -55,7 +55,8 @@ elseif ($Stage -eq 'push') {
         & git.exe rev-parse --verify --quiet --end-of-options $Base > $null
         if ($LASTEXITCODE -eq 0) { $diffArguments = @("$Base...HEAD") }
         else {
-            $emptyTree = @() | & git.exe hash-object -t tree --stdin
+            # Windows PowerShell can write a UTF-8 BOM even for an empty pipeline.
+            $emptyTree = & git.exe hash-object -t tree --no-filters /dev/null
             if ($LASTEXITCODE -ne 0 -or -not $emptyTree) { throw 'Cannot identify the empty Git tree' }
             $diffArguments = @($emptyTree, 'HEAD')
         }

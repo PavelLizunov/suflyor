@@ -36,15 +36,17 @@ class NativeGateTests(unittest.TestCase):
             target.write("change\n")
         self.git("add", "--", relative)
 
-    def gate(self, *args):
+    def powershell(self, *args, env=None, expected=0):
         result = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-             "scripts/git-gate-native.ps1", "commit", *args], cwd=self.root,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
-            timeout=30,
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", *args],
+            cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, errors="replace", timeout=30,
         )
-        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.returncode, expected, result.stdout)
         return result.stdout
+
+    def gate(self, stage, *args, expected=0):
+        return self.powershell("-File", f"scripts/{GATE.name}", stage, *args, expected=expected)
 
     def trace_checks(self, name, debug=None, fail_build=False):
         # Exercise the actual selection and ordering without a compiler, DLL
@@ -72,11 +74,7 @@ class NativeGateTests(unittest.TestCase):
         if fail_build:
             env["FAIL_BUILD"] = "1"
         args = ["manual", "-Base", "HEAD"] if name == GATE.name else []
-        run = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-             str(scripts / name), *args], cwd=self.root, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=30)
-        self.assertEqual(run.returncode, 1 if fail_build else 0, run.stdout)
+        self.powershell("-File", str(scripts / name), *args, env=env, expected=1 if fail_build else 0)
         lines = trace.read_text().splitlines()
         profile = ",".join(debug or ("0", "0"))
         self.assertTrue(all(line == "stage" or line.startswith(profile + " ") for line in lines), lines)
@@ -110,7 +108,7 @@ class NativeGateTests(unittest.TestCase):
 
     def test_docs_commit_skips_cargo(self):
         self.stage(KNOWLEDGE / "AGENTS.md")
-        output = self.gate()
+        output = self.gate("commit")
         self.assertIn("OK (docs-only; no Cargo work)", output)
         self.assertNotIn("fmt --check", output)
 
@@ -119,49 +117,49 @@ class NativeGateTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.git("reset", "-q", "--hard", "HEAD")
                 self.stage(KNOWLEDGE / name)
-                self.assertIn("tier=targeted files=1 crates=overlay-backend", self.gate("-ListOnly"))
+                self.assertIn("tier=targeted files=1 crates=overlay-backend", self.gate("commit", "-ListOnly"))
 
     def test_rename_remembers_compiled_source(self):
         self.git("mv", str(KNOWLEDGE / "glossary.md"), "README.md")
-        self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("-ListOnly"))
+        self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("commit", "-ListOnly"))
 
     def test_mixed_diff(self):
         self.stage("README.md")
         self.stage("overlay-backend/src/lib.rs")
-        self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("-ListOnly"))
+        self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("commit", "-ListOnly"))
 
     def test_missing_manual_base_uses_head_and_includes_untracked_changes(self):
         self.stage("README.md")
         path = self.root / "slint-experiment/ui/example.slint"
         path.parent.mkdir(parents=True)
         path.touch()
-        result = self.inspect("manual", "-Base", "missing")
+        result = self.gate("manual", "-ListOnly", "-Base", "missing")
         self.assertIn("tier=targeted files=2 crates=slint-experiment", result)
 
     def test_utf8_paths_in_staged_and_untracked_changes(self):
         self.stage("overlay-backend/src/словарь.rs")
-        self.assertIn("crates=overlay-backend", self.gate("-ListOnly"))
+        self.assertIn("crates=overlay-backend", self.gate("commit", "-ListOnly"))
         path = self.root / "slint-experiment/ui/окно.slint"
         path.parent.mkdir(parents=True)
         path.touch()
-        result = self.inspect("manual", "-Base", "HEAD")
+        result = self.gate("manual", "-ListOnly", "-Base", "HEAD")
         self.assertIn("files=2 crates=overlay-backend,slint-experiment", result)
 
-    def inspect(self, stage, *args):
-        return subprocess.run(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-             str(self.root / "scripts" / GATE.name), stage, "-ListOnly", *args], cwd=self.root,
-            check=True, capture_output=True, timeout=30).stdout.decode(errors="replace")
-
     def test_explicit_full_includes_empty_diff(self):
-        self.assertIn("tier=full files=0", self.inspect("push", "-Base", "HEAD", "-Full"))
-        self.assertIn("no changed files", self.inspect("push", "-Base", "HEAD"))
+        self.assertIn("tier=full files=0", self.gate("push", "-ListOnly", "-Base", "HEAD", "-Full"))
+        self.assertIn("no changed files", self.gate("push", "-ListOnly", "-Base", "HEAD"))
         (self.root / "scripts/ci.ps1").write_text("Write-Output FULL_FIXTURE\nexit 0\n")
-        output = subprocess.check_output(
-            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-             "scripts/git-gate-native.ps1", "push", "-Base", "HEAD", "-Full"],
-            cwd=self.root, timeout=30)
-        self.assertIn(b"FULL_FIXTURE", output)
+        output = self.gate("push", "-Base", "HEAD", "-Full")
+        self.assertIn("FULL_FIXTURE", output)
+
+    def test_missing_push_base_with_utf8_output(self):
+        self.stage("slint-experiment/src/pending.rs")
+        result = self.powershell(
+            "-Command", "$OutputEncoding = [Text.Encoding]::UTF8; "
+            "& ./scripts/git-gate-native.ps1 push -ListOnly -Base missing")
+        self.assertIn("tier=targeted files=2 crates=overlay-backend", result)
+        self.assertIn("overlay-backend/knowledge/glossary.md", result)
+        self.assertNotIn("pending.rs", result)
 
     def test_push_from_remote_tip_includes_the_whole_range(self):
         for path in ["overlay-backend/src/lib.rs", "README.md"]:
@@ -169,11 +167,13 @@ class NativeGateTests(unittest.TestCase):
             self.git("-c", "user.name=Gate", "-c", "user.email=gate@example.invalid",
                      "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
         tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
-        result = self.inspect("push", "-Base", "HEAD~2", "-PushTip", tip)
+        result = self.gate("push", "-ListOnly", "-Base", "HEAD~2", "-PushTip", tip)
         self.assertIn("files=2 crates=overlay-backend", result)
-        self.assertIn("crates=overlay-backend", self.inspect("push", "-Base", "missing"))
-        with self.assertRaises(subprocess.CalledProcessError):
-            self.inspect("push", "-Base", "HEAD~2", "-PushTip", "0" * 40)
+        result = self.gate("push", "-ListOnly", "-Base", "missing")
+        self.assertIn("files=4 crates=overlay-backend", result)
+        self.assertIn("overlay-backend/knowledge/glossary.md", result)
+        rejected = self.gate("push", "-ListOnly", "-Base", "HEAD~2", "-PushTip", "0" * len(tip), expected=1)
+        self.assertIn("Push tip is not checked out", rejected)
 
 
 if __name__ == "__main__":
