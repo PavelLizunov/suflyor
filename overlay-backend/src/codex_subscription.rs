@@ -23,8 +23,6 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SECURE_PROFILE: &str = "suflyor-text-only";
 const MAX_MODEL_PAGES: usize = 64;
 const MAX_MODELS_PER_PAGE: usize = 100;
@@ -1379,7 +1377,7 @@ fn spawn_app_server(
     workspace: &Path,
 ) -> std::io::Result<Child> {
     let mut command = Command::new(executable);
-    command
+    crate::download::no_window(&mut command)
         .env_clear()
         .args(APP_SERVER_ARGS)
         .current_dir(workspace)
@@ -1416,11 +1414,6 @@ fn spawn_app_server(
         }
     }
     command.env("CODEX_HOME", codex_home);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     command.spawn()
 }
 
