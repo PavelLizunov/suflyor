@@ -354,6 +354,8 @@ mod selection_tests {
     #[cfg(not(feature = "remote-ui"))]
     #[test]
     fn failed_ocr_retires_all_actions_that_need_a_conversation() {
+        use slint::ComponentHandle;
+
         i_slint_backend_testing::init_no_event_loop();
         let tile = TileWindow::new().unwrap();
         tile.set_convo_id(41);
@@ -364,7 +366,9 @@ mod selection_tests {
         fill_ocr_error_tile(tile.as_weak(), false, None);
         assert_eq!(tile.get_convo_id(), -1);
         assert!(!tile.get_followup_busy());
-        assert!(!tile.get_can_speak() || tile.get_can_copy() || tile.get_can_regenerate());
+        assert!(!tile.get_can_speak());
+        assert!(!tile.get_can_copy());
+        assert!(!tile.get_can_regenerate());
     }
 
     #[cfg(not(feature = "remote-ui"))]
