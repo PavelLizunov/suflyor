@@ -33,12 +33,8 @@ pub enum OcrProgress {
     Installed,
 }
 
-/// True when the OCR engine is installed (delegates to the resolver the OCR
-/// path itself uses, so "installed" means "Shift+Alt+2 will use Tesseract").
-#[must_use]
-pub fn is_installed() -> bool {
-    crate::ocr::is_available()
-}
+/// Use the same readiness check as recognition.
+pub use crate::ocr::is_available as is_installed;
 
 /// Download + verify + extract the OCR engine. Blocking — the caller runs it on
 /// a worker thread (mirrors the voice + local-AI installers).
@@ -60,36 +56,35 @@ pub fn install(on: &dyn Fn(OcrProgress)) -> Result<()> {
     verify_sha256(&tarball, BUNDLE_SHA256, "OCR")?;
 
     on(OcrProgress::Unpacking);
+    // Extraction is in place. Leave a marker if interrupted, even when the
+    // archive created the language files before finishing the runtime DLLs.
+    let existed = dest.exists();
+    std::fs::create_dir_all(&dest).context("prepare OCR directory")?;
+    let marker = dest.join(crate::ocr::INSTALL_MARKER);
+    std::fs::write(&marker, []).context("mark OCR extraction in progress")?;
     if let Err(e) = extract_tar_bz2(&tarball, &root) {
-        let _ = std::fs::remove_dir_all(&dest);
+        if !existed {
+            let _ = std::fs::remove_dir_all(&dest);
+        }
         let _ = std::fs::remove_file(&tarball);
         return Err(e).context("extract OCR engine");
     }
     let _ = std::fs::remove_file(&tarball);
 
-    // Confirm the extraction actually produced a usable engine AT THE DEST.
-    // We check `dest` directly rather than `is_installed()` because the latter
-    // (via ocr::tesseract_root) prefers an `<exe_dir>\tesseract` copy — so it
-    // could (a) miss a half-extracted %APPDATA% dir if some unrelated exe-dir
-    // copy exists, or (b) pass even though THIS bundle's archive root wasn't
-    // `tesseract/` and the files landed loose in %APPDATA%. Checking the dir we
-    // wrote to keeps the confirm + cleanup honest regardless of the resolver's
-    // search order or a future re-pin's layout.
+    // Inspect this extraction even if a different copy became available.
     if !dest_has_engine(&dest) {
-        let _ = std::fs::remove_dir_all(&dest);
+        if !existed {
+            let _ = std::fs::remove_dir_all(&dest);
+        }
         bail!("движок распознавания установлен не полностью");
     }
+    std::fs::remove_file(marker).context("finish OCR installation")?;
     on(OcrProgress::Installed);
     Ok(())
 }
 
-/// True when `dest` (the `%APPDATA%\…\tesseract` extraction target) actually
-/// holds a usable engine: the Tesseract binary + at least the Russian tessdata.
-/// Checked directly on the dir we extracted into, NOT via the `<exe_dir>`-first
-/// resolver, so the post-install confirm + partial-install cleanup reason about
-/// the exact bytes this install produced.
 fn dest_has_engine(dest: &Path) -> bool {
-    dest.join("tesseract.exe").is_file() && dest.join("tessdata").join("rus.traineddata").is_file()
+    crate::ocr::has_portable_engine(dest, "tesseract.exe")
 }
 
 #[cfg(test)]
@@ -106,22 +101,17 @@ mod tests {
 
     #[test]
     fn dest_has_engine_requires_binary_and_tessdata() -> std::io::Result<()> {
-        let tmp = std::env::temp_dir().join(format!("ocr_dest_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(tmp.join("tessdata"))?;
-        // Empty dir / partial extraction → not a usable engine.
-        assert!(
-            !dest_has_engine(&tmp),
-            "empty dest must not count as installed"
-        );
+        let dir = tempfile::tempdir()?;
+        let tmp = dir.path();
+        let data = tmp.join("tessdata");
+        std::fs::create_dir(&data)?;
+        std::fs::write(data.join("rus.traineddata"), b"ru")?;
+        std::fs::write(data.join("eng.traineddata"), b"en")?;
+        assert!(!dest_has_engine(tmp), "no binary");
         std::fs::write(tmp.join("tesseract.exe"), b"x")?;
-        assert!(
-            !dest_has_engine(&tmp),
-            "binary alone (no tessdata) is incomplete"
-        );
-        std::fs::write(tmp.join("tessdata").join("rus.traineddata"), b"x")?;
-        assert!(dest_has_engine(&tmp), "binary + RU tessdata → usable");
-        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(dest_has_engine(tmp));
+        std::fs::remove_file(data.join("eng.traineddata"))?;
+        assert!(!dest_has_engine(tmp), "missing English");
         Ok(())
     }
 }

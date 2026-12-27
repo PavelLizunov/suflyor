@@ -1,37 +1,12 @@
-//! Local OCR via a bundled **Tesseract child process**.
+//! Local OCR runs Tesseract in a child process. Screen pixels go to stdin and
+//! recognised text returns over stdout. No screenshot is written to disk.
 //!
-//! This replaces the small vision-LLM on the read-aloud OCR path (Ctrl+F8 /
-//! Shift+Alt+2). The 4B VLM loops and hallucinates on dense text; Tesseract is
-//! deterministic and never invents words. It runs as a CHILD PROCESS — NOT an
-//! FFI crate, and NOT onnxruntime/RapidOCR: a 2nd static onnxruntime in this
-//! process would crash against the app's `ort`/GigaAM STT (the same reason the
-//! neural TTS lives in its own `suflyor-tts.exe` sidecar — see [`crate::tts`]).
-//!
-//! Layout (mirrors the `tts/` voices dir):
-//! `<root>\tesseract\tesseract.exe` + its sibling DLLs + `tessdata\{rus,eng}.traineddata`,
-//! where `<root>` is the directory next to the running exe OR `%APPDATA%\suflyor`.
-//! Windows resolves tesseract's sibling DLLs from the EXE's own directory
-//! automatically, so spawning it by full path is enough — no PATH/cwd juggling.
-//!
-//! The captured screen region is fed to tesseract over **stdin** and the text
-//! read back over **stdout**, so the user's screen pixels never touch disk
-//! (privacy — the OCR/read-aloud region is the user's choice and stays local).
-//!
-//! TRUST BOUNDARY: both candidate directories (`<exe_dir>\tesseract` and
-//! `%APPDATA%\suflyor\tesseract`) are user-writable — the app installs
-//! per-user into `%LOCALAPPDATA%\suflyor-slint\` (no admin elevation), and
-//! `%APPDATA%` is user-owned by design. A child exe resolves its non-system
-//! DLL imports from its OWN directory first, so whoever can write either
-//! directory can run code in this process's context (which holds
-//! config.json's live keys + screen pixels). The integrity of the engine is
-//! therefore established at INSTALL time: the download-on-first-use step
-//! MUST fetch over HTTPS and verify the archive + extracted exe / DLLs /
-//! `*.traineddata` against SHA-256 hashes pinned in the binary BEFORE the
-//! first spawn (the same verify-before-execute bar as `update.rs` / the
-//! local-AI installer — tasks #137/#178), then the populated directory is
-//! trusted for repeated spawns (mirrors how the llama.cpp engine is
-//! handled). The bundled `<exe_dir>\tesseract` candidate is checked first;
-//! both locations rely on the same verified-install contract.
+//! A complete portable copy next to the host takes precedence over the copy in
+//! the app data directory. The Windows installer in [`crate::ocr_install`]
+//! verifies the downloaded archive's pinned SHA-256 before extraction, then
+//! checks for the executable and both language files. Later runs trust the
+//! installed files and check their presence only. Linux can also use a system
+//! installation with its own language data.
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -43,34 +18,54 @@ use std::process::{Child, Command, Stdio};
 /// suits a user-selected region of text.
 pub const DEFAULT_OCR_LANG: &str = "rus+eng";
 
-/// Resolve the directory holding `tesseract.exe`. Checks, in order:
-/// 1. `<exe_dir>\tesseract\` — release: bundled / downloaded next to overlay-host;
-/// 2. `%APPDATA%\suflyor\tesseract\` — dev + download-on-first-use target.
-///
-/// Returns the first directory that actually contains `tesseract.exe`.
+/// A stopped extraction must remain retryable even after all filenames appeared.
+pub(crate) const INSTALL_MARKER: &str = ".suflyor-ocr-installing";
+
+/// A portable copy needs both languages used by the default recognition mode.
+pub(crate) fn has_portable_engine(root: &Path, binary: &str) -> bool {
+    root.join(binary).is_file()
+        && DEFAULT_OCR_LANG.split('+').all(|language| {
+            root.join("tessdata")
+                .join(format!("{language}.traineddata"))
+                .is_file()
+        })
+}
+
+fn portable_root(parent: &Path) -> Option<PathBuf> {
+    let root = parent.join("tesseract");
+    (has_portable_engine(&root, EXE_NAME) && !root.join(INSTALL_MARKER).exists()).then_some(root)
+}
+
+/// Prefer a complete portable copy next to the host, then in the data folder.
 #[must_use]
 pub fn tesseract_root() -> Option<PathBuf> {
-    // 1. Next to the running executable.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let cand = dir.join("tesseract");
-            if cand.join(EXE_NAME).is_file() {
-                return Some(cand);
-            }
-        }
-    }
-    // 2. The app data dir.
-    if let Some(d) = crate::paths::data_root() {
-        let cand = d.join("tesseract");
-        if cand.join(EXE_NAME).is_file() {
-            return Some(cand);
-        }
+    if let Some(root) = std::env::current_exe()
+        .ok()
+        .and_then(|path| portable_root(path.parent()?))
+        .or_else(|| portable_root(&crate::paths::data_root()?))
+    {
+        return Some(root);
     }
     #[cfg(target_os = "linux")]
-    if Path::new("/usr/bin/tesseract").is_file() {
-        return Some(PathBuf::from("/usr/bin"));
+    {
+        linux_system_root(std::env::var_os("PATH").as_deref())
     }
+    #[cfg(not(target_os = "linux"))]
     None
+}
+
+#[cfg(target_os = "linux")]
+fn linux_system_root(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    path.into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute())
+        .chain(std::iter::once(PathBuf::from("/usr/bin")))
+        .find(|dir| {
+            dir.join(EXE_NAME)
+                .metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        })
 }
 
 #[cfg(windows)]
@@ -114,12 +109,24 @@ impl std::fmt::Display for OcrFailure {
 impl std::error::Error for OcrFailure {}
 
 #[cfg(target_os = "linux")]
-fn linux_tessdata(root: &Path) -> PathBuf {
-    if root == Path::new("/usr/bin") {
-        PathBuf::from("/usr/share/tessdata")
-    } else {
-        root.join("tessdata")
+fn linux_tessdata(root: &Path, prefix: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let portable = root.join("tessdata");
+    if portable.is_dir() {
+        return Some(portable);
     }
+    if let Some(dir) = prefix.filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(dir));
+    }
+    // Standard layouts on Arch and Debian, including a /usr/local prefix.
+    // An unfamiliar build can use its own compiled-in data path.
+    let share = root.parent()?.join("share");
+    [
+        share.join("tessdata"),
+        share.join("tesseract-ocr/5/tessdata"),
+    ]
+    .into_iter()
+    .find(|dir| dir.is_dir())
+    .or_else(|| (root == Path::new("/usr/bin")).then(|| share.join("tessdata")))
 }
 
 #[cfg(target_os = "linux")]
@@ -140,19 +147,10 @@ pub fn run_ocr(bgra: &[u8], width: u32, height: u32, lang: &str) -> Result<Strin
     let root = tesseract_root().ok_or_else(|| anyhow!("OCR engine not installed"))?;
     let exe = root.join(EXE_NAME);
     #[cfg(target_os = "linux")]
-    let tessdata = linux_tessdata(&root);
+    let tessdata = linux_tessdata(&root, std::env::var_os("TESSDATA_PREFIX").as_deref());
     #[cfg(not(target_os = "linux"))]
-    let tessdata = root.join("tessdata");
-
-    // Guard the buffer so the BMP encoder can never read out of bounds on a
-    // short / mismatched slice.
-    let need = (width as usize)
-        .checked_mul(height as usize)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or_else(|| anyhow!("image dimensions overflow"))?;
-    if width == 0 || height == 0 || bgra.len() < need {
-        bail!("empty or undersized image buffer");
-    }
+    let tessdata = Some(root.join("tessdata"));
+    let bgra = checked_bgra(bgra, width, height)?;
 
     let lang = if lang.trim().is_empty() {
         DEFAULT_OCR_LANG
@@ -160,7 +158,7 @@ pub fn run_ocr(bgra: &[u8], width: u32, height: u32, lang: &str) -> Result<Strin
         lang
     };
     #[cfg(target_os = "linux")]
-    {
+    if let Some(tessdata) = &tessdata {
         let missing = missing_language_packages(lang, |language| {
             tessdata.join(format!("{language}.traineddata")).is_file()
         });
@@ -170,7 +168,7 @@ pub fn run_ocr(bgra: &[u8], width: u32, height: u32, lang: &str) -> Result<Strin
     }
     let bmp = bgra_to_bmp(bgra, width, height);
 
-    let mut child = spawn_tesseract(&exe, &tessdata, lang).context("spawn tesseract")?;
+    let mut child = spawn_tesseract(&exe, tessdata.as_deref(), lang).context("spawn tesseract")?;
     // Feed the image on a writer thread so a full stdout pipe can drain
     // concurrently — the classic child-pipe deadlock avoidance.
     let mut stdin = child
@@ -204,7 +202,7 @@ pub fn run_ocr(bgra: &[u8], width: u32, height: u32, lang: &str) -> Result<Strin
 /// Spawn tesseract reading the image from stdin and writing text to stdout.
 /// `--oem 1` = LSTM engine (matches the `tessdata_fast` models), `--psm 6` =
 /// assume a single uniform block of text (a selected region).
-fn spawn_tesseract(exe: &Path, tessdata: &Path, lang: &str) -> std::io::Result<Child> {
+fn spawn_tesseract(exe: &Path, tessdata: Option<&Path>, lang: &str) -> std::io::Result<Child> {
     #[cfg(target_os = "linux")]
     let mut cmd = {
         // timeout owns the process group, so a stalled engine cannot hold the pipes open.
@@ -214,8 +212,10 @@ fn spawn_tesseract(exe: &Path, tessdata: &Path, lang: &str) -> std::io::Result<C
     };
     #[cfg(not(target_os = "linux"))]
     let mut cmd = Command::new(exe);
+    if let Some(tessdata) = tessdata {
+        cmd.env("TESSDATA_PREFIX", tessdata);
+    }
     cmd.args(["stdin", "stdout", "-l", lang, "--oem", "1", "--psm", "6"])
-        .env("TESSDATA_PREFIX", tessdata)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -233,6 +233,18 @@ fn normalize_ocr_text(s: &str) -> String {
         .join("\n")
         .trim()
         .to_string()
+}
+
+/// Check dimensions independently of OCR installation and ignore trailing bytes.
+fn checked_bgra(bgra: &[u8], width: u32, height: u32) -> Result<&[u8]> {
+    let need = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| anyhow!("image dimensions overflow"))?;
+    if width == 0 || height == 0 || bgra.len() < need {
+        bail!("empty or undersized image buffer");
+    }
+    Ok(&bgra[..need])
 }
 
 /// Encode a top-down BGRA buffer as a 24-bit BGR Windows BMP (negative height =
@@ -267,19 +279,9 @@ fn bgra_to_bmp(bgra: &[u8], width: u32, height: u32) -> Vec<u8> {
     out.extend_from_slice(&0u32.to_le_bytes()); // important colors
 
     // Pixel rows, top-down, BGR (drop alpha) + row padding.
-    for y in 0..h {
-        let row = y * w * 4;
-        for x in 0..w {
-            let p = row + x * 4;
-            // Bounds were guaranteed by the caller's length check, but index
-            // safely anyway so a future caller can't trip UB.
-            if let Some(px) = bgra.get(p..p + 3) {
-                out.push(px[0]); // B
-                out.push(px[1]); // G
-                out.push(px[2]); // R
-            } else {
-                out.extend_from_slice(&[0, 0, 0]);
-            }
+    for row in bgra.chunks_exact(w * 4) {
+        for pixel in row.chunks_exact(4) {
+            out.extend_from_slice(&pixel[..3]);
         }
         out.resize(out.len() + pad, 0u8);
     }
@@ -310,8 +312,11 @@ mod tests {
         // bpp (offset 28) = 24.
         let bpp = u16::from_le_bytes([bmp[28], bmp[29]]);
         assert_eq!(bpp, 24);
-        // First pixel bytes (offset 54) are the BGR of pixel (0,0) = 10,20,30.
-        assert_eq!(&bmp[54..57], &[10, 20, 30]);
+        // Drop alpha and pad each top-down BGR row to four-byte alignment.
+        assert_eq!(
+            &bmp[54..],
+            &[10, 20, 30, 11, 21, 31, 0, 0, 12, 22, 32, 13, 23, 33, 0, 0]
+        );
     }
 
     #[test]
@@ -327,23 +332,60 @@ mod tests {
     }
 
     #[test]
-    fn run_ocr_rejects_empty_or_short_buffer() {
-        // Zero dims and a too-short buffer must error BEFORE any spawn.
-        assert!(run_ocr(&[], 0, 0, "rus").is_err());
-        assert!(run_ocr(&[0, 0, 0, 0], 4, 4, "rus").is_err()); // needs 64 bytes
+    fn frame_validation_rejects_zero_short_and_overflowing_frames() -> Result<()> {
+        for (w, h) in [(0, 1), (1, 0), (4, 4)] {
+            assert!(checked_bgra(&[0; 63], w, h).is_err());
+        }
+        assert!(checked_bgra(&[], u32::MAX, u32::MAX).is_err());
+        assert_eq!(checked_bgra(&[0; 64], 4, 4)?.len(), 64);
+        assert_eq!(checked_bgra(&[0; 65], 4, 4)?.len(), 64);
+        Ok(())
+    }
+
+    #[test]
+    fn portable_engine_needs_both_default_languages() -> std::io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("tesseract");
+        let data = root.join("tessdata");
+        std::fs::create_dir_all(&data)?;
+        std::fs::write(root.join(EXE_NAME), b"placeholder")?;
+        assert!(portable_root(temp.path()).is_none());
+        std::fs::write(data.join("rus.traineddata"), b"ru")?;
+        assert!(portable_root(temp.path()).is_none());
+        std::fs::write(data.join("eng.traineddata"), b"en")?;
+        assert_eq!(portable_root(temp.path()).as_deref(), Some(root.as_path()));
+        std::fs::write(root.join(INSTALL_MARKER), b"")?;
+        assert!(portable_root(temp.path()).is_none());
+        std::fs::remove_file(root.join(INSTALL_MARKER))?;
+        assert!(portable_root(temp.path()).is_some());
+        std::fs::remove_file(data.join("rus.traineddata"))?;
+        assert!(portable_root(temp.path()).is_none());
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_finds_executable_and_language_directory_under_custom_prefix() -> std::io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir()?;
+        let bin = temp.path().join("local/bin");
+        let data = temp.path().join("local/share/tessdata");
+        std::fs::create_dir_all(&bin)?;
+        let exe = bin.join(EXE_NAME);
+        std::fs::write(&exe, b"placeholder")?;
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o700))?;
+        assert_eq!(linux_system_root(Some(bin.as_os_str())), Some(bin.clone()));
+        assert_eq!(linux_tessdata(&bin, None), None);
+        std::fs::create_dir_all(&data)?;
+        assert_eq!(linux_tessdata(&bin, None), Some(data));
+        let custom = temp.path().join("custom");
+        assert_eq!(linux_tessdata(&bin, Some(custom.as_os_str())), Some(custom));
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn missing_language_data_names_only_the_required_packages() {
-        assert_eq!(
-            linux_tessdata(Path::new("/usr/bin")),
-            Path::new("/usr/share/tessdata")
-        );
-        assert_eq!(
-            linux_tessdata(Path::new("/opt/ocr")),
-            Path::new("/opt/ocr/tessdata")
-        );
         assert_eq!(
             missing_language_packages(DEFAULT_OCR_LANG, |_| false),
             ["tesseract-data-rus", "tesseract-data-eng"]

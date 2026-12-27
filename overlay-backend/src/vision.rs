@@ -182,51 +182,30 @@ pub fn test_practice_prompt(response_lang: &str) -> String {
 /// `test_practice_prompt`). (v0.11.0)
 #[must_use]
 pub fn build_test_practice_request(image_data_url: &str, response_lang: &str) -> Vec<ChatMessage> {
-    vec![
+    let mut messages = build_vision_request(
+        image_data_url,
+        "Вопрос со скриншота — разбери для самопроверки.",
+    );
+    messages.insert(
+        0,
         ChatMessage {
             role: "system".into(),
             content: MessageContent::Text(test_practice_prompt(response_lang)),
         },
-        ChatMessage {
-            role: "user".into(),
-            content: MessageContent::Parts(vec![
-                ContentPart::Text {
-                    text: "Вопрос со скриншота — разбери для самопроверки.".to_string(),
-                },
-                ContentPart::ImageUrl {
-                    image_url: ImageUrl {
-                        url: image_data_url.to_string(),
-                    },
-                },
-            ]),
-        },
-    ]
+    );
+    messages
 }
 
-// NOTE: the live F8 capture path calls crate::ai::stream_chat directly with
-// build_vision_request[_with_context]() + VISION_MAX_TOKENS and applies the
-// is_local cost zeroing itself, so a separate stream_vision() wrapper here was
-// dead code (audit) and was removed — keeping a single vision-streaming entry.
-
 /// A tiny SYNTHETIC test image — a 32×32 PNG with three flat colour blocks on
-/// white — embedded as a data URL. [`test_connection`] sends THIS, never a
+/// white — embedded as a data URL. [`test_connection_endpoint`] sends THIS, never a
 /// capture of the user's screen, so a vision connectivity check can NEVER leak
 /// private pixels off the box (§9 — Secrets). It is multi-tone and 32×32 (not a
 /// 1×1 / blank pixel) so servers that reject trivial images as "too small" still
 /// accept it.
 pub const SYNTHETIC_TEST_IMAGE_DATA_URL: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAAAXNSR0IArs4c6QAAAARnQU1BAACxjwv8YQUAAAAJcEhZcwAADsMAAA7DAcdvqGQAAABSSURBVFhHY/g/wIABXYDeAO6AOxoaJGFqgeHjAI2oO0RhdDDqgFEHjDpg1AGDxwEDBUYdMHgdILfAjaoYFxh1wKgDRh0w6oDB6wB6gVEHDLgDABuFvoF6wlCUAAAAAElFTkSuQmCC";
 
-/// Live-check the SEPARATE vision endpoint: POST the embedded synthetic image +
-/// a 1-token prompt to `{base_url}/chat/completions`. Unlike a plain text ping
-/// ([`crate::ai::test_connection`]), this actually exercises the IMAGE path — a
-/// text-only endpoint rejects the image content — so a "Vision: ready" result
-/// means the endpoint can genuinely read a screenshot, not just answer text.
-///
-/// SECURITY: a transport error's chain embeds the request URL (the LAN base_url +
-/// port). Mirroring [`crate::ai::test_connection`], it is logged to the file log
-/// and a GENERIC "connection failed" is returned, so no `base_url` / LAN IP can
-/// paint into the screen-shareable Settings / Diagnostics result. An HTTP-status
-/// error returns the server's own response snippet (capped by the caller).
+/// Compatibility entry point for OpenAI-compatible servers. Use
+/// [`test_connection_endpoint`] to preserve the configured provider and policy.
 pub async fn test_connection(base_url: String, bearer: String, model: String) -> Result<String> {
     test_connection_endpoint(crate::ai::AiEndpoint {
         protocol: crate::ai::AiProtocol::OpenAiCompatible,
@@ -301,10 +280,8 @@ pub fn vision_probe_reply_accepted(reply: &str) -> bool {
     u8::from(saw_red) + u8::from(saw_green) + u8::from(saw_blue) >= 2
 }
 
-/// Probe whether an endpoint genuinely processes image input by sending the
-/// embedded synthetic test image (red, green, and blue blocks on white) and
-/// requiring a visible reply naming at least two of those colors (never
-/// accepting an empty HTTP 2xx or a blind "OK" from a text-only model).
+/// Send the synthetic image. Compatible servers must name at least two colours.
+/// Codex checks the selected model's image support and completes an image turn.
 pub async fn probe_vision_answer(endpoint: &crate::ai::AiEndpoint) -> Result<String> {
     let messages = build_vision_request(
         SYNTHETIC_TEST_IMAGE_DATA_URL,
@@ -320,6 +297,9 @@ pub async fn probe_vision_answer(endpoint: &crate::ai::AiEndpoint) -> Result<Str
     Ok(reply)
 }
 
+/// Check the configured vision provider without capturing the screen. The
+/// compatible transport reports a generic connection failure or HTTP status
+/// without the request URL or response body.
 pub async fn test_connection_endpoint(endpoint: crate::ai::AiEndpoint) -> Result<String> {
     probe_vision_answer(&endpoint).await
 }
@@ -392,13 +372,10 @@ mod tests {
         );
         assert_eq!(msgs[0].role, "system");
         assert_eq!(msgs[1].role, "user");
-        // The user turn must still carry the screenshot as an image part.
-        assert!(
-            matches!(&msgs[1].content, MessageContent::Parts(p)
-                if p.iter().any(|x| matches!(x, ContentPart::ImageUrl { image_url }
-                    if image_url.url.as_str() == "data:image/jpeg;base64,AAAA"))),
-            "practice request must keep the screenshot image part"
-        );
+        assert!(matches!(&msgs[1].content, MessageContent::Parts(parts)
+            if matches!(parts.as_slice(), [ContentPart::Text { text }, ContentPart::ImageUrl { image_url }]
+                if text == "Вопрос со скриншота — разбери для самопроверки."
+                    && image_url.url == "data:image/jpeg;base64,AAAA")));
         // The instruction is NOT answer-only: it mandates the explanation AND the
         // no-fabrication guard. These two properties are the whole point.
         assert!(
@@ -487,11 +464,6 @@ mod tests {
             p.contains("ТОЛЬКО сам текст"),
             "must emit only the text (no description/commentary)"
         );
-        // It round-trips through the plain (profile-free) request builder as a
-        // single text+image user turn — never the context-carrying builder.
-        let msgs = build_vision_request("data:image/jpeg;base64,AAAA", OCR_VISION_PROMPT);
-        assert_eq!(msgs.len(), 1);
-        assert!(matches!(&msgs[0].content, MessageContent::Parts(p) if p.len() == 2));
     }
 
     #[test]
@@ -528,10 +500,11 @@ mod tests {
             b64.starts_with("iVBORw0KGgo"),
             "payload must be a PNG (magic-byte prefix)"
         );
-        // It round-trips through the request builder as a single 2-part turn.
-        let msgs = build_vision_request(SYNTHETIC_TEST_IMAGE_DATA_URL, "Reply with: ok");
+        let msgs = build_vision_request(SYNTHETIC_TEST_IMAGE_DATA_URL, "Identify colours");
         assert_eq!(msgs.len(), 1);
-        assert!(matches!(&msgs[0].content, MessageContent::Parts(p) if p.len() == 2));
+        assert!(matches!(&msgs[0].content, MessageContent::Parts(parts)
+            if matches!(parts.as_slice(), [ContentPart::Text { .. }, ContentPart::ImageUrl { image_url }]
+                if image_url.url == SYNTHETIC_TEST_IMAGE_DATA_URL)));
     }
 
     #[test]
