@@ -1,35 +1,12 @@
-//! First-run guided setup wizard (Phase 4 of the `overlay_host.rs`
-//! modularization — see `docs/overlay-host-modularization-plan.md` §5.4).
-//!
-//! This module owns the 7-step setup wizard: `open_wizard` (created on demand
-//! like `open_text_ask` — centred + WDA-stealthed via
-//! `present_window_stealth_aware`), `wire_wizard_steps` (the per-step nav +
-//! live AI/STT/mic/sys checks, the "Open diagnostics" shortcut, and the
-//! in-window stealth toggle routed through the shared `WindowRegistry`), and
-//! the wizard-only `refill_wizard_summary` (the step-7 summary refill —
-//! secret-free, never the `ReadinessItem.detail`).
-//!
-//! The per-step live checks REUSE the backend test fns directly
-//! (`ai::test_connection` via the resolver, `stt::test_connection_backend`,
-//! `audio::record_mic_blocking` / `play_tone_and_capture`) on throwaway threads;
-//! they do NOT pull in the Diagnostics-tab internals. `WindowRegistry` +
-//! `apply_scheme_wizard` + `global_scheme` / `global_stealth` /
-//! `set_global_stealth` are `pub(crate)` in `window_lifecycle.rs` and reach this
-//! module through the parent glob, as do the shared `try_acquire_mic` /
-//! `release_mic` mic-guard pair (which stays in `overlay_host.rs` — it is used
-//! by a dozen non-wizard sites too).
-//!
-//! Callers that STAY in `overlay_host.rs` — `main`'s 2200 ms Timer that calls
-//! `open_wizard` on first run, and `open_settings`' "Run setup wizard" button —
-//! resolve through the `use wizard::*;` re-export at crate root.
-//!
-//! NOTE (§7): the parent crate-root symbols this module references are imported
-//! explicitly below.
+//! First-run setup, saved wizard progress and live checks. The wizard and
+//! Diagnostics share audio checks. Dropping the mic guard releases the device
+//! before processing the recording. The summary uses only user-facing results.
+
 use super::{
     apply_bar_stealth, apply_scheme_wizard, config, drag_begin, drag_update, focus_window,
     global_scheme, global_stealth, grab_hwnd, present_window_stealth_aware, set_global_stealth,
-    try_acquire_mic, ComponentHandle, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString,
-    WindowRegistry, WizardWindow,
+    ComponentHandle, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString, WindowRegistry,
+    WizardWindow,
 };
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -66,8 +43,10 @@ pub(super) fn return_from_setup_settings() {
 /// (security invariant). Called whenever step 7 is reached — via Next OR Skip —
 /// so a fully-skipped run still shows a populated summary.
 pub(crate) fn refill_wizard_summary(w: &WizardWindow, cfg: &overlay_backend::config::SharedConfig) {
-    let r = cfg.read().readiness();
-    let ru = cfg.read().ui_is_ru();
+    let (r, ru) = {
+        let c = cfg.read();
+        (c.readiness(), c.ui_is_ru())
+    };
     // Only a live probe that passed may use the "configured" fallback. A
     // skipped (-default 3) or still-running check must never look green (D-106).
     let pick = |live: SharedString, level: i32, configured: bool| -> SharedString {
@@ -135,13 +114,54 @@ fn load_wizard_progress() -> Option<serde_json::Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn restore_wizard_progress(w: &WizardWindow) {
+fn wizard_mode(c: &config::Config, saved: Option<i64>) -> i32 {
+    // Mixed preserves the current providers. Otherwise the saved choices may
+    // have changed in Settings since the last wizard checkpoint.
+    if saved == Some(2) || c.ai_is_local() != c.stt_is_local() {
+        2
+    } else {
+        i32::from(c.ai_is_local())
+    }
+}
+
+fn choose_wizard_mode(
+    c: &mut config::Config,
+    mode: i32,
+    save: impl FnOnce(&config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut next = c.clone();
+    match mode {
+        0 => {
+            next.ai_provider = "cloud".into();
+            next.stt_provider = "cloud".into();
+            next.vision_provider = "cloud".into();
+        }
+        1 => {
+            next.ai_provider = "local".into();
+            next.stt_provider = if c.stt_gigaam_dir.trim().is_empty() {
+                "whisper"
+            } else {
+                "gigaam"
+            }
+            .into();
+            next.vision_provider = "local".into();
+        }
+        2 => {} // Mixed leaves provider choices intact.
+        _ => anyhow::bail!("unknown wizard mode"),
+    }
+    save(&next)?;
+    *c = next;
+    Ok(())
+}
+
+fn restore_wizard_progress(w: &WizardWindow, cfg: &config::SharedConfig) {
     let Some(value) = load_wizard_progress() else {
+        w.set_mode(wizard_mode(&cfg.read(), None));
         return;
     };
     let step = value["step"].as_i64().unwrap_or(0).clamp(0, 6) as i32;
     let manual = value["manual_mode"].as_bool().unwrap_or(false);
-    let mode = value["mode"].as_i64().unwrap_or(0).clamp(0, 2) as i32;
+    let mode = wizard_mode(&cfg.read(), value["mode"].as_i64());
     if manual {
         w.set_manual_mode(true);
     }
@@ -237,33 +257,34 @@ pub(crate) fn wire_wizard_steps(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_mode_selected(move |m| {
+            let Some(w) = weak.upgrade() else { return };
             let mut c = cfg_c.write();
-            match m {
-                0 => {
-                    c.ai_provider = "cloud".into();
-                    c.stt_provider = "cloud".into();
-                    c.vision_provider = "cloud".into();
-                }
-                1 => {
-                    c.ai_provider = "local".into();
-                    // Prefer GigaAM when it's configured (its model dir is set) —
-                    // it's the stronger local STT and avoids defaulting to a
-                    // whisper-server the user may not be running. Same "configured"
-                    // test the diagnostics readiness() uses. Fall back to whisper.
-                    c.stt_provider = if c.stt_gigaam_dir.trim().is_empty() {
-                        "whisper".into()
-                    } else {
-                        "gigaam".into()
-                    };
-                    c.vision_provider = "local".into();
-                }
-                _ => {} // Mixed: leave provider fields as-is.
-            }
-            if let Err(e) = overlay_backend::config::save(&c) {
-                eprintln!("[overlay-host] wizard mode save failed: {e:#}");
-            }
+            let prior_mode = wizard_mode(&c, None);
+            let ru = c.ui_is_ru();
+            let result = choose_wizard_mode(&mut c, m, config::save);
             drop(c);
-            if let Some(w) = weak.upgrade() {
+            if result.is_err() {
+                w.set_mode(prior_mode);
+                w.set_ai_level(4);
+                w.set_ai_detail(
+                    if ru {
+                        "Не удалось сохранить режим. Повторите выбор."
+                    } else {
+                        "Could not save the mode. Choose it again."
+                    }
+                    .into(),
+                );
+                w.set_summary_ai(SharedString::default());
+            } else {
+                w.set_mode(m);
+                if m != 2 {
+                    w.set_ai_level(3);
+                    w.set_stt_level(3);
+                    w.set_ai_detail(SharedString::default());
+                    w.set_stt_detail(SharedString::default());
+                    w.set_summary_ai(SharedString::default());
+                    w.set_summary_stt(SharedString::default());
+                }
                 save_wizard_progress(&w);
             }
         });
@@ -310,13 +331,16 @@ pub(crate) fn wire_wizard_steps(
                 (c.ai_endpoint(false), c.ui_is_ru())
             };
             let wr = w.as_weak();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
                 let (lvl, msg): (i32, String) = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                 {
                     Ok(rt) => {
-                        match rt.block_on(overlay_backend::ai::test_connection_endpoint(endpoint)) {
+                        match rt.block_on(overlay_backend::ai::test_connection_endpoint(
+                            endpoint.clone(),
+                        )) {
                             Ok(_) => (
                                 0,
                                 if ui_is_ru {
@@ -345,8 +369,20 @@ pub(crate) fn wire_wizard_steps(
                         return;
                     }
                     if let Some(w) = wr.upgrade() {
+                        if w.get_ai_level() != -1 {
+                            return;
+                        }
+                        if shared.read().ai_endpoint(false) != endpoint {
+                            w.set_ai_level(3);
+                            w.set_ai_detail(SharedString::default());
+                            w.set_summary_ai(SharedString::default());
+                            return;
+                        }
                         w.set_ai_level(lvl);
                         w.set_ai_detail(SharedString::from(msg));
+                        if w.get_step() == 6 {
+                            refill_wizard_summary(&w, &shared);
+                        }
                     }
                 });
             });
@@ -367,6 +403,7 @@ pub(crate) fn wire_wizard_steps(
             let backend = cfg_c.read().stt_backend();
             let ui_is_ru = cfg_c.read().ui_is_ru();
             let wr = w.as_weak();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
                 let (lvl, msg): (i32, String) = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -396,8 +433,20 @@ pub(crate) fn wire_wizard_steps(
                         return;
                     }
                     if let Some(w) = wr.upgrade() {
+                        if w.get_stt_level() != -1 {
+                            return;
+                        }
+                        if shared.read().stt_backend() != backend {
+                            w.set_stt_level(3);
+                            w.set_stt_detail(SharedString::default());
+                            w.set_summary_stt(SharedString::default());
+                            return;
+                        }
                         w.set_stt_level(lvl);
                         w.set_stt_detail(SharedString::from(msg));
+                        if w.get_step() == 6 {
+                            refill_wizard_summary(&w, &shared);
+                        }
                     }
                 });
             });
@@ -424,78 +473,21 @@ pub(crate) fn wire_wizard_steps(
             }));
             let dev = cfg_c.read().mic_capture_device();
             let wr = w.as_weak();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
-                let mic_guard = try_acquire_mic();
-                let (lvl, msg): (i32, String) = if mic_guard.is_none() {
-                    (
-                        4,
-                        if ui_is_ru {
-                            "Микрофон занят — завершите голосовой ввод и повторите"
-                        } else {
-                            "Microphone busy — finish voice input and retry"
-                        }
-                        .to_string(),
-                    )
-                } else {
-                    let r = super::diagnostics::record_mic_probe(dev);
-                    drop(mic_guard); // release before processing (RAII: also on panic)
-                    match r {
-                        Ok((s, _)) if s.is_empty() => (
-                            4,
-                            if ui_is_ru {
-                                "Звук не записан"
-                            } else {
-                                "No audio captured"
-                            }
-                            .to_string(),
-                        ),
-                        Ok((s, fallback)) => {
-                            let d = overlay_backend::audio::rms_dbfs(&s);
-                            let (level, message) = if d >= -45.0 {
-                                (
-                                    0,
-                                    if ui_is_ru {
-                                        format!("Голос слышен ({d:.0} dBFS)")
-                                    } else {
-                                        format!("Heard you ({d:.0} dBFS)")
-                                    },
-                                )
-                            } else {
-                                (
-                                    0,
-                                    if ui_is_ru {
-                                        format!("Запись работает · тихо ({d:.0} dBFS)")
-                                    } else {
-                                        format!("Capture works · quiet ({d:.0} dBFS)")
-                                    },
-                                )
-                            };
-                            (
-                                level,
-                                super::diagnostics::mic_probe_message(message, fallback, ui_is_ru),
-                            )
-                        }
-                        Err(e) => {
-                            log::warn!("wizard: mic check failed: {e}");
-                            (
-                                4,
-                                super::diagnostics::mic_record_error(&e, ui_is_ru).map_or_else(
-                                    || {
-                                        super::diagnostics::mic_open_failed(
-                                            ui_is_ru,
-                                            ("Record test", "Записать тест"),
-                                        )
-                                    },
-                                    str::to_owned,
-                                ),
-                            )
-                        }
-                    }
-                };
+                let (lvl, msg) = super::diagnostics::check_microphone(
+                    dev,
+                    ui_is_ru,
+                    ("Record test", "Записать тест"),
+                    "wizard",
+                );
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = wr.upgrade() {
                         w.set_mic_level(lvl);
                         w.set_mic_detail(SharedString::from(msg));
+                        if w.get_step() == 6 {
+                            refill_wizard_summary(&w, &shared);
+                        }
                     }
                 });
             });
@@ -510,38 +502,24 @@ pub(crate) fn wire_wizard_steps(
         let weak = win.as_weak();
         win.on_sys_test_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_sys_level() == -1 {
+                return;
+            }
             w.set_sys_level(-1);
             w.set_sys_detail(SharedString::from(""));
             let ui_is_ru = cfg_c.read().ui_is_ru();
-            let dev = cfg_c.read().system_audio_device.clone();
+            let dev = cfg_c.read().system_capture_device();
             let wr = w.as_weak();
+            let shared = cfg_c.clone();
             std::thread::spawn(move || {
-                let (lvl, msg): (i32, String) =
-                    match overlay_backend::audio::play_tone_and_capture(dev) {
-                        Ok(s) => {
-                            let d = overlay_backend::audio::rms_dbfs(&s);
-                            if d > -60.0 {
-                                (
-                                    0,
-                                    if ui_is_ru { format!("Проверочный звук записан ({d:.0} dBFS)") } else { format!("Test tone captured ({d:.0} dBFS)") },
-                                )
-                            } else {
-                                (
-                                    4,
-                                    if ui_is_ru { "Проверочный звук не записан — проверьте выбранное устройство вывода" } else { "Test tone not captured — check the selected output device" }
-                                        .to_string(),
-                                )
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("wizard: system audio check failed: {e}");
-                            (4, if ui_is_ru { "Не удалось открыть устройство вывода" } else { "Could not open the output device" }.to_string())
-                        }
-                    };
+                let (lvl, msg) = super::diagnostics::check_system_audio(dev, ui_is_ru, "wizard");
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = wr.upgrade() {
                         w.set_sys_level(lvl);
                         w.set_sys_detail(SharedString::from(msg));
+                        if w.get_step() == 6 {
+                            refill_wizard_summary(&w, &shared);
+                        }
                     }
                 });
             });
@@ -715,7 +693,7 @@ pub(crate) fn open_wizard(
     win.global::<super::ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
     win.set_stealth_on(global_stealth());
-    restore_wizard_progress(&win);
+    restore_wizard_progress(&win, cfg);
     #[cfg(target_os = "macos")]
     {
         #[cfg(not(feature = "remote-ui"))]
@@ -869,4 +847,32 @@ pub(crate) fn open_wizard(
         focus_window(hwnd);
     });
     *slot_ref.borrow_mut() = Some(win);
+}
+
+#[cfg(test)]
+mod manual_mode_tests {
+    use super::*;
+
+    #[test]
+    fn wizard_tracks_the_active_pair_and_keeps_an_explicit_mixed_choice() -> anyhow::Result<()> {
+        let mut c = config::Config::defaults();
+        c.ai_provider = "local".into();
+        c.stt_provider = "whisper".into();
+        assert_eq!(wizard_mode(&c, None), 1);
+        assert_eq!(wizard_mode(&c, Some(0)), 1);
+        assert_eq!(wizard_mode(&c, Some(2)), 2);
+        c.stt_provider = "cloud".into();
+        assert_eq!(wizard_mode(&c, Some(1)), 2);
+        choose_wizard_mode(&mut c, 2, |_| Ok(()))?;
+        assert_eq!((&*c.ai_provider, &*c.stt_provider), ("local", "cloud"));
+        c.stt_gigaam_dir = "example-model".into();
+        choose_wizard_mode(&mut c, 1, |_| Ok(()))?;
+        assert_eq!(c.stt_provider, "gigaam");
+        assert_eq!(wizard_mode(&c, None), 1);
+        assert!(choose_wizard_mode(&mut c, 0, |_| anyhow::bail!("test write failed")).is_err());
+        assert_eq!((&*c.ai_provider, &*c.stt_provider), ("local", "gigaam"));
+        choose_wizard_mode(&mut c, 0, |_| Ok(()))?;
+        assert_eq!(wizard_mode(&c, None), 0);
+        Ok(())
+    }
 }

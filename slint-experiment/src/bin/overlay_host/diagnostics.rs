@@ -1,28 +1,104 @@
-//! Diagnostics tab: readiness population + the REDACTED clipboard report
-//! (Phase 2 of the `overlay_host.rs` modularization — see
-//! `docs/overlay-host-modularization-plan.md` §5.2).
-//!
-//! This module owns the config-only readiness snapshot pushed into the
-//! Settings "Diagnostics" tab (`populate_diagnostics`) and the SECURITY-CRITICAL
-//! `build_diag_report` clipboard builder with its host/IP redaction helpers
-//! (`redact_ipv4`, `redact_urls`, `is_ipv4`). The redaction strips the LAN
-//! bridge IP / any base_url host (IPv4, IPv6 AND DNS) so a copied report is safe
-//! to paste into a support thread and NEVER carries a bearer / API key /
-//! transcript / profile / screenshot (§9 — Secrets).
-//!
-//! The `Check all` live-ping wiring and the `Copy report` button wiring live
-//! inside the Settings-tab closures in `overlay_host.rs` (they move in Phase 7);
-//! those closures call `build_diag_report()` / `populate_diagnostics()` through
-//! the `use diagnostics::*;` re-export. The shared `hotkey_diag_row` (hotkey
-//! state, Phase 3) and `active_stack_label` (also used by the bar) deliberately
-//! stay in `overlay_host.rs` and are reached via the parent glob below.
-//!
-//! NOTE (§7): the parent crate-root symbols this module references are imported
-//! explicitly below.
+//! The Diagnostics tab shows configured services, live checks and a clipboard
+//! report. Only explicit checks may report successful connections. The report
+//! omits endpoint addresses, credentials, transcripts, profiles and screenshots.
+//! The wizard shares the audio checks and supplies its own retry button labels.
+
 use super::{
     global_stealth_effective, hotkey_diag_row, try_acquire_mic, ComponentHandle, Duration,
     SettingsWindow, SharedString, Timer,
 };
+use overlay_backend::config::{Config, ReadinessReport};
+
+pub(super) fn check_microphone(
+    device: Option<String>,
+    ru: bool,
+    button: (&str, &str),
+    source: &str,
+) -> (i32, String) {
+    let Some(guard) = try_acquire_mic() else {
+        return (
+            4,
+            if ru {
+                "Микрофон занят — завершите голосовой ввод и повторите"
+            } else {
+                "Microphone busy — finish voice input and retry"
+            }
+            .to_string(),
+        );
+    };
+    let result = record_mic_probe(device);
+    drop(guard);
+    match result {
+        Ok((s, _)) if s.is_empty() => (
+            4,
+            if ru {
+                "Звук не записан"
+            } else {
+                "No audio captured"
+            }
+            .to_string(),
+        ),
+        Ok((s, fallback)) => {
+            let dbfs = overlay_backend::audio::rms_dbfs(&s);
+            let detail = match (dbfs >= -45.0, ru) {
+                (true, true) => format!("Голос слышен ({dbfs:.0} dBFS)"),
+                (true, false) => format!("Heard you ({dbfs:.0} dBFS)"),
+                (false, true) => format!("Запись работает · тихо ({dbfs:.0} dBFS)"),
+                (false, false) => format!("Capture works · quiet ({dbfs:.0} dBFS)"),
+            };
+            (0, mic_probe_message(detail, fallback, ru))
+        }
+        Err(error) => {
+            log::warn!("{source}: mic check failed: {error}");
+            (
+                4,
+                mic_record_error(&error, ru)
+                    .map_or_else(|| mic_open_failed(ru, button), str::to_owned),
+            )
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn check_system_audio(device: Option<String>, ru: bool, source: &str) -> (i32, String) {
+    match overlay_backend::audio::play_tone_and_capture(device) {
+        Ok(samples) => {
+            let dbfs = overlay_backend::audio::rms_dbfs(&samples);
+            if dbfs > -60.0 {
+                (
+                    0,
+                    if ru {
+                        format!("Проверочный звук записан ({dbfs:.0} dBFS)")
+                    } else {
+                        format!("Test tone captured ({dbfs:.0} dBFS)")
+                    },
+                )
+            } else {
+                (
+                    4,
+                    if ru {
+                        "Проверочный звук не записан — проверьте выбранное устройство вывода"
+                    } else {
+                        "Test tone not captured — check the selected output device"
+                    }
+                    .to_string(),
+                )
+            }
+        }
+        Err(error) => {
+            log::warn!("{source}: system audio check failed: {error}");
+            (
+                4,
+                if ru {
+                    "Не удалось открыть устройство вывода"
+                } else {
+                    "Could not open the output device"
+                }
+                .to_string(),
+            )
+        }
+    }
+}
 
 pub(super) fn record_mic_probe(device: Option<String>) -> anyhow::Result<(Vec<i16>, bool)> {
     #[cfg(target_os = "macos")]
@@ -275,17 +351,7 @@ pub(crate) fn populate_diagnostics(
     win.set_diag_logs_path(SharedString::from(""));
     let c = cfg.read();
     let r = c.readiness();
-    win.set_diag_summary(SharedString::from(settings_readiness_summary(&c)));
-    // A filled-in endpoint is not proof the model answers (the engine may not
-    // be installed yet): stay neutral until "Check all" pings it, like mic/sys.
-    win.set_diag_ai_level(if r.ai.configured { 3 } else { 2 });
-    win.set_diag_ai_detail(SharedString::from(if r.ai.configured {
-        settings_ai_detail(&c)
-    } else {
-        String::new()
-    }));
-    win.set_diag_stt_level(if r.stt.configured { 0 } else { 2 });
-    win.set_diag_stt_detail(SharedString::from(redact_user_home(&r.stt.detail)));
+    populate_service_status(win, &c, &r);
     // mic/sys: neutral ("—") until "Check all" records a live sample (#133) —
     // a configured device is NOT proof it actually hears.
     win.set_diag_mic_level(3);
@@ -298,9 +364,6 @@ pub(crate) fn populate_diagnostics(
         win.set_diag_sys_level(3);
         win.set_diag_sys_detail(SharedString::from(r.sys.detail));
     }
-    // P1.1 — Vision (F8): 0=ready (configured), 3=neutral "off" (intentional).
-    win.set_diag_vision_level(if r.vision.configured { 0 } else { 3 });
-    win.set_diag_vision_detail(SharedString::from(r.vision.detail));
     populate_hotkey_status(win, c.ui_is_ru());
     // I1 — the stealth row reports the EFFECTIVE state (the bar's last
     // verified WDA apply + readback), not the config intent: a failed
@@ -311,35 +374,59 @@ pub(crate) fn populate_diagnostics(
     win.set_diag_stealth_on(global_stealth_effective());
 }
 
-pub(crate) fn settings_readiness_summary(c: &overlay_backend::config::Config) -> String {
-    let ru = c.ui_is_ru();
-    let answers = match c.ai_provider.as_str() {
-        "local" | "mlx" => {
-            if ru {
-                "локальная модель"
-            } else {
-                "local model"
-            }
-        }
+fn provider_label(provider: &str, ru: bool) -> &'static str {
+    match provider {
+        "local" | "mlx" if ru => "локальная модель",
+        "local" | "mlx" => "local model",
         "p100" => "Ninitux AI",
         "openai" => "OpenAI",
         "anthropic" => "Anthropic",
         "codex" => "ChatGPT",
-        _ => {
-            if ru {
-                "облачная модель"
-            } else {
-                "cloud model"
-            }
-        }
-    };
-    let speech = match c.stt_provider.as_str() {
-        "gigaam" => "GigaAM",
-        "whisper" => "Whisper",
         "subscription" if ru => "по подписке",
         "subscription" => "subscription",
+        "same" if ru => "как для ответов",
+        "same" => "same as answers",
+        "off" if ru => "выключено",
+        "off" => "off",
+        _ if ru => "облачная модель",
+        _ => "cloud model",
+    }
+}
+
+fn speech_label(c: &Config, ru: bool) -> &'static str {
+    match c.stt_provider.as_str() {
+        "gigaam" => "GigaAM",
+        "whisper" => "Whisper",
+        "subscription" => provider_label("subscription", ru),
         _ => "Groq",
-    };
+    }
+}
+
+// Use display labels for speech and vision. Readiness details can contain
+// entire user-entered URLs, including paths and query parameters.
+fn populate_service_status(win: &SettingsWindow, c: &Config, r: &ReadinessReport) {
+    let ru = c.ui_is_ru();
+    win.set_diag_summary(SharedString::from(settings_readiness_summary(c)));
+    win.set_diag_ai_level(if r.ai.configured { 3 } else { 2 });
+    win.set_diag_ai_detail(if r.ai.configured {
+        settings_ai_detail(c).into()
+    } else {
+        SharedString::default()
+    });
+    win.set_diag_stt_level(if r.stt.configured { 3 } else { 2 });
+    win.set_diag_stt_detail(speech_label(c, ru).into());
+    win.set_diag_vision_level(if r.vision.configured || c.vision_provider == "off" {
+        3
+    } else {
+        2
+    });
+    win.set_diag_vision_detail(provider_label(&c.vision_provider, ru).into());
+}
+
+pub(crate) fn settings_readiness_summary(c: &Config) -> String {
+    let ru = c.ui_is_ru();
+    let answers = provider_label(&c.ai_provider, ru);
+    let speech = speech_label(c, ru);
     if ru {
         format!("Ответы: {answers} · Речь: {speech}")
     } else {
@@ -758,6 +845,32 @@ fn gpu_name() -> String {
     "Generic GPU".to_string()
 }
 
+fn configured_services(c: &Config, r: &ReadinessReport) -> String {
+    let status = |configured| {
+        if configured {
+            "configured"
+        } else {
+            "not configured"
+        }
+    };
+    let vision = if c.vision_provider == "off" {
+        "off".into()
+    } else {
+        format!(
+            "{} — {}",
+            status(r.vision.configured),
+            provider_label(&c.vision_provider, false)
+        )
+    };
+    format!(
+        "Configuration (live checks not included)\nAI: {} — {}\nSTT: {} — {}\nVision: {vision}",
+        status(r.ai.configured),
+        provider_label(&c.ai_provider, false),
+        status(r.stt.configured),
+        speech_label(c, false)
+    )
+}
+
 /// P1.1 — build a REDACTED plain-text diagnostics report for the clipboard.
 /// Carries subsystem status + NEUTRAL details only: never a bearer / API key /
 /// transcript / profile text / screenshot, and the host of any base_url is
@@ -765,13 +878,6 @@ fn gpu_name() -> String {
 pub(crate) fn build_diag_report(cfg: &overlay_backend::config::SharedConfig) -> String {
     let c = cfg.read();
     let r = c.readiness();
-    let st = |configured: bool| {
-        if configured {
-            "ready"
-        } else {
-            "not configured"
-        }
-    };
     let dev = |d: &str| {
         if d.is_empty() {
             "default".to_string()
@@ -800,21 +906,14 @@ pub(crate) fn build_diag_report(cfg: &overlay_backend::config::SharedConfig) -> 
     };
     let report = format!(
         "suflyor diagnostics (v{})\n\
-         AI: {} — {}\n\
-         STT: {} — {}\n\
-         Vision: {} — {}\n\
+         {}\n\
          Microphone: {}\n\
          System audio: {}\n\
          Hotkeys: {}\n\
          Stealth: {}\n\
          System: {} {} · GPU: {}\n",
         env!("CARGO_PKG_VERSION"),
-        st(r.ai.configured),
-        r.ai.detail,
-        st(r.stt.configured),
-        r.stt.detail,
-        if r.vision.configured { "ready" } else { "off" },
-        r.vision.detail,
+        configured_services(&c, &r),
         dev(&r.mic.detail),
         dev(&r.sys.detail),
         hk_line,
@@ -830,10 +929,53 @@ pub(crate) fn build_diag_report(cfg: &overlay_backend::config::SharedConfig) -> 
     redact_secrets(&redact_ipv4(&redact_urls(&redact_user_home(&report))))
 }
 
-/// P0 — the Diagnostics tab owns its two button callbacks. Settings only WIRES
-/// this (see `settings_controller.rs`). Moved VERBATIM from `open_settings`:
-/// the redacted "Copy report" clipboard write and the "Проверить всё" live
-/// AI+STT ping / 3 s mic sample (single-mic guarded) / system-audio self-test.
+#[derive(PartialEq, Eq)]
+struct CheckedServices {
+    ai: overlay_backend::ai::AiEndpoint,
+    stt: overlay_backend::config::SttBackendCfg,
+    vision: Option<overlay_backend::ai::AiEndpoint>,
+    vision_off: bool,
+    ru: bool,
+}
+
+impl CheckedServices {
+    fn current(c: &Config) -> Self {
+        Self {
+            ai: c.ai_endpoint(false),
+            stt: c.stt_backend(),
+            vision: c
+                .readiness()
+                .vision
+                .configured
+                .then(|| c.vision_endpoint())
+                .flatten(),
+            vision_off: c.vision_provider == "off",
+            ru: c.ui_is_ru(),
+        }
+    }
+}
+
+fn connection_error(ru: bool, chain: &str) -> String {
+    if overlay_backend::deep_lock::is_blocked_error(chain) {
+        overlay_backend::deep_lock::blocked_notice(ru)
+    } else if ru {
+        "Не удалось проверить подключение"
+    } else {
+        "Could not verify the connection"
+    }
+    .to_string()
+}
+
+fn finish_database_action(done: slint::Weak<SettingsWindow>, message: String) {
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = done.upgrade() {
+            w.set_db_repair_status(SharedString::from(message));
+            // Refresh the bounded lists after every maintenance outcome.
+            super::settings_memory::reload_memory(&w);
+        }
+    });
+}
+
 pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
     // P1.1 — "Copy report": redacted diagnostics → clipboard with a brief
     // "copied" confirmation. build_diag_report masks the LAN bridge IP and
@@ -898,15 +1040,7 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                             .to_string()
                         }
                     };
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = done.upgrade() {
-                        w.set_db_repair_status(SharedString::from(msg));
-                        // Refresh the Память tab lists so a clear is reflected
-                        // IMMEDIATELY — the deleted rows were lingering in the UI
-                        // until a Settings reopen (bounded 100-row re-read).
-                        super::settings_memory::reload_memory(&w);
-                    }
-                });
+                finish_database_action(done, msg);
             });
         });
     }
@@ -937,15 +1071,7 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                             clear_failed_status(ru, CLEAR_QUEUE_BUTTON)
                         }
                     };
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = done.upgrade() {
-                        w.set_db_repair_status(SharedString::from(msg));
-                        // Refresh the Память tab lists so a clear is reflected
-                        // IMMEDIATELY — the deleted rows were lingering in the UI
-                        // until a Settings reopen (bounded 100-row re-read).
-                        super::settings_memory::reload_memory(&w);
-                    }
-                });
+                finish_database_action(done, msg);
             });
         });
     }
@@ -984,33 +1110,34 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                             clear_failed_status(ru, CLEAR_MEMORY_BUTTON)
                         }
                     };
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = done.upgrade() {
-                        w.set_db_repair_status(SharedString::from(msg));
-                        // Refresh the Память tab lists so a clear is reflected
-                        // IMMEDIATELY — the deleted rows were lingering in the UI
-                        // until a Settings reopen (bounded 100-row re-read).
-                        super::settings_memory::reload_memory(&w);
-                    }
-                });
+                finish_database_action(done, msg);
             });
         });
     }
 
-    // #131 — diagnostics "Проверить всё": live-ping the ACTIVE AI endpoint
-    // (resolved via ai_endpoint — NOT the raw cloud fields) + the active STT
-    // backend, in ONE off-thread runtime, and write both rows back. Mic / sys
-    // rows stay config-readiness (their live checks live on Audio); the stealth
-    // row reflects the live EFFECTIVE state (populate_diagnostics, I1).
+    // One worker checks the current services and records microphone and system audio.
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        use std::sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        };
+        let attempts = Arc::new(AtomicU64::new(0));
         win.on_diagnostics_check_all_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            if w.get_diag_ai_level() == -1
+                || w.get_diag_mic_level() == -1
+                || w.get_diag_sys_level() == -1
+            {
+                return;
+            }
             #[cfg(target_os = "macos")]
             let Some(sys_check_cancelled) = claim_mac_system_cue_job() else {
                 return;
             };
+            let attempts = attempts.clone();
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
             w.set_diag_ai_level(-1);
             w.set_diag_ai_detail(SharedString::from(""));
             w.set_diag_stt_level(-1);
@@ -1020,31 +1147,23 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
             #[cfg(target_os = "macos")]
             w.set_diag_sys_detail(SharedString::from(""));
             w.set_diag_vision_level(-1);
-            w.set_diag_vision_detail(SharedString::from(""));
-            let (ai_endpoint, stt_backend, mic_device, sys_device, vision_ep, ui_is_ru) = {
+            let (selection, ai_detail, mic_device, sys_device) = {
                 let c = cfg_c.read();
-                let ep = c.ai_endpoint(false);
-                // Keep the row "off" when the readiness snapshot says so, even if
-                // a bridge fallback would resolve an endpoint.
-                let vision_ep = if c.readiness().vision.configured {
-                    c.vision_endpoint()
-                } else {
-                    None
-                };
+                w.set_diag_summary(settings_readiness_summary(&c).into());
+                w.set_diag_vision_detail(provider_label(&c.vision_provider, c.ui_is_ru()).into());
                 (
-                    ep,
-                    c.stt_backend(),
+                    CheckedServices::current(&c),
+                    settings_ai_detail(&c),
                     c.mic_capture_device(),
                     c.system_capture_device(),
-                    vision_ep,
-                    c.ui_is_ru(),
                 )
             };
-            let ai_detail = settings_ai_detail(&cfg_c.read());
+            let ui_is_ru = selection.ru;
+            let shared = cfg_c.clone();
             let weak_res = w.as_weak();
             std::thread::spawn(move || {
                 // 1. AI + STT live pings (async, on a throwaway runtime).
-                let (ai_level, _ai_msg, stt_level, stt_msg, vis_level, vis_msg): (
+                let (ai_level, ai_msg, stt_level, stt_msg, vis_level, vis_msg): (
                     i32,
                     String,
                     i32,
@@ -1056,24 +1175,32 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                     .build()
                 {
                     Ok(rt) => {
-                        let (al, am): (i32, String) = match rt
-                            .block_on(overlay_backend::ai::test_connection_endpoint(ai_endpoint))
-                        {
-                            Ok(_) => (0, if ui_is_ru { "Подключение работает" } else { "Connection works" }.to_string()),
-                            Err(e) => {
-                                let chain = format!("{e:#}");
-                                let msg = if overlay_backend::deep_lock::is_blocked_error(&chain) {
- overlay_backend::deep_lock::blocked_notice(ui_is_ru).to_string()
- } else {
- if ui_is_ru { "Не удалось проверить подключение" } else { "Could not verify the connection" }.to_string()
- };
-                                (4, msg)
-                            }
+                        let (al, am): (i32, String) = match rt.block_on(
+                            overlay_backend::ai::test_connection_endpoint(selection.ai.clone()),
+                        ) {
+                            Ok(_) => (
+                                0,
+                                if ui_is_ru {
+                                    "Подключение работает"
+                                } else {
+                                    "Connection works"
+                                }
+                                .to_string(),
+                            ),
+                            Err(e) => (4, connection_error(ui_is_ru, &format!("{e:#}"))),
                         };
-                        let (sl, sm): (i32, String) = match rt
-                            .block_on(overlay_backend::stt::test_connection_backend(&stt_backend))
-                        {
-                            Ok(_) => (0, if ui_is_ru { "Подключение работает" } else { "Connection works" }.to_string()),
+                        let (sl, sm): (i32, String) = match rt.block_on(
+                            overlay_backend::stt::test_connection_backend(&selection.stt),
+                        ) {
+                            Ok(_) => (
+                                0,
+                                if ui_is_ru {
+                                    "Подключение работает"
+                                } else {
+                                    "Connection works"
+                                }
+                                .to_string(),
+                            ),
                             Err(e) => {
                                 let missing_key = format!("{e:#}").contains("no Groq API key");
                                 let msg = match (missing_key, ui_is_ru) {
@@ -1085,47 +1212,67 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                                 (4, msg.to_string())
                             }
                         };
-                        // P2 — Vision live-check: send a SYNTHETIC image (never the
-                        // user's screen) to the resolved vision endpoint, so a
-                        // "ready" result means the IMAGE path works — not just text
-                        // reachability (the old check only pinged text). Vision off
-                        // → neutral "off" (3), not an error.
-                        let (vl, vm): (i32, String) = match vision_ep {
-                            None => (3, if ui_is_ru { "Выключено" } else { "Off" }.to_string()),
+                        let (vl, vm) = match selection.vision.clone() {
+                            None if selection.vision_off => {
+                                (3, provider_label("off", ui_is_ru).to_owned())
+                            }
+                            None => (
+                                2,
+                                if ui_is_ru {
+                                    "Нет настроек"
+                                } else {
+                                    "Not configured"
+                                }
+                                .to_owned(),
+                            ),
                             Some(ep) => match rt
                                 .block_on(overlay_backend::vision::test_connection_endpoint(ep))
                             {
-                                Ok(_) => (0, if ui_is_ru { "Подключение работает" } else { "Connection works" }.to_string()),
-                                Err(e) => {
-                                    let chain = format!("{e:#}");
-                                    let msg = if overlay_backend::deep_lock::is_blocked_error(&chain) {
- overlay_backend::deep_lock::blocked_notice(ui_is_ru).to_string()
- } else {
- if ui_is_ru { "Не удалось проверить подключение" } else { "Could not verify the connection" }.to_string()
- };
-                                    (4, msg)
-                                }
+                                Ok(_) => (
+                                    0,
+                                    if ui_is_ru {
+                                        "Подключение работает"
+                                    } else {
+                                        "Connection works"
+                                    }
+                                    .to_string(),
+                                ),
+                                Err(e) => (4, connection_error(ui_is_ru, &format!("{e:#}"))),
                             },
                         };
                         (al, am, sl, sm, vl, vm)
                     }
                     Err(e) => {
                         log::warn!("diagnostics: check runtime failed: {e}");
-                        let m = if ui_is_ru { "Проверка не запустилась" } else { "The check could not start" }.to_string();
+                        let m = if ui_is_ru {
+                            "Проверка не запустилась"
+                        } else {
+                            "The check could not start"
+                        }
+                        .to_string();
                         (4, m.clone(), 4, m.clone(), 4, m)
                     }
                 };
                 let weak_a = weak_res.clone();
+                let service_attempts = attempts.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_a.upgrade() {
+                        if service_attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_diag_ai_level() != -1
+                        {
+                            return;
+                        }
+                        let c = shared.read();
+                        if CheckedServices::current(&c) != selection {
+                            populate_service_status(&w, &c, &c.readiness());
+                            return;
+                        }
                         w.set_diag_ai_level(ai_level);
-                        // The ping body may contain a full URL or a model filename.
+                        // A successful response body can contain a URL or a file path.
                         w.set_diag_ai_detail(SharedString::from(if ai_level == 0 {
                             ai_detail
-                        } else if ui_is_ru {
-                            "Не удалось проверить подключение".to_string()
                         } else {
-                            "Could not verify the connection".to_string()
+                            ai_msg
                         }));
                         w.set_diag_stt_level(stt_level);
                         w.set_diag_stt_detail(SharedString::from(stt_msg));
@@ -1133,44 +1280,21 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                         w.set_diag_vision_detail(SharedString::from(vis_msg));
                     }
                 });
-                // 2. Microphone — record 3s. "Готов" if the capture path works
-                // (device opens + samples flow); a quiet result is fine (you
-                // just didn't speak) — only a device error fails.
-                // M-1: guard the diagnostics mic probe with the single-mic lock
-                // too, so "Проверить всё" during an active session reports busy
-                // instead of fighting PTT/voice/dictation for the device.
-                let mic_guard = try_acquire_mic();
-                let (mic_level, mic_msg): (i32, String) = if mic_guard.is_none() {
-                    (
-                        4,
-                        if ui_is_ru { "Микрофон занят — завершите голосовой ввод и повторите" } else { "Microphone busy — finish voice input and retry" }.to_string(),
-                    )
-                } else {
-                    let r = record_mic_probe(mic_device);
-                    drop(mic_guard); // release before processing (RAII: also on panic)
-                    match r {
-                        Ok((s, _)) if s.is_empty() => (4, if ui_is_ru { "Звук не записан" } else { "No audio captured" }.to_string()),
-                        Ok((s, fallback)) => {
-                            let dbfs = overlay_backend::audio::rms_dbfs(&s);
-                            let message = if dbfs >= -45.0 {
-                                if ui_is_ru { format!("Голос слышен ({dbfs:.0} dBFS)") } else { format!("Heard you ({dbfs:.0} dBFS)") }
-                            } else {
-                                if ui_is_ru { format!("Запись работает · тихо ({dbfs:.0} dBFS)") } else { format!("Capture works · quiet ({dbfs:.0} dBFS)") }
-                            };
-                            (0, mic_probe_message(message, fallback, ui_is_ru))
-                        }
-                        Err(e) => {
-                            log::warn!("diagnostics: mic check failed: {e}");
-                            (4, mic_record_error(&e, ui_is_ru).map_or_else(
-                                || mic_open_failed(ui_is_ru, ("Check all", "Проверить всё")),
-                                str::to_owned,
-                            ))
-                        }
-                    }
-                };
+                let (mic_level, mic_msg) = check_microphone(
+                    mic_device,
+                    ui_is_ru,
+                    ("Check all", "Проверить всё"),
+                    "diagnostics",
+                );
                 let weak_m = weak_res.clone();
+                let mic_attempts = attempts.clone();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_m.upgrade() {
+                        if mic_attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_diag_mic_level() != -1
+                        {
+                            return;
+                        }
                         w.set_diag_mic_level(mic_level);
                         w.set_diag_mic_detail(SharedString::from(mic_msg));
                     }
@@ -1178,32 +1302,16 @@ pub(crate) fn wire_diagnostics(win: &SettingsWindow, cfg: &overlay_backend::conf
                 #[cfg(target_os = "macos")]
                 let sys_outcome = run_mac_system_cue(sys_check_cancelled, sys_device);
                 #[cfg(not(target_os = "macos"))]
-                let (sys_level, sys_msg): (i32, String) =
-                    match overlay_backend::audio::play_tone_and_capture(sys_device) {
-                        Ok(s) => {
-                            let dbfs = overlay_backend::audio::rms_dbfs(&s);
-                            if dbfs > -60.0 {
-                                (
-                                    0,
-                                    if ui_is_ru { format!("Проверочный звук записан ({dbfs:.0} dBFS)") } else { format!("Test tone captured ({dbfs:.0} dBFS)") },
-                                )
-                            } else {
-                                (
-                                    4,
-                                    if ui_is_ru { "Проверочный звук не записан — проверьте выбранное устройство вывода" } else { "Test tone not captured — check the selected output device" }
-                                        .to_string(),
-                                )
-                            }
-                        }
-                        Err(e) => {
-                            log::warn!("diagnostics: system audio check failed: {e}");
-                            (4, if ui_is_ru { "Не удалось открыть устройство вывода" } else { "Could not open the output device" }.to_string())
-                        }
-                    };
+                let (sys_level, sys_msg) = check_system_audio(sys_device, ui_is_ru, "diagnostics");
                 let _ = slint::invoke_from_event_loop(move || {
                     #[cfg(target_os = "macos")]
                     let (sys_level, sys_msg) = finish_mac_system_cue_job(sys_outcome, ui_is_ru);
                     if let Some(w) = weak_res.upgrade() {
+                        if attempts.load(Ordering::Relaxed) != attempt
+                            || w.get_diag_sys_level() != -1
+                        {
+                            return;
+                        }
                         w.set_diag_sys_level(sys_level);
                         w.set_diag_sys_detail(SharedString::from(sys_msg));
                     }
@@ -1377,6 +1485,50 @@ mod tests {
             assert!(ru.contains("Настройки > Аудио > Устройство микрофона"));
             assert!(ru.ends_with(&format!("вернитесь и нажмите «{}» ещё раз.", buttons.1)));
         }
+    }
+
+    #[test]
+    fn diagnostics_discard_superseded_speech_and_preserve_the_lock_notice() {
+        let mut c = Config::defaults();
+        c.ai_provider = "local".into();
+        c.vision_provider = "off".into();
+        c.stt_provider = "whisper".into();
+        let before = CheckedServices::current(&c);
+        c.stt_provider = "gigaam".into();
+        assert!(before != CheckedServices::current(&c));
+        assert!(settings_readiness_summary(&c).contains("GigaAM"));
+        for ru in [false, true] {
+            assert_eq!(
+                connection_error(ru, overlay_backend::deep_lock::BLOCKED_ERROR),
+                overlay_backend::deep_lock::blocked_notice(ru)
+            );
+            assert!(!connection_error(ru, "sample transport details").contains("sample"));
+        }
+    }
+
+    #[test]
+    fn report_describes_configuration_without_claiming_a_live_test_or_copying_addresses() {
+        let mut c = Config::defaults();
+        c.ai_provider = "local".into();
+        c.ai_local_base_url = "http://localhost:8080/example".into();
+        c.ai_local_model = "demo".into();
+        c.stt_provider = "whisper".into();
+        c.stt_whisper_url = "http://localhost:8081/speech?sample=hidden".into();
+        c.vision_provider = "local".into();
+        c.vision_local_base_url = "http://localhost:8082/image?sample=hidden".into();
+        c.vision_local_model = "vision-demo".into();
+        let report = configured_services(&c, &c.readiness());
+        assert!(report.contains("AI: configured — local model"));
+        assert!(report.contains("STT: configured — Whisper"));
+        assert!(report.contains("Vision: configured — local model"));
+        for excluded in ["ready", "localhost", "hidden", "/speech", "vision-demo"] {
+            assert!(!report.contains(excluded));
+        }
+        c.stt_whisper_url.clear();
+        c.vision_provider = "off".into();
+        let report = configured_services(&c, &c.readiness());
+        assert!(report.contains("STT: not configured"));
+        assert!(report.contains("Vision: off"));
     }
 
     #[test]
