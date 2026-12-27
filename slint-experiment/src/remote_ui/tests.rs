@@ -138,7 +138,31 @@ fn windows_mirror_to_the_shell_socket() {
     ] {
         assert_eq!(next(&mut lines)["name"], name);
     }
-    tile.set_blocks(ModelRc::new(VecModel::from(vec![original])));
+    // A follow-up appends a row, then changes just its text. Each poll
+    // must send the updated blocks without clearing the editor in QML.
+    let mut followup = MarkdownBlock {
+        text: "First".into(),
+        ..Default::default()
+    };
+    blocks.push(followup.clone());
+    for text in ["First", "First reply"] {
+        if followup.text != text {
+            followup.text = text.into();
+            blocks.set_row_data(1, followup.clone());
+        }
+        for object in live_objects() {
+            object.poll_models();
+        }
+        let update = next(&mut lines);
+        assert_eq!(update["t"], "prop");
+        assert_eq!(update["win"], tile_id.as_str());
+        assert_eq!(update["name"], "blocks");
+        assert_eq!(update["value"][0]["marked"], true);
+        assert_eq!(update["value"][1]["text"], text);
+        assert_eq!(tile.get_capture_text(), "edited");
+        assert_eq!(tile.get_marked_count(), 1);
+    }
+    tile.set_blocks(ModelRc::new(VecModel::from(vec![original, followup])));
     assert_eq!(tile.get_marked_count(), 0);
     assert_eq!(tile.get_capture_block_index(), -1);
     assert!(tile.get_capture_text().is_empty());

@@ -13,24 +13,21 @@ use overlay_backend::semantic_engine::{live::SelectedQuestion, SemanticSource};
 use slint_replay::runtime_state::lock;
 
 pub(crate) fn render_followup_body(tile: &TileWindow, blocks: Vec<MarkdownBlock>) {
+    // Both backends keep edits and marks on the live model. The Omarchy
+    // bridge polls it and treats set_blocks as a new answer, even if the
+    // text is identical. Only the native view needs the scroll callbacks.
     #[cfg(not(feature = "remote-ui"))]
-    {
-        tile.invoke_begin_followup_append();
-        let current = tile.get_blocks();
-        if let Some(model) =
-            slint::Model::as_any(&current).downcast_ref::<VecModel<MarkdownBlock>>()
-        {
-            update_followup_blocks(model, blocks);
-        } else {
-            tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
-        }
-        tile.invoke_end_followup_append();
+    tile.invoke_begin_followup_append();
+    let current = tile.get_blocks();
+    if let Some(model) = slint::Model::as_any(&current).downcast_ref::<VecModel<MarkdownBlock>>() {
+        update_followup_blocks(model, blocks);
+    } else {
+        tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
     }
-    #[cfg(feature = "remote-ui")]
-    tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
+    #[cfg(not(feature = "remote-ui"))]
+    tile.invoke_end_followup_append();
 }
 
-#[cfg(not(feature = "remote-ui"))]
 fn update_followup_blocks(model: &VecModel<MarkdownBlock>, blocks: Vec<MarkdownBlock>) {
     use slint::Model;
 
@@ -51,6 +48,70 @@ fn update_followup_blocks(model: &VecModel<MarkdownBlock>, blocks: Vec<MarkdownB
     while model.row_count() > len {
         model.remove(model.row_count() - 1);
     }
+}
+
+// The remote window tests share one platform installed by settings_audio.
+#[cfg(all(test, feature = "remote-ui"))]
+#[allow(clippy::expect_used)]
+pub(crate) fn check_remote_followup() {
+    use slint::Model;
+    use slint_replay::remote_ui::{dispatch, native_id};
+
+    let tile = TileWindow::new().expect("remote tile");
+    crate::tile_copy::wire_block_capture(&tile);
+    let id = native_id(tile.window()).expect("registered tile");
+    let edit = |text: &str| {
+        dispatch(&serde_json::json!({
+            "t": "set", "win": format!("TileWindow-{id}"), "name": "capture-text", "value": text,
+        }));
+    };
+    let original = "Original answer";
+    let model = std::rc::Rc::new(VecModel::from(to_md_blocks(original)));
+    tile.set_blocks(ModelRc::from(model.clone()));
+    tile.invoke_toggle_select_mode();
+    tile.invoke_capture_selection(-1, 0, 8);
+    assert_eq!(tile.get_capture_text(), "Original");
+    edit("Edited selection");
+    let prefix = format!("{original}\n\n---\n\n{}", user_turn_markdown("Why?"));
+    for tail in ["…", "First", "First reply"] {
+        render_followup_body(
+            &tile,
+            crate::to_md_blocks_streaming(&format!("{prefix}{tail}")),
+        );
+        assert!(tile.get_capture_pending());
+        assert_eq!(tile.get_capture_text(), "Edited selection");
+        assert!(tile.get_select_mode());
+        assert_eq!(tile.get_select_text(), original);
+        assert!(model.iter().last().is_some_and(|row| row.text == tail));
+    }
+
+    tile.invoke_cancel_capture();
+    tile.invoke_toggle_select_mode();
+    tile.invoke_toggle_block_marked(0, false);
+    edit("Edited paragraph");
+    let final_body = to_md_blocks(&format!("{prefix}Final reply"));
+    render_followup_body(&tile, final_body.clone());
+    assert!(model.row_data(0).is_some_and(|row| row.marked));
+    assert_eq!(tile.get_marked_count(), 1);
+    assert_eq!(tile.get_mark_anchor(), 0);
+    assert_eq!(tile.get_capture_block_index(), 0);
+    assert_eq!(tile.get_capture_text(), "Edited paragraph");
+
+    // A replacement is a new answer even when it has exactly the same text.
+    tile.set_blocks(ModelRc::new(VecModel::from(final_body)));
+    assert_eq!(tile.get_marked_count(), 0);
+    assert_eq!(tile.get_mark_anchor(), -1);
+    assert_eq!(tile.get_capture_block_index(), -1);
+    assert!(tile.get_capture_text().is_empty());
+    assert!(!tile.get_blocks().iter().any(|row| row.marked));
+
+    tile.invoke_toggle_select_mode();
+    tile.invoke_capture_selection(-1, 0, 8);
+    assert!(tile.get_capture_pending());
+    tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks("New answer"))));
+    assert!(!tile.get_select_mode());
+    assert!(!tile.get_capture_pending());
+    assert!(tile.get_capture_text().is_empty());
 }
 
 /// Render one user turn as a fenced role block. The markdown adapter already
