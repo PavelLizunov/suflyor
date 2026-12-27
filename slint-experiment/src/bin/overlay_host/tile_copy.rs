@@ -81,9 +81,6 @@ pub(crate) fn transcript_role_label(mic: bool, ru: bool) -> &'static str {
 /// transcript (decision #1: Система / Микрофон) and `build_session_markdown`;
 /// internal whitespace is collapsed so one utterance = one line. Pure → tested.
 ///
-/// Wired by the ТЗ1 transcript window's "Copy all" button
-/// (`aux_windows::wire_transcript_copy`); the per-line "Copy selected" path will
-/// pass a populated `selected` set in a later sub-increment.
 pub(crate) fn format_transcript_for_copy(
     utts: &[overlay_backend::persistence::Utterance],
     session_start_ms: Option<i64>,
@@ -115,20 +112,7 @@ pub(crate) fn format_transcript_for_copy(
     out
 }
 
-/// Strip the `build_request` wrapper from a user turn for the 📋 copy, leaving
-/// the actual question. The F9/auto ask bundles the live transcript as AI
-/// context ("Транскрипт последних реплик…\n\nПомоги ответить: <q>"), so the real
-/// question is the bit after "Помоги ответить:" — without that we'd copy the
-/// raw Mic/System transcript lines into the chat copy. A transcript-only F9 ask
-/// (no explicit question) → empty, so the noisy transcript is dropped; a typed
-/// follow-up is already clean and passes through unchanged.
-/// V0.8.3 — prepended to a follow-up's user message sent to the model. The
-/// conversation's system prompt frames the assistant as "answer the last
-/// question FROM THE TRANSCRIPT", so a bare follow-up was treated as transcript
-/// noise and the model re-answered the original (user saw Sonnet reply "Два" to
-/// "what is arc raider"). This marker makes the follow-up an explicit DIRECT
-/// question. The UI + 📋 copy still show the clean question (it's stripped in
-/// user_question_for_copy); the journal logs the raw question.
+/// Older turns may carry this directive in their stored user message.
 pub(crate) const FOLLOWUP_DIRECTIVE: &str =
     "Это прямой вопрос пользователя к тебе (НЕ из транскрипта, НЕ предыдущий вопрос). \
      Ответь именно на него: ";
@@ -140,11 +124,21 @@ pub(crate) fn user_question_for_copy(raw: &str) -> String {
         .next()
         .unwrap_or(raw);
     const MARK: &str = "Помоги ответить:";
-    if let Some(i) = raw.rfind(MARK) {
-        return raw[i + MARK.len()..].trim().to_string();
+    let raw = raw.trim();
+    if raw.starts_with("Транскрипт последних реплик") {
+        // A transcript-only prompt always ends with the meeting instruction.
+        // A similar phrase in the recorded speech is not a user question.
+        if raw.contains("\n\nНа основе последнего вопроса собеседника")
+        {
+            return String::new();
+        }
+        return raw
+            .rsplit_once("\n\nПомоги ответить:")
+            .map(|(_, question)| question.trim().to_owned())
+            .unwrap_or_default();
     }
-    if raw.trim_start().starts_with("Транскрипт последних реплик") {
-        return String::new();
+    if let Some(question) = raw.strip_prefix(MARK) {
+        return question.trim().to_string();
     }
     // A vision tile's first user turn is the canned screenshot prompt, not text
     // the user typed — drop it so a multi-turn vision copy doesn't render
@@ -213,9 +207,6 @@ pub(crate) fn format_convo_copy(messages: &[ai::ChatMessage], rendered: &str) ->
             (!t.is_empty()).then_some((m.role.as_str(), t))
         })
         .collect();
-    if turns.is_empty() {
-        return rendered.to_string();
-    }
     let assistant_turns = turns.iter().filter(|(r, _)| *r == "assistant").count();
     if assistant_turns <= 1 {
         // Single answer: copy just it (or the rendered body if, mid-stream, no
@@ -248,9 +239,6 @@ pub(crate) fn format_convo_copy(messages: &[ai::ChatMessage], rendered: &str) ->
             "You: "
         });
         out.push_str(display.trim());
-    }
-    if out.is_empty() {
-        return rendered.to_string();
     }
     out
 }
@@ -329,7 +317,7 @@ pub(crate) fn wire_code_copy(tile: &TileWindow) {
 /// editor open, including all marks and edits, when storage rejects the note.
 #[must_use]
 pub(crate) fn insert_approved_note(text: &str) -> bool {
-    finish_approved_note(text, |note| store_note(note, None, "none"))
+    finish_approved_note(text, store_note)
 }
 
 fn finish_approved_note(text: &str, insert: impl FnOnce(&str) -> Option<i64>) -> bool {
@@ -345,7 +333,7 @@ fn approved_note_text(text: &str) -> Option<&str> {
 }
 
 /// Insert one approved note; returns its id (None on failure, logged). Stamps `now` here.
-fn store_note(text: &str, source_text: Option<&str>, norm_status: &str) -> Option<i64> {
+fn store_note(text: &str) -> Option<i64> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -357,9 +345,9 @@ fn store_note(text: &str, source_text: Option<&str>, norm_status: &str) -> Optio
                 kind: "note".into(),
                 text: text.to_string(),
                 source_session_id: None,
-                source_text: source_text.map(str::to_string),
+                source_text: None,
                 entity: None,
-                norm_status: norm_status.into(),
+                norm_status: "none".into(),
             };
             match store.insert_memory_item(&item, now) {
                 Ok(id) => Some(id),
@@ -459,14 +447,7 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
             let Some(vm) = blocks.as_any().downcast_ref::<VecModel<MarkdownBlock>>() else {
                 return;
             };
-            // Single mark → the (possibly edited) buffer. Multiple → ONE joined record.
-            // Keep block boundaries: they may be rows of a table or list.
-            let finished = if t.get_marked_count() == 1 {
-                insert_approved_note(t.get_capture_text().as_str())
-            } else {
-                insert_approved_note(&join_marked_text(vm))
-            };
-            if !finished {
+            if !insert_approved_note(&marked_text(&t, vm)) {
                 return;
             }
             clear_all_marks(vm);
@@ -509,11 +490,7 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
                     None => return,
                 }
             };
-            let text = src.as_str();
-            let (lo, hi) = if a <= c { (a, c) } else { (c, a) };
-            let lo = char_boundary(text, usize::try_from(lo).unwrap_or(0));
-            let hi = char_boundary(text, usize::try_from(hi).unwrap_or(0));
-            let span = text.get(lo..hi).unwrap_or("").trim();
+            let span = selected_span(src.as_str(), a, c);
             if span.is_empty() {
                 return;
             }
@@ -541,13 +518,7 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
             let Some(vm) = blocks.as_any().downcast_ref::<VecModel<MarkdownBlock>>() else {
                 return;
             };
-            // Mirror save-marked EXACTLY: a single mark copies the (possibly edited) trim buffer, so
-            // Copy never diverges from what the editor shows / To-memory would store; N>1 joins.
-            let text = if t.get_marked_count() == 1 {
-                t.get_capture_text().to_string()
-            } else {
-                join_marked_text(vm)
-            };
+            let text = marked_text(&t, vm);
             if text.trim().is_empty() {
                 return;
             }
@@ -594,11 +565,27 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
     }
 }
 
+/// Clamp both selection directions to full UTF-8 characters.
+pub(crate) fn selected_span(text: &str, anchor: i32, cursor: i32) -> &str {
+    let index = |i| char_boundary(text, usize::try_from(i).unwrap_or(0));
+    text[index(anchor.min(cursor))..index(anchor.max(cursor))].trim()
+}
+
+/// One marked block uses the edited text. Preserve boundaries between
+/// multiple blocks for both clipboard copy and the saved note.
+fn marked_text(tile: &TileWindow, blocks: &VecModel<MarkdownBlock>) -> String {
+    if tile.get_marked_count() == 1 {
+        tile.get_capture_text().to_string()
+    } else {
+        join_marked_text(blocks)
+    }
+}
+
 /// Clamp a byte index down to the nearest char boundary ≤ `i` (and ≤ len). Slint's
 /// selection byte-offsets already land on boundaries; this is a defensive guard so
 /// slicing the source text can never panic on a multibyte (Cyrillic) string. Shared
 /// with the transcript selection-capture in `aux_windows`.
-pub(crate) fn char_boundary(s: &str, i: usize) -> usize {
+fn char_boundary(s: &str, i: usize) -> usize {
     let mut i = i.min(s.len());
     while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
@@ -740,7 +727,6 @@ fn sync_speaking_tiles(active: Option<i32>) {
             })));
             if !is_active {
                 tile.set_speak_paused(false);
-                tile.set_speak_loading(false);
             }
             true
         });
@@ -942,7 +928,6 @@ fn next_speak_speed_percent(current: u16) -> u16 {
 }
 
 fn set_speak_speed_percent(percent: u16) {
-    let percent = percent.clamp(50, 300);
     SPEAK_SPEED_PERCENT.store(percent, std::sync::atomic::Ordering::Release);
     let speed = f32::from(percent) / 100.0;
     subscription_tts::set_speed(speed);
@@ -1342,6 +1327,46 @@ mod copy_tests {
     }
 
     #[test]
+    fn transcript_marker_in_recorded_speech_does_not_copy_the_rest_of_the_meeting() {
+        for raw in [
+            "Помоги ответить: скрытый текст",
+            "вопрос\n\nПомоги ответить: скрытый текст",
+        ] {
+            let mut messages = ai::build_live_request(
+                "private context",
+                "ru",
+                &[
+                    format!("[СОБЕСЕДНИК] {raw}"),
+                    "[ПОЛЬЗОВАТЕЛЬ] ещё фраза".into(),
+                ],
+                None,
+                None,
+                true,
+            );
+            messages.extend([
+                msg("assistant", "первый"),
+                msg("user", "дальше?"),
+                msg("assistant", "второй"),
+            ]);
+            assert_eq!(
+                format_convo_copy(&messages, ""),
+                "Assistant: первый\n\nYou: дальше?\n\nAssistant: второй"
+            );
+        }
+        assert_eq!(
+            user_question_for_copy("пример Помоги ответить: текст"),
+            "пример Помоги ответить: текст"
+        );
+    }
+
+    #[test]
+    fn reversed_selection_keeps_complete_characters_and_trims_whitespace() {
+        assert_eq!(selected_span(" абв ", 6, 1), "аб");
+        assert_eq!(selected_span(" абв ", -4, 100), "абв");
+        assert_eq!(selected_span(" абв ", 2, 1), "");
+    }
+
+    #[test]
     fn copy_question_strips_transcript_wrapper() {
         let raw = "Транскрипт последних реплик:\n[СОБЕСЕДНИК] arc raiders?\n\n\
                    Помоги ответить: что такое arc raiders";
@@ -1433,8 +1458,6 @@ mod copy_tests {
             out,
             "You: вопрос 1\n\nAssistant: ответ 1\n\nYou: вопрос 2\n\nAssistant: ответ 2"
         );
-        // The raw Mic/System transcript must never reach the clipboard.
-        assert!(!out.contains("СОБЕСЕДНИК"));
     }
 
     #[test]
@@ -1518,7 +1541,7 @@ mod copy_tests {
 
     #[test]
     fn strip_all_but_last_preserves_reasked_turn() {
-        // Mirrors fire_regenerate's `&mut messages[..len-1]`: prior turns are
+        // Mirrors prepare_turn's `&mut messages[..len-1]`: prior turns are
         // cleaned, but the last (re-asked) turn keeps whatever framing it had.
         let mut msgs = [
             msg("user", &format!("{FOLLOWUP_DIRECTIVE}старый вопрос")),

@@ -200,11 +200,7 @@ fn wire_transcript_actions(
             let Some(row) = m.row_data(i) else {
                 return;
             };
-            let text = row.text.as_str();
-            let (lo, hi) = if a <= c { (a, c) } else { (c, a) };
-            let lo = super::tile_copy::char_boundary(text, usize::try_from(lo).unwrap_or(0));
-            let hi = super::tile_copy::char_boundary(text, usize::try_from(hi).unwrap_or(0));
-            let span = text.get(lo..hi).unwrap_or("").trim();
+            let span = super::tile_copy::selected_span(row.text.as_str(), a, c);
             if span.is_empty() {
                 return;
             }
