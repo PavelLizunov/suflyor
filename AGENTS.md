@@ -201,22 +201,25 @@ log is not visual or functional acceptance.
    Verify the SHA on the workers and package runs. Match GitHub PR checks
    to the current head and base, allowing GitHub's temporary merge commit.
    Avoid dispatching a duplicate of the PR checks.
-   Keep the selected tier, worker reservations and memory limits. Serialize
-   work on the same Mac. Run live checks as soon as their matching build is
-   available. Prepare release notes and checksums while other work runs.
-2. Continue without waiting for routine confirmations. On resume, check the
+   Prepare release notes and checksums while other work runs.
+2. Run each live check as soon as its matching build is available. Respect
+   worker leases and memory limits. Serialize builds on the same Mac.
+   Windows and Omarchy share one VM pool. Group work by VM, save the
+   evidence and release the active lease before waiting for the other VM.
+   Their GitHub packaging jobs can run concurrently.
+3. Continue without waiting for routine confirmations. On resume, check the
    PR, running jobs, exit markers and artifacts before repeating an action.
    Diagnose failures. Retry interrupted work or transient failures on the
    same SHA once the cause clears. For a code fix, return the PR to draft if
    needed, push a new candidate to the same PR and verify it afresh.
    Never carry test results or packages across candidate SHAs.
-3. Keep the PR in draft until the required checks, packages and live evidence
+4. Keep the PR in draft until the required checks, packages and live evidence
    pass. Pending, cancelled, failed or unexpectedly skipped checks block
    readiness. Recheck the PR head and base before marking it ready and again
    before merging. If the base changed, verify the new integration before
    proceeding. Pin any authorized merge to the verified head SHA. Check
    the merged tree against the tested tree before publishing.
-4. Use existing owner approvals only within their stated scope. If a decision
+5. Use existing owner approvals only within their stated scope. If a decision
    is missing, finish independent work and report the precise remaining step,
    candidate SHA, PR and evidence. Leave the work resumable and free up idle
    workers. Never treat the owner's absence as consent.
