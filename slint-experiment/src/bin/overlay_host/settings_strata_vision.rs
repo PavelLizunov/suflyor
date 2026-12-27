@@ -71,14 +71,7 @@ pub(crate) fn wire(
             cancel.store(false, Ordering::Relaxed);
             w.set_strata_vision_job(if activate { 2 } else { 1 });
             w.set_strata_vision_progress(0.0);
-            w.set_strata_vision_status(
-                if ru {
-                    "Подготовка…"
-                } else {
-                    "Preparing…"
-                }
-                .into(),
-            );
+            w.set_strata_vision_status(super::settings_local_ai::preparing_copy(ru));
             let cfg = cfg.clone();
             let weak = weak.clone();
             std::thread::spawn(move || {

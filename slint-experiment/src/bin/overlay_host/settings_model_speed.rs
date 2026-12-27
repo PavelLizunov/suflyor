@@ -139,7 +139,7 @@ pub(crate) fn wire(
                     return;
                 }
                 let status = match result {
-                    Ok(_) if cancel.load(Ordering::Acquire) => if ru { "Замер отменён. Предыдущий результат сохранён." } else { "Measurement cancelled. The previous result is kept." },
+                    _ if cancel.load(Ordering::Acquire) => if ru { "Замер отменён. Предыдущий результат сохранён." } else { "Measurement cancelled. The previous result is kept." },
                     Ok(sample) => {
                         let missing = sample.prefill_tps.is_none() || sample.decode_tps.is_none();
                         let saved = benchmark::save_last_sample(&snapshot, sample.clone()).is_ok();
@@ -155,7 +155,6 @@ pub(crate) fn wire(
                         } else if ru { "Замер сохранён. Скорость — по данным движка; первый токен и общее время могут включать ожидание и загрузку модели." }
                         else { "Measurement saved. Speed is engine-reported; first-token and total time may include waiting and model loading." }
                     }
-                    Err(_) if cancel.load(Ordering::Acquire) => if ru { "Замер отменён. Предыдущий результат сохранён." } else { "Measurement cancelled. The previous result is kept." },
                     Err(error) if deep_lock::is_blocked_error(&error.to_string()) => deep_lock::lifecycle_guard_notice(ru),
                     Err(_) => if ru { "Замер не завершён. Убедитесь, что модель загружена и сервер отвечает. Подробности в журнале." } else { "Measurement failed. Make sure the model is loaded and the server responds. Details are in the log." },
                 };

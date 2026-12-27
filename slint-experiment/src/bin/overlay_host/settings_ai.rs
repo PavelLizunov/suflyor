@@ -519,11 +519,12 @@ fn catalog_is_authoritative(state: &overlay_backend::codex_subscription::Account
 }
 
 fn reasoning_normalization_notice(
+    committed: bool,
     saved: &str,
     normalized: &str,
     is_ru: bool,
 ) -> Option<&'static str> {
-    if saved.is_empty() || saved == normalized {
+    if !committed || saved.is_empty() || saved == normalized {
         None
     } else if is_ru {
         Some(
@@ -861,7 +862,11 @@ pub(crate) fn refresh_codex_account_status(
             )
         };
         let snapshot = overlay_backend::codex_subscription::provider_snapshot();
-        let authoritative_catalog = catalog_is_authoritative(&snapshot.account);
+        if !codex_snapshot_ui_is_current(generation) {
+            return;
+        }
+        let authoritative_catalog =
+            catalog_is_authoritative(&snapshot.account) && !snapshot.models.is_empty();
         let label = codex_account_label(&snapshot.account, is_ru);
         let ids: Vec<String> = snapshot
             .models
@@ -914,76 +919,82 @@ pub(crate) fn refresh_codex_account_status(
             .get(reasoning_selected)
             .cloned()
             .unwrap_or_default();
-        let saved_missing = !saved.is_empty() && selected_id.is_none();
-        let vision_saved_missing = !saved_vision.is_empty() && vision_selected_id.is_none();
+        let saved_missing = authoritative_catalog && !saved.is_empty() && selected_id.is_none();
+        let vision_saved_missing =
+            authoritative_catalog && !saved_vision.is_empty() && vision_selected_id.is_none();
         let codex_account_ready = authoritative_catalog && !saved_missing && selected_id.is_some();
         *CODEX_ACCOUNT_MODELS
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = snapshot.models.clone();
-        if let Some(id) = selected_id.clone() {
-            if (saved.is_empty() || normalized_effort != saved_effort)
-                && codex_snapshot_ui_is_current(generation)
-            {
-                let mut c = cfg.write();
-                if codex_snapshot_ui_is_current(generation)
-                    && c.codex_model == saved
-                    && c.codex_reasoning_effort == saved_effort
-                {
-                    c.codex_model = id;
-                    c.codex_reasoning_effort = normalized_effort.clone();
-                    if overlay_backend::config::save(&c).is_err() {
-                        eprintln!("[overlay-host] Codex model save failed");
-                    }
-                }
-            }
-        }
-        if saved_vision.is_empty() {
-            if let Some(id) = vision_selected_id.clone() {
-                if codex_snapshot_ui_is_current(generation) {
-                    let mut c = cfg.write();
-                    if codex_snapshot_ui_is_current(generation) && c.codex_vision_model.is_empty() {
-                        c.codex_vision_model = id;
-                        if overlay_backend::config::save(&c).is_err() {
-                            eprintln!("[overlay-host] Codex vision model save failed");
-                        }
-                    }
-                }
-            }
-        }
         let mut same_forced_off = false;
-        if authoritative_catalog
-            && saved_ai_provider == "codex"
-            && saved_vision_provider == "same"
-            && codex_snapshot_ui_is_current(generation)
-        {
-            let mut c = cfg.write();
-            if codex_snapshot_ui_is_current(generation)
+        let mut selection_committed = false;
+        let mut save_failed = false;
+        if authoritative_catalog && codex_snapshot_ui_is_current(generation) {
+            let mut live = cfg.write();
+            if !codex_snapshot_ui_is_current(generation) {
+                return;
+            }
+            let mut c = live.clone();
+            let unchanged = c.codex_model == saved && c.codex_reasoning_effort == saved_effort;
+            if unchanged {
+                if let Some(id) = selected_id.as_ref() {
+                    c.codex_model.clone_from(id);
+                    c.codex_reasoning_effort.clone_from(&normalized_effort);
+                }
+            }
+            if saved_vision.is_empty() && c.codex_vision_model.is_empty() {
+                if let Some(id) = vision_selected_id.as_ref() {
+                    c.codex_vision_model.clone_from(id);
+                }
+            }
+            if unchanged
+                && live.codex_vision_model == saved_vision
+                && saved_ai_provider == "codex"
+                && saved_vision_provider == "same"
                 && c.ai_provider == "codex"
                 && c.vision_provider == "same"
+                && selected_id.is_some()
             {
                 if selected_text_accepts_images {
                     if let Some(id) = selected_id.as_ref() {
-                        if c.codex_vision_model != *id {
-                            c.codex_vision_model.clone_from(id);
-                            if overlay_backend::config::save(&c).is_err() {
-                                eprintln!("[overlay-host] Codex same-model vision save failed");
-                            }
-                        }
+                        c.codex_vision_model.clone_from(id);
                     }
                 } else {
                     c.vision_provider = "off".into();
                     c.codex_vision_model.clear();
-                    same_forced_off = true;
-                    if overlay_backend::config::save(&c).is_err() {
-                        eprintln!("[overlay-host] invalid same-model vision repair failed");
-                    }
+                }
+            }
+            if c.codex_model != live.codex_model
+                || c.codex_reasoning_effort != live.codex_reasoning_effort
+                || c.codex_vision_model != live.codex_vision_model
+                || c.vision_provider != live.vision_provider
+            {
+                if overlay_backend::config::save(&c).is_ok() {
+                    selection_committed = c.codex_reasoning_effort != live.codex_reasoning_effort;
+                    same_forced_off = live.vision_provider == "same" && c.vision_provider == "off";
+                    *live = c;
+                } else {
+                    save_failed = true;
                 }
             }
         }
         let mut secondary_status = Vec::new();
-        if let Some(notice) =
-            reasoning_normalization_notice(&saved_effort, &normalized_effort, is_ru)
-        {
+        if save_failed {
+            secondary_status.push(
+                if is_ru {
+                    "Не удалось сохранить настройки моделей Codex."
+                } else {
+                    "Could not save the Codex model settings."
+                }
+                .to_string(),
+            );
+        }
+        if let Some(notice) = reasoning_normalization_notice(
+            selection_committed,
+            &saved_effort,
+            &normalized_effort,
+            is_ru,
+        ) {
             secondary_status.push(notice.to_string());
         }
         if saved_missing {
@@ -1055,6 +1066,19 @@ pub(crate) fn refresh_codex_account_status(
             }
         });
     });
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn save_local_token(
+    live: &mut overlay_backend::config::Config,
+    value: &str,
+    save: impl FnOnce(&overlay_backend::config::Config) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let mut next = live.clone();
+    next.ai_local_bearer = value.trim().to_string();
+    save(&next)?;
+    *live = next;
+    Ok(())
 }
 
 /// Which model dropdown a fetch populates — the cloud bridge or the local server.
@@ -1255,11 +1279,26 @@ pub(crate) fn wire_ai_settings(
             }
             {
                 let mut c = cfg_c.write();
-                c.ai_bearer = trimmed;
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_bearer save failed: {e:#}");
+                let mut next = c.clone();
+                next.ai_bearer = trimmed;
+                if overlay_backend::config::save(&next).is_err() {
+                    let ru = c.ui_is_ru();
+                    drop(c);
+                    invalidate_direct_test();
+                    if let Some(w) = weak_for_refresh.upgrade() {
+                        w.set_ai_bridge_test_result(
+                            if ru {
+                                "Не удалось сохранить токен."
+                            } else {
+                                "Could not save the token."
+                            }
+                            .into(),
+                        );
+                    }
                     return;
                 }
+                *c = next;
+                invalidate_direct_test();
             }
             eprintln!("[overlay-host] ai_bearer saved to config.json");
             if let Some(w) = weak_for_refresh.upgrade() {
@@ -1271,18 +1310,21 @@ pub(crate) fn wire_ai_settings(
         let cfg_c = cfg.clone();
         let weak_for_refresh = win.as_weak();
         win.on_openai_key_save(move |new_value| {
-            if let Err(error) = overlay_backend::credentials::write(
+            if overlay_backend::credentials::write(
                 overlay_backend::credentials::SecretSlot::OpenAi,
                 new_value.as_str(),
-            ) {
-                eprintln!("[overlay-host] OpenAI credential save failed: {error:#}");
+            )
+            .is_err()
+            {
+                eprintln!("[overlay-host] OpenAI credential save failed");
                 if let Some(w) = weak_for_refresh.upgrade() {
-                    let is_ru = cfg_c.read().ui_language != "en";
-                    w.set_openai_key_status(if is_ru {
-                        "Не удалось сохранить: защищённое хранилище Windows недоступно".into()
-                    } else {
-                        "Could not save: Windows secure storage is unavailable".into()
-                    });
+                    w.set_openai_key_status(
+                        direct_apply_error_text(
+                            DirectApplyError::CredentialStoreFailed,
+                            cfg_c.read().ui_is_ru(),
+                        )
+                        .into(),
+                    );
                 }
                 return;
             }
@@ -1295,18 +1337,21 @@ pub(crate) fn wire_ai_settings(
         let cfg_c = cfg.clone();
         let weak_for_refresh = win.as_weak();
         win.on_anthropic_key_save(move |new_value| {
-            if let Err(error) = overlay_backend::credentials::write(
+            if overlay_backend::credentials::write(
                 overlay_backend::credentials::SecretSlot::Anthropic,
                 new_value.as_str(),
-            ) {
-                eprintln!("[overlay-host] Anthropic credential save failed: {error:#}");
+            )
+            .is_err()
+            {
+                eprintln!("[overlay-host] Anthropic credential save failed");
                 if let Some(w) = weak_for_refresh.upgrade() {
-                    let is_ru = cfg_c.read().ui_language != "en";
-                    w.set_anthropic_key_status(if is_ru {
-                        "Не удалось сохранить: защищённое хранилище Windows недоступно".into()
-                    } else {
-                        "Could not save: Windows secure storage is unavailable".into()
-                    });
+                    w.set_anthropic_key_status(
+                        direct_apply_error_text(
+                            DirectApplyError::CredentialStoreFailed,
+                            cfg_c.read().ui_is_ru(),
+                        )
+                        .into(),
+                    );
                 }
                 return;
             }
@@ -1342,6 +1387,7 @@ pub(crate) fn wire_ai_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_ai_base_url_save(move |new_value| {
+            invalidate_direct_test();
             let Ok(trimmed) =
                 overlay_backend::ai::normalize_compatible_base_url(new_value.as_str())
             else {
@@ -1487,6 +1533,8 @@ pub(crate) fn wire_ai_settings(
                 (vision_idx, same_avail)
             };
             if let Some(w) = weak.upgrade() {
+                invalidate_direct_test();
+                w.set_ai_bridge_test_result(SharedString::default());
                 w.set_ai_model_input(trimmed.clone().into());
                 w.set_vision_provider_index(vision_idx);
                 w.set_vision_same_available(same_avail);
@@ -1562,7 +1610,7 @@ pub(crate) fn wire_ai_settings(
             let (leaving_mlx, vision_uses_mlx) = {
                 let current = cfg_c.read();
                 (
-                    current.ai_provider == "mlx" && provider != "mlx",
+                    current.ai_provider == "mlx",
                     current.vision_provider == "mlx",
                 )
             };
@@ -1621,7 +1669,6 @@ pub(crate) fn wire_ai_settings(
                     c.ai_local_quality,
                     c.ai_local_model.clone(),
                     c.ai_local_vision,
-                    c.vision_provider.clone(),
                     overlay_backend::local_ai::local_vision_available(&c, &root),
                 )
             });
@@ -1679,15 +1726,7 @@ pub(crate) fn wire_ai_settings(
                 }
             }
             // #E10.1 — switching to Local auto-populates the model dropdown.
-            if let Some((
-                base_url,
-                quality,
-                model,
-                local_vision,
-                vision_provider,
-                vision_available,
-            )) = local_state
-            {
+            if let Some((base_url, quality, model, local_vision, vision_available)) = local_state {
                 if let Some(w) = weak.upgrade() {
                     w.set_ai_local_base_url_input(SharedString::from(base_url.clone()));
                     w.set_ai_local_quality(quality);
@@ -1700,11 +1739,7 @@ pub(crate) fn wire_ai_settings(
                     )])));
                     w.set_ai_local_model_index(if model.trim().is_empty() { -1 } else { 0 });
                     w.set_ai_local_vision(local_vision);
-                    w.set_vision_same_available(local_vision);
                     w.set_ai_local_vision_available(vision_available);
-                    w.set_vision_provider_index(
-                        super::settings_vision::vision_provider_index_from_id(&vision_provider),
-                    );
                     refresh_local_model_resource_warning(
                         &w,
                         overlay_backend::local_ai::default_root(),
@@ -2163,11 +2198,27 @@ pub(crate) fn wire_ai_settings(
             }
             #[cfg(not(target_os = "macos"))]
             {
-                let _ = &weak;
                 let mut c = cfg_c.write();
-                c.ai_local_bearer = v.trim().to_string();
-                if let Err(e) = overlay_backend::config::save(&c) {
-                    eprintln!("[overlay-host] ai_local_bearer save failed: {e:#}");
+                let ru = c.ui_is_ru();
+                let saved =
+                    save_local_token(&mut c, v.as_str(), overlay_backend::config::save).is_ok();
+                drop(c);
+                if let Some(w) = weak.upgrade() {
+                    if saved {
+                        w.set_ai_local_bearer_input(SharedString::default());
+                        w.set_ai_local_test_result(SharedString::default());
+                    } else {
+                        let msg = match (v.trim().is_empty(), ru) {
+                            (true, true) => "Не удалось удалить токен. Прежний токен сохранён.",
+                            (true, false) => {
+                                "Could not remove the token. The previous token is still saved."
+                            }
+                            (false, true) => "Не удалось сохранить токен.",
+                            (false, false) => "Could not save the token.",
+                        };
+                        w.set_ai_local_test_result(msg.into());
+                        w.set_server_status(msg.into());
+                    }
                 }
             }
         });
@@ -3062,20 +3113,36 @@ mod tests {
     #[test]
     fn effort_normalization_is_explained_in_the_current_language() {
         assert_eq!(
-            reasoning_normalization_notice("high", "", false),
+            reasoning_normalization_notice(true, "high", "", false),
             Some(
                 "The saved reasoning effort is no longer supported; the model default is now selected."
             )
         );
-        assert!(reasoning_normalization_notice("low", "low", false).is_none());
-        assert!(reasoning_normalization_notice("", "", true).is_none());
+        assert!(reasoning_normalization_notice(true, "low", "low", false).is_none());
+        assert!(reasoning_normalization_notice(true, "", "", true).is_none());
+        assert!(reasoning_normalization_notice(false, "high", "", true).is_none());
+    }
+
+    #[test]
+    fn local_token_removal_publishes_only_after_persistence() {
+        let mut c = overlay_backend::config::Config {
+            ai_local_bearer: "fixture".into(),
+            ..Default::default()
+        };
+        assert!(super::save_local_token(&mut c, " ", |next| {
+            assert!(next.ai_local_bearer.is_empty());
+            anyhow::bail!("synthetic write failure")
+        })
+        .is_err());
+        assert_eq!(c.ai_local_bearer, "fixture");
+        assert!(super::save_local_token(&mut c, "", |_| Ok(())).is_ok());
+        assert!(c.ai_local_bearer.is_empty());
     }
 
     #[test]
     fn model_picker_label_contains_no_reasoning_metadata() {
         let model = model("gpt-clean", true, true);
         assert_eq!(codex_model_label(&model), "gpt-clean");
-        assert!(!codex_model_label(&model).contains("reasoning"));
     }
 
     #[test]
