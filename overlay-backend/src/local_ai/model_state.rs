@@ -765,9 +765,16 @@ mod managed_bearer_isolation_tests {
             cfg_two_step.vision_local_bearer.is_empty(),
             "two-step external :8090 -> llama -> managed Strata :8090 must clear vision bearer"
         );
+        // The managed engine has no enabled image encoder. Switching to it
+        // disables the inherited route. Explicitly selecting local vision again
+        // must still leave the old external credential behind.
+        assert_eq!(cfg_two_step.vision_provider, "off");
+        assert!(cfg_two_step.vision_endpoint().is_none());
+        cfg_two_step.vision_provider = "local".into();
         let vep = cfg_two_step
             .vision_endpoint()
             .ok_or_else(|| anyhow::anyhow!("missing managed vision endpoint"))?;
+        assert_eq!(vep.base_url, "http://localhost:8090/v1");
         assert!(vep.bearer.is_empty());
         Ok(())
     }
