@@ -38,13 +38,6 @@ use ui::{
     TranscriptWindow, TrayMenuWindow, WizardWindow,
 };
 
-// Phase 1 of the modularization (docs/overlay-host-modularization-plan.md §5.1):
-// window lifecycle + stealth/theme registry lives in its own file alongside the
-// binary. `use window_lifecycle::*;` re-exports the moved globals/getters/setters
-// (`set_global_stealth`/`global_stealth`/`set_global_scheme`/…),
-// `present_window_stealth_aware`, the `apply_scheme_*` helpers, `refresh_open_tiles`,
-// `clamp_scheme`, and the new `WindowRegistry` so existing call sites resolve
-// unchanged.
 #[path = "overlay_host/window_lifecycle.rs"]
 mod window_lifecycle;
 use window_lifecycle::*;
@@ -58,23 +51,13 @@ mod installer_voice;
 #[path = "overlay_host/app_bootstrap.rs"]
 mod app_bootstrap;
 
-// G1 (2026-07-03) — layout-independent Ctrl+C/V/X/A/Z/Y via a per-window winit filter.
 #[path = "overlay_host/kbd_shortcuts.rs"]
 mod kbd_shortcuts;
 
-// Phase 2 of the modularization (docs/overlay-host-modularization-plan.md §5.2):
-// diagnostics readiness population + the REDACTED clipboard report live in their
-// own file alongside the binary. `use diagnostics::*;` re-exports the moved
-// `populate_diagnostics`, `build_diag_report`, and the redaction helpers
-// (`redact_ipv4`/`redact_urls`/`is_ipv4`) so existing call sites — and the
-// Settings-tab `Check all` / `Copy report` closures that will move in Phase 7 —
-// resolve unchanged. The shared `hotkey_diag_row` (Phase 3) + `active_stack_label`
-// (also drives the bar) stay here and are reached from diagnostics via its glob.
 #[path = "overlay_host/diagnostics.rs"]
 mod diagnostics;
 use diagnostics::*;
 
-// Registration and editing share the same live command table.
 #[path = "overlay_host/hotkeys.rs"]
 mod hotkeys;
 use hotkeys::{hotkey_diag_row, register_hotkeys};
@@ -83,28 +66,10 @@ use hotkeys::{hotkey_diag_row, register_hotkeys};
 mod recovery;
 use recovery::*;
 
-// Phase 4 of the modularization (docs/overlay-host-modularization-plan.md §5.4):
-// the first-run setup wizard — `open_wizard`, `wire_wizard_steps`, and the
-// wizard-only `refill_wizard_summary` — lives in its own file alongside the
-// binary. `use wizard::*;` re-exports them so `main`'s 2200 ms first-run Timer
-// and `open_settings`' "Run setup wizard" button resolve unchanged. The shared
-// mic guard (`try_acquire_mic`/`release_mic`) the step-4 check uses stays here
-// (a dozen non-wizard sites need it) and is reached from wizard.rs via its glob.
 #[path = "overlay_host/wizard.rs"]
 mod wizard;
 use wizard::*;
 
-// Phase 5 of the modularization (docs/overlay-host-modularization-plan.md §5.6):
-// the F8 / Shift+F8 screenshot → vision → tile ORCHESTRATION — `fire_f8_vision_capture`
-// (the describe/translate handler), `launch_vision_for_bgra` (the per-frame vision
-// tile spawn + stream), and the vision-only `bgra_to_slint_image` helper — lives in
-// its own file alongside the binary. `use vision_capture::*;` re-exports them so the
-// F8/Shift+F8 hotkey dispatch + the 📷 capture-chip wiring in `main` resolve unchanged.
-// The PERSISTENT capture overlay's CONSTRUCTION + pre-stealth (WDA before first frame)
-// stays in `main` (§5.1 special case); the shared tile/ask machinery
-// (`OverlayBarBridge`, `PttStreamSink`, `AskRoute`/`live_route`, the `wire_*`/tile
-// helpers, `CONVO_SEQ`/`TILE_DISPLAY_SEQ`) stays here and is reached from
-// vision_capture via its glob.
 #[path = "overlay_host/vision_capture.rs"]
 mod vision_capture;
 use vision_capture::*;
@@ -115,71 +80,24 @@ use vision_capture::*;
 #[path = "overlay_host/capture_watchdog.rs"]
 mod capture_watchdog;
 
-// Phase 7a of the modularization (docs/overlay-host-modularization-plan.md §5.10):
-// the AI-ask / tile-streaming / conversation machinery — the `OverlayBarBridge`
-// (`SlintUiBridge`/`RuntimeEvents` sink + conversation map + the SOLE
-// `handle_ai_event` writer), the streaming-tile install + generation gating
-// (`install_streaming_tile`/`GenGatedEvents`/`gated_events`, the wrong-tile-race
-// guard), the per-PTT `PttStreamSink`, the ask/stream entrypoints
-// (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/`fire_ptt_ask`/
-// `fire_followup_ask`/`fire_regenerate`), the route model
-// (`AskRoute`/`LiveRoute`/`live_route`), the per-tile wiring + placement helpers
-// (`wire_copy`/`wire_voice_followup`/`wire_escalate`/`wire_tile_drag`/
-// `present_tile_window`/`apply_tile_hwnd_with_monitor`/`toggle_tile_maximize`/
-// `ptt_tile_error`), and the 📋-copy/conversation-format
-// helpers (+ their unit tests) live in their own file alongside the binary.
-// `use tile_controller::*;` re-exports them so `main`'s hotkey DISPATCH +
-// bar-chip wiring + the spawn-tile / voice-follow-up drain timers resolve
-// unchanged. `to_md_blocks`, the mic guard (`try_acquire_mic`/`release_mic`/
-// `MIC_BUSY`), and the shared tuning constants (`AI_STREAM_MAX_TOKENS`,
-// `HWND_GRAB_DELAY_MS`, `TILE_DEFAULT_W`/`TILE_DEFAULT_H`) stay here and are
-// reached from tile_controller via its glob.
 #[path = "overlay_host/tile_controller.rs"]
 mod tile_controller;
 use tile_controller::*;
 
-// Leaf modules carved out of `tile_controller.rs` (it had grown into a mini-
-// monolith — docs/overlay-host-current-review.md §"tile_controller.rs стал
-// новым мини-монолитом", plan §5.10). `tile_window` holds the tile
-// presentation / HiDPI placement / maximize / drag win32 glue + the per-spawn
-// slot counters; `tile_copy` holds the 📋-copy / conversation-format helpers +
-// the follow-up directive + their unit tests. `tile_controller` reaches the
-// moved items (and they reach the `OverlayBarBridge` / `conversations_evict_
-// keys` that stay in `tile_controller`) through these crate-root globs.
 #[path = "overlay_host/tile_window.rs"]
 mod tile_window;
 use tile_window::*;
 #[path = "overlay_host/tile_copy.rs"]
 mod tile_copy;
 use tile_copy::*;
-// Wave 2 of the `tile_controller.rs` split (plan §5.10): the ASK-INITIATION
-// side — the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
-// entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
-// `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-// `fire_regenerate`/`wire_escalate`/`wire_voice_followup`),
-// the PTT helpers (`ptt_tile_error`), and the cost/
-// transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
-// `select_recent_labeled`). `main`'s hotkey DISPATCH + bar-chip wiring resolve
-// these via `use tile_ask::*;`. The STREAM-WRITE side (`OverlayBarBridge` +
-// `handle_ai_event`, `install_streaming_tile`/`gated_events`, `PttStreamSink`)
-// stays in `tile_controller.rs`; the moved code reaches it through the glob.
 #[path = "overlay_host/tile_ask.rs"]
 mod tile_ask;
 use tile_ask::*;
 
-// `tile_cost.rs` — pure cost-cap + transcript-selection helpers split out of
-// `tile_ask.rs` (P1 `tile_ask` split, docs/overlay-host-modular-structure-current.md).
-// `use tile_cost::*;` re-exports them so the ask entrypoints still in `tile_ask.rs`
-// reach `cost_cap_reason` / `warn_if_over_cost_cap` / `select_recent_labeled`
-// through the crate root.
 #[path = "overlay_host/tile_cost.rs"]
 mod tile_cost;
 use tile_cost::*;
 
-// `tile_routes.rs` — the AskRoute (Text/Vision/Cloud) model + LiveRoute split out
-// of `tile_ask.rs` (P1 split). `use tile_routes::*;` re-exports it so the ask
-// entrypoints + the other tile modules (vision_capture, tile_controller) reach
-// `AskRoute` / `LiveRoute` / `live_route` through the crate root.
 #[path = "overlay_host/tile_routes.rs"]
 mod tile_routes;
 use tile_routes::*;
@@ -188,10 +106,6 @@ use tile_routes::*;
 mod mlx_lifecycle;
 use mlx_lifecycle::*;
 
-// `tile_ptt.rs` — push-to-talk ask flow (the 30s watchdog + the PTT tile-error
-// helper + `fire_ptt_ask`) split out of `tile_ask.rs` (P1 split). `use
-// tile_ptt::*;` re-exports it so `main`'s PTT hotkey dispatch reaches
-// `fire_ptt_ask` through the crate root.
 #[path = "overlay_host/tile_ptt.rs"]
 mod tile_ptt;
 use tile_ptt::*;
@@ -199,17 +113,10 @@ use tile_ptt::*;
 #[path = "overlay_host/voice_input.rs"]
 mod voice_input;
 
-// `tile_followup.rs` — the tile continuation surfaces (follow-up reframe + the
-// `6ffbc40` fix, `fire_followup_ask` / `fire_regenerate`, `wire_escalate` /
-// `wire_voice_followup`) split out of `tile_ask.rs` (P1 split). `use
-// tile_followup::*;` re-exports them so the F9 / PTT tiles + `main`'s drains
-// reach them through the crate root.
 #[path = "overlay_host/tile_followup.rs"]
 mod tile_followup;
 use tile_followup::*;
 
-// `tile_terms.rs` — the terms under a fast answer and the chain of
-// definitions opened from them.
 #[path = "overlay_host/tile_terms.rs"]
 mod tile_terms;
 use tile_terms::*;
@@ -398,28 +305,11 @@ fn map_md_blocks(blocks: Vec<markdown::Block>) -> Vec<MarkdownBlock> {
         .collect()
 }
 
-/// V5 (review M2) — process-global single-microphone guard. Exactly ONE mic
-/// capture may run at a time across every recorder that opens the mic: PTT-mic,
-/// the per-tile 🎤 voice follow-up, and the Settings dictation toggle. They all
-/// open the same WASAPI capture endpoint; a second concurrent open yields
-/// garbage audio or an error (and a misleading "ничего не распознано"). PTT
-/// *system*-audio is a different device and is intentionally NOT gated here.
-///
-/// Contract: a recorder calls `try_acquire_mic()` on the UI thread before
-/// spawning its record thread; on `false` it bails with a generic "занят"
-/// message (no state change, no thread). The record thread MUST call
-/// `release_mic()` the instant `record_source_until_stop` returns — the mic is
-/// physically held until then, and releasing before transcription (which never
-/// touches the device) frees it for the next recorder immediately. One acquire
-/// pairs with exactly one release.
+/// PTT, follow-up questions and profile dictation share a microphone.
 static MIC_BUSY: AtomicBool = AtomicBool::new(false);
 
-/// RAII release for the single-mic lock. Dropping this — on ANY exit path,
-/// including a panic unwinding the record thread (WASAPI/COM fault, USB mic
-/// yanked mid-capture) — frees the mic. Replaces the old bare `release_mic()`
-/// statement, which a panic would skip, leaving every mic consumer permanently
-/// reporting "занят" until an app restart (audit Q1). The `()` field is private,
-/// so only `try_acquire_mic` can mint one.
+/// Move the guard to the recording thread so even an early return or a panic
+/// releases the input before speech recognition starts.
 pub(crate) struct MicGuard(());
 
 impl Drop for MicGuard {
@@ -486,10 +376,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     {
         let args: Vec<String> = std::env::args().collect();
         if args.get(1).map(String::as_str) == Some("--command") {
-            let result = args.get(2).ok_or("missing command").and_then(|value| {
-                slint_replay::native::desktop::send_command(value)
-                    .map_err(|_| "Suflyor is not running")
-            });
+            use slint_replay::native::desktop::{command_error, send_command};
+            let result = args
+                .get(2)
+                .ok_or_else(|| "missing command".to_string())
+                .and_then(|value| send_command(value).map_err(|error| command_error(&*error)));
             if let Err(error) = result {
                 eprintln!("{error}");
                 std::process::exit(1);
@@ -500,8 +391,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let Some(bootstrap) = app_bootstrap::run_preflight()? else {
         return Ok(());
     };
-    let _is_relaunch = bootstrap.is_relaunch;
-    let _singleton = bootstrap._singleton;
+    let _singleton = bootstrap.singleton;
     // After the singleton, so a second instance never replaces the live socket,
     // and before any window exists: windows go to the Omarchy shell.
     #[cfg(feature = "remote-ui")]
@@ -1077,10 +967,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     //
     // This single off-UI thread makes boot AND mid-session self-healing:
     //   • once: best-effort launch whisper (:8081) if STT is local;
-    //   • every WATCHDOG_SECS: if AI is local and :8080 is TRULY dead (a real
-    //     connection-refused — NOT a server that merely returned an error, which
-    //     `llama_reachable()` still counts as alive so we never kill a working
-    //     server), free + relaunch + confirm-ready via `ensure_llama_serving`.
+    //   • check for a serving model or a specific loading response.
+    //     An unrelated listener does not count as a ready model.
     // A manual install/switch holds `local_ai_lock` so we never race it; a 30 s
     // cooldown + a fail cap keep a broken install from spawning forever; a
     // reachable server re-arms the cap. On a confirmed (re)start we sync the
@@ -1817,6 +1705,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let weak = overlay.as_weak();
         let slint_rt_pause = slint_rt.clone();
         overlay.on_pause_toggle_clicked(move || {
+            // Keyboard and desktop commands can also reach this callback.
+            if !s.lock().unwrap_or_else(|p| p.into_inner()).timer_active {
+                return;
+            }
             let paused = {
                 let mut rt = slint_replay::runtime_state::lock(&slint_rt_pause);
                 rt.paused = !rt.paused;
@@ -5053,41 +4945,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     drag_update(hwnd);
                 }
                 #[cfg(target_os = "macos")]
-                {
-                    let (cx, cy) = slint_replay::win32::cursor_pos();
-                    let _ = slint_replay::native::window::begin_drag(o.window());
-                    let _ = cx;
-                    let _ = cy;
-                }
+                let _ = slint_replay::native::window::begin_drag(o.window());
             }
         });
     }
 
-    // ===== Quit (two-step inline confirm) =====
-    // The X press ARMS an inline "Quit? Yes/No" on the bar instead of
-    // killing the app outright (user: "крестик моментально всё закрывает
-    // без предупреждения"). A 4s timer auto-disarms so the bar doesn't
-    // get stuck in the armed state if the user walks away.
-    {
-        let weak = overlay.as_weak();
-        overlay.on_quit_clicked(move || {
-            let Some(o) = weak.upgrade() else { return };
-            o.set_quit_armed(true);
-            // v0.8.2 (m1) — quit + restart confirms are mutually exclusive so
-            // two inline "…? Yes No" prompts never share the fixed-width bar.
-            o.set_restart_armed(false);
-            diag!("quit armed (awaiting confirm)");
-            let disarm = o.as_weak();
-            Timer::single_shot(Duration::from_secs(4), move || {
-                if let Some(o) = disarm.upgrade() {
-                    if o.get_quit_armed() {
-                        o.set_quit_armed(false);
-                        diag!("quit auto-disarmed (timeout)");
-                    }
-                }
-            });
-        });
-    }
+    bar_tray::wire_exit_confirmation(&overlay);
     overlay.on_quit_confirm(|| {
         diag!("quit confirmed");
         let _ = slint::quit_event_loop();
@@ -5101,31 +4964,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // V0.8.0 (Поток B) — emergency restart (⟳). Two-step confirm like Quit
-    // (restarting clears the current session transcript, so a stray click
-    // shouldn't trigger it). On confirm: spawn the relaunch child, then quit so
-    // teardown kills the (possibly hung) local-AI servers; the child waits on
-    // the singleton mutex for us to exit, then comes up fresh — restoring the
-    // SAME persisted settings incl. stealth (flash-free thanks to Поток C).
-    {
-        let weak = overlay.as_weak();
-        overlay.on_restart_clicked(move || {
-            let Some(o) = weak.upgrade() else { return };
-            o.set_restart_armed(true);
-            // v0.8.2 (m1) — mutually exclusive with the quit confirm (above).
-            o.set_quit_armed(false);
-            diag!("restart armed (awaiting confirm)");
-            let disarm = o.as_weak();
-            Timer::single_shot(Duration::from_secs(4), move || {
-                if let Some(o) = disarm.upgrade() {
-                    if o.get_restart_armed() {
-                        o.set_restart_armed(false);
-                        diag!("restart auto-disarmed (timeout)");
-                    }
-                }
-            });
-        });
-    }
     {
         let weak = overlay.as_weak();
         overlay.on_restart_confirm(move || {

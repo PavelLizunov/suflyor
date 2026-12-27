@@ -49,6 +49,58 @@ pub(super) fn refresh_status(overlay: &OverlayBarWindow, mic: bool, sys: bool) {
     overlay.set_status_tone(tone);
 }
 
+pub(super) fn wire_exit_confirmation(overlay: &OverlayBarWindow) {
+    use slint::{Timer, TimerMode};
+    use std::time::Duration;
+
+    // Restart the same timeout on each confirmation, including after Cancel.
+    let confirmation = Rc::new(Timer::default());
+    let arm = |restart: bool| {
+        let weak = overlay.as_weak();
+        let timer = confirmation.clone();
+        move || {
+            let Some(o) = weak.upgrade() else { return };
+            o.set_restart_armed(restart);
+            o.set_quit_armed(!restart);
+            let disarm = weak.clone();
+            timer.start(TimerMode::SingleShot, Duration::from_secs(4), move || {
+                if let Some(o) = disarm.upgrade() {
+                    o.set_quit_armed(false);
+                    o.set_restart_armed(false);
+                }
+            });
+        }
+    };
+    overlay.on_quit_clicked(arm(false));
+    overlay.on_restart_clicked(arm(true));
+}
+
+#[cfg(all(test, not(feature = "remote-ui")))]
+#[test]
+fn a_new_confirmation_gets_its_own_four_seconds() -> Result<(), slint::PlatformError> {
+    use i_slint_backend_testing::{init_no_event_loop, mock_elapsed_time};
+    use std::time::Duration;
+    init_no_event_loop();
+    let bar = OverlayBarWindow::new()?;
+    wire_exit_confirmation(&bar);
+    bar.invoke_quit_clicked();
+    mock_elapsed_time(Duration::from_secs(3));
+    bar.invoke_restart_clicked();
+    assert!(!bar.get_quit_armed());
+    assert!(bar.get_restart_armed());
+    mock_elapsed_time(Duration::from_secs(2));
+    bar.invoke_quit_clicked();
+    assert!(!bar.get_restart_armed());
+    mock_elapsed_time(Duration::from_secs(3));
+    assert!(bar.get_quit_armed());
+    bar.invoke_quit_clicked();
+    mock_elapsed_time(Duration::from_secs(2));
+    assert!(bar.get_quit_armed());
+    mock_elapsed_time(Duration::from_secs(3));
+    assert!(!bar.get_quit_armed());
+    Ok(())
+}
+
 pub(super) fn get_mic_active(state: &slint_replay::app_state::SharedState) -> bool {
     state.lock().map(|s| s.mic_active).unwrap_or(false)
 }
