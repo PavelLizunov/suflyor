@@ -207,3 +207,76 @@ mod tests {
         assert!(!first_run_for(false, true, false));
     }
 }
+
+// Exercise the real bar through the same library as the host. Remote windows
+// use the shell's translations and do not provide this Slint component.
+#[cfg(all(test, not(feature = "remote-ui")))]
+mod ui_tests {
+    #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+
+    use crate::ui;
+    use i_slint_backend_testing::ElementHandle;
+    use slint::{ComponentHandle, LogicalSize};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn assert_bootstrap(bar: &ui::OverlayBarWindow, message: &str, quit_label: &str) {
+        bar.set_bootstrap_mode(true);
+        bar.window().set_size(LogicalSize::new(560.0, 64.0));
+
+        let message = ElementHandle::find_by_accessible_label(bar, message)
+            .next()
+            .expect("find bootstrap status");
+        let quit = ElementHandle::find_by_accessible_label(bar, quit_label)
+            .next()
+            .expect("find bootstrap Quit");
+        for (name, item) in [("message", &message), ("quit", &quit)] {
+            let pos = item.absolute_position();
+            let size = item.size();
+            assert!(
+                pos.x >= 0.0 && pos.x + size.width <= 560.0,
+                "{name} escaped"
+            );
+            assert!(
+                pos.y >= 0.0 && pos.y + size.height <= 64.0,
+                "{name} escaped"
+            );
+        }
+        assert!(
+            ElementHandle::find_by_accessible_label(bar, "System audio capture")
+                .next()
+                .is_none(),
+            "bootstrap mode must hide unconnected product controls"
+        );
+
+        let quit_called = Rc::new(Cell::new(false));
+        let quit_called_in_callback = quit_called.clone();
+        bar.on_quit_confirm(move || quit_called_in_callback.set(true));
+        quit.invoke_accessible_default_action();
+        assert!(
+            quit_called.get(),
+            "bootstrap Quit must reach the host callback"
+        );
+    }
+
+    #[test]
+    fn macos_bootstrap_is_honest_bounded_and_localized() {
+        i_slint_backend_testing::init_no_event_loop();
+
+        let english = ui::OverlayBarWindow::new().expect("create English bar");
+        assert_bootstrap(
+            &english,
+            "Suflyor for macOS. Native overlay ready; product features are being connected.",
+            "Quit",
+        );
+
+        slint::select_bundled_translation("ru").expect("select Russian translation");
+        let russian = ui::OverlayBarWindow::new().expect("create Russian bar");
+        assert_bootstrap(
+            &russian,
+            "Suflyor для macOS. Окна Суфлёра готовы; функции продукта подключаются.",
+            "Выйти",
+        );
+        slint::select_bundled_translation("en").expect("restore English translation");
+    }
+}

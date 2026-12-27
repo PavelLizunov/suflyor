@@ -26,6 +26,9 @@ pub mod win32;
 
 /// Share the generated components across the host, demos and headless tests.
 /// Match build.rs: a remote-only host uses its own window API instead.
+/// Keep window tests in the host or integration targets. They link this
+/// library, so the library unit-test harness need not compile the UI again.
+#[cfg(not(test))]
 #[cfg(any(not(feature = "remote-ui"), feature = "demo-binaries"))]
 #[allow(
     clippy::unwrap_used,
