@@ -143,8 +143,7 @@ pub struct SlintRuntime {
     /// first name. The re-gen throttle measures its interval from here.
     pub session_name_at_ms: u128,
 
-    /// v0.22.0 — `full_transcript` length when the name was last (re)generated;
-    /// the re-gen gate requires meaningful growth past this.
+    /// Number of lines from the last naming attempt still in the buffer.
     pub session_name_at_len: usize,
 
     /// v0.22.0 — true while a namer task (first-shot or re-gen) is in flight, so
@@ -298,6 +297,7 @@ pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
     rt.full_transcript.push_back(line.clone());
     while rt.full_transcript.len() > FULL_TRANSCRIPT_MAX_LINES {
         rt.full_transcript.pop_front();
+        rt.session_name_at_len = rt.session_name_at_len.saturating_sub(1);
         rt.full_transcript_truncated = true;
     }
     rt.transcript.push_back(line);
@@ -313,7 +313,7 @@ pub fn cost_cap_reason(cap_usd: f64, current_microcents: u64) -> Option<String> 
     if cap_usd <= 0.0 {
         return None;
     }
-    let current_usd = (current_microcents as f64) / 100_000_000.0;
+    let current_usd = overlay_backend::ai::microcents_to_usd(current_microcents);
     if current_usd >= cap_usd {
         Some(format!(
             "over budget: ${current_usd:.4} spent >= ${cap_usd:.2} (Settings -> Max cost per session)"
@@ -404,6 +404,9 @@ mod tests {
         let rt = shared_runtime();
         let mut s = lock(&rt);
         for i in 0..(FULL_TRANSCRIPT_MAX_LINES + 5) {
+            if i == FULL_TRANSCRIPT_MAX_LINES {
+                s.session_name_at_len = s.full_transcript.len();
+            }
             push_transcript_line(
                 &mut s,
                 TranscriptLine {
@@ -414,6 +417,7 @@ mod tests {
             );
         }
         assert_eq!(s.full_transcript.len(), FULL_TRANSCRIPT_MAX_LINES);
+        assert_eq!(s.full_transcript.len() - s.session_name_at_len, 5);
         assert!(s.full_transcript_truncated);
         // Oldest dropped — coverage shifted to the recent majority.
         let first = &s.full_transcript.front().expect("non-empty").text;

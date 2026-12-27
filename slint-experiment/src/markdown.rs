@@ -10,7 +10,7 @@
 //! syntect colors), horizontal rules. Inline emphasis renders as
 //! plaintext (bold/italic dropped; inline code rendered PLAIN — backticks
 //! stripped, see Event::Code). GFM tables render as an aligned monospace block (#109);
-//! links, images, footnotes, HTML are silently dropped — Phase 4.x.
+//! links show their label and destination as plain text.
 
 use crate::math_display::{
     looks_like_delimited_math, normalize_math_display, normalize_math_fragment,
@@ -60,7 +60,7 @@ impl Block {
 /// Parse a CommonMark source string into a `Vec<Block>`.
 #[must_use]
 pub fn parse(source: &str) -> Vec<Block> {
-    let source = canonicalize_tex_math_delimiters(source);
+    let source = prepare_math(source, false);
     parse_single_pass(source.as_ref())
 }
 
@@ -69,7 +69,8 @@ pub fn parse(source: &str) -> Vec<Block> {
 /// ordinary prose still streams token-by-token.
 #[must_use]
 pub fn parse_streaming(source: &str) -> Vec<Block> {
-    parse(stable_streaming_prefix(source))
+    let source = prepare_math(source, true);
+    parse_single_pass(source.as_ref())
 }
 
 fn stable_streaming_prefix(source: &str) -> &str {
@@ -96,123 +97,71 @@ fn stable_streaming_prefix(source: &str) -> &str {
     }
 }
 
-/// pulldown-cmark intentionally recognizes only `$...$` and `$$...$$` math.
-/// AI providers also commonly emit TeX's `\[...\]` and `\(...\)` delimiters.
-/// Convert paired delimiters before Markdown sees them so formulas become math
-/// events and a standalone `=` cannot become a Setext heading. Fenced and
-/// inline code stay exact.
-fn canonicalize_tex_math_delimiters(source: &str) -> Cow<'_, str> {
-    let has_display = source.contains("\\[") && source.contains("\\]");
-    let has_inline = source.contains("\\(") && source.contains("\\)");
-    if !has_display && !has_inline {
+/// Use CommonMark offsets for all code, including indented blocks and nested
+/// fences. An unfinished TeX expression can delay only the final prose segment.
+fn prepare_math(source: &str, streaming: bool) -> Cow<'_, str> {
+    if !source.contains("\\[")
+        && !source.contains("\\(")
+        && (!streaming || stable_streaming_prefix(source).len() == source.len())
+    {
         return Cow::Borrowed(source);
     }
 
-    let mut out = String::with_capacity(source.len());
-    let mut fence: Option<(u8, usize)> = None;
-    let mut inline_ticks = 0_usize;
-    let mut math_close: Option<&'static str> = None;
-    let mut changed = false;
-
-    for line in source.split_inclusive('\n') {
-        let trimmed = line.trim_start_matches([' ', '\t']);
-        if inline_ticks == 0 && math_close.is_none() {
-            if let Some((marker, count)) = fence_marker(trimmed) {
-                match fence {
-                    Some((active, minimum)) if marker == active && count >= minimum => {
-                        out.push_str(line);
-                        fence = None;
-                        continue;
-                    }
-                    None => {
-                        out.push_str(line);
-                        fence = Some((marker, count));
-                        continue;
-                    }
-                    Some(_) => {}
-                }
-            }
-        }
-        if fence.is_some() {
-            out.push_str(line);
-            continue;
-        }
-
-        let bytes = line.as_bytes();
-        let mut index = 0_usize;
-        while index < line.len() {
-            if bytes[index] == b'`' {
-                let start = index;
-                while index < line.len() && bytes[index] == b'`' {
-                    index += 1;
-                }
-                let run = index - start;
-                inline_ticks = if inline_ticks == 0 {
-                    run
-                } else if inline_ticks == run {
-                    0
-                } else {
-                    inline_ticks
-                };
-                out.push_str(&line[start..index]);
-                continue;
-            }
-            if inline_ticks == 0 {
-                if let Some(close) = math_close {
-                    if line[index..].starts_with(close) {
-                        out.push_str(if close == "\\]" { "$$" } else { "$" });
-                        index += 2;
-                        math_close = None;
-                        continue;
-                    }
-                } else if line[index..].starts_with("\\[") {
-                    out.push_str("$$");
-                    index += 2;
-                    math_close = Some("\\]");
-                    changed = true;
-                    continue;
-                } else if line[index..].starts_with("\\(") {
-                    out.push('$');
-                    index += 2;
-                    math_close = Some("\\)");
-                    changed = true;
-                    continue;
-                }
-            }
-            let Some(ch) = line[index..].chars().next() else {
-                break;
-            };
-            // pulldown-cmark's math span cannot cross a physical newline.
-            // TeX display whitespace is insignificant here (matrix rows use
-            // explicit `\\\\`), so keep the whole paired display in one span.
-            if math_close.is_some() && matches!(ch, '\r' | '\n') {
-                out.push(' ');
-            } else {
-                out.push(ch);
-            }
-            index += ch.len_utf8();
+    let mut out = String::new();
+    let mut start = 0;
+    for (event, span) in Parser::new_ext(source, Options::ENABLE_TABLES).into_offset_iter() {
+        if matches!(event, Event::Code(_) | Event::Start(Tag::CodeBlock(_))) {
+            out.push_str(&canonicalize_tex_math_delimiters(
+                &source[start..span.start],
+            ));
+            out.push_str(&source[span.clone()]);
+            start = span.end;
         }
     }
-
-    if changed && math_close.is_none() {
-        Cow::Owned(out)
-    } else {
-        // Never reinterpret a malformed, unfinished display fragment.
-        Cow::Borrowed(source)
+    let mut tail = &source[start..];
+    if streaming {
+        tail = stable_streaming_prefix(tail);
     }
+    let tail = canonicalize_tex_math_delimiters(tail);
+    if start == 0 {
+        return tail;
+    }
+    out.push_str(&tail);
+    Cow::Owned(out)
 }
 
-fn fence_marker(line: &str) -> Option<(u8, usize)> {
-    let marker = *line.as_bytes().first()?;
-    if !matches!(marker, b'`' | b'~') {
-        return None;
+/// Convert paired TeX delimiters to the dollar delimiters pulldown-cmark
+/// recognizes. Keep display math on one physical line so a standalone equals
+/// sign inside a matrix cannot turn the preceding line into a Setext heading.
+fn canonicalize_tex_math_delimiters(source: &str) -> Cow<'_, str> {
+    let mut out = String::new();
+    let mut copied = 0;
+    let mut pending: Option<(usize, &str, &str)> = None;
+    for (index, _) in source.match_indices('\\') {
+        let rest = &source[index..];
+        if let Some((start, close, marker)) = pending {
+            if rest.starts_with(close) {
+                out.push_str(&source[copied..start]);
+                out.push_str(marker);
+                out.extend(source[start + 2..index].chars().map(|ch| match ch {
+                    '\r' | '\n' => ' ',
+                    other => other,
+                }));
+                out.push_str(marker);
+                copied = index + close.len();
+                pending = None;
+            }
+        } else if rest.starts_with("\\[") {
+            pending = Some((index, "\\]", "$$"));
+        } else if rest.starts_with("\\(") {
+            pending = Some((index, "\\)", "$"));
+        }
     }
-    let count = line
-        .as_bytes()
-        .iter()
-        .take_while(|byte| **byte == marker)
-        .count();
-    (count >= 3).then_some((marker, count))
+    if copied == 0 || pending.is_some() {
+        return Cow::Borrowed(source);
+    }
+    out.push_str(&source[copied..]);
+    Cow::Owned(out)
 }
 
 fn parse_single_pass(source: &str) -> Vec<Block> {
@@ -266,9 +215,6 @@ fn parse_single_pass(source: &str) -> Vec<Block> {
                     &mut current_lang,
                 );
                 current_kind = Some(kind::PARAGRAPH);
-            }
-            Event::Start(Tag::Paragraph) => {
-                // Inside a list item — text goes into the current bullet.
             }
             Event::Start(Tag::CodeBlock(cb)) => {
                 flush(
@@ -494,7 +440,7 @@ fn flush(
     lang: &mut String,
 ) {
     if let Some(k) = kind_slot.take() {
-        if !raw.is_empty() || k == kind::HR {
+        if !raw.is_empty() {
             let mut disp = std::mem::take(display);
             let contains_inline_code =
                 disp.contains(INLINE_CODE_START) || disp.contains(INLINE_CODE_END);
@@ -516,10 +462,6 @@ fn flush(
                 display_text: disp,
                 lang: std::mem::take(lang),
             });
-        } else {
-            raw.clear();
-            display.clear();
-            lang.clear();
         }
     }
     raw.clear();
@@ -868,6 +810,58 @@ mod tests {
         assert!(shown.contains('·'));
         assert!(!shown.contains("\\("));
         assert!(!shown.contains("\\sum"));
+    }
+
+    #[test]
+    fn streaming_keeps_literal_openers_and_following_prose_visible() {
+        for code in [
+            "~~~text\n\\[\n~~~",
+            "    \\(",
+            "`\\[`",
+            "``\\(``",
+            "```text\n\\(\n```",
+        ] {
+            let answer = format!("{code}\n\nТекст после примера");
+            let blocks = parse_streaming(&answer);
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b.display_text.contains("Текст после примера")),
+                "{blocks:?}"
+            );
+            assert!(
+                blocks
+                    .iter()
+                    .any(|b| b.display_text.contains("\\[") || b.display_text.contains("\\(")),
+                "{blocks:?}"
+            );
+        }
+        let blocks = parse_streaming("Текст `\\(` после");
+        assert_eq!(blocks[0].display_text, "Текст \\( после");
+        let blocks = parse_streaming("~~~text\n\\(\n~~~\n\nПояснение \\[x");
+        assert_eq!(blocks.last().unwrap().display_text.trim_end(), "Пояснение");
+    }
+
+    #[test]
+    fn indented_code_preserves_paired_tex_while_prose_is_converted() {
+        for indent in ["    ", "\t"] {
+            let source = format!("{indent}\\(x\\) и \\[a+b\\]\n\nОбычный текст \\(y\\)");
+            for blocks in [parse(&source), parse_streaming(&source)] {
+                assert_eq!(blocks[0].kind, kind::CODE);
+                assert_eq!(blocks[0].text.trim_end(), r"\(x\) и \[a+b\]");
+                assert_eq!(blocks[0].display_text, r"\(x\) и \[a+b\]");
+                assert_eq!(blocks[1].display_text, "Обычный текст y");
+            }
+        }
+    }
+
+    #[test]
+    fn horizontal_rules_remain_standalone_after_empty_code() {
+        let blocks = parse("~~~empty\n~~~\n\n---\n\nAfter");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].kind, kind::HR);
+        assert_eq!(blocks[1].text, "After");
+        assert!(blocks[1].lang.is_empty());
     }
 
     #[test]

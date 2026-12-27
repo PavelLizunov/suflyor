@@ -1,37 +1,16 @@
-//! File logging for the overlay-host binary.
+//! File logging for overlay-host. The lock owner rotates the diagnostic log
+//! on startup. Windows release redirects stderr to that file because there is
+//! no console. Other builds append timestamped records directly and mirror
+//! them to stderr. The panic hook always goes straight to the file.
 //!
-//! Release builds are compiled with `windows_subsystem = "windows"` (no
-//! console window — see the crate-attribute in `bin/overlay_host.rs`), so
-//! `eprintln!` would normally go nowhere. To keep diagnostics available for
-//! testers, `init()` opens a log file next to `config.json`
-//! (`%APPDATA%\suflyor\overlay-host.log`), installs a panic hook that
-//! records crashes there, and — IN RELEASE — redirects the process stderr to
-//! that file via `SetStdHandle`, so EVERY `eprintln!` across the binary (~170
-//! of them) is captured (v0.9.3 — before this, the log held only `line()`
-//! entries + panics, leaving testers with near-empty logs). Debug builds keep
-//! their console (stderr untouched); `line()` writes its timestamped entries to
-//! the file directly there.
-//!
-//! NEVER log secrets (API keys / bearer tokens). Call sites log presence
-//! booleans, not values.
+//! Do not log API keys, bearer tokens or meeting content.
 
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 static LOG_FILE: OnceLock<Mutex<std::fs::File>> = OnceLock::new();
 
-/// v0.17.1 (мега-аудит, CRITICAL fix) — bridge the `log` crate facade into
-/// this sink. overlay-backend speaks `log::info!/warn!/error!` at 120+ call
-/// sites (STT retries, recorder/journal prunes, AI stream errors, summary
-/// map-reduce progress, re-transcribe chunk counts…), and NO logger was ever
-/// installed — every one of those lines silently vanished, so the release
-/// tester log told well under half of the story. This bridge forwards
-/// Info-and-above records through [`line`], which already lands in
-/// `overlay-host.log` (release, via the stderr redirect) and on the console +
-/// file (debug). Secret-safety: backend log sites print presence flags /
-/// char-counts, never key values (v0.11.4 scout + the 2026-06-11 audit
-/// re-verified); the AI HTTP error-body snippet is hardened in the same
-/// release since this bridge is what makes it live.
+/// Forward Info and higher records from both the host and backend.
 struct FacadeLogger;
 
 impl log::Log for FacadeLogger {
@@ -133,7 +112,8 @@ pub fn init() {
 /// without pulling in a date/time crate.
 pub fn line(msg: &str) {
     let stamped = stamped_line(msg);
-    #[cfg(any(debug_assertions, target_os = "macos"))]
+    // Only Windows release redirects stderr to the file.
+    #[cfg(any(debug_assertions, not(windows)))]
     write_file_stamped(&stamped);
     eprintln!("{stamped}");
 }
@@ -149,8 +129,6 @@ fn stamped_line(msg: &str) -> String {
         (secs / 60) % 60,
         secs % 60
     );
-    // DEBUG: stderr goes to the console, NOT the file. WINDOWS RELEASE redirects
-    // stderr to this file; MACOS RELEASE writes `line()` entries here directly.
     format!("[{stamp}] {msg}")
 }
 

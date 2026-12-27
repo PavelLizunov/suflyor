@@ -91,15 +91,21 @@ fn restore_case_rows(input: &str) -> String {
                 .unwrap_or(after_slash.len());
             let command = &after_slash[..command_end];
             let is_tex_command = named_symbol(command).is_some()
+                || accent_mark(command).is_some()
+                || after_slash.starts_with([',', ';', '!'])
                 || matches!(
                     command,
                     "frac"
                         | "sqrt"
+                        | "vec"
                         | "left"
                         | "right"
                         | "big"
                         | "bigl"
                         | "bigr"
+                        | "Big"
+                        | "Bigl"
+                        | "Bigr"
                         | "quad"
                         | "qquad"
                         | "sin"
@@ -111,6 +117,7 @@ fn restore_case_rows(input: &str) -> String {
                         | "text"
                         | "mathrm"
                         | "mathbf"
+                        | "mathit"
                         | "operatorname"
                 );
             if is_tex_command {
@@ -675,7 +682,7 @@ fn named_symbol(command: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
-    use super::normalize_math_display;
+    use super::{normalize_math_display, normalize_math_fragment};
 
     #[test]
     fn normalizes_reference_formula_with_or_without_delimiters() {
@@ -813,6 +820,16 @@ mod tests {
             normalize_math_display(r"$\foo{x} + \operatorname{rank}$"),
             r"\foo{x} + rank"
         );
+    }
+
+    #[test]
+    fn case_row_recovery_preserves_known_commands_and_spacing() {
+        let shown = normalize_math_fragment(
+            r"\begin{cases}\vec{v}=1\,\overline{x}+\hat{y}+\mathit{z}\end{cases}",
+        );
+        assert_eq!(shown, "{ vec(v)=1 x\u{0305}+y\u{0302}+z");
+        let rows = normalize_math_fragment(r"\begin{cases}\vec{v}=1\\a_2=2\end{cases}");
+        assert_eq!(rows, "{ vec(v)=1\n  a₂=2");
     }
 
     #[test]
