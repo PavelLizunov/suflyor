@@ -2,6 +2,7 @@
 //! Other targets need no native build step here.
 
 fn main() {
+    println!("cargo:rerun-if-changed=native/macos/capture_ring.h");
     println!("cargo:rerun-if-changed=native/macos/mic_capture.m");
     println!("cargo:rerun-if-changed=native/macos/system_capture.m");
     println!("cargo:rerun-if-changed=native/macos/process_memory.c");

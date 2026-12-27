@@ -17,6 +17,7 @@
 #import <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "capture_ring.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -432,16 +433,8 @@ uint32_t mic_capture_read(MicController *c, float *dst, uint32_t max_frames) {
   if (!c || !dst || max_frames == 0) {
     return 0;
   }
-  uint64_t tail = atomic_load_explicit(&c->tail, memory_order_relaxed);
-  uint64_t head = atomic_load_explicit(&c->head, memory_order_acquire);
-  uint64_t available = head - tail;
-  uint32_t n = available < max_frames ? (uint32_t)available : max_frames;
-  uint32_t mask = c->capacity - 1;
-  for (uint32_t i = 0; i < n; i++) {
-    dst[i] = c->ring[(tail + i) & mask];
-  }
-  atomic_store_explicit(&c->tail, tail + n, memory_order_release);
-  return n;
+  return capture_ring_read(c->ring, c->capacity, &c->head, &c->tail,
+                           dst, max_frames);
 }
 
 // Take-and-reset the tap overflow counter so the Rust worker can log it.
@@ -471,9 +464,9 @@ bool mic_capture_take_route_change(MicController *c, bool verify_device) {
   }
 }
 
-// Synchronous teardown: remove the tap, stop the engine, then release the
-// engine and free the ring + controller. The
-// Rust worker is the only caller and must join before freeing anything else.
+// The owning Rust thread synchronously removes the route observer,
+// stops the engine, removes the tap and releases the engine before
+// freeing the ring and controller.
 void mic_capture_stop(MicController *c) {
   if (!c) {
     return;

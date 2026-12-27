@@ -16,6 +16,7 @@ pub mod audio;
 #[path = "audio_unavailable.rs"]
 pub mod audio;
 pub mod audio_metrics;
+mod audio_pcm;
 #[cfg(any(windows, target_os = "macos"))]
 mod audio_probe;
 // WASAPI route-change watcher; only the Windows audio.rs consumes it.

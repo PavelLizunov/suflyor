@@ -17,8 +17,9 @@
 // controller. Partial-start failures clean up every already-created object.
 //
 // AudioDeviceStart on a private tap can hit the first-run TCC consent flow
-// and block (or restart the audio stack), so Rust starts and rebuilds this
-// controller only on its dedicated system-audio worker.
+// and block (or restart the audio stack). Session capture opens the tap
+// on its dedicated worker. Probes and push-to-talk use their own background
+// threads so the UI never waits for permission here.
 //
 // Compiled with ARC (the gate0b-proven tap path); mic_capture.m stays
 // non-ARC.
@@ -30,6 +31,7 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include "capture_ring.h"
 #include <stdlib.h>
 
 @interface SuflyorSystemCaptureState : NSObject {
@@ -338,7 +340,11 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
   UInt32 format_size = sizeof(format);
   status = AudioObjectGetPropertyData(tap, &TAP_FORMAT_ADDRESS, 0, NULL,
                                       &format_size, &format);
-  bool usable = status == noErr && format.mBytesPerFrame > 0 &&
+  bool planar = (format.mFormatFlags & kLinearPCMFormatFlagIsNonInterleaved) != 0;
+  bool usable = status == noErr &&
+                format.mBytesPerFrame % sizeof(float) == 0 &&
+                format.mBytesPerFrame / sizeof(float) >=
+                    (planar ? 1 : format.mChannelsPerFrame) &&
                 format.mChannelsPerFrame > 0 && format.mBitsPerChannel == 32 &&
                 format.mFormatID == kAudioFormatLinearPCM &&
                 (format.mFormatFlags & kLinearPCMFormatFlagIsFloat) != 0;
@@ -372,8 +378,7 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
   state->capacity = capacity;
   state->channels = format.mChannelsPerFrame;
   state->bytes_per_frame = format.mBytesPerFrame;
-  state->interleaved =
-      (format.mFormatFlags & kLinearPCMFormatFlagIsNonInterleaved) == 0;
+  state->interleaved = !planar;
   atomic_init(&state->head, 0);
   atomic_init(&state->tail, 0);
   atomic_init(&state->dropped, 0);
@@ -408,8 +413,14 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
         if (input == NULL || input->mNumberBuffers == 0) {
           return;
         }
+        // Only the first buffer carries interleaved audio. For separate
+        // channels keep the longest timeline and zero-fill shorter tails.
+        uint32_t buffers = interleaved ? 1 : (input->mNumberBuffers < channels
+                                                ? input->mNumberBuffers
+                                                : channels);
+        uint32_t stride = bytes_per_frame / sizeof(float);
         uint32_t frames = 0;
-        for (UInt32 index = 0; index < input->mNumberBuffers; index++) {
+        for (UInt32 index = 0; index < buffers; index++) {
           uint32_t buffer_frames =
               input->mBuffers[index].mDataByteSize / bytes_per_frame;
           frames = frames > buffer_frames ? frames : buffer_frames;
@@ -439,27 +450,22 @@ static SystemCaptureController *start_system_capture(uint32_t buffer_frames,
           for (uint32_t i = 0; i < frames; i++) {
             float acc = 0.0f;
             for (uint32_t ch = 0; ch < channels; ch++) {
-              acc += src[i * channels + ch];
+              acc += src[i * stride + ch];
             }
             callback_state->ring[(head + i) & mask] = acc / (float)channels;
           }
         } else {
-          uint32_t ch = input->mNumberBuffers < channels
-                            ? input->mNumberBuffers
-                            : channels;
-          if (ch == 0) {
-            return;
-          }
           for (uint32_t i = 0; i < frames; i++) {
             float acc = 0.0f;
-            for (uint32_t channel = 0; channel < ch; channel++) {
+            for (uint32_t channel = 0; channel < buffers; channel++) {
               const float *samples =
                   (const float *)input->mBuffers[channel].mData;
-              if (samples != NULL) {
-                acc += samples[i];
+              if (samples != NULL &&
+                  i < input->mBuffers[channel].mDataByteSize / bytes_per_frame) {
+                acc += samples[i * stride];
               }
             }
-            callback_state->ring[(head + i) & mask] = acc / (float)ch;
+            callback_state->ring[(head + i) & mask] = acc / (float)buffers;
           }
         }
         atomic_store_explicit(&callback_state->head, head + frames,
@@ -544,16 +550,8 @@ uint32_t system_capture_read(SystemCaptureController *c, float *dst,
   }
   SuflyorSystemCaptureState *state =
       (__bridge SuflyorSystemCaptureState *)c->state_ref;
-  uint64_t tail = atomic_load_explicit(&state->tail, memory_order_relaxed);
-  uint64_t head = atomic_load_explicit(&state->head, memory_order_acquire);
-  uint64_t available = head - tail;
-  uint32_t n = available < max_frames ? (uint32_t)available : max_frames;
-  uint32_t mask = state->capacity - 1;
-  for (uint32_t i = 0; i < n; i++) {
-    dst[i] = state->ring[(tail + i) & mask];
-  }
-  atomic_store_explicit(&state->tail, tail + n, memory_order_release);
-  return n;
+  return capture_ring_read(state->ring, state->capacity, &state->head, &state->tail,
+                           dst, max_frames);
 }
 
 // Take-and-reset the IOProc overflow counter so the Rust worker can log it.

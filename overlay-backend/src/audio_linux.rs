@@ -2,8 +2,11 @@
 //! Each stream owns its parec process; PCM is 16 kHz mono s16le throughout.
 
 use crate::audio_metrics::{AudioMetrics, AudioMetricsSnapshot, Stream};
+pub use crate::audio_pcm::{
+    AudioChunk, AudioSource, DeviceList, TranscriptLine, TARGET_SAMPLE_RATE,
+};
 use anyhow::{anyhow, bail, Context, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
@@ -14,36 +17,8 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
-pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 const CHUNK: usize = 3200;
 const MAX_RECORDING: Duration = Duration::from_secs(300);
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
-pub enum AudioSource {
-    System,
-    Mic,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct TranscriptLine {
-    pub source: AudioSource,
-    pub text: String,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct AudioChunk {
-    pub source: AudioSource,
-    pub pcm_i16: Vec<i16>,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DeviceList {
-    pub outputs: Vec<String>,
-    pub inputs: Vec<String>,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SystemCaptureState {
@@ -113,9 +88,15 @@ fn devices(source: AudioSource) -> Result<Vec<Device>> {
 }
 
 fn select_device<'a>(devices: &'a [Device], selected: &str) -> Result<&'a Device> {
-    let mut matches = devices
-        .iter()
-        .filter(|d| d.name == selected || d.description == selected);
+    // A PulseAudio name can equal another device's display label.
+    let exact = devices.iter().any(|device| device.name == selected);
+    let mut matches = devices.iter().filter(|device| {
+        if exact {
+            device.name == selected
+        } else {
+            device.description == selected
+        }
+    });
     let device = matches
         .next()
         .ok_or_else(|| anyhow!("selected audio device unavailable"))?;
@@ -126,29 +107,45 @@ fn select_device<'a>(devices: &'a [Device], selected: &str) -> Result<&'a Device
 }
 
 fn resolve(source: AudioSource, selected: Option<&str>) -> Result<(String, String)> {
-    let mut all = devices(source)?;
+    resolve_with(source, selected, devices, |source| {
+        let action = if source == AudioSource::System {
+            "get-default-sink"
+        } else {
+            "get-default-source"
+        };
+        String::from_utf8(pactl(&[action])?).context("invalid default audio device")
+    })
+}
+
+fn resolve_with(
+    source: AudioSource,
+    selected: Option<&str>,
+    list: impl Fn(AudioSource) -> Result<Vec<Device>>,
+    default: impl FnOnce(AudioSource) -> Result<String>,
+) -> Result<(String, String)> {
+    // Normalize before trying the optional headset/capture-input route.
+    let selected = selected.filter(|name| !name.trim().is_empty());
+    let mut all = list(source)?;
     let source = if source == AudioSource::System
         && selected.is_some_and(|name| !all.iter().any(|d| d.name == name || d.description == name))
     {
         // A selected system stream may be a headset mix/capture input. Never
         // replace a missing pinned choice with the default output monitor.
-        all = devices(AudioSource::Mic)?;
+        all = list(AudioSource::Mic)?;
         AudioSource::Mic
     } else {
         source
     };
-    let default;
-    let name = match selected.filter(|s| !s.trim().is_empty()) {
+    let default_name;
+    let name = match selected {
         Some(name) => name,
         None => {
-            let action = if source == AudioSource::System {
-                "get-default-sink"
-            } else {
-                "get-default-source"
-            };
-            default =
-                String::from_utf8(pactl(&[action])?).context("invalid default audio device")?;
-            default.trim()
+            default_name = default(source)?;
+            let name = default_name.trim();
+            if name.is_empty() {
+                bail!("default audio device unavailable");
+            }
+            name
         }
     };
     let device = select_device(&all, name)?;
@@ -194,6 +191,20 @@ struct SystemCaptureStatus {
 }
 
 impl SystemCaptureStatus {
+    fn pending(&self) {
+        if let Ok(mut error) = self.error.lock() {
+            *error = None;
+        }
+        self.state.store(0, Ordering::Release);
+    }
+
+    fn running(&self) {
+        if let Ok(mut error) = self.error.lock() {
+            *error = None;
+        }
+        self.state.store(1, Ordering::Release);
+    }
+
     fn fail(&self, error: &anyhow::Error) {
         let cause = format!("{error:#}");
         if let Ok(mut slot) = self.error.lock() {
@@ -215,10 +226,29 @@ fn consecutive_quick_exits(previous: u8, elapsed: Duration) -> u8 {
     }
 }
 
+#[derive(Default)]
+struct CaptureRoute {
+    name: Option<String>,
+    quick_exits: u8,
+}
+
+impl CaptureRoute {
+    fn select(&mut self, name: &str, status: Option<&SystemCaptureStatus>) -> bool {
+        if self.name.as_deref() == Some(name) {
+            return false;
+        }
+        self.name = Some(name.to_owned());
+        self.quick_exits = 0;
+        if let Some(status) = status {
+            status.pending();
+        }
+        true
+    }
+}
+
 struct Capture {
     child: OwnedChild,
     stdout: ChildStdout,
-    route: String,
     tail: Option<u8>,
     started: Instant,
 }
@@ -257,7 +287,6 @@ impl Capture {
         Ok(Self {
             child,
             stdout,
-            route,
             tail: None,
             started: Instant::now(),
         })
@@ -387,13 +416,14 @@ fn capture_worker(
     let mut capture: Option<Capture> = None;
     let mut samples = Vec::new();
     let mut next_route = Instant::now();
-    let mut quick_exits = 0;
+    let mut current = CaptureRoute::default();
+    let system_status = (source == AudioSource::System).then_some(system.as_ref());
     while !stop.load(Ordering::Acquire) && !tx.is_closed() {
         if Instant::now() >= next_route {
             next_route = Instant::now() + Duration::from_secs(1);
             let desired = resolve(source, selected.as_deref());
             match desired {
-                Ok((_, route)) if capture.as_ref().is_none_or(|c| c.route != route) => {
+                Ok((_, route)) if current.select(&route, system_status) || capture.is_none() => {
                     drop(capture.take());
                     samples.clear();
                     match Capture::open(route) {
@@ -417,11 +447,12 @@ fn capture_worker(
         }
         if let Some(active) = capture.as_mut() {
             if let Err(error) = active.read(&mut samples) {
-                quick_exits = consecutive_quick_exits(quick_exits, active.started.elapsed());
+                current.quick_exits =
+                    consecutive_quick_exits(current.quick_exits, active.started.elapsed());
                 capture = None;
                 samples.clear();
                 if source == AudioSource::System {
-                    if quick_exits >= 3 {
+                    if current.quick_exits >= 3 {
                         system.fail(&error);
                     } else {
                         let _ = system.state.compare_exchange(
@@ -437,10 +468,7 @@ fn capture_worker(
         metrics.observe_pending_samples(stream, samples.len() as u64);
         while samples.len() >= CHUNK {
             if source == AudioSource::System {
-                if let Ok(mut error) = system.error.lock() {
-                    *error = None;
-                }
-                system.state.store(1, Ordering::Release);
+                system.running();
             }
             let timestamp_ms = start.elapsed().as_millis() as u64;
             let chunk = AudioChunk {
@@ -651,6 +679,75 @@ mod tests {
         assert!(select_device(&all, "missing").is_err());
         assert!(select_device(&all, "Mic").is_err());
     }
+    #[test]
+    fn exact_names_take_priority_over_descriptions() {
+        let all: Vec<Device> = serde_json::from_str(
+            r#"[{"name":"other","description":"output"},{"name":"output","description":"Speakers"}]"#,
+        ).unwrap();
+        assert_eq!(select_device(&all, "output").unwrap().name, "output");
+        assert_eq!(select_device(&all, "Speakers").unwrap().name, "output");
+    }
+
+    #[test]
+    fn empty_system_selection_keeps_the_default_output_route() {
+        for selection in [None, Some(""), Some("   ")] {
+            let route = resolve_with(
+                AudioSource::System,
+                selection,
+                |source| {
+                    assert_eq!(source, AudioSource::System);
+                    Ok(serde_json::from_str(
+                        r#"[{"name":"out","monitor_source":"custom.monitor"}]"#,
+                    )
+                    .unwrap())
+                },
+                |source| {
+                    assert_eq!(source, AudioSource::System);
+                    Ok("out\n".into())
+                },
+            )
+            .unwrap();
+            assert_eq!(route, ("out".into(), "custom.monitor".into()));
+        }
+        let route = resolve_with(
+            AudioSource::System,
+            Some("mix"),
+            |source| {
+                if source == AudioSource::System {
+                    Ok(Vec::new())
+                } else {
+                    Ok(serde_json::from_str(r#"[{"name":"mix"}]"#).unwrap())
+                }
+            },
+            |_| panic!("a pinned mixer must not fall back to the default"),
+        )
+        .unwrap();
+        assert_eq!(route, ("mix".into(), "mix".into()));
+    }
+
+    #[test]
+    fn changing_the_route_retires_the_previous_status_until_audio_arrives() {
+        let status = SystemCaptureStatus::default();
+        let mut current = CaptureRoute::default();
+        assert!(current.select("first", Some(&status)));
+        status.running();
+        assert!(!current.select("first", Some(&status)));
+        assert_eq!(status.state.load(Ordering::Acquire), 1);
+        assert!(current.select("second", Some(&status)));
+        assert_eq!(status.state.load(Ordering::Acquire), 0);
+        status.fail(&anyhow!("previous route"));
+        current.quick_exits = 3;
+        assert!(!current.select("second", Some(&status)));
+        assert_eq!(current.quick_exits, 3);
+        assert_eq!(status.state.load(Ordering::Acquire), 2);
+        assert!(current.select("third", Some(&status)));
+        assert_eq!(current.quick_exits, 0);
+        assert_eq!(status.state.load(Ordering::Acquire), 0);
+        assert!(status.error.lock().unwrap().is_none());
+        status.running();
+        assert_eq!(status.state.load(Ordering::Acquire), 1);
+    }
+
     #[test]
     fn precancelled_capture_never_starts_tools() {
         for source in [AudioSource::Mic, AudioSource::System] {
