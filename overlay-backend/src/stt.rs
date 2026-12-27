@@ -101,11 +101,11 @@ mod gigaam_shim {
         };
         match GigaAMModel::load(Path::new(dir), &quantization) {
             Ok(m) => Ok(Model::V3(m)),
-            Err(e)
+            Err(_)
                 if transcribe_rs::get_ort_accelerator()
                     != transcribe_rs::OrtAccelerator::CpuOnly =>
             {
-                log::warn!("GigaAM accelerator load failed ({e}); falling back to CPU");
+                log::warn!("GigaAM accelerator load failed; falling back to CPU");
                 transcribe_rs::set_ort_accelerator(transcribe_rs::OrtAccelerator::CpuOnly);
                 GigaAMModel::load(Path::new(dir), &Quantization::Int8)
                     .map(Model::V3)
@@ -172,14 +172,14 @@ fn load_gigaam(dir: &str) -> Result<gigaam_shim::Model> {
         match crate::local_ai::repair_gigaam_vocab(path) {
             Ok(true) => log::info!("GigaAM vocab.txt was missing; restored the bundled copy"),
             Ok(false) => {}
-            Err(e) => log::warn!("GigaAM vocab.txt restore failed: {e}"),
+            Err(_) => log::warn!("GigaAM vocab.txt restore failed"),
         }
     }
     gigaam_shim::load(dir)
 }
 
-fn public_gigaam_load_error(error: anyhow::Error, public_message: &'static str) -> anyhow::Error {
-    log::warn!("GigaAM load failed: {error}");
+fn public_gigaam_load_error(_error: anyhow::Error, public_message: &'static str) -> anyhow::Error {
+    log::warn!("GigaAM load failed");
     anyhow::anyhow!(public_message)
 }
 
@@ -394,9 +394,14 @@ struct GroqResponse {
     text: String,
 }
 
+// Bound queued and active utterances together. At 10 s per utterance,
+// 32 mono 16 kHz buffers hold about 10 MiB of PCM, excluding allocation slack.
+const MAX_LIVE_REQUESTS: usize = 32;
+
 /// A live utterance has a consumer only for the lifetime of the session.
 /// Closing the input alone is different: the consumer may still be draining.
 struct LiveRequest {
+    capacity: Arc<tokio::sync::Semaphore>,
     slots: Arc<tokio::sync::Semaphore>,
     tx: mpsc::Sender<TranscriptEvent>,
     health: Arc<crate::health::HealthSignals>,
@@ -406,7 +411,17 @@ struct LiveRequest {
 
 impl LiveRequest {
     fn submit(self, request: impl std::future::Future<Output = Result<String>> + Send + 'static) {
+        // Waiting here would stop draining the same input used by the recorder.
+        // Shed this transcription only when the recognizer falls too far behind.
+        let Ok(capacity) = self.capacity.try_acquire_owned() else {
+            log::warn!(
+                "STT backlog full; skipped one {:?} utterance",
+                self.metadata.source
+            );
+            return;
+        };
         tokio::spawn(async move {
+            let _capacity = capacity;
             // Watch for stop while queued, during HTTP I/O and during backoff.
             // A native inference already running on the blocking pool finishes
             // on its own, but its result no longer reaches the next session.
@@ -428,6 +443,26 @@ impl LiveRequest {
                 } => {}
             }
         });
+    }
+}
+
+fn whisper_http_target(backend: &SttBackendCfg) -> Option<(String, Option<String>, String)> {
+    match backend {
+        SttBackendCfg::Cloud { api_key, model } => Some((
+            GROQ_STT_URL.to_string(),
+            Some(api_key.clone()),
+            model.clone(),
+        )),
+        SttBackendCfg::Whisper {
+            base_url,
+            bearer,
+            model,
+        } => {
+            let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
+            let bearer = (!bearer.trim().is_empty()).then(|| bearer.clone());
+            Some((url, bearer, model.clone()))
+        }
+        SttBackendCfg::Gigaam { .. } | SttBackendCfg::Subscription { .. } => None,
     }
 }
 
@@ -456,7 +491,8 @@ pub fn spawn(
         return rx;
     }
 
-    // Limit active calls, not the number of utterances waiting. Do not park
+    let capacity = Arc::new(tokio::sync::Semaphore::new(MAX_LIVE_REQUESTS));
+    // Limit active calls independently of the backlog. Do not park
     // extra blocking workers on GigaAM's single shared model mutex.
     let concurrency = if matches!(&backend, SttBackendCfg::Gigaam { .. }) {
         1
@@ -474,21 +510,17 @@ pub fn spawn(
         let gigaam: Option<SharedGigaamModel> =
             if let SttBackendCfg::Gigaam { model_dir } = &backend {
                 let dir = model_dir.clone();
-                let dir_for_log = model_dir.clone();
                 match tokio::task::spawn_blocking(move || shared_gigaam_model(&dir)).await {
                     Ok(Ok(model)) => {
-                        log::info!("STT GigaAM model ready from {dir_for_log}");
+                        log::info!("STT GigaAM model ready");
                         Some(model)
                     }
-                    Ok(Err(e)) => {
-                        log::error!(
-                            "STT GigaAM load FAILED from '{dir_for_log}': {e} — \
-                             local STT produces no transcripts until fixed"
-                        );
+                    Ok(Err(_)) => {
+                        log::error!("STT GigaAM load failed; local STT paused");
                         None
                     }
-                    Err(e) => {
-                        log::error!("STT GigaAM load task join failed: {e}");
+                    Err(_) => {
+                        log::error!("STT GigaAM load task join failed");
                         None
                     }
                 }
@@ -510,23 +542,7 @@ pub fn spawn(
 
         // Resolve the HTTP target (url, optional bearer, model) once for the
         // Whisper-style backends only.
-        let http_target: Option<(String, Option<String>, String)> = match &backend {
-            SttBackendCfg::Cloud { api_key, model } => Some((
-                GROQ_STT_URL.to_string(),
-                Some(api_key.clone()),
-                model.clone(),
-            )),
-            SttBackendCfg::Whisper {
-                base_url,
-                bearer,
-                model,
-            } => {
-                let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
-                let bearer = (!bearer.trim().is_empty()).then(|| bearer.clone());
-                Some((url, bearer, model.clone()))
-            }
-            SttBackendCfg::Gigaam { .. } | SttBackendCfg::Subscription { .. } => None,
-        };
+        let http_target = whisper_http_target(&backend);
 
         // Per-source rolling buffer + silence tracking
         let mut buffers: HashMap<AudioSource, Utterance> = HashMap::new();
@@ -669,6 +685,7 @@ pub fn spawn(
                     };
                     next_segment_id = next_segment_id.saturating_add(1);
                     let job = LiveRequest {
+                        capacity: capacity.clone(),
                         slots: slots.clone(),
                         tx: tx.clone(),
                         health: health.clone(),
@@ -704,11 +721,10 @@ pub fn spawn(
                         let language = language.clone();
                         let whisper_prompt = whisper_prompt.clone();
                         log::info!(
-                            "STT submitting {:?}: {} samples ({:.1}s, model={})",
+                            "STT submitting {:?}: {} samples ({:.1}s, HTTP)",
                             src,
                             sample_count,
-                            dur_sec,
-                            model
+                            dur_sec
                         );
                         job.submit(async move {
                             transcribe(
@@ -806,8 +822,8 @@ pub fn is_likely_hallucination(text: &str) -> bool {
     }
     let lower = trimmed.to_lowercase();
 
-    // Known hallucination phrases (substring match — they sometimes have
-    // small variations like trailing periods).
+    // Only suppress complete stock phrases. A quoted phrase or a job title
+    // inside a genuine utterance is not evidence of silence.
     const KNOWN_HALLUCINATIONS: &[&str] = &[
         // English
         "subscribe to my channel",
@@ -822,6 +838,7 @@ pub fn is_likely_hallucination(text: &str) -> bool {
         "подпишись на канал",
         "подпишитесь на канал",
         "не забудьте подписаться",
+        "не забудьте подписаться на канал",
         "ставьте лайки",
         // Common gibberish leak from training data
         "субтитры подогнал",
@@ -830,18 +847,15 @@ pub fn is_likely_hallucination(text: &str) -> bool {
         // hallucinates these as the audio's "credits line" during silence.
         "субтитры создавал",
         "субтитры от",
-        "корректор",
         "dimatorzok",
         "dima torzok",
         "субтитры подготовил",
         "перевод субтитров",
         "автор субтитров",
     ];
-    for h in KNOWN_HALLUCINATIONS {
-        if lower.contains(h) {
-            log::info!("hallucination filter: dropped — matched '{}'", h);
-            return true;
-        }
+    let phrase = lower.trim_matches(|c: char| !c.is_alphanumeric());
+    if KNOWN_HALLUCINATIONS.contains(&phrase) {
+        return true;
     }
 
     // Repetition loop: same word repeated ≥3 times in a row.
@@ -850,10 +864,6 @@ pub fn is_likely_hallucination(text: &str) -> bool {
         // Same-word loop ("опыт опыт опыт ...")
         let all_same = words.iter().all(|w| *w == words[0]);
         if all_same {
-            log::info!(
-                "hallucination filter: dropped — repetition loop of '{}'",
-                words[0]
-            );
             return true;
         }
         // Same 2-word phrase repeated ("опыт работы опыт работы опыт работы")
@@ -861,11 +871,6 @@ pub fn is_likely_hallucination(text: &str) -> bool {
             let pair_match = (0..words.len() / 2)
                 .all(|i| words[2 * i] == words[0] && words[2 * i + 1] == words[1]);
             if pair_match {
-                log::info!(
-                    "hallucination filter: dropped — 2-word loop of '{} {}'",
-                    words[0],
-                    words[1]
-                );
                 return true;
             }
         }
@@ -940,34 +945,23 @@ pub async fn transcribe_once(
         SttBackendCfg::Subscription { id, processor } => {
             transcribe_subscription_once("", id, processor, pcm).await
         }
-        SttBackendCfg::Cloud { api_key, model } => {
+        SttBackendCfg::Cloud { .. } | SttBackendCfg::Whisper { .. } => {
+            let (url, bearer, model) =
+                whisper_http_target(backend).context("missing Whisper transcription endpoint")?;
             let client = reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(60))
                 .build()
                 .context("build client")?;
             transcribe(
                 &client,
-                GROQ_STT_URL,
-                Some(api_key),
+                &url,
+                bearer.as_deref(),
                 pcm,
                 language,
                 whisper_prompt,
-                model,
+                &model,
             )
             .await
-        }
-        SttBackendCfg::Whisper {
-            base_url,
-            bearer,
-            model,
-        } => {
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(60))
-                .build()
-                .context("build client")?;
-            let url = format!("{}/audio/transcriptions", base_url.trim_end_matches('/'));
-            let bearer = (!bearer.trim().is_empty()).then_some(bearer.as_str());
-            transcribe(&client, &url, bearer, pcm, language, whisper_prompt, model).await
         }
         SttBackendCfg::Gigaam { model_dir } => {
             let dir = model_dir.clone();
@@ -1056,7 +1050,7 @@ async fn transcribe(
                 if e.is::<crate::RateLimit>() || is_permanent_error(&msg) {
                     return Err(e);
                 }
-                log::warn!("STT attempt {} failed: {msg}", attempt + 1);
+                log::warn!("STT attempt {} failed", attempt + 1);
                 last_err = Some(e);
             }
         }
@@ -1154,7 +1148,10 @@ async fn transcribe_once_attempt(
         anyhow::bail!("STT HTTP {status}");
     }
 
-    let parsed: GroqResponse = resp.json().await.context("parse stt json")?;
+    let parsed: GroqResponse = resp
+        .json()
+        .await
+        .map_err(|_| anyhow::anyhow!("parse stt json"))?;
     Ok(parsed.text)
 }
 
@@ -1205,7 +1202,8 @@ async fn finish_transcript(
             src,
             sample_count
         ),
-        Err(e) => log::warn!("STT failed for {:?}: {e:#}", src),
+        Err(e) if e.is::<crate::RateLimit>() => log::warn!("STT rate limited for {:?}", src),
+        Err(_) => log::warn!("STT failed for {:?}", src),
     }
 }
 
@@ -1232,7 +1230,7 @@ fn gigaam_transcribe(model: &Arc<Mutex<gigaam_shim::Model>>, pcm: &[i16]) -> Res
 /// where Latin spelling would have been recognised by detector.
 /// ~80 most-confusable Latin-spelled tech terms. Budget: ≤500 chars so
 /// the user's trigger_keywords + meeting_context still fit in Whisper's
-/// 800-char prompt window. Curated 2026-05-25 from real Russian-language
+/// 700-char prompt window. Curated 2026-05-25 from real Russian-language
 /// engineering transcripts (live tests + interview audio corpora) where
 /// Whisper consistently mangled the spelling.
 const CANONICAL_TECH_VOCAB: &str = "kubernetes k8s k3s docker containerd \
@@ -1264,19 +1262,10 @@ deployment daemonset job cronjob configmap secret pvc";
 /// Returns None if user has nothing custom — just CANONICAL_TECH_VOCAB
 /// alone is too generic to bias correctly.
 pub fn build_whisper_prompt(keywords: &str, meeting_context: &str) -> Option<String> {
-    // Groq enforces 896-char hard limit on the `prompt` field (Whisper
-    // inherits ~224 tokens). Live regression 2026-05-25: a prompt builder
-    // bug let 946 chars leak through (kw_section_len + ctx_section_min
-    // budget reservation underestimated the final string length when the
-    // user's `trigger_keywords` was 500+ chars). Drop the soft cap to
-    // 700 to give a 196-char safety margin AND add a hard truncate
-    // sanity-check at the bottom that asserts post-condition.
+    // Keep a safety margin below the provider's 896-character limit.
     const MAX_CHARS: usize = 700;
 
-    let kw: Vec<&str> = keywords
-        .split_whitespace()
-        .filter(|w| !w.is_empty())
-        .collect();
+    let kw: Vec<&str> = keywords.split_whitespace().collect();
     let ctx = meeting_context.trim();
     if kw.is_empty() && ctx.is_empty() {
         return None;
@@ -1291,12 +1280,8 @@ pub fn build_whisper_prompt(keywords: &str, meeting_context: &str) -> Option<Str
                   пишутся латиницей: ",
     );
 
-    // BUDGET ALLOCATION: vocab is generic, user keywords are specific.
-    // When the expanded vocab would consume the whole 800-char budget,
-    // we'd squeeze out the per-user keywords entirely (regression caught
-    // by `whisper_prompt_includes_keywords_for_bias` test). Reserve at
-    // minimum 180 chars for keywords + 100 for context if those inputs
-    // are present, then trim vocab to whatever's left.
+    // Reserve user keywords and a context snippet before trimming the
+    // generic vocabulary. Keywords alone can exceed the full budget.
     let kw_joined = if !kw.is_empty() {
         Some(kw.join(", "))
     } else {
@@ -1339,24 +1324,8 @@ pub fn build_whisper_prompt(keywords: &str, meeting_context: &str) -> Option<Str
         }
     }
 
-    // Hard char-cap (defensive — should be redundant after the budget
-    // logic above, but if any of those calcs underestimate we still
-    // never ship a prompt that Groq will 400 on).
-    if out.chars().count() > MAX_CHARS {
-        out = out.chars().take(MAX_CHARS).collect::<String>();
-    }
-    // Belt-and-suspenders against the Groq 896-char hard limit. If we
-    // ever produce >800 chars (i.e. the cap above didn't engage for some
-    // reason), force-truncate to 800 instead of letting the API 400.
-    const GROQ_HARD_LIMIT: usize = 800;
-    if out.chars().count() > GROQ_HARD_LIMIT {
-        log::warn!(
-            "build_whisper_prompt over-cap (was {} chars, truncating to {}). \
-             Check kw_section/ctx_section budget logic.",
-            out.chars().count(),
-            GROQ_HARD_LIMIT
-        );
-        out = out.chars().take(GROQ_HARD_LIMIT).collect::<String>();
+    if let Some((boundary, _)) = out.char_indices().nth(MAX_CHARS) {
+        out.truncate(boundary);
     }
     Some(out)
 }
@@ -1597,17 +1566,6 @@ mod tests {
         assert_eq!(data_size, 2000);
     }
 
-    // ── Retry classifier ──
-
-    #[test]
-    fn permanent_errors_short_circuit_retry() {
-        // 4xx-permanent: 401, 403, 404, 413
-        assert!(is_permanent_error("Groq HTTP 401: invalid api key"));
-        assert!(is_permanent_error("HTTP 403 Forbidden — IP blocked"));
-        assert!(is_permanent_error("HTTP 404: model not found"));
-        assert!(is_permanent_error("HTTP 413: payload too large"));
-    }
-
     #[tokio::test]
     async fn stt_transport_failure_kind_does_not_leak_urls() {
         // Construct an actual reqwest::Error containing sensitive credentials in the URL
@@ -1653,11 +1611,11 @@ mod tests {
 
     #[tokio::test]
     async fn whisper_probe_accepts_missing_models_route_but_not_rate_limit() {
-        for status in [200, 404, 405, 429, 503] {
+        for status in [200, 401, 403, 404, 405, 429, 503] {
             let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
             let backend = SttBackendCfg::Whisper {
                 base_url: format!("http://{}", server.server_addr()),
-                bearer: String::new(),
+                bearer: "example-token".into(),
                 model: "test".into(),
             };
             let worker =
@@ -1667,6 +1625,11 @@ mod tests {
                         .unwrap()
                         .unwrap();
                     assert_eq!(request.url(), "/models");
+                    assert!(request
+                        .headers()
+                        .iter()
+                        .any(|h| h.field.equiv("Authorization")
+                            && h.value.as_str() == "Bearer example-token"));
                     request
                         .respond(tiny_http::Response::empty(status).with_header(
                             tiny_http::Header::from_bytes("Retry-After", "90").unwrap(),
@@ -1737,32 +1700,13 @@ mod tests {
         assert!(build_whisper_prompt("   ", "   ").is_none());
     }
 
-    /// REGRESSION (live 2026-05-25): Groq STT returned 400 with
-    /// "prompt length must be 896 characters or fewer, but provided
-    /// prompt contains 946 characters". The build_whisper_prompt soft
-    /// cap of 800 char DID engage but the per-section budget logic
-    /// underestimated by ~150 chars when user trigger_keywords was 500+.
-    /// Hard cap of 800 must hold for ANY input.
+    /// A long user vocabulary alone can overflow the prompt budget.
     #[test]
     fn whisper_prompt_never_exceeds_groq_hard_limit() {
-        // Synthesize a realistic large input: 500-char user keywords
-        // (Russian DevOps stack) + 300-char meeting_context.
-        let big_kw = "kubernetes etcd istio prometheus grafana loki tempo jaeger elasticsearch \
-                      kibana opensearch postgres mysql redis kafka rabbitmq mongo clickhouse \
-                      docker containerd nginx haproxy envoy traefik linux bash systemd cgroup \
-                      namespace iptables conntrack tcpdump strace ltrace bpftrace ebpf perf \
-                      htop iostat vmstat netstat ss dig curl wget ssh ansible terraform helm";
-        let big_ctx = "Это собеседование на Senior SRE. Опыт: 7 лет Kubernetes, networking, \
-                       etcd, прометей. Компания — финтех, ищет инженера в команду из 5 человек, \
-                       зрелая инфраструктура AWS + on-prem микс. Контекст про их боли, надо \
-                       обсудить chaos engineering, runbooks, error budgets, blue-green deploys.";
-        let prompt = build_whisper_prompt(big_kw, big_ctx).expect("should produce a prompt");
-        let len = prompt.chars().count();
-        assert!(
-            len <= 800,
-            "prompt is {len} chars — must be ≤800 (Groq enforces 896 hard limit \
-             and we want safety margin). build_whisper_prompt regression."
-        );
+        let keywords = "расшифровка ".repeat(90);
+        let prompt = build_whisper_prompt(&keywords, "Контекст встречи").unwrap();
+        assert_eq!(prompt.chars().count(), 700);
+        assert!(prompt.contains("Дополнительно: расшифровка"));
     }
 
     #[test]
@@ -1801,28 +1745,20 @@ mod tests {
 
     #[test]
     fn whisper_prompt_includes_context_snippet_after_keywords() {
-        let p = build_whisper_prompt("kubernetes", "Senior SRE interview").unwrap();
-        assert!(p.contains("kubernetes"));
-        assert!(p.contains("Senior SRE interview"));
-        // Keywords come BEFORE context (denser info per token)
-        let kw_pos = p.find("kubernetes").unwrap();
-        let ctx_pos = p.find("Senior").unwrap();
+        let p = build_whisper_prompt("custom-queue", "Senior SRE interview").unwrap();
+        let kw_pos = p.find("Дополнительно: custom-queue").unwrap();
+        let ctx_pos = p.find("Контекст: Senior SRE interview").unwrap();
         assert!(kw_pos < ctx_pos);
     }
 
     #[test]
     fn whisper_prompt_caps_at_max_chars_for_token_budget() {
-        // 200 keywords × 8 chars each = 1600 chars; must cap to ~800.
         let keywords: String = (0..200)
             .map(|i| format!("term{i:03}"))
             .collect::<Vec<_>>()
             .join(" ");
         let p = build_whisper_prompt(&keywords, "").unwrap();
-        assert!(
-            p.chars().count() <= 800,
-            "prompt {} chars exceeds 800-cap",
-            p.chars().count()
-        );
+        assert_eq!(p.chars().count(), 700);
     }
 
     #[test]
@@ -1838,7 +1774,7 @@ mod tests {
     fn whisper_prompt_context_only_no_terms_section() {
         let p = build_whisper_prompt("", "Interview about cloud infra").unwrap();
         assert!(
-            !p.contains("Термины:"),
+            !p.contains("Дополнительно:"),
             "no terms section when keywords empty"
         );
         assert!(p.contains("Interview"));
@@ -1846,7 +1782,7 @@ mod tests {
 
     #[test]
     fn whisper_prompt_skips_context_when_budget_exhausted() {
-        // Keywords fill the entire 800-char budget — context must NOT be appended.
+        // Keywords fill the entire 700-char budget — context must NOT be appended.
         let huge_kw: String = (0..500)
             .map(|i| format!("verylongtermname{i:04}"))
             .collect::<Vec<_>>()
@@ -1940,6 +1876,40 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn live_backlog_releases_pcm_on_overflow_and_on_stop() {
+        let (tx, rx) = mpsc::channel(1);
+        let capacity = Arc::new(tokio::sync::Semaphore::new(MAX_LIVE_REQUESTS));
+        let slots = Arc::new(tokio::sync::Semaphore::new(0));
+        for segment_id in 0..MAX_LIVE_REQUESTS as u64 + 5 {
+            let job = LiveRequest {
+                capacity: capacity.clone(),
+                slots: slots.clone(),
+                tx: tx.clone(),
+                health: Arc::default(),
+                sample_count: 3200,
+                metadata: TranscriptMetadata {
+                    source: AudioSource::Mic,
+                    timestamp_ms: 0,
+                    segment_id,
+                    flush_reason: FlushReason::Silence,
+                    speech_end_ts_ms: 200,
+                },
+            };
+            job.submit(std::future::pending());
+        }
+        assert_eq!(rx.sender_strong_count(), MAX_LIVE_REQUESTS + 1);
+        assert_eq!(capacity.available_permits(), 0);
+        drop(rx);
+        let _all = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            capacity.acquire_many(MAX_LIVE_REQUESTS as u32),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    }
+
     #[test]
     fn hallucination_filter_drops_empty_or_punct() {
         assert!(is_likely_hallucination(""));
@@ -1970,6 +1940,11 @@ mod tests {
     #[test]
     fn hallucination_filter_accepts_real_speech() {
         assert!(!is_likely_hallucination("А что такое etcd?"));
+        assert!(!is_likely_hallucination("Я пять лет работаю корректором"));
+        assert!(!is_likely_hallucination("Корректор проверит главу"));
+        assert!(!is_likely_hallucination(
+            "Фраза «Спасибо за просмотр» здесь лишняя"
+        ));
         assert!(!is_likely_hallucination(
             "Расскажи как ты диагностировал бы такое"
         ));

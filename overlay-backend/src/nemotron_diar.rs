@@ -34,22 +34,25 @@ const WINDOWS_RUNTIME_ARCHIVE_ROOT: &str = "nemo-speech-0.2.0-windows-x86_64-cud
 
 static INSTALL_BUSY: AtomicBool = AtomicBool::new(false);
 
-struct InstallGuard;
+// UI availability must stay cheap. Remember a rejected GGUF until it is
+// replaced or an explicit reinstall verifies it. Never remove user files on
+// a read error or while another worker may be publishing a replacement.
+static REJECTED_MODEL: std::sync::Mutex<Option<(PathBuf, Option<std::time::SystemTime>)>> =
+    std::sync::Mutex::new(None);
 
-impl Drop for InstallGuard {
-    fn drop(&mut self) {
-        INSTALL_BUSY.store(false, Ordering::Release);
-    }
-}
-
-fn try_acquire_install() -> Result<InstallGuard> {
-    if INSTALL_BUSY
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        bail!("установка моделей уже выполняется");
-    }
-    Ok(InstallGuard)
+fn model_present(path: &Path, size: u64) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    meta.is_file()
+        && meta.len() == size
+        && !REJECTED_MODEL
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|(rejected, modified)| {
+                rejected == path && *modified == meta.modified().ok()
+            })
 }
 
 /// Native runtime packages are available on Windows and Linux x86_64.
@@ -136,16 +139,13 @@ pub fn runtime_path() -> Option<PathBuf> {
     resolve_runtime_path(managed.as_deref(), exe_dir)
 }
 
-/// True only when the exact model file exists with size 107012128 and runtime executable exists.
+/// Fast presence check. The worker validates the actual digest before use.
 #[must_use]
 pub fn installed() -> bool {
     let Some(path) = model_path() else {
         return false;
     };
-    let Ok(meta) = std::fs::metadata(&path) else {
-        return false;
-    };
-    if !meta.is_file() || meta.len() != MODEL_SIZE {
+    if !model_present(&path, MODEL_SIZE) {
         return false;
     }
     let Some(runtime) = runtime_path() else {
@@ -156,19 +156,24 @@ pub fn installed() -> bool {
 
 /// Verify exact file size and SHA-256 digest without removing the file.
 fn verify_model_file(path: &Path) -> Result<()> {
+    verify_model_pin(path, MODEL_SIZE, MODEL_SHA256)
+}
+
+fn verify_model_pin(path: &Path, size: u64, digest: &str) -> Result<()> {
     let meta = std::fs::metadata(path).context("read model metadata")?;
-    if meta.len() != MODEL_SIZE {
+    if !meta.is_file() || meta.len() != size {
         bail!(
-            "Nemotron model size mismatch: expected {MODEL_SIZE}, got {}",
+            "Nemotron model size mismatch: expected {size}, got {}",
             meta.len()
         );
     }
-    use sha2::{Digest, Sha256};
-    let bytes = std::fs::read(path).context("read model to verify digest")?;
-    let got = crate::download::hex(&Sha256::digest(&bytes));
-    if !got.eq_ignore_ascii_case(MODEL_SHA256) {
+    let got = crate::local_ai::sha256_hex_of(path).context("read model to verify digest")?;
+    let mut rejected = REJECTED_MODEL.lock().unwrap_or_else(|p| p.into_inner());
+    if !got.eq_ignore_ascii_case(digest) {
+        *rejected = Some((path.to_owned(), meta.modified().ok()));
         bail!("Nemotron model digest mismatch; reinstall the model");
     }
+    *rejected = None;
     Ok(())
 }
 
@@ -287,7 +292,7 @@ fn ensure_runtime_installed(
 /// runtime on demand if it is not already present).
 /// Verifies size and SHA-256 before committing and reuses verified existing files.
 pub fn install(cancel: &AtomicBool, on: &dyn Fn(crate::diar_install::DiarProgress)) -> Result<()> {
-    let _guard = try_acquire_install()?;
+    let _guard = crate::diar_install::try_acquire_install(&INSTALL_BUSY)?;
 
     let dest = model_path().context("Nemotron model path unavailable")?;
     let dest_dir = dest.parent().context("model directory unavailable")?;
@@ -376,6 +381,7 @@ pub fn install(cancel: &AtomicBool, on: &dyn Fn(crate::diar_install::DiarProgres
             let _ = std::fs::remove_file(&tmp);
         })
         .with_context(|| "commit Nemotron model")?;
+    *REJECTED_MODEL.lock().unwrap_or_else(|p| p.into_inner()) = None;
 
     on(crate::diar_install::DiarProgress::AllInstalled);
     Ok(())
@@ -595,7 +601,6 @@ fn parse_rttm(reader: impl BufRead, duration_ms: i64) -> Result<(Vec<DiarSegment
             || start < 0.0
             || length <= 0.0
             || (start + length) * 1000.0 > duration_ms as f64 + 20.0
-            || fields[7].is_empty()
         {
             bail!("invalid RTTM segment");
         }
@@ -638,6 +643,22 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn same_size_digest_failure_enables_reinstall_without_removing_the_file() {
+        let root = tempfile::tempdir().unwrap();
+        let model = root.path().join("test.gguf");
+        std::fs::write(&model, b"abc").unwrap();
+        let expected = crate::local_ai::sha256_hex_of(&model).unwrap();
+        std::fs::write(&model, b"abd").unwrap();
+        assert!(model_present(&model, 3));
+        assert!(verify_model_pin(&model, 3, &expected).is_err());
+        assert!(!model_present(&model, 3));
+        assert!(model.is_file());
+        std::fs::write(&model, b"abc").unwrap();
+        verify_model_pin(&model, 3, &expected).unwrap();
+        assert!(model_present(&model, 3));
+    }
 
     fn create_fake_runtime(bin_dir: &Path) -> PathBuf {
         std::fs::create_dir_all(bin_dir).unwrap();
