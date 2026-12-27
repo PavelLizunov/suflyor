@@ -72,6 +72,9 @@ class ScriptedSocket:
         self.pending.append(dict(t="prop", win="settings", name=name, value=value))
 
     def recv(self, _size):
+        if self.fault == "eof after settings" and self.models:
+            self.now += 1
+            return b""
         if not self.pending:
             self.now += 1
             raise socket.timeout
@@ -103,6 +106,7 @@ class GigaamSmokeTest(unittest.TestCase):
             ("bad type", "invalid stt-gigaam-installing"),
             ("replacement", "missing stt-provider-index"),
             ("no restore", "did not restore the saved GigaAM model"),
+            ("eof after settings", "suflyord closed the smoke socket"),
         ):
             with self.subTest(fault=fault), self.assertRaisesRegex(SystemExit, message):
                 self.run_smoke(ScriptedSocket(fault))

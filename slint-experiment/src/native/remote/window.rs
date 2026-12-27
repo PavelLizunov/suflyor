@@ -71,6 +71,8 @@ pub fn focus(id: isize) -> Result<(), Error> {
 pub fn foreground(_id: isize) -> bool {
     false
 }
+// The bar stays on its own layer. TileLayer binds the layer directly to
+// SettingsWindow's always-on-top switch, including after reconnect.
 pub fn pin(_id: isize, _on: bool) -> Result<(), Error> {
     Ok(())
 }

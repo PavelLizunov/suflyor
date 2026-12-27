@@ -19,11 +19,13 @@ def unquote(line):
 
 
 def parse(text):
-    entries, key, field = {}, None, None
+    entries, field = {}, None
     current = {"msgid": "", "msgstr": ""}
 
     def flush():
         if current["msgid"] and current["msgstr"]:
+            if current["msgid"] in entries:
+                raise SystemExit(f"duplicate .po msgid: {current['msgid']}")
             entries[current["msgid"]] = current["msgstr"]
 
     for raw in text.splitlines():

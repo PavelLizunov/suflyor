@@ -1713,7 +1713,7 @@ export component SettingsWindow inherits Window {
                                 ? (root.tera-install-phase != 0 ? 164px : root.tera-installing ? 145px : 107px)
                                 : (root.tera-install-phase != 0 ? 128px : 108px);
                         Text {
-                            text: @tr("Experimental neural voice TeraTTS v2 (RU and EN). Downloads about 370 MB on demand. Until it is installed, reading uses Piper; speaker detection always uses Piper.");
+                            text: @tr("Experimental TeraTTS v2 voices for Russian and English. Downloads about 370 MB on demand. Piper reads aloud until installation finishes. Speaker detection is configured separately.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -4911,7 +4911,7 @@ export component SettingsWindow inherits Window {
                         }
                         if root.stt-provider-index == 1 && (root.stt-gigaam-model-index != 0 || Platform.is-linux) : Text {
                             text: root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
-                                : @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
+                                : @tr("On Linux, GigaAM v3 can use an NVIDIA GPU when CUDA acceleration is available and enabled. Otherwise it runs on the CPU.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;

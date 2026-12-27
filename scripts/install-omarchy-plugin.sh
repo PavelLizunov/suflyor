@@ -137,7 +137,7 @@ for name in speech-gpu nemotron; do
 done
 
 # A fresh source URL avoids Qt retaining old nested types in the shared shell.
-# The full source tree is versioned together, while the stable root owns assets.
+# The stable manifest points into a versioned copy with its own runtime and assets.
 ui_revision="$(find "$root/omarchy-plugin" -type f -name '*.qml' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 ui_name="ui-$ui_revision"
 cp -R "$root/omarchy-plugin" "$staging"

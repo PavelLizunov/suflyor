@@ -31,7 +31,10 @@ use super::{
     try_acquire_mic, ComponentHandle, OverlayBarWindow, Rc, RefCell, SettingsWindow, SharedString,
     WindowRegistry, WizardWindow,
 };
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{
+    atomic::{AtomicBool, AtomicU64, Ordering},
+    Arc,
+};
 
 #[cfg(any(not(target_os = "macos"), not(feature = "remote-ui")))]
 #[path = "wizard/guided.rs"]
@@ -295,8 +298,11 @@ pub(crate) fn wire_wizard_steps(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let attempts = Arc::new(AtomicU64::new(0));
         win.on_ai_test_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            let attempts = attempts.clone();
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
             w.set_ai_level(-1);
             w.set_ai_detail(SharedString::from(""));
             let (endpoint, ui_is_ru) = {
@@ -335,6 +341,9 @@ pub(crate) fn wire_wizard_steps(
                     Err(e) => (4, super::status_copy::check_not_started(ui_is_ru, &e)),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
+                    if attempts.load(Ordering::Relaxed) != attempt {
+                        return;
+                    }
                     if let Some(w) = wr.upgrade() {
                         w.set_ai_level(lvl);
                         w.set_ai_detail(SharedString::from(msg));
@@ -348,8 +357,11 @@ pub(crate) fn wire_wizard_steps(
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
+        let attempts = Arc::new(AtomicU64::new(0));
         win.on_stt_test_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
+            let attempts = attempts.clone();
+            let attempt = attempts.fetch_add(1, Ordering::Relaxed) + 1;
             w.set_stt_level(-1);
             w.set_stt_detail(SharedString::from(""));
             let backend = cfg_c.read().stt_backend();
@@ -380,6 +392,9 @@ pub(crate) fn wire_wizard_steps(
                     Err(e) => (4, super::status_copy::check_not_started(ui_is_ru, &e)),
                 };
                 let _ = slint::invoke_from_event_loop(move || {
+                    if attempts.load(Ordering::Relaxed) != attempt {
+                        return;
+                    }
                     if let Some(w) = wr.upgrade() {
                         w.set_stt_level(lvl);
                         w.set_stt_detail(SharedString::from(msg));

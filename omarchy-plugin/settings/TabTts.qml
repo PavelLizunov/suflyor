@@ -101,7 +101,7 @@ Column {
       visible: root.engine === 1
       spacing: Style.space(6)
       C.SettingsCaption {
-        text: root.service ? root.service.tr("Experimental neural voice TeraTTS v2 (RU and EN). Downloads about 370 MB on demand. Until it is installed, reading uses Piper; speaker detection always uses Piper.", []) : ""
+        text: root.service ? root.service.tr("Experimental TeraTTS v2 voices for Russian and English. Downloads about 370 MB on demand. Piper reads aloud until installation finishes. Speaker detection is configured separately.", []) : ""
         font.pixelSize: Style.font.body
       }
       C.StatusLine {

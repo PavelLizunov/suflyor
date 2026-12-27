@@ -159,12 +159,14 @@ def gen_window(name, api, out):
     out.append(f'        let base = RemoteBase::new("{name}")?;')
     out.append(f"        let inner = Rc::new({name}Inner {{ base, props: Default::default(), callbacks: Default::default() }});")
     out.append("        register(inner.base.id(), Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>);")
-    out.append("        inner.base.send_snapshot(inner.snapshot());")
+    out.append("        super::send(inner.snapshot());")
     out.append("        Ok(Self(inner))")
     out.append("    }")
     for p, spec in props.items():
         ty = rust_ty(spec["type"])
         out.append(f"    pub fn set_{snake(p)}(&self, value: {ty}) {{")
+        if (name, p) == ("TileWindow", "blocks"):
+            out.append("        super::reset_tile_selection(self);")
         out.append(f'        self.0.base.send_prop("{p}", value.to_json());')
         out.append(f"        self.0.props.borrow_mut().{snake(p)} = value;")
         out.append("    }")
@@ -200,7 +202,6 @@ def gen_window(name, api, out):
             raise SystemExit(f"{name}.{f} returns a value: add it to PURE")
         else:
             out.append(f'        self.0.base.send_invoke("{f}", vec![{args_json}]);')
-            out.append("        Default::default()")
         out.append("    }")
     out.append("}")
     out.append("")

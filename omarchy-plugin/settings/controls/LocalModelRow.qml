@@ -51,18 +51,10 @@ Rectangle {
     }
     WrapBlock {
       visible: root.busy
-      Rectangle {
+      SuflyorDownloadProgress {
         visible: root.progressVisible
-        width: parent.width
-        height: Style.space(6)
-        radius: height / 2
+        progress: root.progress
         color: Qt.alpha(Commons.Color.foreground, 0.15)
-        Rectangle {
-          width: parent.width * Math.max(0, Math.min(1, root.progress))
-          height: parent.height
-          radius: parent.radius
-          color: Commons.Color.accent
-        }
       }
       SettingsButton {
         text: root.service ? root.service.tr("Cancel", []) : ""

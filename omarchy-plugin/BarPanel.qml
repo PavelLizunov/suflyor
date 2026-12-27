@@ -1,7 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
-import Quickshell.Wayland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
@@ -26,7 +25,6 @@ Ui.Panel {
   readonly property bool stopping: !!service && !!service.userStopped && ready
   readonly property bool failed: !!service && !!service.daemonFailed && !ready && !stopped
   readonly property bool activeView: ready && !stopping
-  readonly property bool bootstrap: p("bootstrap-mode", false)
   readonly property bool compact: p("compact-bar", false)
   readonly property bool sessionActive: p("timer-active", false)
   readonly property bool recording: p("mic-recording", false) || p("sys-recording", false)
@@ -96,14 +94,6 @@ Ui.Panel {
     : !sessionActive && !recording && (p("status-text", "idle") === "recording" || p("status-text", "idle") === "mic only") ? Commons.Color.muted
     : p("status-tone", "neutral") === "danger" || p("status-tone", "neutral") === "warning" ? Commons.Color.urgent
     : p("status-tone", "neutral") === "ok" || p("status-tone", "neutral") === "info" ? Commons.Color.accent : Commons.Color.muted
-  readonly property int micPermission: p("mic-permission-state", 0)
-  readonly property int micCapture: p("mic-capture-state", 0)
-  readonly property string bootstrapMicText: micPermission === 3
-    ? (micCapture === 1 ? tr("Mic live") : micCapture === 2 ? tr("Mic failed") : tr("Start mic"))
-    : micPermission === 4 ? tr("Requesting...")
-    : micPermission === 1 || micPermission === 2 ? tr("Mic denied") : tr("Allow mic")
-  readonly property color bootstrapMicColor: micPermission === 1 || micPermission === 2 || micCapture === 2
-    ? Commons.Color.urgent : Commons.Color.accent
 
   function dismissLock() {
     root.localLockOpen = false
@@ -256,33 +246,9 @@ Ui.Panel {
               onClicked: root.startApp()
             }
           }
-          // Bootstrap is deliberately exclusive: never expose dead audio/AI controls.
           Column {
             width: parent.width
-            visible: root.activeView && root.bootstrap
-            enabled: root.ready
-            spacing: Style.spacing.rowGap
-            Readout { width: parent.width; text: root.tr("Suflyor for macOS"); font.bold: true }
-            Readout { width: parent.width; text: root.tr("Native overlay ready; product features are being connected.") }
-            Bar.ButtonsRow {
-              Action {
-                text: root.bootstrapMicText
-                selected: root.micCapture === 1
-                foreground: root.bootstrapMicColor
-                iconText: "\u{f036c}"
-                onClicked: root.fire("mic-toggle-clicked")
-              }
-              Action { text: root.tr("Ask"); iconText: "\u{f03eb}"; onClicked: root.fire("text-ask-clicked") }
-            }
-            Bar.ButtonsRow {
-              Action { text: root.tr("AI setup"); iconText: "\u{f0493}"; onClicked: root.fire("open-settings-clicked") }
-              Action { text: root.tr("Quit"); iconText: "\u{f05ad}"; accent: Commons.Color.urgent; onClicked: root.quitApp() }
-            }
-          }
-
-          Column {
-            width: parent.width
-            visible: root.activeView && !root.bootstrap
+            visible: root.activeView
             enabled: root.ready
             spacing: Style.spacing.md
 
@@ -595,7 +561,7 @@ Ui.Panel {
           Ui.PanelSeparator { visible: root.activeView }
           Readout {
             width: parent.width
-            visible: root.activeView && !root.bootstrap && text !== ""
+            visible: root.activeView && text !== ""
             text: root.p("active-stack", "") + (root.p("tok-per-sec", "") !== "" ? " · " + root.p("tok-per-sec", "") : "")
             color: Commons.Color.accent
             font.pixelSize: Style.font.caption
@@ -604,7 +570,7 @@ Ui.Panel {
           Flow {
             width: parent.width
             spacing: Style.spacing.controlGap
-            visible: root.activeView && !root.bootstrap && !root.compact
+            visible: root.activeView && !root.compact
             Readout { visible: root.p("app-memory", "") !== ""; text: root.tr("App RAM") + " " + root.p("app-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
             Readout { visible: root.p("mlx-memory", "") !== ""; text: root.tr("MLX") + " " + root.p("mlx-memory", ""); color: Commons.Color.muted; font.pixelSize: Style.font.caption }
           }
@@ -634,7 +600,7 @@ Ui.Panel {
             }
           }
           Readout {
-            visible: root.activeView && !root.bootstrap && !root.compact && root.p("ai-streaming", false)
+            visible: root.activeView && !root.compact && root.p("ai-streaming", false)
             text: root.tr("AI streaming")
             color: Commons.Color.accent
             font.pixelSize: Style.font.caption

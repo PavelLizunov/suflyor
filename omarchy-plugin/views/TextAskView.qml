@@ -12,9 +12,10 @@ Item {
   function set(name, value) { if (win && service) service.client.set(win.winId, name, value) }
   function call(name, args) { if (win && service) service.client.call(win.winId, name, args || []) }
   function tr(text, args) { return service ? service.tr(text, args || []) : "" }
+  readonly property string question: p("query", "").trim()
   function submit() {
-    if (p("query", "") === "") return
-    call("submitted", [p("query", "")])
+    if (!question) return
+    call("submitted", [question])
     set("query", "")
   }
   Accessible.name: root.tr("Suflyor — question")
@@ -45,7 +46,7 @@ Item {
         Layout.alignment: Qt.AlignTop
         iconText: "\uf1d8"
         text: root.tr("Send")
-        enabled: root.p("query", "") !== ""
+        enabled: root.question !== ""
         selected: true
         onClicked: root.submit()
       }
