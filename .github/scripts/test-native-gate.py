@@ -130,6 +130,14 @@ class NativeGateTests(unittest.TestCase):
         self.stage("overlay-backend/src/lib.rs")
         self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("-ListOnly"))
 
+    def test_missing_manual_base_uses_head_and_includes_untracked_changes(self):
+        self.stage("README.md")
+        path = self.root / "slint-experiment/ui/example.slint"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        result = self.inspect("manual", "-Base", "missing")
+        self.assertIn("tier=targeted files=2 crates=slint-experiment", result)
+
     def test_utf8_paths_in_staged_and_untracked_changes(self):
         self.stage("overlay-backend/src/словарь.rs")
         self.assertIn("crates=overlay-backend", self.gate("-ListOnly"))

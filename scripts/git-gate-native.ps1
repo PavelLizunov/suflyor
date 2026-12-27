@@ -52,7 +52,7 @@ elseif ($Stage -eq 'push') {
         $diffArguments = @($Base, $PushTip)
     }
     else {
-        & git.exe rev-parse --verify $Base *> $null
+        & git.exe rev-parse --verify --quiet --end-of-options $Base > $null
         if ($LASTEXITCODE -eq 0) { $diffArguments = @("$Base...HEAD") }
         else {
             $emptyTree = @() | & git.exe hash-object -t tree --stdin
@@ -62,7 +62,7 @@ elseif ($Stage -eq 'push') {
     }
 }
 else {
-    & git.exe rev-parse --verify $Base *> $null
+    & git.exe rev-parse --verify --quiet --end-of-options $Base > $null
     if ($LASTEXITCODE -ne 0) { $Base = 'HEAD' }
     # Manual/classify includes staged and unstaged working-tree changes.
     $diffArguments = @($Base)

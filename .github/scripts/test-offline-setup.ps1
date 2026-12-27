@@ -11,7 +11,7 @@ function curl.exe {
     [IO.File]::WriteAllText($args[$args.IndexOf('-o')+1], '<html>not a vocabulary</html>')
 }
 function Get-NetTCPConnection {
-    if ($state.busy) { return @{LocalPort=8080;LocalAddress='127.0.0.1';OwningProcess=50} }
+    if ($state.busy) { return [pscustomobject]@{LocalPort=8080;LocalAddress='127.0.0.1';OwningProcess=50} }
     if ($state.process) { [pscustomobject]@{LocalPort=$state.port;LocalAddress='127.0.0.1';OwningProcess=42} }
 }
 function Get-Process {
