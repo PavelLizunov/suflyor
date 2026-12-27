@@ -107,8 +107,7 @@ pub(in super::super) fn open_palette(
     // ephemeral — spawned per F4 — so it just reads at construction).
     apply_scheme_palette(&win, global_scheme());
 
-    // Phase C — wire palette to real overlay_backend::kb::search.
-    // Initial load: show top 20 entries (popular/first in cache).
+    // Empty queries show the palette's search hint.
     let initial = kb_to_palette_results(&kb::search("", 20));
     win.set_results(slint::ModelRc::new(slint::VecModel::from(initial)));
 
@@ -166,13 +165,7 @@ pub(in super::super) fn open_palette(
             return;
         };
 
-        // Spawn a read-only tile with the result content via the shared helper
-        // (also used by the session archive). Phase C — wire to real kb::get for
-        // the full body; fall back to the preview if the key isn't found
-        // (defensive — the result came from kb::search).
-        let body = kb::get(result.key.as_str())
-            .map_or_else(|| result.preview.to_string(), |e| e.body.clone());
-        let md = format!("# {}\n\n{body}\n", result.heading_or_key());
+        let md = format!("# {}\n\n{}\n", result.heading_or_key(), result.full_body());
         spawn_content_tile(
             result.title.as_str(),
             &format!("kb · {}", p.invoke_source_label(result.source.clone())),
@@ -239,9 +232,15 @@ fn preview_line(body: &str) -> String {
 /// tile title from being blank when an entry has just a key.
 trait PaletteResultExt {
     fn heading_or_key(&self) -> String;
+    fn full_body(&self) -> &str;
 }
 
 impl PaletteResultExt for PaletteResult {
+    fn full_body(&self) -> &str {
+        kb::get_in_source(self.key.as_str(), self.source.as_str())
+            .map_or(self.preview.as_str(), |e| e.body.as_str())
+    }
+
     fn heading_or_key(&self) -> String {
         if self.title.is_empty() {
             self.key.to_string()
@@ -254,6 +253,20 @@ impl PaletteResultExt for PaletteResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selected_result_opens_the_body_from_its_source() {
+        let rows = kb_to_palette_results(&kb::search("helm", 2));
+        assert_eq!(rows.len(), 2);
+        for (source, content) in [
+            ("glossary", "Package manager"),
+            ("commands", "helm upgrade"),
+        ] {
+            assert!(rows
+                .iter()
+                .any(|row| row.source.as_str() == source && row.full_body().contains(content)));
+        }
+    }
 
     #[test]
     fn preview_keeps_dots_inside_commands_and_paths() {

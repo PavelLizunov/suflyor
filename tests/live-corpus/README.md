@@ -1,22 +1,16 @@
 # Live regression corpus
 
-Структурированные тесты overlay-mvp против реальных interview-видео.
+Корпус для ручной проверки распознавания речи и реакции «Суфлёра» на вопросы.
 
-## Workflow
+## Как проверить интервью
 
-```
-1. Вы выбираете YouTube-видео собеседования
-        ↓
-2. Шлёте URL → я генерирую cases/<id>/ground-truth.json
-        ↓
-3. Вы запускаете app, проигрываете видео (system audio → A50 Stream Out)
-        ↓
-4. Stop → копируете последний journal из %APPDATA%\overlay-mvp\sessions\
-        ↓
-5. cargo run --bin journal-eval -- <journal.jsonl> tests/live-corpus/cases/<id>/ground-truth.json
-        ↓
-6. Markdown-отчёт в stdout: что Whisper не распознал, какие вопросы detector пропустил
-```
+1. Выберите тестовое видео и подготовьте `cases/<id>/ground-truth.json` по образцу ниже.
+2. Запустите запись в «Суфлёре», воспроизведите видео с захватом системного звука и завершите сеанс.
+3. Сравните распознанные фразы и решения о показе подсказок с эталоном. На Windows журнал сеанса обычно лежит в `%APPDATA%\suflyor\sessions`. В старой установке он может остаться в `%APPDATA%\overlay-mvp\sessions`.
+4. Запишите пропущенные термины, вопросы и лишние срабатывания в локальный отчёт. Храните личные журналы вне репозитория.
+
+Утилита `journal-eval` удалена вместе с прежним приложением на Tauri.
+Пример отчёта ниже показывает, как сравнивать результаты вручную.
 
 ## Структура
 
@@ -31,8 +25,7 @@ tests/live-corpus/
         ├── source.md                 ← URL, описание, почему этот ролик
         └── runs/
             ├── 2026-05-24/
-            │   ├── journal.jsonl     ← копия из %APPDATA%
-            │   └── report.md         ← результат eval
+            │   └── report.md         ← пример обезличенного отчёта
             └── 2026-05-25/...
 ```
 
@@ -61,9 +54,9 @@ tests/live-corpus/
 }
 ```
 
-Считается ✅ если `canonical` ИЛИ любой `alias` встретился (case-insensitive substring) в любой транскрибированной строке.
+Засчитайте термин, если `canonical` ИЛИ любой `alias` встретился (case-insensitive substring) в любой транскрибированной строке.
 
-Если совпал alias — в отчёте будет ⚠️ "matched only as alias" — Whisper фонетизировал термин, можно добавить в `trigger_keywords` config или в Whisper prompt.
+Если совпал только вариант из `aliases`, отметьте это отдельно.
 
 ### `expected_triggers[]`
 
@@ -74,7 +67,10 @@ tests/live-corpus/
 }
 ```
 
-Eval ищет detector_decision event где `text` содержит `text_match` (case-insensitive). Если такой есть И `triggered=true` — ✅. Если есть, но `triggered=false` — detector пропустил. Если такой строки в транскрипте вообще нет — это либо Whisper зажевал, либо VAD не активировался.
+Найдите в журнале событие `detector_decision`, где поле `text` содержит
+`text_match` без учёта регистра. Сравните `triggered` с `must_trigger`.
+Если события нет, проверьте, попала ли фраза в `transcript_line`.
+Отдельно отметьте отсутствующие в расшифровке фразы.
 
 ### `expected_quiet[]`
 
@@ -82,27 +78,9 @@ Eval ищет detector_decision event где `text` содержит `text_match
 ["угу", "ну вот так", "конечно"]
 ```
 
-False-positive guard. Если detector триггерил на строке содержащей одну из этих фраз — был зря потраченный AI запрос. В реальном собеседовании такие фразы регулярны и не должны разогревать Haiku.
+Если такая фраза вызвала подсказку без вопроса, запишите её как ложное срабатывание.
 
-## Запуск eval
-
-```bash
-cd src-tauri
-cargo run --bin journal-eval -- \
-  "%APPDATA%\overlay-mvp\sessions\2026-05-24_15-30-12_abc123.jsonl" \
-  ..\tests\live-corpus\cases\001-k8s-basics\ground-truth.json \
-  > ..\tests\live-corpus\cases\001-k8s-basics\runs\2026-05-24\report.md
-```
-
-В Windows PowerShell:
-
-```powershell
-$session = "$env:APPDATA\overlay-mvp\sessions\<имя файла>.jsonl"
-$gt = "..\tests\live-corpus\cases\001-k8s-basics\ground-truth.json"
-cargo run --bin journal-eval -- $session $gt | Out-File -Encoding utf8 report.md
-```
-
-## Что в отчёте
+## Пример отчёта прежней утилиты
 
 ```markdown
 # Eval · `001-k8s-basics` — K8s основы
@@ -133,15 +111,33 @@ cargo run --bin journal-eval -- $session $gt | Out-File -Encoding utf8 report.md
 
 ## Когда добавлять новый кейс
 
-Любой раз когда нашли неприятный edge case:
-- Конкретный термин который Whisper переиначивает → добавьте в `expected_terms`
-- Конкретный тип вопроса который detector пропускает → добавьте в `expected_triggers`
-- Регулярная "тихая" реплика которая случайно триггерит → в `expected_quiet`
+- Термин, который распознаётся с ошибкой, добавьте в `expected_terms`.
+- Пропущенный вопрос добавьте в `expected_triggers`.
+- Фразу, на которую приложение зря показало подсказку, добавьте в `expected_quiet`.
 
-Корпус — это **спецификация что должен уметь app**. Каждый зелёный run = регрессий не было.
+## Импорт субтитров
 
-## Подготовка YouTube транскрипта
+Из корня репозитория можно импортировать один файл или каталог целиком.
 
-YouTube → видео → кнопка "..." под видео → "Показать транскрипт" → копируйте весь текст с тайм-кодами → пришлите мне.
+```bash
+python3 tests/live-corpus/tools/fetch-transcripts.py --from-file talk.vtt --video-id demo-1
+python3 tests/live-corpus/tools/fetch-transcripts.py --from-dir subtitles
+```
 
-Альтернатива: `yt-dlp --write-auto-subs --skip-download --sub-format vtt <URL>` → шлёте .vtt файл.
+Поддерживаются VTT, SRT, текст с отметками времени из YouTube и JSON со
+списком фрагментов с полями `start`, `duration`, `text`. Импортёр сохраняет
+`transcript.txt` и `transcript.json` в `tests/live-corpus/cases/raw/<id>/`.
+В режиме каталога имя файла без расширения становится идентификатором.
+Индекс `manifest.json` пропускается.
+
+Если в каталоге есть `talk.srt` и `talk.vtt`, импорт остановится до записи.
+Импортируйте их отдельно с разными `--video-id`. Каждый идентификатор должен
+быть именем одного подкаталога. Повторная загрузка тех же данных допустима.
+Для замены данных выберите новое имя. Индекс сохраняет прежние записи и
+пополняется успешно обработанными файлами.
+
+Автономные проверки используют вымышленные данные во временных каталогах.
+
+```bash
+python3 -B -m unittest discover -s tests/live-corpus/tools
+```

@@ -3424,9 +3424,6 @@ Performance expert (Netflix → Intel). Book "Systems Performance". Tools + meth
 ## use-tool
 Brendan Gregg's checklist applying USE method per resource.
 
-## ai-ml-glossary-divider
-The following are ML/AI terms commonly relevant in tech interviews.
-
 ## ml-supervised
 Training with labeled data. Predict label from features. Regression (continuous) or classification (discrete).
 
@@ -3894,8 +3891,9 @@ Tree of feature splits. Interpretable, weak alone. Foundation for forests + boos
 
 ## shell-or-operator — || (OR)
 `cmd1 || cmd2` — runs `cmd2` ONLY if `cmd1` failed (exit code != 0).
-Short-circuit: if first succeeds, second is skipped. Common idiom:
-`mkdir foo || exit 1` (abort if mkdir fails), `grep ERROR log || echo OK`.
+For example, `mkdir foo || exit 1` aborts the script if directory creation fails.
+Check the status before reporting a clean log. `grep ERROR log` returns 1
+when there are no matches and a value greater than 1 on a read error.
 
 ## shell-and-operator — && (AND)
 `cmd1 && cmd2` — runs `cmd2` ONLY if `cmd1` succeeded (exit code = 0).
@@ -3908,16 +3906,17 @@ non-zero = failure (1 generic, 127 command-not-found, 130 Ctrl+C/SIGINT,
 137 SIGKILL/OOM, 143 SIGTERM). Check after: `cmd; if [ $? -ne 0 ]; then ...`.
 
 ## shell-set-e — set -e
-Bash strict mode option: exit on any error. Equivalent to adding `|| exit`
-after every command. Combine with `set -u` (no undefined vars) and
-`set -o pipefail` (any failure in a pipeline kills the whole). Idiom:
-`set -euo pipefail` at top of scripts.
+Bash `errexit` normally exits the script when a command or pipeline fails.
+Exceptions include tests in `if`, `while` and `until`, commands before the
+final `&&` or `||` in a list, and pipelines inverted with `!`.
+In `set -euo pipefail`, `-u` checks unset variables and `pipefail` changes
+how Bash determines a pipeline's exit status.
 
 ## shell-pipefail
-`set -o pipefail` — without this, `false | true` succeeds (only last cmd
-matters). With pipefail, exit code = first non-zero in the pipe. Catches
-silent failures: `grep ERROR log | wc -l` would lie about "0 errors" if
-grep itself crashed.
+Bash normally returns the status of the last command in a pipeline.
+With `set -o pipefail`, the pipeline returns the rightmost non-zero status,
+or zero if all commands succeed. For example, `(exit 2) | (exit 3) | true`
+returns 3 with `pipefail` and 0 without it.
 
 ## systemd-restart-on-failure
 `Restart=on-failure` in unit file = auto-restart if process exits with

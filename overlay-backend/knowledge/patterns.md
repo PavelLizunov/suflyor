@@ -142,8 +142,8 @@ Parser: split on `\n## `.
 **Examples:** Cassandra, DynamoDB, Riak.
 
 ## quorum
-**Pattern:** Operations require majority. W + R > N for strong consistency (with N total replicas).
-**Variants:** Majority quorum (N/2+1), sloppy quorum (relax during partition).
+**Pattern:** For a fixed set of N replicas, W + R > N guarantees that every read quorum of size R intersects every write quorum of size W. Strong consistency also requires a protocol for ordering writes and resolving versions on reads.
+**Variants:** A majority requires floor(N/2) + 1 replicas. A sloppy quorum may use substitutes during a partition and lose the intersection guarantee.
 
 ## two-phase-commit — 2pc
 **Pattern:** Coordinator says "prepare", participants vote, coordinator commits if all yes.
@@ -345,7 +345,7 @@ Parser: split on `\n## `.
 **Use cases:** Git, BitTorrent, Cassandra anti-entropy.
 
 ## crdt-counter
-**Pattern:** Conflict-free Replicated Data Type. Each node increments local counter. Merge = sum.
+**Pattern:** In a state-based grow-only counter (G-Counter), each replica increments its own component. Merge by taking the maximum for each component. Read the value by summing the merged components. Merging the same state twice leaves the total unchanged.
 **Examples:** Riak counters, Redis CRDTs.
 
 ## crdt-set
@@ -453,8 +453,8 @@ Aggregated business-ready datasets.
 **Examples:** Consul, etcd, K8s DNS + Service abstraction.
 
 ## client-side-load-balancing
-**Pattern:** Client picks backend (vs LB picking). No SPOF. Latency-aware.
-**Examples:** gRPC client-side, K8s Service via kube-proxy.
+**Pattern:** The client discovers backend addresses and selects one for each request.
+**Examples:** gRPC with `round_robin`, or a client that balances across Pod addresses returned by DNS for a Kubernetes headless Service. For a ClusterIP Service, the cluster network selects the backend.
 
 ## server-side-load-balancing
 **Pattern:** Client talks to LB. LB picks backend.
@@ -1047,7 +1047,7 @@ Aggregated business-ready datasets.
 
 ## algorithm-quorum-design
 **N replicas, W writes acked, R reads acked.**
-- W + R > N → strong consistency
+- W + R > N guarantees read/write quorum intersection for a fixed replica set. With N=3, W=2, R=2, one reply can still be stale. The read protocol must reconcile versions and handle concurrent writes.
 - W=N → no fault tolerance writes
 - R=1, W=1 → highest availability, lowest consistency
 **Tunable per query (Cassandra ONE/QUORUM/ALL).**

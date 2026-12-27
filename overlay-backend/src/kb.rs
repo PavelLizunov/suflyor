@@ -2,17 +2,15 @@
 //!
 //! Files in `overlay-backend/knowledge/*.md` are pulled into the binary at
 //! compile time via `include_str!`. Each file is split on `\n## ` headings into
-//! `KBEntry`s. A small in-memory inverted index makes case-insensitive
-//! substring search fast enough to call on every keystroke (<5ms for
-//! ~2000 entries).
+//! `KBEntry`s. Search scans the cached entries and ranks matches by field.
 //!
 //! Counts as of v1: ~1300 glossary + ~120 commands + ~180 patterns ≈
 //! 1600 atomic entries. Static, replaces nothing — the existing 53
 //! `Snippet` library (in `config.rs`) continues to ship as user-editable
 //! instant-expanders.
 //!
-//! Three sources, exposed to UI as a `source` tag on each result so users
-//! can filter (e.g. "show only commands for /k8s").
+//! Keys can repeat across the three sources. The palette carries the source
+//! tag alongside the key so it can open the exact result.
 
 use serde::Serialize;
 use std::sync::OnceLock;
@@ -118,13 +116,14 @@ fn parse(md: &str, source: &'static str) -> Vec<KBEntry> {
         let mut kept: Vec<&str> = Vec::new();
         for line in raw_body.lines() {
             let t = line.trim_start();
-            if t.to_lowercase().starts_with("aliases:") {
-                if let Some(idx) = t.find(':') {
-                    for a in t[idx + 1..].split(',') {
-                        let a = a.trim().to_lowercase();
-                        if a.chars().count() >= 2 {
-                            aliases.push(a);
-                        }
+            if let Some((_, values)) = t
+                .split_once(':')
+                .filter(|(label, _)| label.eq_ignore_ascii_case("aliases"))
+            {
+                for a in values.split(',') {
+                    let a = a.trim().to_lowercase();
+                    if a.chars().count() >= 2 {
+                        aliases.push(a);
                     }
                 }
             } else {
@@ -135,17 +134,9 @@ fn parse(md: &str, source: &'static str) -> Vec<KBEntry> {
         if body.is_empty() {
             continue;
         }
-        let heading_lower = heading.to_lowercase();
-        let body_lower = body.to_lowercase();
-        out.push(KBEntry {
-            key,
-            heading: heading.to_string(),
-            body,
-            source,
-            heading_lower,
-            body_lower,
-            aliases,
-        });
+        let mut entry = KBEntry::new(key, heading.to_string(), body, source);
+        entry.aliases = aliases;
+        out.push(entry);
     }
     out
 }
@@ -159,8 +150,7 @@ fn parse(md: &str, source: &'static str) -> Vec<KBEntry> {
 ///   4. Body contains query (case-insensitive)
 ///
 /// `limit` caps result count; query is trimmed + lowercased before match.
-/// Empty query returns empty. Returns owned `KBEntry`s (cheap clone — just
-/// strings, and the underlying str data is `'static`).
+/// Empty queries return no results. Only the selected entries are cloned.
 pub fn search(query: &str, limit: usize) -> Vec<KBEntry> {
     // Cap query length to prevent DoS / accidental megabyte paste via the
     // search box — every char extends the contains() scan over body_lower.
@@ -224,11 +214,17 @@ pub fn search(query: &str, limit: usize) -> Vec<KBEntry> {
         .collect()
 }
 
-/// Get a single entry by exact key (case-insensitive). Used by `/keyname`
-/// palette to instantly resolve a known shortcut without ranking overhead.
+/// Return the first exact match across sources, ignoring key case.
 pub fn get(key: &str) -> Option<&'static KBEntry> {
     let q = key.trim().to_lowercase();
     all().iter().find(|e| e.key == q)
+}
+
+/// Resolve a search result in its original source, even if another source
+/// defines the same key.
+pub fn get_in_source(key: &str, source: &str) -> Option<&'static KBEntry> {
+    let q = key.trim().to_lowercase();
+    all().iter().find(|e| e.source == source && e.key == q)
 }
 
 /// Build a compact reference block from KB entries whose KEY appears as a whole
@@ -265,8 +261,7 @@ pub fn reference_for(query: &str, max_entries: usize, max_chars: usize) -> Optio
                 if a.chars().count() < 4 {
                     return false;
                 }
-                let subs: Vec<&str> = a.split_whitespace().collect();
-                !subs.is_empty() && subs.iter().all(|w| tokens.contains(w))
+                a.split_whitespace().all(|word| tokens.contains(word))
             });
         if matched {
             let block = format!("### {}\n{}\n\n", e.heading, e.body);
@@ -362,11 +357,18 @@ mod tests {
         assert!(glossary >= 1000, "glossary {glossary} below floor 1000");
         assert!(commands >= 100, "commands {commands} below floor 100");
         assert!(patterns >= 100, "patterns {patterns} below floor 100");
-        // sanity: source tags are correctly populated
-        let by_source: std::collections::HashSet<_> = entries.iter().map(|e| e.source).collect();
-        assert!(by_source.contains("glossary"));
-        assert!(by_source.contains("commands"));
-        assert!(by_source.contains("patterns"));
+    }
+
+    #[test]
+    fn parse_extracts_aliases_without_changing_display_or_search_text() {
+        let rows = parse(
+            "# Intro\n## Term — heading\nBody\n  ALiAses: ТЕСТ, two words, , x\nПример: строка\n",
+            "glossary",
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].aliases, ["тест", "two words"]);
+        assert_eq!(rows[0].body, "Body\nПример: строка");
+        assert_eq!(rows[0].body_lower, "body\nпример: строка");
     }
 
     /// Parser robustness: each entry has non-empty key, heading, body, and
@@ -397,17 +399,15 @@ mod tests {
         );
     }
 
-    /// Search ranks "starts-with" above plain body containment.
     #[test]
-    fn search_prefix_beats_body_substring() {
-        // "tcp" should rank before some unrelated entry that happens to mention "tcp" in its body
-        let results = search("tcp", 10);
-        assert!(!results.is_empty());
-        let first_key = &results[0].key;
-        assert!(
-            first_key == "tcp" || first_key.starts_with("tcp"),
-            "expected tcp-prefixed entry first, got '{first_key}'"
-        );
+    fn search_prefix_beats_heading_and_body_substrings() {
+        // "autovacuum" occurs earlier in the glossary and "journalctl"
+        // contains "--vacuum-size" in the body. No exact "vacu" key exists.
+        let rows = search("vacu", 20);
+        let keys: Vec<_> = rows.iter().map(|e| e.key.as_str()).collect();
+        assert_eq!(keys.first(), Some(&"vacuum"));
+        assert!(keys.contains(&"autovacuum"));
+        assert!(keys.contains(&"journalctl"));
     }
 
     /// `get()` returns the entry for known key, None for unknown.
@@ -454,50 +454,37 @@ mod tests {
         }
     }
 
-    /// Query length cap — pathological 50k-char paste must not stall the
-    /// search loop. (Pre-fix: 1700 KB body comparisons each over 50k chars
-    /// = O(85M char ops) per keystroke.)
     #[test]
     fn search_truncates_oversized_query() {
-        // 110 000 chars of "kubernetes " — the truncated query becomes
-        // "kubernetes kubernetes ..." up to MAX_QUERY_CHARS, which is too
-        // long to match any KB heading/body. The point is the search MUST
-        // complete fast regardless of input size.
-        let huge = "kubernetes ".repeat(10_000);
-        let start = std::time::Instant::now();
-        let _ = search(&huge, 5);
-        let elapsed_ms = start.elapsed().as_millis();
-        // Pre-cap on a debug build this would take many seconds; cap +
-        // pre-lowered fields keep it well under a second.
-        assert!(
-            elapsed_ms < 500,
-            "search took {elapsed_ms}ms — query cap or body cache broken?"
-        );
+        let body = get("kubernetes").map_or("", |entry| entry.body.as_str());
+        let query = |len| {
+            let mut text: String = body.chars().take(len).collect();
+            assert_eq!(text.chars().count(), len);
+            text.push_str(&"x".repeat(50_000));
+            text
+        };
+        // The first extra character must be ignored only after character 200.
+        let rows = search(&query(200), 5);
+        assert_eq!(rows.first().map(|e| e.key.as_str()), Some("kubernetes"));
+        assert!(search(&query(199), 5).is_empty());
     }
 
-    /// Normal-sized query against the same content still returns the
-    /// expected exact-key hit — the truncation logic doesn't kick in.
     #[test]
-    fn search_normal_query_works_unchanged() {
-        let results = search("kubernetes", 5);
-        assert!(!results.is_empty(), "no results for 'kubernetes'");
-        assert_eq!(results[0].key, "kubernetes");
-    }
-
-    /// Each glossary entry's key shouldn't clash with another entry's
-    /// key within glossary (would be a duplicate definition).
-    #[test]
-    fn no_duplicate_keys_within_glossary() {
-        let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
-        let mut dups = Vec::new();
-        for e in all().iter().filter(|e| e.source == "glossary") {
-            if !seen.insert(&e.key) {
-                dups.push(e.key.clone());
-            }
+    fn each_search_key_is_unique_within_its_source() {
+        let mut seen = std::collections::HashSet::new();
+        for entry in all() {
+            assert!(
+                seen.insert((entry.source, &entry.key)),
+                "duplicate key {} in {}",
+                entry.key,
+                entry.source
+            );
         }
-        assert!(
-            dups.is_empty(),
-            "duplicate glossary keys: {dups:?} — would silently shadow earlier definitions"
+        assert_eq!(get("helm").map(|e| e.source), Some("glossary"));
+        assert_eq!(
+            get_in_source("HELM", "commands").map(|e| e.source),
+            Some("commands")
         );
+        assert!(get_in_source("helm", "patterns").is_none());
     }
 }
