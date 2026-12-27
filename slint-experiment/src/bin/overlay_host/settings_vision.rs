@@ -132,6 +132,12 @@ fn vision_test_endpoint(
         provider == vision_provider_index_from_id(&cfg.vision_provider),
         "selection changed"
     );
+    if cfg!(target_os = "macos") && provider == 6 {
+        anyhow::ensure!(
+            super::settings_ai::MlxRole::Vision(w.get_mlx_vision_model_index()).enabled(cfg),
+            "selection changed"
+        );
+    }
     if !matches!(provider, 2 | 3) {
         return Ok(cfg.vision_endpoint());
     }
@@ -189,13 +195,14 @@ pub(crate) fn wire_vision_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         win.on_vision_provider_changed(move |idx| {
+            if let Some(w) = weak.upgrade() {
+                w.set_vision_test_result(SharedString::default());
+                super::settings_ai::refresh_mlx_activity(&w, &cfg_c.read());
+            }
             // Selecting the catalog entry does not start or route to MLX. The
             // explicit Vision enable button owns that state change.
             if cfg!(target_os = "macos") && idx == 6 {
                 return;
-            }
-            if let Some(w) = weak.upgrade() {
-                w.set_vision_test_result("".into());
             }
             if idx == 1 {
                 let Some(window) = weak.upgrade() else {
@@ -292,6 +299,7 @@ pub(crate) fn wire_vision_settings(
             }
             if let Some(w) = weak.upgrade() {
                 super::settings_ai::invalidate_pending_server(&w);
+                super::settings_ai::refresh_mlx_activity(&w, &snap);
                 if saved_provider != provider || direct_same.is_some() {
                     w.set_vision_provider_index(vision_provider_index_from_id(&saved_provider));
                 }
@@ -396,10 +404,12 @@ pub(crate) fn wire_vision_settings(
                 (vision_test_endpoint(&w, &c), c.ui_is_ru())
             };
             let Ok(ep) = endpoint else {
-                w.set_vision_test_result(SharedString::from(if ui_is_ru {
-                    "Проверьте адрес сервера и выбранную модель."
-                } else {
-                    "Check the server address and selected model."
+                let mlx = cfg!(target_os = "macos") && w.get_vision_provider_index() == 6;
+                w.set_vision_test_result(SharedString::from(match (mlx, ui_is_ru) {
+                    (true, true) => "Сначала включите выбранную модель для снимков экрана.",
+                    (true, false) => "Enable the selected screenshot model first.",
+                    (false, true) => "Проверьте адрес сервера и выбранную модель.",
+                    (false, false) => "Check the server address and selected model.",
                 }));
                 return;
             };
@@ -455,6 +465,7 @@ pub(crate) fn wire_vision_settings(
                 };
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak_res.upgrade() {
+                        super::settings_ai::refresh_mlx_activity(&w, &shared.read());
                         if attempts.load(Ordering::Relaxed) != attempt
                             || w.get_vision_test_result().as_str() != checking
                         {

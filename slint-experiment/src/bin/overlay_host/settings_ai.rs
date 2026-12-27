@@ -20,6 +20,67 @@ pub(crate) use settings_server::open_discovered_server;
 #[cfg(not(target_os = "macos"))]
 pub(crate) use settings_server::open_server_form;
 
+/// The same resident Gemma can serve both cards, but enabling one route
+/// does not opt the other into MLX. The dropdown alone is a preview.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MlxRole {
+    Text(i32),
+    Vision(i32),
+}
+
+impl MlxRole {
+    pub(super) fn model(self) -> &'static str {
+        match self {
+            Self::Text(0) => overlay_backend::mlx_install::DEFAULT_TEXT_MODEL,
+            Self::Text(_) => overlay_backend::mlx_install::GEMMA4_MODEL,
+            Self::Vision(0) => overlay_backend::mlx_install::DEFAULT_VISION_MODEL,
+            Self::Vision(_) => overlay_backend::mlx_install::GEMMA4_MODEL,
+        }
+    }
+
+    pub(super) fn route(self, cfg: &overlay_backend::config::Config) -> (&str, &str) {
+        match self {
+            Self::Text(_) => (&cfg.ai_provider, &cfg.ai_mlx_model),
+            Self::Vision(_) => (&cfg.vision_provider, &cfg.vision_mlx_model),
+        }
+    }
+
+    pub(super) fn enabled(self, cfg: &overlay_backend::config::Config) -> bool {
+        matches!(self, Self::Text(0 | 1) | Self::Vision(0 | 1))
+            && self.route(cfg) == ("mlx", self.model())
+    }
+
+    pub(super) fn active(
+        self,
+        cfg: &overlay_backend::config::Config,
+        resident: Option<&str>,
+    ) -> bool {
+        self.enabled(cfg) && resident == Some(self.model())
+    }
+}
+
+pub(super) fn clear_mlx_text_check(window: &SettingsWindow) {
+    #[cfg(target_os = "macos")]
+    MACOS_LOCAL_DRAFT_GEN.fetch_add(1, Ordering::SeqCst);
+    window.set_ai_local_test_result(SharedString::default());
+    if window.get_vision_provider_index() == 1 {
+        window.set_vision_test_result(SharedString::default());
+    }
+}
+
+pub(super) fn refresh_mlx_activity(window: &SettingsWindow, cfg: &overlay_backend::config::Config) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let resident = overlay_backend::mlx_runtime::selected_model();
+    window.set_mlx_text_active(
+        MlxRole::Text(window.get_mlx_text_model_index()).active(cfg, resident.as_deref()),
+    );
+    window.set_mlx_vision_active(
+        MlxRole::Vision(window.get_mlx_vision_model_index()).active(cfg, resident.as_deref()),
+    );
+}
+
 #[cfg(target_os = "macos")]
 #[derive(Clone)]
 struct MacLocalDraft {
@@ -328,6 +389,7 @@ pub(crate) fn verify_and_apply_macos_local(
                         .unwrap_or_else(|| vec![c.ai_local_model.clone()]);
                     let picked_idx = model_list_index(&list, &c.ai_local_model);
                     w.set_ai_provider_index(1);
+                    refresh_mlx_activity(&w, &c);
                     w.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.as_str()));
                     w.set_ai_local_bearer_input(SharedString::default());
                     *MACOS_DRAFT_KEY_URL
@@ -1581,6 +1643,11 @@ pub(crate) fn wire_ai_settings(
             if let Some(window) = weak.upgrade() {
                 window.set_ai_bridge_test_result(SharedString::default());
                 window.set_direct_apply_status(SharedString::default());
+                #[cfg(target_os = "macos")]
+                if idx == 4 {
+                    clear_mlx_text_check(&window);
+                    refresh_mlx_activity(&window, &cfg_c.read());
+                }
             }
             // Selecting the catalog entry only reveals it; activation stays
             // behind the explicit "Enable for text" action.
@@ -1711,6 +1778,7 @@ pub(crate) fn wire_ai_settings(
             }
             if let Some(window) = weak.upgrade() {
                 window.set_ai_provider_index(idx);
+                refresh_mlx_activity(&window, &cfg_c.read());
                 window.set_openai_provider_active(provider == "openai");
                 window.set_anthropic_provider_active(provider == "anthropic");
                 #[cfg(any(windows, target_os = "linux"))]
