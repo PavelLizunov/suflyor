@@ -11,11 +11,6 @@
 //! SECURITY: the STT test-result tile keeps generic messages so
 //! no `base_url` / LAN IP leaks into a screen-shared Settings window. The endpoint
 //! resolves via `cfg.stt_backend()` exactly as before.
-//!
-//! NOTE: this extraction imports the parent crate-root via `use super::*;`
-//! (reaching `SettingsWindow` / `SharedString` / the `diag!` macro / the
-//! `overlay_backend` config + stt helpers). That is intentional for the move;
-//! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
 use overlay_backend::{config::Config, local_ai::GigaamV4Precision};
 use std::path::{Path, PathBuf};
@@ -104,10 +99,20 @@ fn gigaam_model_index(path: &Path) -> i32 {
     }
 }
 
+fn selected_v3_folder(current: &Path, fallback: impl FnOnce() -> Option<PathBuf>) -> PathBuf {
+    if current.as_os_str().is_empty() {
+        fallback().unwrap_or_default()
+    } else {
+        current.to_owned()
+    }
+}
+
 fn v3_picker_dir(cfg: &overlay_backend::config::Config) -> PathBuf {
     let current = Path::new(cfg.stt_gigaam_dir.trim());
     if gigaam_model_index(current) == 0 {
-        return installed_gigaam_dir(&cfg.stt_gigaam_dir).unwrap_or_else(|| current.to_owned());
+        // An explicit selection is the path used for recognition. A managed
+        // fallback is useful only when there is no selected folder.
+        return selected_v3_folder(current, || installed_gigaam_dir(&cfg.stt_gigaam_dir));
     }
     installed_gigaam_dir(&cfg.stt_gigaam_v3_custom_dir)
         .filter(|dir| gigaam_model_index(dir) == 0)
@@ -131,11 +136,12 @@ fn show_gigaam_state(w: &SettingsWindow, cfg: &overlay_backend::config::Config) 
         w.set_stt_gigaam_installed(precision.installed_in(&dir));
         w.set_stt_gigaam_custom(false);
     } else {
-        let dir = v3_picker_dir(cfg);
+        let input = w.get_stt_gigaam_dir_input();
+        let dir = Path::new(input.trim());
         let installed =
-            !dir.as_os_str().is_empty() && overlay_backend::local_ai::gigaam_model_present(&dir);
+            !dir.as_os_str().is_empty() && overlay_backend::local_ai::gigaam_model_present(dir);
         w.set_stt_gigaam_installed(installed);
-        w.set_stt_gigaam_custom(installed && is_custom_gigaam_dir(&dir));
+        w.set_stt_gigaam_custom(installed && is_custom_gigaam_dir(dir));
     }
 }
 
@@ -319,6 +325,9 @@ fn test_matches_editor(w: &SettingsWindow, config: &Config) -> bool {
     if w.get_stt_provider_index() != stt_provider_index(&config.stt_provider) {
         return false;
     }
+    if config.stt_provider == "gigaam" && w.get_stt_gigaam_model_index() == 0 {
+        return w.get_stt_gigaam_dir_input().trim() == config.stt_gigaam_dir.trim();
+    }
     if config.stt_provider != "whisper" {
         return true;
     }
@@ -368,6 +377,7 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
             w.set_stt_gigaam_install_progress(0.0);
             w.set_stt_gigaam_install_done(SharedString::from("0"));
             let precision = selected_v4(w.get_stt_gigaam_model_index());
+            let initial_input = w.get_stt_gigaam_dir_input().to_string();
             // Reuse an installed custom v3 folder through the same validation
             // as Save. The managed installer must never write to that folder.
             let folder = folder.or_else(|| {
@@ -459,13 +469,25 @@ pub(crate) fn wire_stt_settings(win: &SettingsWindow, cfg: &overlay_backend::con
                     GIGAAM_INSTALL_RUNNING.store(false, Ordering::Release);
                     let Some(w) = weak_done.upgrade() else { return };
                     w.set_stt_gigaam_installing(false);
-                    w.set_stt_gigaam_install_cancelled(cancelled);
-                    w.set_stt_gigaam_install_failed(result.is_err() && !cancelled);
-                    if result.is_ok() {
-                        w.set_stt_provider_index(1);
-                        populate_gigaam_model(&w, &cfg_state.read());
+                    // Another settings surface can change the saved route after
+                    // activation but before this event reaches the UI.
+                    let current = cfg_state.read();
+                    let changed = (
+                        current.stt_provider.as_str(),
+                        current.stt_gigaam_dir.as_str(),
+                    ) != (previous.0.as_str(), previous.1.as_str());
+                    w.set_stt_gigaam_install_cancelled(cancelled && !changed);
+                    w.set_stt_gigaam_install_failed(result.is_err() && !cancelled && !changed);
+                    if result.is_ok() || changed {
+                        let draft = w.get_stt_gigaam_dir_input();
+                        w.set_stt_provider_index(stt_provider_index(&current.stt_provider));
+                        populate_gigaam_model(&w, &current);
+                        if draft.as_str() != initial_input {
+                            w.set_stt_gigaam_dir_input(draft);
+                            show_gigaam_state(&w, &current);
+                        }
                     } else {
-                        show_gigaam_state(&w, &cfg_state.read());
+                        show_gigaam_state(&w, &current);
                     }
                 });
             });
@@ -776,6 +798,26 @@ mod tests {
         assert_eq!(
             format_mebibytes(GigaamV4Precision::Int4.download_bytes()),
             "145"
+        );
+    }
+
+    #[test]
+    fn a_missing_explicit_speech_folder_does_not_change_to_a_managed_copy() {
+        let managed = || Some(PathBuf::from("managed"));
+        assert_eq!(
+            selected_v3_folder(Path::new(""), managed),
+            Path::new("managed")
+        );
+        let missing = Path::new("example-unavailable-folder");
+        assert_eq!(selected_v3_folder(missing, managed), missing);
+        let config = Config {
+            stt_provider: "gigaam".into(),
+            stt_gigaam_dir: "  example-unavailable-folder  ".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            v3_picker_dir(&config),
+            Path::new("example-unavailable-folder")
         );
     }
 

@@ -23,6 +23,36 @@ pub(crate) mod subscription;
 #[path = "settings_voice/zonos.rs"]
 pub(crate) mod zonos;
 
+fn piper_selected(c: &overlay_backend::config::Config) -> bool {
+    !byo::uses_online_voice(c)
+        && !c.uses_zonos_tts()
+        && overlay_backend::tts::parse_engine(&c.tts_engine)
+            == overlay_backend::tts::EngineKind::Piper
+}
+
+fn installed_piper_choice(
+    c: &overlay_backend::config::Config,
+    voices: &[overlay_backend::tts::VoiceInfo],
+) -> Option<String> {
+    use overlay_backend::tts::{
+        format_voice_ref, parse_voice_ref, pick_voice_id, EngineKind, VoiceRef,
+    };
+    if !piper_selected(c) {
+        return None;
+    }
+    let voice = parse_voice_ref(&c.tts_voice);
+    let saved = if voice.engine == EngineKind::Piper {
+        voice.id.as_str()
+    } else {
+        ""
+    };
+    let id = pick_voice_id(voices, saved)?;
+    Some(format_voice_ref(&VoiceRef {
+        engine: EngineKind::Piper,
+        id,
+    }))
+}
+
 fn reject_locked_edit(win: &SettingsWindow, cfg: &overlay_backend::config::Config) -> bool {
     if !super::tile_copy::subscription_tts::changes_locked(cfg) {
         return false;
@@ -400,8 +430,7 @@ pub(crate) fn wire_voice_settings(
                 || subscription::is_open()
                 || byo::selected(&w)
                 || zonos::is_draft()
-                || cfg_install.read().uses_zonos_tts()
-                || byo::uses_online_voice(&cfg_install.read())
+                || !piper_selected(&cfg_install.read())
                 || reject_locked_edit(&w, &cfg_install.read())
             {
                 return; // already running
@@ -454,61 +483,35 @@ pub(crate) fn wire_voice_settings(
                         w.set_tts_install_phase(8); // generic failure
                         return;
                     }
-                    if subscription::is_open()
-                        || byo::selected(&w)
-                        || zonos::is_draft()
-                        || cfg_t.read().uses_zonos_tts()
-                        || byo::uses_online_voice(&cfg_t.read())
-                        || reject_locked_edit(&w, &cfg_t.read())
-                        || overlay_backend::tts::parse_engine(&cfg_t.read().tts_engine)
-                            != overlay_backend::tts::EngineKind::Piper
-                    {
+                    if subscription::is_open() || byo::selected(&w) || zonos::is_draft() {
                         return;
                     }
-                    // Success — refresh the chooser from the freshly-installed
-                    // voices, select the first, and warm the sidecar so 🔊 is
-                    // prompt without restarting.
-                    let voices = overlay_backend::tts::voices(ru);
-                    let names: Vec<SharedString> = voices
-                        .iter()
-                        .map(|v| SharedString::from(v.name.as_str()))
-                        .collect();
-                    w.set_tts_available(!voices.is_empty());
-                    w.set_tts_voice_names(ModelRc::new(VecModel::from(names)));
-                    w.set_tts_voice_index(0);
-                    // NB: don't overwrite the phase here — install_voices already
-                    // set the final phase 6 (all installed) / 7 (partial) via the
-                    // progress callback (it ran just before this).
-                    if let Some(first) = voices.first() {
-                        // Persist the selection so a restart resolves to the SAME
-                        // voice the live session is now playing (not just whatever
-                        // pick_voice_id would prefer). RC17: store the
-                        // namespaced reference (`piper:<dir>`).
-                        let namespaced = overlay_backend::tts::format_voice_ref(
-                            &overlay_backend::tts::VoiceRef {
-                                engine: overlay_backend::tts::EngineKind::Piper,
-                                id: first.id.clone(),
-                            },
-                        );
-                        {
-                            let mut c = cfg_t.write();
-                            if reject_locked_edit(&w, &c)
-                                || byo::uses_online_voice(&c)
-                                || c.uses_zonos_tts()
-                            {
-                                return;
-                            }
-                            let mut next = c.clone();
-                            next.tts_voice = namespaced.clone();
-                            if overlay_backend::config::save(&next).is_err() {
-                                super::settings_controller::populate_tts_voices(&w, &c);
-                                w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
-                                return;
-                            }
-                            *c = next;
-                        }
-                        overlay_backend::tts::set_voice(&namespaced);
+                    // Use the current choice, which can change while the packs
+                    // download. A Piper completion never publishes another
+                    // engine's availability or changes its selected voice.
+                    let voices = overlay_backend::tts::voices(cfg_t.read().ui_is_ru());
+                    let mut c = cfg_t.write();
+                    if reject_locked_edit(&w, &c) || !piper_selected(&c) {
+                        return;
                     }
+                    let Some(namespaced) = installed_piper_choice(&c, &voices) else {
+                        w.set_tts_install_phase(8);
+                        super::settings_controller::populate_tts_voices(&w, &c);
+                        return;
+                    };
+                    if c.tts_voice != namespaced {
+                        let mut next = c.clone();
+                        next.tts_voice = namespaced.clone();
+                        if overlay_backend::config::save(&next).is_err() {
+                            super::settings_controller::populate_tts_voices(&w, &c);
+                            w.set_tts_test_status(tts_unavailable_status(c.ui_is_ru()).into());
+                            return;
+                        }
+                        *c = next;
+                    }
+                    super::settings_controller::populate_tts_voices(&w, &c);
+                    drop(c);
+                    overlay_backend::tts::set_voice(&namespaced);
                     overlay_backend::tts::warm();
                 });
             });
@@ -660,6 +663,32 @@ pub(crate) fn wire_voice_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn piper_download_follows_a_later_voice_or_engine_selection() {
+        let voices = ["irina", "other"].map(|id| overlay_backend::tts::VoiceInfo {
+            id: id.into(),
+            name: id.into(),
+        });
+        let mut cfg = overlay_backend::config::Config {
+            tts_engine: "piper".into(),
+            tts_voice: "piper:other".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            installed_piper_choice(&cfg, &voices).as_deref(),
+            Some("piper:other")
+        );
+        cfg.tts_voice.clear();
+        assert_eq!(
+            installed_piper_choice(&cfg, &voices).as_deref(),
+            Some("piper:irina")
+        );
+        cfg.tts_engine = "tera".into();
+        assert_eq!(installed_piper_choice(&cfg, &voices), None);
+        cfg.tts_engine = overlay_backend::zonos::ENGINE.into();
+        assert_eq!(installed_piper_choice(&cfg, &voices), None);
+    }
 
     #[test]
     fn preset_rate_round_trips() {
