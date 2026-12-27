@@ -870,6 +870,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             std::time::Duration::from_millis(1500),
             move || {
                 if let Some(o) = weak_tps.upgrade() {
+                    status_copy::refresh_speech_accelerator(&o, &cfg_tps);
                     let is_ru = cfg_tps.read().ui_is_ru();
                     let label = ai_perf_label(
                         ai::latest_request_perf(),

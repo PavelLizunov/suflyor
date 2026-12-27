@@ -12,11 +12,6 @@
 //! SECURITY: the vision test-result tile keeps generic messages so
 //! no `base_url` / LAN IP leaks into a screen-shared Settings window. The
 //! endpoint resolves via `cfg.vision_endpoint()` exactly as before.
-//!
-//! NOTE: this extraction imports the parent crate-root via `use super::*;`
-//! (reaching `SettingsWindow` / `SharedString` / the `diag!` macro / the
-//! `overlay_backend` config + ai helpers). That is intentional for the move;
-//! imports narrow in a later pass.
 use super::{ComponentHandle, SettingsWindow, SharedString};
 use slint::Model;
 
@@ -229,7 +224,7 @@ pub(crate) fn wire_vision_settings(
             let (leaving_mlx, text_uses_mlx) = {
                 let current = cfg_c.read();
                 (
-                    current.vision_provider == "mlx" && provider != "mlx",
+                    current.vision_provider == "mlx",
                     current.ai_provider == "mlx",
                 )
             };
@@ -549,11 +544,8 @@ pub(crate) fn wire_vision_settings(
             w.set_diar_install_status(SharedString::default());
         });
     }
-    // ===== Speaker-diarization models — download-on-demand install button =====
-    // Two SHA-pinned models (~32 MB) on a worker thread, mirroring the OCR/voice
-    // installers. Once installed, «Определить говорящих» in the transcript window is
-    // enabled. Status is a Rust-set RU string (the DiarProgress variants carry a
-    // label); the error line is GENERIC (no path leak).
+    // Legacy and Nemotron use the same progress events. Resolve the display
+    // language on delivery so an open Settings window can change language.
     {
         let weak = win.as_weak();
         win.on_diar_install_clicked(move || {
@@ -570,24 +562,19 @@ pub(crate) fn wire_vision_settings(
                     "pyannote"
                 });
             w.set_diar_installing(true);
-            w.set_diar_install_status(slint::SharedString::from("Подготовка…"));
+            w.set_diar_install_status(diar_progress(None, w.get_ui_language_index() == 0).into());
             let weak_done = w.as_weak();
             std::thread::spawn(move || {
                 let weak_cb = weak_done.clone();
                 let on = move |p: overlay_backend::diar_install::DiarProgress| {
-                    use overlay_backend::diar_install::DiarProgress;
-                    let msg = match p {
-                        DiarProgress::AlreadyInstalled(l) => format!("{l} — уже установлено"),
-                        DiarProgress::Downloading(l) => format!("Скачивание: {l}…"),
-                        DiarProgress::Verifying(l) => format!("Проверка: {l}…"),
-                        DiarProgress::Unpacking(l) => format!("Распаковка: {l}…"),
-                        DiarProgress::ModelFailed(l) => format!("Не скачалось: {l}"),
-                        DiarProgress::AllInstalled => "Модели установлены".to_string(),
-                    };
                     let weak_in = weak_cb.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = weak_in.upgrade() {
-                            w.set_diar_install_status(slint::SharedString::from(msg));
+                            if w.get_diar_installing() {
+                                w.set_diar_install_status(
+                                    diar_progress(Some(&p), w.get_ui_language_index() == 0).into(),
+                                );
+                            }
                         }
                     });
                 };
@@ -601,19 +588,61 @@ pub(crate) fn wire_vision_settings(
                         return;
                     };
                     w.set_diar_installing(false);
-                    if result.is_err() {
-                        w.set_diar_install_status(slint::SharedString::from(
-                            "Не удалось установить — проверьте интернет и повторите.",
-                        ));
+                    let ready = overlay_backend::diarize::engine_ready(engine);
+                    w.set_diar_models_installed(ready);
+                    if result.is_err() || !ready {
+                        w.set_diar_install_status(
+                            diar_install_failed(w.get_ui_language_index() == 0).into(),
+                        );
                     } else {
-                        w.set_diar_models_installed(overlay_backend::diarize::engine_ready(engine));
-                        // Clear the status so the localized @tr("Speaker models are
-                        // installed.") confirmation renders (not the RU progress literal).
-                        w.set_diar_install_status(slint::SharedString::default());
+                        // The translated confirmation is shown once the files are ready.
+                        w.set_diar_install_status(SharedString::default());
                     }
                 });
             });
         });
+    }
+}
+
+fn diar_progress(
+    progress: Option<&overlay_backend::diar_install::DiarProgress>,
+    ru: bool,
+) -> String {
+    use overlay_backend::diar_install::DiarProgress::*;
+    let model = |label: &str| match (label, ru) {
+        ("Сегментация речи", true) => "сегментация речи",
+        ("Сегментация речи", false) => "speech segmentation",
+        ("Голосовые эмбеддинги", true) => "различение голосов",
+        ("Голосовые эмбеддинги", false) => "voice identification",
+        ("Nemotron-3-Diarization", _) => "Nemotron-3-Diarization",
+        ("Nemotron runtime", true) => "компоненты Nemotron",
+        ("Nemotron runtime", false) => "Nemotron runtime",
+        (_, true) => "модель",
+        (_, false) => "model",
+    };
+    match (progress, ru) {
+        (None, true) => "Подготовка…".into(),
+        (None, false) => "Preparing…".into(),
+        (Some(AlreadyInstalled(label)), true) => format!("Уже установлено — {}", model(label)),
+        (Some(AlreadyInstalled(label)), false) => format!("Already installed — {}", model(label)),
+        (Some(Downloading(label)), true) => format!("Скачивание — {}…", model(label)),
+        (Some(Downloading(label)), false) => format!("Downloading {}…", model(label)),
+        (Some(Verifying(label)), true) => format!("Проверка — {}…", model(label)),
+        (Some(Verifying(label)), false) => format!("Verifying {}…", model(label)),
+        (Some(Unpacking(label)), true) => format!("Распаковка — {}…", model(label)),
+        (Some(Unpacking(label)), false) => format!("Unpacking {}…", model(label)),
+        (Some(ModelFailed(label)), true) => format!("Ошибка установки — {}", model(label)),
+        (Some(ModelFailed(label)), false) => format!("Could not install {}", model(label)),
+        (Some(AllInstalled), true) => "Завершение установки…".into(),
+        (Some(AllInstalled), false) => "Finishing installation…".into(),
+    }
+}
+
+fn diar_install_failed(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось установить модели. Проверьте подключение и свободное место на диске, затем повторите попытку."
+    } else {
+        "Could not install the models. Check your connection and free disk space, then try again."
     }
 }
 
@@ -622,6 +651,28 @@ mod tests {
     use super::{
         same_choice_available, same_choice_direct_provider, vision_provider_index_from_id,
     };
+
+    #[test]
+    fn speaker_model_progress_follows_the_current_ui_language() {
+        use overlay_backend::diar_install::DiarProgress::*;
+        assert_eq!(super::diar_progress(None, false), "Preparing…");
+        assert_eq!(super::diar_progress(None, true), "Подготовка…");
+        for event in [
+            AlreadyInstalled("Сегментация речи".into()),
+            Downloading("Голосовые эмбеддинги".into()),
+            Verifying("Nemotron-3-Diarization".into()),
+            Unpacking("Nemotron runtime".into()),
+            ModelFailed("Голосовые эмбеддинги".into()),
+            AllInstalled,
+        ] {
+            let en = super::diar_progress(Some(&event), false);
+            let ru = super::diar_progress(Some(&event), true);
+            assert!(!en.chars().any(|ch| ('А'..='я').contains(&ch)));
+            assert!(ru.chars().any(|ch| ('А'..='я').contains(&ch)));
+        }
+        assert!(super::diar_install_failed(true).contains("Не удалось"));
+        assert!(super::diar_install_failed(false).contains("Could not install"));
+    }
 
     #[test]
     fn same_choice_reuses_the_direct_api_profile() {

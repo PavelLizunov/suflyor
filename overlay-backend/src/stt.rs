@@ -25,8 +25,7 @@ const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this plat
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_v4;
 
-/// Private cfg-selected shim isolating the Windows/macOS `transcribe-rs` GigaAM
-/// dependency. Other targets keep the same shape but fail explicitly.
+/// Isolate the transcribe-rs dependency on supported desktop platforms.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_shim {
     use std::path::Path;
@@ -181,6 +180,35 @@ fn load_gigaam(dir: &str) -> Result<gigaam_shim::Model> {
 fn public_gigaam_load_error(_error: anyhow::Error, public_message: &'static str) -> anyhow::Error {
     log::warn!("GigaAM load failed");
     anyhow::anyhow!(public_message)
+}
+
+/// Runtime selection for GigaAM v3. A provider can delegate individual
+/// operators to the CPU. This is not a measurement of hardware utilisation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GigaamAccelerator {
+    Cpu,
+    DirectMl,
+    CoreMl,
+    Cuda,
+}
+
+/// Read the same selection used by the loader, including its explicit CPU
+/// fallback. Before startup configures a provider there is no selection yet.
+#[must_use]
+pub fn gigaam_accelerator() -> Option<GigaamAccelerator> {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    {
+        use transcribe_rs::OrtAccelerator;
+        match transcribe_rs::get_ort_accelerator() {
+            OrtAccelerator::CpuOnly => Some(GigaamAccelerator::Cpu),
+            OrtAccelerator::DirectMl => Some(GigaamAccelerator::DirectMl),
+            OrtAccelerator::CoreMl => Some(GigaamAccelerator::CoreMl),
+            OrtAccelerator::Cuda => Some(GigaamAccelerator::Cuda),
+            _ => None,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    None
 }
 
 /// Select the ONNX Runtime execution provider for the in-process GigaAM model.
