@@ -1,17 +1,14 @@
 use super::*;
+#[path = "archive_actions.rs"]
+mod actions;
+#[cfg(all(test, feature = "remote-ui"))]
+pub(crate) use actions::tests::archive_callbacks_never_redirect_an_action_after_sqlite_reorders_the_rows as check_remote_archive;
+use actions::Action;
 #[path = "archive_storage.rs"]
 mod storage;
 
-/// v0.14.0 — PROCESS-GLOBAL one-job-at-a-time guard for archive re-transcription.
-///
-/// The per-window `retranscribe-busy` Slint property drives this window's UI
-/// (button hidden + progress shown), but it dies with the window: closing the
-/// archive mid-job then re-opening it builds a FRESH `ArchiveWindow` whose
-/// property starts `false`, which would let a second `retranscribe_and_summarize`
-/// spawn while the first still runs (N× the ~230 MB/channel WAV load + a
-/// duplicate Summary tile). This static outlives any single window, so a
-/// close+reopen still sees the running job. One `try_acquire` pairs with exactly
-/// one `release` in the worker's completion path. (Same pattern as `MIC_BUSY`.)
+/// Survives closing the window mid-job. A per-window progress indicator
+/// cannot prevent a second transcription or deletion after reopening.
 static RETRANSCRIBE_BUSY: AtomicBool = AtomicBool::new(false);
 
 // ============================================================================
@@ -53,7 +50,9 @@ pub(in super::super) fn open_archive(
     {
         let slot = archive_ref.borrow();
         if let Some(existing) = slot.as_ref() {
-            existing.set_confirm_delete_index(-1); // F2: never reopen onto a stale confirm overlay
+            existing.invoke_delete_cancelled();
+            existing.invoke_resummary_cancelled();
+            existing.set_stt_is_cloud(!cfg.read().stt_is_local());
             let _ = existing.show();
             if let Ok(hwnd) = grab_hwnd(existing.window()) {
                 focus_window(hwnd);
@@ -85,8 +84,7 @@ pub(in super::super) fn open_archive(
     // can't be frozen mid-write as "crashed".
     // Gated on the same toggle as the launch sweep + stop-index, so disabling
     // the archive in Settings really stops ALL catalog writes (review #2).
-    // Live session id — skipped by reindex AND guarded from delete (ТЗ2a). One
-    // compute, reused by both.
+    // The sweep takes a snapshot. Actions check the live id again at dispatch.
     let active_id = current_active_session_id(slint_rt);
     // The catalog open, the initial list, AND the reindex SWEEP (read_dir + parse
     // + index of every new journal) all block, so they run on a worker thread; the
@@ -95,9 +93,10 @@ pub(in super::super) fn open_archive(
     // click that arrives before the open finishes is a graceful no-op, and a failed
     // open leaves the slot empty → the "unavailable" state.
     let store: StoreSlot = Arc::new(Mutex::new(None));
+    let review = Rc::new(actions::Review::default());
 
-    // One recordings snapshot for this browse session (v0.17.1 — was a
-    // filesystem stat PER ROW per rebuild; see recording_ids_snapshot).
+    // Cache audio availability for search results. The first list is made
+    // independently on the worker. Check the selected recording again on use.
     let recordings = Rc::new(RefCell::new(recording_ids_snapshot()));
     let archived_recordings = Rc::new(RefCell::new(
         overlay_backend::recording_storage::archived_session_ids(),
@@ -144,8 +143,8 @@ pub(in super::super) fn open_archive(
                     None
                 }
             };
-            let initial: Option<(Vec<ArchiveRow>, usize)> = opened.as_ref().map(|st| {
-                let sessions = st.list_sessions().unwrap_or_default();
+            let initial: Option<(Vec<ArchiveRow>, usize)> = opened.as_ref().and_then(|st| {
+                let sessions = st.list_sessions().ok()?;
                 let total = sessions.len();
                 let recordings = recording_ids_snapshot();
                 let archived = overlay_backend::recording_storage::archived_session_ids();
@@ -156,21 +155,18 @@ pub(in super::super) fn open_archive(
                     .take(ARCHIVE_LIST_CAP)
                     .map(|s| session_to_row(s, &recordings, &archived, &conspects, &debriefs, ru))
                     .collect();
-                (rows, total)
+                Some((rows, total))
             });
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(p) = weak_load.upgrade() else {
                     return;
                 };
-                match opened {
-                    Some(s) => *lock_store(&slot_load) = Some(s),
-                    None => p.set_unavailable(true),
-                }
-                if let Some((rows, total)) = initial {
-                    p.set_summary(SharedString::from(total.to_string()));
-                    p.set_results(ModelRc::new(VecModel::from(rows)));
-                    p.invoke_storage_select(-1);
-                }
+                let Some(st) = opened else {
+                    p.set_unavailable(true);
+                    return;
+                };
+                *lock_store(&slot_load) = Some(st);
+                publish_initial(&p, initial);
             });
         });
     }
@@ -182,6 +178,8 @@ pub(in super::super) fn open_archive(
         let store_q = store.clone();
         let recordings_q = recordings.clone();
         let archived_q = archived_recordings.clone();
+        let review_q = review.clone();
+        let cfg_q = cfg.clone();
         win.on_query_changed(move |q| {
             let Some(p) = weak.upgrade() else {
                 return;
@@ -199,39 +197,73 @@ pub(in super::super) fn open_archive(
             // invoke_query_changed, and this re-read flips the row to "Просмотреть".
             let conspects = overlay_backend::conspect::session_ids();
             let debriefs = overlay_backend::conspect::debrief_session_ids();
-            let rows: Vec<ArchiveRow> = {
+            let rows = {
                 let slot = lock_store(&store_q);
                 let Some(st) = slot.as_ref() else {
                     return;
                 };
                 if trimmed.is_empty() {
-                    st.list_sessions()
-                        .unwrap_or_default()
-                        .iter()
-                        .take(ARCHIVE_LIST_CAP)
-                        .map(|s| {
-                            session_to_row(s, &recordings_q, &archived_q, &conspects, &debriefs, ru)
-                        })
-                        .collect()
+                    st.list_sessions().map(|sessions| {
+                        sessions
+                            .iter()
+                            .take(ARCHIVE_LIST_CAP)
+                            .map(|s| {
+                                session_to_row(
+                                    s,
+                                    &recordings_q,
+                                    &archived_q,
+                                    &conspects,
+                                    &debriefs,
+                                    ru,
+                                )
+                            })
+                            .collect::<Vec<_>>()
+                    })
                 } else {
                     let fts = fts_query(trimmed);
                     if fts.is_empty() {
-                        Vec::new()
+                        Ok(Vec::new())
                     } else {
-                        st.search(&fts, 60)
-                            .unwrap_or_default()
-                            .iter()
-                            .map(|h| {
-                                hit_to_row(h, &recordings_q, &archived_q, &conspects, &debriefs, ru)
-                            })
-                            .collect()
+                        st.search(&fts, 60).and_then(|hits| {
+                            let mut transcripts = std::collections::HashMap::new();
+                            hits.iter()
+                                .map(|h| {
+                                    let has_lines = match transcripts.get(&h.session_id) {
+                                        Some(known) => *known,
+                                        None => {
+                                            let present = st.count_utterances(&h.session_id)? > 0;
+                                            transcripts.insert(h.session_id.clone(), present);
+                                            present
+                                        }
+                                    };
+                                    Ok(hit_to_row(
+                                        h,
+                                        has_lines,
+                                        &recordings_q,
+                                        &archived_q,
+                                        &conspects,
+                                        &debriefs,
+                                        ru,
+                                    ))
+                                })
+                                .collect()
+                        })
                     }
                 }
             };
-            // v0.22.0 — a list rebuild invalidates the index-keyed rename state,
-            // so cancel any in-progress edit (else ✓ would persist to whatever
-            // session now occupies that row index — a silent mis-rename).
-            p.set_renaming_index(-1);
+            p.set_stt_is_cloud(!cfg_q.read().stt_is_local());
+            p.set_unavailable(rows.is_err());
+            let rows = rows.unwrap_or_default();
+            review_q.update(&p, &rows);
+            let editing = p.get_renaming_index();
+            if let Some(previous) = archive_row_at(&p.get_results(), editing) {
+                if rows
+                    .get(editing as usize)
+                    .is_none_or(|row| row.id != previous.id)
+                {
+                    p.set_renaming_index(-1);
+                }
+            }
             p.set_results(ModelRc::new(VecModel::from(rows)));
             p.invoke_storage_select(-1);
         });
@@ -276,10 +308,13 @@ pub(in super::super) fn open_archive(
     // list; ✗ cancels. Clearing the field reverts the row to the time label.
     {
         let weak = win.as_weak();
-        win.on_rename_requested(move |idx, name| {
+        win.on_rename_requested(move |idx, _| {
             if let Some(p) = weak.upgrade() {
+                let Some(row) = archive_row_at(&p.get_results(), idx) else {
+                    return;
+                };
                 p.set_renaming_index(idx);
-                p.set_rename_text(name);
+                p.set_rename_text(row.name);
             }
         });
     }
@@ -293,26 +328,17 @@ pub(in super::super) fn open_archive(
     }
     {
         let weak = win.as_weak();
+        let cfg_n = cfg.clone();
+        let store_n = store.clone();
         win.on_rename_confirmed(move |idx| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            let new_name = p.get_rename_text().trim().to_string();
-            let results = p.get_results();
-            if let Some(row) = archive_row_at(&results, idx) {
-                let sid = row.id.to_string();
-                if !sid.is_empty() {
-                    overlay_backend::session_names::set(
-                        &sid,
-                        &new_name,
-                        overlay_backend::journal::now_unix_ms(),
-                    );
-                }
-            }
-            p.set_renaming_index(-1);
-            // Re-run the query handler so the row title reflects the new name.
-            let q = p.get_query();
-            p.invoke_query_changed(q);
+            let Some(p) = weak.upgrade() else { return };
+            submit_rename(
+                &p,
+                &cfg_n,
+                &store_n,
+                idx,
+                overlay_backend::session_names::try_set,
+            );
         });
     }
 
@@ -370,6 +396,7 @@ pub(in super::super) fn open_archive(
             }
             let weak2 = weak.clone();
             let cfg_task = cfg_g.clone();
+            let started = overlay_backend::journal::now_unix_ms();
             rth_g.spawn(async move {
                 let Some(name) = slint_replay::session_namer::generate_name(&ep, &lines).await
                 else {
@@ -385,98 +412,28 @@ pub(in super::super) fn open_archive(
                     });
                     return;
                 };
-                overlay_backend::session_names::set(
-                    &sid,
-                    &name,
-                    overlay_backend::journal::now_unix_ms(),
-                );
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(p) = weak2.upgrade() {
-                        let q = p.get_query();
-                        p.invoke_query_changed(q);
+                    let Some(p) = weak2.upgrade() else { return };
+                    let editing = archive_row_at(&p.get_results(), p.get_renaming_index());
+                    if editing.is_some_and(|row| row.id.as_str() == sid) {
+                        return;
+                    }
+                    match overlay_backend::session_names::set_generated(&sid, &name, started) {
+                        Ok(true) => p.invoke_query_changed(p.get_query()),
+                        Ok(false) => {},
+                        Err(_) => name_save_failed(&p, &cfg_task),
                     }
                 });
             });
         });
     }
 
-    // ТЗ2a / F2 — 🗑 delete. The 🗑 button only VALIDATES (active-session guard) and
-    // shows the in-app confirm overlay (a native rfd::MessageDialog crashed nested in
-    // the Slint event loop — the tester hit it). The hard-delete itself runs in
-    // `delete-confirmed`; `delete-cancelled` just dismisses. The backend never
-    // half-deletes, so a locked-file failure keeps the row listed for an idempotent
-    // retry.
-    {
-        let weak = win.as_weak();
-        let rt_del = slint_rt.clone();
-        let cfg_n = cfg.clone();
-        win.on_delete_requested(move |idx| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            p.set_notice(SharedString::default());
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
-                return;
-            };
-            if row.id.is_empty() {
-                return;
-            }
-            if current_active_session_id(&rt_del).as_deref() == Some(row.id.as_str()) {
-                show_notice(
-                    &p,
-                    &cfg_n,
-                    "The session that is running now cannot be deleted.",
-                    "Активную сессию удалить нельзя.",
-                );
-                return;
-            }
-            // Show the in-app confirm overlay; the actual delete is in delete-confirmed.
-            p.set_confirm_delete_title(row.title);
-            p.set_confirm_delete_index(idx);
-        });
-    }
-    {
-        let weak = win.as_weak();
+    // A locked file can leave a partial cleanup. The catalog row stays
+    // available for retry until every file, sidecar and title is removed.
+    let delete_session = {
         let store_d = store.clone();
-        let rt_del = slint_rt.clone();
         let cfg_n = cfg.clone();
-        win.on_delete_confirmed(move |idx| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            let Some(_delete_guard) = try_acquire_busy(&RETRANSCRIBE_BUSY) else {
-                p.set_confirm_delete_index(-1);
-                show_notice(
-                    &p,
-                    &cfg_n,
-                    "Wait for the previous operation to finish.",
-                    "Дождитесь завершения предыдущей операции.",
-                );
-                return;
-            };
-            let Some(_diar_guard) = try_acquire_busy(&super::transcript::DIAR_BUSY) else {
-                p.set_confirm_delete_index(-1);
-                show_notice(
-                    &p,
-                    &cfg_n,
-                    "Wait for speaker detection to finish.",
-                    "Дождитесь завершения определения говорящих.",
-                );
-                return;
-            };
-            // Dismiss, then re-fetch + re-validate by index (the list can't change
-            // behind the modal scrim, but stay defensive).
-            p.set_confirm_delete_index(-1);
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
-                return;
-            };
-            let sid = row.id.to_string();
-            if sid.is_empty() || current_active_session_id(&rt_del).as_deref() == Some(sid.as_str())
-            {
-                return;
-            }
+        move |p: &ArchiveWindow, sid: String| {
             transcript_player::reset();
             // CRITICAL: drop the store lock BEFORE rebuilding. invoke_query_changed
             // dispatches the search handler SYNCHRONOUSLY (Slint callbacks run inline)
@@ -502,26 +459,18 @@ pub(in super::super) fn open_archive(
                     let q = p.get_query();
                     p.invoke_query_changed(q);
                 }
-                Err(e) => {
-                    eprintln!("[overlay-host] archive: delete {sid} failed: {e:#}");
+                Err(_) => {
+                    eprintln!("[overlay-host] archive: session cleanup failed");
                     show_notice(
-                        &p,
+                        p,
                         &cfg_n,
                         "The session could not be deleted (a file may be in use). Try again.",
                         "Удаление не удалось (возможно, файл занят). Повторите.",
                     );
                 }
             }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_delete_cancelled(move || {
-            if let Some(p) = weak.upgrade() {
-                p.set_confirm_delete_index(-1);
-            }
-        });
-    }
+        }
+    };
 
     // ТЗ1 — 📄 opens the structured read-only transcript window for a row's
     // session. The slot is process-lifetime (passed in + registry-held) so the
@@ -531,7 +480,7 @@ pub(in super::super) fn open_archive(
         let store_t = store.clone();
         let tslot = transcript_slot.clone();
         let rt_t = rt_handle.clone();
-        win.on_transcript_requested(move |idx| {
+        let open = Rc::new(move |idx, play| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
@@ -545,31 +494,27 @@ pub(in super::super) fn open_archive(
             }
             let (session, utts) = {
                 let slot = lock_store(&store_t);
-                let Some(st) = slot.as_ref() else {
+                let Some(st) = slot.as_ref() else { return };
+                let Ok(Some(session)) = st.get_session(&sid) else {
                     return;
                 };
-                (
-                    st.get_session(&sid).ok().flatten(),
-                    st.session_utterances(&sid).unwrap_or_default(),
-                )
+                let Ok(utts) = st.session_utterances(&sid) else {
+                    return;
+                };
+                (session, utts)
             };
-            open_transcript(&tslot, session.as_ref(), &utts, &store_t, &rt_t, ru);
-        });
-    }
-
-    {
-        let weak = win.as_weak();
-        let tslot = transcript_slot.clone();
-        win.on_play_recording_requested(move |index| {
-            if let Some(w) = weak.upgrade() {
-                w.invoke_transcript_requested(index);
-                if let Some(transcript) = tslot.borrow().as_ref() {
-                    if transcript.get_has_audio() {
-                        transcript.invoke_toggle_play();
-                    }
+            open_transcript(&tslot, Some(&session), &utts, &store_t, &rt_t, ru);
+            // Only the successfully opened session can start playback. A failed
+            // lookup must never toggle the previous window's player.
+            if play {
+                if let Some(transcript) = tslot.borrow().as_ref().filter(|t| t.get_has_audio()) {
+                    transcript.invoke_toggle_play();
                 }
             }
         });
+        let view = open.clone();
+        win.on_transcript_requested(move |idx| view(idx, false));
+        win.on_play_recording_requested(move |idx| open(idx, true));
     }
 
     // v0.14.0 — "↻ Summary": re-transcribe a session's saved recordings OFFLINE
@@ -582,33 +527,22 @@ pub(in super::super) fn open_archive(
     // ↻ click first asks for confirmation before overwriting; with no prior summary
     // it runs straight away. The job itself is factored into `start_resummary` so
     // both the direct path and the post-confirm path share it verbatim.
-    let start_resummary: std::rc::Rc<dyn Fn(i32)> = {
+    let start_resummary = {
         let weak = win.as_weak();
         let cfg_c = cfg.clone();
         let events_c = events.clone();
         let rt = rt_handle.clone();
         let store_s = store.clone();
-        std::rc::Rc::new(move |idx: i32| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
-                return;
-            };
-            let sid = row.id.to_string();
-            if sid.is_empty() {
+        move |p: &ArchiveWindow, sid: String, force: bool, rt_guard: BusyGuard<'static>| {
+            // Freeze the actual route before dispatch. Switching to cloud while
+            // this window was open requires a new click with the warning visible.
+            let snapshot = cfg_c.read().clone();
+            let ru = snapshot.ui_is_ru();
+            let cloud = !snapshot.stt_is_local();
+            let has_recordings = overlay_backend::session_audio::session_has_recordings(&sid);
+            if !audio_route_ready(p, has_recordings, cloud) {
                 return;
             }
-            // PROCESS-GLOBAL latch (not the per-window property): blocks a second
-            // job even after this archive was closed+reopened mid-run (a fresh
-            // window's `retranscribe-busy` starts false). Silently no-op while a
-            // job runs, like MIC_BUSY. RAII guard moved into the task below frees
-            // it on every exit incl. an awaited-future panic.
-            let Some(rt_guard) = try_acquire_busy(&RETRANSCRIBE_BUSY) else {
-                return;
-            };
-            let ru = cfg_c.read().ui_is_ru();
             p.set_retranscribe_busy(true);
             p.set_notice(SharedString::default());
             // ТЗ3 — a session with NO saved recordings can't be re-STT'd, so
@@ -616,7 +550,7 @@ pub(in super::super) fn open_archive(
             // ai_request prompts (summary_source). run_meeting_summary spawns its
             // own Summary tile, exactly like the re-STT path below. Additive: the
             // has-recordings path past this branch is unchanged.
-            if !row.has_recordings {
+            if !has_recordings {
                 let src = {
                     let slot = lock_store(&store_s);
                     slot.as_ref()
@@ -628,7 +562,7 @@ pub(in super::super) fn open_archive(
                     p.set_retranscribe_busy(false);
                     p.set_retranscribe_status(SharedString::default());
                     show_notice(
-                        &p,
+                        p,
                         &cfg_c,
                         "There is not enough saved data to build a summary.",
                         "Недостаточно данных для сводки.",
@@ -646,7 +580,7 @@ pub(in super::super) fn open_archive(
                 rt.spawn(async move {
                     let _guard = rt_guard; // RAII: latch freed on task end (incl. panic)
                     overlay_backend::runtime::run_meeting_summary(
-                        events_job, cfg_job, transcript, sid, true,
+                        events_job, cfg_job, transcript, sid, force,
                     )
                     .await;
                     let _ = slint::invoke_from_event_loop(move || {
@@ -666,7 +600,7 @@ pub(in super::super) fn open_archive(
                 "starting…"
             }));
             let weak_job = weak.clone();
-            let cfg_job = cfg_c.clone();
+            let cfg_job = overlay_backend::config::shared_from(snapshot);
             let events_job = events_c.clone();
             let events_err = events_c.clone();
             let transcript_store = store_s.clone();
@@ -685,11 +619,12 @@ pub(in super::super) fn open_archive(
                         }
                     });
                 };
-                let result = overlay_backend::re_transcribe::retranscribe_and_summarize(
+                let result = overlay_backend::re_transcribe::retranscribe_and_summarize_with_force(
                     events_job.clone(),
                     cfg_job.clone(),
                     &sid,
                     ru,
+                    force,
                     &on_progress,
                 )
                 .await;
@@ -715,7 +650,7 @@ pub(in super::super) fn open_archive(
                             .into(),
                         ));
                         overlay_backend::runtime::run_meeting_summary(
-                            events_job, cfg_job, transcript, sid, true,
+                            events_job, cfg_job, transcript, sid, force,
                         )
                         .await;
                     } else {
@@ -756,52 +691,23 @@ pub(in super::super) fn open_archive(
                     }
                 });
             });
-        })
+        }
     };
-    {
-        let weak = win.as_weak();
-        let sr = start_resummary.clone();
-        win.on_retranscribe_requested(move |idx| {
-            let Some(p) = weak.upgrade() else {
-                return;
-            };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
-                return;
-            };
-            let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
+    let live = slint_rt.clone();
+    actions::wire(
+        &win,
+        review,
+        store.clone(),
+        cfg.clone(),
+        move || current_active_session_id(&live),
+        overlay_backend::conspect::exists,
+        move |w, action, id, guard| match action {
+            Action::Delete => delete_session(w, id),
+            Action::Create | Action::Rebuild => {
+                start_resummary(w, id, action == Action::Rebuild, guard)
             }
-            let title = row.title.clone();
-            // F3 — overwriting an existing summary asks first; with no prior summary
-            // (no conspect on disk) it runs straight away.
-            if overlay_backend::conspect::exists(&sid) {
-                p.set_confirm_resummary_index(idx);
-                p.set_confirm_resummary_title(title);
-                return;
-            }
-            sr(idx);
-        });
-    }
-    {
-        let weak = win.as_weak();
-        let sr = start_resummary.clone();
-        win.on_resummary_confirmed(move |idx| {
-            if let Some(p) = weak.upgrade() {
-                p.set_confirm_resummary_index(-1);
-            }
-            sr(idx);
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_resummary_cancelled(move || {
-            if let Some(p) = weak.upgrade() {
-                p.set_confirm_resummary_index(-1);
-            }
-        });
-    }
+        },
+    );
     // "Просмотреть" — re-show a session's SAVED summary as a tile (NO AI call),
     // reusing the normal summary-tile rendering (markdown + copy). An absent/empty
     // recap → a brief status (the row's ↻ regenerates).
@@ -910,6 +816,8 @@ pub(in super::super) fn open_archive(
                 if w.get_storage_busy() {
                     return;
                 }
+                w.invoke_delete_cancelled();
+                w.invoke_resummary_cancelled();
                 let _ = w.hide();
             }
             *slot.borrow_mut() = None;
@@ -1014,8 +922,62 @@ pub(super) fn spawn_content_tile(
     push_live_tile(tiles, tile, weak_overlay);
 }
 
-/// Bounds-checked row lookup into the archive results model (mirror of the
-/// palette's `results_index`).
+fn audio_route_ready(win: &ArchiveWindow, has_recordings: bool, cloud: bool) -> bool {
+    let warned = win.get_stt_is_cloud();
+    win.set_stt_is_cloud(cloud);
+    !has_recordings || !cloud || warned
+}
+
+fn publish_initial(p: &ArchiveWindow, initial: Option<(Vec<ArchiveRow>, usize)>) {
+    p.set_unavailable(initial.is_none());
+    let Some((rows, total)) = initial else { return };
+    p.set_summary(SharedString::from(total.to_string()));
+    // The text field is already editable while the catalog opens. Never show
+    // unfiltered rows below a query typed before StoreSlot was ready.
+    let query = p.get_query();
+    if query.trim().is_empty() {
+        p.set_results(ModelRc::new(VecModel::from(rows)));
+        p.invoke_storage_select(-1);
+    } else {
+        p.invoke_query_changed(query);
+    }
+}
+
+fn submit_rename(
+    win: &ArchiveWindow,
+    cfg: &overlay_backend::config::SharedConfig,
+    store: &StoreSlot,
+    idx: i32,
+    save: impl FnOnce(&str, &str) -> std::io::Result<()>,
+) {
+    if win.get_renaming_index() != idx {
+        return;
+    }
+    let Some(row) = archive_row_at(&win.get_results(), idx) else {
+        return;
+    };
+    if row.id.is_empty() || !actions::current(store, &win.get_query(), idx, &row.id) {
+        win.invoke_query_changed(win.get_query());
+        return;
+    }
+    if save(&row.id, win.get_rename_text().trim()).is_err() {
+        name_save_failed(win, cfg);
+        return;
+    }
+    win.set_notice(SharedString::default());
+    win.set_renaming_index(-1);
+    win.invoke_query_changed(win.get_query());
+}
+
+fn name_save_failed(p: &ArchiveWindow, cfg: &overlay_backend::config::SharedConfig) {
+    show_notice(
+        p,
+        cfg,
+        "Could not save the session name. Try again.",
+        "Не удалось сохранить название сессии. Попробуйте ещё раз.",
+    );
+}
+
 /// A line the archive shows above the list until the next search or action.
 /// (`retranscribe-status` is drawn only while a job runs, so a message for a
 /// request that could not start has to go here to be seen.)
@@ -1216,7 +1178,7 @@ fn session_to_row(
         // recording/transcript) were counted before, yet in practice they yield no
         // usable summary (the from_jsonl_prompts fallback is too thin — the tester saw
         // a "Сформировать" that then failed), so they now read "Недостаточно данных".
-        has_data: has_recordings || s.transcript_lines > 0,
+        has_data: has_recordings || s.transcript_lines > 0 || conspects.contains(&s.id),
         has_summary: conspects.contains(&s.id),
         has_debrief: debriefs.contains(&s.id),
     }
@@ -1228,6 +1190,7 @@ fn session_to_row(
 /// `utterance` never reach the row verbatim).
 fn hit_to_row(
     h: &SearchHit,
+    has_transcript: bool,
     recordings: &std::collections::HashSet<String>,
     archived: &std::collections::HashSet<String>,
     conspects: &std::collections::HashSet<String>,
@@ -1281,9 +1244,10 @@ fn hit_to_row(
         has_recordings: recordings.contains(&h.session_id),
         has_archived_audio: archived.contains(&h.session_id),
         name: SharedString::from(name.unwrap_or_default()),
-        // An FTS hit exists only because transcript / AI text matched → always
-        // has a summary source.
-        has_data: true,
+        // An answer can match FTS even if no transcript or recording survives.
+        has_data: has_transcript
+            || recordings.contains(&h.session_id)
+            || conspects.contains(&h.session_id),
         has_summary: conspects.contains(&h.session_id),
         has_debrief: debriefs.contains(&h.session_id),
     }
@@ -1604,6 +1568,7 @@ mod tests {
         };
         let row = hit_to_row(
             &h,
+            false,
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
@@ -1621,8 +1586,10 @@ mod tests {
         assert_eq!(row.meta.as_str(), "ответ"); // localized hit kind
         assert_eq!(row.subtitle.as_str(), "a key value structure"); // whitespace collapsed
 
+        assert!(!row.has_data);
         let en = hit_to_row(
             &h,
+            true,
             &no_recordings(),
             &no_recordings(),
             &no_recordings(),
@@ -1637,6 +1604,7 @@ mod tests {
             en.title
         );
         assert_eq!(en.meta.as_str(), "answer");
+        assert!(en.has_data);
     }
 
     #[test]

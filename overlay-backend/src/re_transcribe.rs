@@ -406,6 +406,22 @@ pub async fn retranscribe_and_summarize(
     ru: bool,
     on_progress: &impl Fn(Progress),
 ) -> Result<usize> {
+    retranscribe_and_summarize_with_force(events, cfg, session_id, ru, false, on_progress).await
+}
+
+/// Only an explicitly confirmed archive rebuild bypasses an unchanged
+/// transcript's saved result. Ordinary requests retain cache/resume behavior.
+///
+/// # Errors
+/// Propagates transcription failures before starting or saving a new summary.
+pub async fn retranscribe_and_summarize_with_force(
+    events: Arc<dyn RuntimeEvents>,
+    cfg: SharedConfig,
+    session_id: &str,
+    ru: bool,
+    force: bool,
+    on_progress: &impl Fn(Progress),
+) -> Result<usize> {
     let transcript = transcribe_session(&cfg, session_id, ru, on_progress).await?;
     let n = transcript.len();
     on_progress(Progress::Step(
@@ -418,7 +434,7 @@ pub async fn retranscribe_and_summarize(
     ));
     // Pass the archive session id so the conspect persists under it — a failed
     // reduce can then be retried from the saved parts without re-running STT.
-    crate::runtime::run_meeting_summary(events, cfg, transcript, session_id.to_string(), false)
+    crate::runtime::run_meeting_summary(events, cfg, transcript, session_id.to_string(), force)
         .await;
     Ok(n)
 }

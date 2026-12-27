@@ -11,9 +11,13 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 
 const FILE: &str = "session_names.json";
+// The live namer, the archive editor and bulk deletion share one file. The
+// entire read/modify/replace must be serialized, even for *different* ids.
+static UPDATE: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
 /// Cap on stored titles. Far above a heavy user's session count; the file is a
 /// few tens of KB at the cap. On overflow the OLDEST (by `ts`) are dropped.
@@ -22,7 +26,7 @@ const MAX_ENTRIES: usize = 2000;
 #[derive(Serialize, Deserialize, Clone)]
 struct Entry {
     name: String,
-    /// unix-ms when the title was set — used only to pick survivors on prune.
+    /// Unix-ms of the last edit, for pruning and rejecting stale model replies.
     ts: u128,
 }
 
@@ -32,21 +36,19 @@ fn file_path_in(root: &Path) -> PathBuf {
     root.join(FILE)
 }
 
-fn load_in(root: &Path) -> Map {
-    std::fs::read_to_string(file_path_in(root))
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn load_in(root: &Path) -> io::Result<Map> {
+    match std::fs::read(file_path_in(root)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Map::new()),
+        Err(e) => Err(e),
+    }
 }
 
 fn write_in(root: &Path, map: &Map) -> std::io::Result<()> {
     let json = serde_json::to_string(map)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-    let final_path = file_path_in(root);
-    let tmp = final_path.with_extension("json.tmp");
-    // Owner-only on Unix before the rename, like the other files under the data root.
-    crate::paths::write_private(&tmp, json.as_bytes())?;
-    std::fs::rename(&tmp, &final_path)
+    crate::paths::replace_private(&file_path_in(root), json.as_bytes())
 }
 
 fn prune(map: &mut Map) {
@@ -66,10 +68,31 @@ fn prune(map: &mut Map) {
 /// Set/replace a session's title (atomically), pruning to the newest entries.
 /// `ts` is unix-ms. Empty `session_id` is a no-op (ephemeral / test sessions).
 pub fn set_in(root: &Path, session_id: &str, name: &str, ts: u128) -> std::io::Result<()> {
+    save_name_in(root, session_id, name, ts, None).map(|_| ())
+}
+
+fn save_name_in(
+    root: &Path,
+    session_id: &str,
+    name: &str,
+    ts: u128,
+    generated_since: Option<u128>,
+) -> io::Result<bool> {
     if session_id.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
-    let mut map = load_in(root);
+    let _guard = UPDATE.lock();
+    if crate::session_admin::is_removing_or_deleted(session_id) {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "session removed"));
+    }
+    let mut map = load_in(root)?;
+    // A manual rename, including clearing the field, wins over a late model
+    // reply. Treat an equal millisecond as ambiguous and keep the saved edit.
+    if let Some(start) = generated_since {
+        if map.get(session_id).is_some_and(|entry| entry.ts >= start) {
+            return Ok(false);
+        }
+    }
     map.insert(
         session_id.to_string(),
         Entry {
@@ -78,7 +101,42 @@ pub fn set_in(root: &Path, session_id: &str, name: &str, ts: u128) -> std::io::R
         },
     );
     prune(&mut map);
-    write_in(root, &map)
+    write_in(root, &map)?;
+    Ok(true)
+}
+
+fn data_root() -> io::Result<PathBuf> {
+    crate::paths::data_root().ok_or_else(|| io::Error::other("session storage unavailable"))
+}
+
+/// Checked manual edit. Leave the editor open on failure.
+pub fn try_set(session_id: &str, name: &str) -> io::Result<()> {
+    set_in(
+        &data_root()?,
+        session_id,
+        name,
+        crate::journal::now_unix_ms(),
+    )
+}
+
+/// Ignore a generated title if the user edited this session during inference.
+pub fn set_generated(session_id: &str, name: &str, started_ms: u128) -> io::Result<bool> {
+    save_name_in(
+        &data_root()?,
+        session_id,
+        name,
+        crate::journal::now_unix_ms(),
+        Some(started_ms),
+    )
+}
+
+pub(crate) fn remove_in(root: &Path, session_id: &str) -> io::Result<()> {
+    let _guard = UPDATE.lock();
+    let mut map = load_in(root)?;
+    if map.remove(session_id).is_some() {
+        write_in(root, &map)?;
+    }
+    Ok(())
 }
 
 /// The human title for a session, if one was set. An empty stored title reads
@@ -86,6 +144,7 @@ pub fn set_in(root: &Path, session_id: &str, name: &str, ts: u128) -> std::io::R
 #[must_use]
 pub fn get_in(root: &Path, session_id: &str) -> Option<String> {
     load_in(root)
+        .ok()?
         .get(session_id)
         .map(|e| e.name.clone())
         .filter(|n| !n.is_empty())
@@ -116,6 +175,61 @@ pub fn get(session_id: &str) -> Option<String> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_or_malformed_map_is_never_replaced_on_edit_or_delete() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = file_path_in(tmp.path());
+        let invalid = br#"{"other":{"name":"keep","ts":1},"broken":false}"#;
+        std::fs::write(&path, invalid).unwrap();
+        assert!(set_in(tmp.path(), "new", "later", 9).is_err());
+        assert!(remove_in(tmp.path(), "other").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), invalid);
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        assert!(set_in(tmp.path(), "new", "later", 9).is_err());
+        assert!(path.is_dir());
+    }
+
+    #[test]
+    fn simultaneous_writes_preserve_each_session_and_remove_only_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for n in 0..8 {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    set_in(root, &format!("session-{n}"), "name", n).unwrap();
+                });
+            }
+        });
+        assert_eq!(load_in(root).unwrap().len(), 8);
+        remove_in(root, "session-3").unwrap();
+        remove_in(root, "session-3").unwrap();
+        assert_eq!(load_in(root).unwrap().len(), 7);
+        assert!(get_in(root, "session-3").is_none());
+        assert_eq!(get_in(root, "session-4").as_deref(), Some("name"));
+    }
+
+    #[test]
+    fn late_generated_title_cannot_overwrite_an_edit_or_clear() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        for title in ["mine", ""] {
+            set_in(root, "session", title, 12).unwrap();
+            for start in [7, 12] {
+                assert!(!save_name_in(root, "session", "late", 15, Some(start)).unwrap());
+            }
+            assert_eq!(
+                get_in(root, "session").as_deref().unwrap_or_default(),
+                title
+            );
+        }
+        assert!(save_name_in(root, "session", "fresh", 15, Some(13)).unwrap());
+        assert_eq!(get_in(root, "session").as_deref(), Some("fresh"));
+    }
 
     #[cfg(unix)]
     #[test]

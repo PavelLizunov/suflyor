@@ -39,6 +39,7 @@ use crate::conspect::{self, Conspect, ConspectPart};
 use crate::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use crate::health::HealthSignals;
 use crate::journal::{Journal, JournalEvent};
+use crate::session_admin::{Job, SessionLease};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -86,6 +87,9 @@ pub async fn run_post_meeting_debrief(
     transcript: Vec<TranscriptLine>,
     session_id: String,
 ) {
+    let Some(_lease) = SessionLease::acquire(&session_id, Job::Debrief) else {
+        return;
+    };
     let (endpoint, response_language, ui_is_ru, preferred_monitor, stealth) = {
         let c = cfg.read();
         // Resolve the ACTIVE endpoint (local vs cloud) like every other ask path
@@ -249,6 +253,9 @@ pub async fn run_meeting_summary(
     session_id: String,
     force: bool,
 ) {
+    let Some(_lease) = SessionLease::acquire(&session_id, Job::Summary) else {
+        return;
+    };
     let (
         response_language,
         ui_is_ru,
@@ -321,14 +328,6 @@ pub async fn run_meeting_summary(
         }
     }
 
-    // B3 — a forced rebuild overwrites the live conspect as it maps, so back the old
-    // one up first: if this run never produces a final_summary (the regenerate
-    // failed), we roll back to the previous good recap rather than destroy it.
-    let rollback_sid = if force && conspect::backup(&session_id) {
-        Some(session_id.clone())
-    } else {
-        None
-    };
     // Build a fresh conspect. The part SOURCES are recorded up front and
     // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
     let context_tokens = managed_summary_context(
@@ -368,7 +367,12 @@ pub async fn run_meeting_summary(
         log::info!("meeting summary: map-reduce over {} part(s)", parts.len());
         Conspect::new(session_id, is_ru, fp, false, parts)
     };
-    conspect::save(&cs);
+    // Save the pending attempt beside the published result before contacting
+    // the model. Never offer Retry for some older attempt if this write failed.
+    if !cs.session_id.is_empty() && !conspect::save(&cs) {
+        spawn_summary_storage_error(&events, tile_title, monitor_hint, stealth, ui_is_ru, None);
+        return;
+    }
     finish_summary_from_conspect(
         &events,
         &cfg,
@@ -379,15 +383,6 @@ pub async fn run_meeting_summary(
         ui_is_ru,
     )
     .await;
-    // B3 — forced run finished: keep the fresh recap if it produced one, else restore
-    // the backed-up previous summary (the rebuild failed → don't lose the old copy).
-    if let Some(sid) = rollback_sid {
-        if conspect::load(&sid).and_then(|c| c.final_summary).is_some() {
-            conspect::drop_backup(&sid);
-        } else {
-            conspect::restore_backup(&sid);
-        }
-    }
 }
 
 /// Retry a summary that errored, REUSING its persisted conspect — the action
@@ -402,13 +397,16 @@ pub async fn retry_meeting_summary(
     cfg: SharedConfig,
     session_id: String,
 ) {
+    let Some(_lease) = SessionLease::acquire(&session_id, Job::Summary) else {
+        return;
+    };
     let (ui_is_ru, preferred_monitor, stealth) = {
         let c = cfg.read();
         (c.ui_is_ru(), c.tile_monitor_name.clone(), c.stealth_enabled)
     };
     let tile_title = summary_tile_title(ui_is_ru);
     let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
-    let Some(cs) = conspect::load(&session_id) else {
+    let Some(cs) = conspect::load_for_retry(&session_id) else {
         // Nothing to resume (old session predating persistence, or the very
         // first part never saved). Show the failure WITHOUT a retry button so
         // the user isn't stuck re-pressing a no-op.
@@ -589,7 +587,7 @@ async fn summary_complete(
     max_tokens: u32,
     exclusive: bool,
 ) -> anyhow::Result<String> {
-    if exclusive {
+    let answer = if exclusive {
         ai::complete_exclusive(
             &endpoint.base_url,
             &endpoint.bearer,
@@ -601,7 +599,8 @@ async fn summary_complete(
     } else {
         let request = ai::complete_endpoint(endpoint, messages, max_tokens);
         ai::with_priority(ai::AiPriority::Background, request).await
-    }
+    }?;
+    conspect::clean_summary(&answer).ok_or_else(|| anyhow::anyhow!("empty summary response"))
 }
 
 fn split_map_source(source: &str) -> Option<(String, String)> {
@@ -622,6 +621,23 @@ fn split_map_source(source: &str) -> Option<(String, String)> {
     Some((left.to_string(), right.to_string()))
 }
 
+fn map_messages(cs: &Conspect, index: usize) -> Vec<ai::ChatMessage> {
+    vec![
+        ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(partial_summary_prompt(
+                cs.is_ru,
+                index + 1,
+                cs.parts.len(),
+            )),
+        },
+        ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text(cs.parts[index].source.clone()),
+        },
+    ]
+}
+
 async fn ensure_map_parts_fit(
     cs: &mut Conspect,
     endpoint: &ai::AiEndpoint,
@@ -629,21 +645,7 @@ async fn ensure_map_parts_fit(
 ) -> bool {
     let mut index = 0;
     while index < cs.parts.len() {
-        let total = cs.parts.len();
-        let messages = vec![
-            ai::ChatMessage {
-                role: "system".into(),
-                content: ai::MessageContent::Text(partial_summary_prompt(
-                    cs.is_ru,
-                    index + 1,
-                    total,
-                )),
-            },
-            ai::ChatMessage {
-                role: "user".into(),
-                content: ai::MessageContent::Text(cs.parts[index].source.clone()),
-            },
-        ];
+        let messages = map_messages(cs, index);
         if summary_request_fits(
             endpoint,
             &messages,
@@ -873,17 +875,7 @@ async fn finish_summary_from_conspect_inner(
         }
         for idx in missing {
             let n = idx + 1;
-            let source = cs.parts[idx].source.clone();
-            let msgs = vec![
-                ai::ChatMessage {
-                    role: "system".into(),
-                    content: ai::MessageContent::Text(partial_summary_prompt(is_ru, n, total)),
-                },
-                ai::ChatMessage {
-                    role: "user".into(),
-                    content: ai::MessageContent::Text(source),
-                },
-            ];
+            let msgs = map_messages(&cs, idx);
             match summary_complete(&endpoint, msgs, SUMMARY_PARTIAL_MAX_TOKENS, exclusive).await {
                 Ok(t) => {
                     log::info!("meeting summary: part {n}/{total} done ({} chars)", t.len());
@@ -935,9 +927,9 @@ async fn finish_summary_from_conspect_inner(
     } else {
         let summaries = cs.usable_summaries();
         if summaries.is_empty() {
-            // Every map part failed — endpoint down. Error tile WITH retry, so
-            // the user can resume from the saved sources once it's back.
-            log::warn!("meeting summary: no part could be conspected — endpoint down?");
+            // Missing or blank parts returned above. A legacy file can also
+            // contain an empty plan, which must never be sent to the model.
+            log::warn!("meeting summary: empty map plan");
             spawn_summary_error_tile(
                 events,
                 tile_title,
@@ -961,12 +953,23 @@ async fn finish_summary_from_conspect_inner(
 
     match result {
         Ok(answer) => {
-            // Strip LaTeX/math markup once, up front — the sanitized text is what
-            // gets both persisted AND shown in the live tile (Баг1).
-            let answer = conspect::sanitize_summary(&answer);
             log::info!("meeting summary landed: {} chars", answer.len());
             cs.final_summary = Some(answer.clone());
-            conspect::save(&cs);
+            if !cs.session_id.is_empty() && !conspect::save(&cs) {
+                spawn_summary_storage_error(
+                    events,
+                    tile_title,
+                    monitor_hint,
+                    stealth,
+                    ui_is_ru,
+                    Some(answer),
+                );
+                return;
+            }
+            // Keep the legacy backup until the replacement actually committed.
+            if !cs.session_id.is_empty() {
+                conspect::drop_backup(&cs.session_id);
+            }
             spawn_summary_tile(
                 events,
                 tile_title,
@@ -988,6 +991,38 @@ async fn finish_summary_from_conspect_inner(
             );
         }
     }
+}
+
+fn spawn_summary_storage_error(
+    events: &Arc<dyn RuntimeEvents>,
+    title: String,
+    monitor: MonitorHint,
+    stealth: bool,
+    ru: bool,
+    generated: Option<String>,
+) {
+    let warning = if ru {
+        "Не удалось сохранить сводку. Проверьте свободное место и права на запись."
+    } else {
+        "Could not save the summary. Check free space and write permissions."
+    };
+    let answer = match generated {
+        Some(text) => format!("{warning}\n\n{text}"),
+        None => warning.to_owned(),
+    };
+    let _ = events.spawn_tile_full(
+        TileSpec {
+            question: title,
+            answer,
+            source: "summary".into(),
+            is_translation: false,
+            highlights: vec![],
+            summary_session: None,
+        },
+        monitor,
+        stealth,
+        TileKind::Error,
+    );
 }
 
 /// The localized Summary tile title.
