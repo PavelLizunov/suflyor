@@ -8,6 +8,26 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-221 CI condition tests can miss changes to the final job   Severity: **P1**   Status: Candidate
+
+Audit 395, 35.08–10. In isolated workflow copies, two independent changes to required conditions rejected a valid build while 51 tests passed. Renaming the final job also went undetected. Exercise the actual job rules and verify their identities.
+
+### D-220 The Hermes installer smoke test depends on the caller's profile   Severity: P2   Status: Candidate
+
+Audit 395, 13.13. The on-demand fixture and installer resolve an empty home setting differently. Isolate the fixture before any installer operation and verify repeated installation preserves unrelated settings.
+
+### D-219 Full import accepts unrelated objects   Severity: P1   Status: Candidate
+
+Audit 395, 03.01 and 19.02. Import uses the ordinary configuration defaults even for an empty object. Validate the format before saving, keep compatible exports working and refresh recording and retention values in the reused window.
+
+### D-218 An archive confirmation can refer to a different meeting after a list refresh   Status: UNVERIFIED IMPORTED HYPOTHESIS
+
+Audit 395, 17.01. The SQL order changed in a synthetic database. Verify both destructive confirmation handlers with a synthetic reorder and reject a changed target.
+
+### D-217 The system channel selection can disagree with session delivery   Status: UNVERIFIED IMPORTED HYPOTHESIS
+
+Audit 395, 16.35. Check the bar callback and both downstream consumers with synthetic chunks, including a queued chunk and a new session.
+
 ### D-216 Startup diagnostics include the speech address or model directory   Severity: P2   Status: Candidate
 
 On `85a66c11`, starting the host with a custom Whisper or GigaAM configuration inserts the full server address or folder into the local startup log. An older configuration can even contain a URL with credentials. Log the backend and configuration state only. Verify on a synthetic profile without printing any URL or directory.
