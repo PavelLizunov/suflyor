@@ -1,4 +1,4 @@
-# Suflyor — DSH agent instructions
+# Suflyor agent instructions
 
 Suflyor is a native meeting/interview assistant built with Rust and Slint. The
 production code supports Windows and an active macOS port. The Omarchy/Wayland
@@ -7,15 +7,15 @@ releases alongside Windows and macOS, though Linux remains an experimental port
 outside the primary Windows/macOS product SLA. This repository has five
 standalone crates and no root Cargo workspace.
 
-This file is the repository-wide contract for agents working through DeepSeek
-Harness (DSH). System, developer, direct user, and global DSH instructions
-remain higher priority. Within repository instructions, more specific
+This file applies to agents working through T3 Code and DeepSeek Harness (DSH).
+System, developer, direct user, and global agent instructions remain higher
+priority. Within repository instructions, more specific
 `AGENTS.md` files apply inside their directories and the nearest file wins.
 
-## DSH is the control plane
+## Coordination and workers
 
-- Development is orchestrated from DSH on `harness-test`. Use DSH tools for
-  repository inspection, editing, planning, delegation, and evidence capture.
+- Use the active harness to inspect the repository, edit, coordinate workers
+  and collect evidence. In DSH, coordinate from `harness-test`.
 - Do not turn `harness-test` into a Windows/macOS builder and do not install
   platform SDKs there. Native compilation, tests, installers, and live UI QA run
   on homelab workers.
@@ -51,12 +51,13 @@ remain higher priority. Within repository instructions, more specific
    `docs/CODEX_HANDOFF.md` as an in-flight handoff for the branch/worktree it
    names, not as a universal description of `master`.
 4. Keep scope narrow. Do not overwrite, stage, revert, or clean unrelated work.
-5. For a capability, dependency, integration, reusable utility, or architecture,
-   use the global `search-first` discipline. For non-trivial implementation,
-   use the global `sdd` workflow and wait for approval of its Micro-Spec.
-6. Use `gemini-swarm` for substantial independent mechanical assignments; the
-   lead agent owns decomposition, integration, architectural decisions, and
-   final acceptance.
+5. Use `search-first` for new capabilities, dependencies, integrations,
+   reusable utilities and architecture.
+   For non-trivial implementation, present the `sdd` Micro-Spec. A direct
+   implementation request covers routine decisions within that scope.
+   Respect requests to discuss or review a plan before making changes.
+6. Follow the owner's worker and model choices. The lead owns integration,
+   verification and final acceptance.
 
 ## Project map
 
@@ -114,7 +115,7 @@ The diff classifier is `scripts/git-gate-native.ps1`. Run it on
   multi-crate and cross-cutting work. Run fast fmt/compile/tests without Clippy:
   Slint uses overlay-host check, lib/bin unit tests and shared static guards;
   other affected crates run their tests. Keep required live checks.
-- **Full:** only when publishing an owner-authorized stable release. Invoke
+- **Full:** only when the owner requests a specific stable release. Invoke
   `scripts/git-gate-native.ps1 ... -Full` / `scripts/ci.ps1` explicitly and run
   the stable release's required platform gates. Never auto-promote a normal
   change or an RC/prerelease to Full based on diff size or path.
@@ -183,29 +184,65 @@ log is not visual or functional acceptance.
 - Enable `.githooks` in native worker/developer clones that provide
   `powershell.exe`. Do not enable the Windows-only hook in the Linux DSH
   control-plane checkout.
-- A DSH candidate commit may use `--no-verify` only because the selected native
-  gate is deliberately moved to a worker testing that exact SHA (or for a
-  docs-only commit after `git diff --cached --check`). Push only the task branch
-  from DSH so the worker can fetch that SHA; do not open/merge a PR or release
-  until its required evidence is green. If verification requires a code change,
-  create and push a new candidate commit and rerun the affected evidence; never
-  reuse evidence from the old SHA.
+- Use `--no-verify` on the control plane only when the selected native gate
+  moves to a worker testing that exact SHA or for a docs-only commit after
+  `git diff --cached --check`. Push only the task branch.
+  For ordinary changes, collect the required local and worker evidence before
+  opening a PR. Release candidates may start with a draft as described below.
 - Commit only task-owned, verified files. In the final summary state what
   changed, exact verification evidence, and what was not run.
-- Release authorization policy is anchored here (and executed via the
-  `source-command-release` skill):
-  - **Packages:** every release (RC or stable) builds and verifies all three
-    platform packages from the same exact commit SHA — Windows NSIS installer,
-    macOS arm64 DMG, and Omarchy Linux x86_64 archive — plus `SHA256SUMS.txt`
-    and `BUILD.json`.
-  - **RC prerelease:** standing owner authorization applies once the selected
-    Targeted gate, required physical-worker/UI evidence, and all three packages
-    are green. Never mark an RC as Latest.
-  - **Stable release:** requires Full gate (`scripts/ci.ps1` on Windows and
-    `scripts/git-gate-macos.sh --full` on macOS), all three packages from the
-    exact candidate SHA, live evidence, and explicit owner authorization
-    (`релизь`) for that specific version after presenting the evidence.
-  - **Finish hook:** publishing is not complete until
-    `scripts/post-release-cleanup.ps1` completes both preview and `-Apply`
-    phases. Cleanup closes only redundant PRs already in `origin/master` and
-    never auto-merges unrelated open PRs.
+
+### Preparing a release while the owner is away
+
+1. For a requested RC or stable release, freeze the version and candidate SHA.
+   Push the task branch and open or reuse one **draft PR** immediately. Start
+   GitHub checks, independent native gates and package builds in parallel.
+   Dispatch the separate Windows and Omarchy packaging workflows when used.
+   Verify the SHA on the workers and package runs. Match GitHub PR checks
+   to the current head and base, allowing GitHub's temporary merge commit.
+   Avoid dispatching a duplicate of the PR checks.
+   Keep the selected tier, worker reservations and memory limits. Serialize
+   work on the same Mac. Run live checks as soon as their matching build is
+   available. Prepare release notes and checksums while other work runs.
+2. Continue without waiting for routine confirmations. On resume, check the
+   PR, running jobs, exit markers and artifacts before repeating an action.
+   Diagnose failures. Retry interrupted work or transient failures on the
+   same SHA once the cause clears. For a code fix, return the PR to draft if
+   needed, push a new candidate to the same PR and verify it afresh.
+   Never carry test results or packages across candidate SHAs.
+3. Keep the PR in draft until the required checks, packages and live evidence
+   pass. Pending, cancelled, failed or unexpectedly skipped checks block
+   readiness. Recheck the PR head and base before marking it ready and again
+   before merging. If the base changed, verify the new integration before
+   proceeding. Pin any authorized merge to the verified head SHA. Check
+   the merged tree against the tested tree before publishing.
+4. Use existing owner approvals only within their stated scope. If a decision
+   is missing, finish independent work and report the precise remaining step,
+   candidate SHA, PR and evidence. Leave the work resumable and free up idle
+   workers. Never treat the owner's absence as consent.
+
+Aim for 15–20 minutes from the first frozen candidate to verified public
+downloads. Include queues, retries and approval waits. Report the waits,
+the time to downloads and the total through cleanup. Never skip a check to
+meet the target.
+
+### Release authorization
+
+Follow the `source-command-release` skill. Permission to prepare a release
+does not grant permission to merge a PR or publish a stable release.
+
+- **Packages:** every release (RC or stable) builds and verifies all three
+  platform packages from the same exact commit SHA — Windows NSIS installer,
+  macOS arm64 DMG, and Omarchy Linux x86_64 archive — plus `SHA256SUMS.txt`
+  and `BUILD.json`.
+- **RC prerelease:** standing owner authorization applies once the selected
+  Targeted gate, required physical-worker/UI evidence, and all three packages
+  are green. Never mark an RC as Latest.
+- **Stable release:** requires Full gate (`scripts/ci.ps1` on Windows and
+  `scripts/git-gate-macos.sh --full` on macOS), all three packages from the
+  exact candidate SHA, live evidence, and explicit owner authorization
+  (`релизь`) for that specific version after presenting the evidence.
+- **Finish hook:** publishing is not complete until
+  `scripts/post-release-cleanup.ps1` completes both preview and `-Apply`
+  phases. Cleanup closes only redundant PRs already in `origin/master` and
+  never auto-merges unrelated open PRs.
