@@ -187,10 +187,8 @@ fn safe_stem(session_id: &str) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// Persist the conspect atomically (tmp + rename, NTFS-atomic like config save),
-/// then prune the directory to [`KEEP_NEWEST`]. Returns whether it was written;
-/// a failure is logged (never panics) and degrades to the in-memory-only
-/// behaviour rather than blocking the summary.
+/// Persist the conspect atomically, then prune the directory to [`KEEP_NEWEST`].
+/// Returns false if storage fails. A caller can still display its in-memory result.
 pub fn save(c: &Conspect) -> bool {
     match conspects_dir() {
         Some(dir) => save_in(&dir, c).is_ok(),
@@ -207,8 +205,6 @@ fn save_in(dir: &Path, c: &Conspect) -> anyhow::Result<()> {
         safe_stem(&c.session_id).ok_or_else(|| anyhow::anyhow!("unsafe conspect session id"))?;
     // SECURITY: Enforce owner-only permissions (0o700) on sidecar directory on POSIX/Unix.
     crate::paths::ensure_private_dir(dir)?;
-    let path = dir.join(format!("{stem}.json"));
-    let tmp = dir.join(format!("{stem}.json.tmp"));
     let previous = if let Some(summary) = c.final_summary.as_deref() {
         anyhow::ensure!(clean_summary(summary).is_some(), "empty meeting summary");
         None
@@ -224,11 +220,17 @@ fn save_in(dir: &Path, c: &Conspect) -> anyhow::Result<()> {
         })?,
         None => serde_json::to_vec_pretty(c)?,
     };
-    // SECURITY: Enforce owner-only permissions (0o600) on temporary sidecar file on POSIX/Unix.
-    crate::paths::write_private(&tmp, &bytes)?;
-    // Atomic replace — same proven pattern as config::save (MoveFileEx replace).
-    std::fs::rename(&tmp, &path)?;
-    prune_in(dir, KEEP_NEWEST, "json");
+    save_sidecar(dir, &stem, "json", &bytes)
+}
+
+fn save_sidecar(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let path = dir.join(format!("{stem}.{ext}"));
+    // Keep a per-session temporary name so hard deletion can also remove
+    // an interrupted write from an earlier process.
+    let tmp = dir.join(format!("{stem}.{ext}.tmp"));
+    crate::paths::write_private(&tmp, bytes)?;
+    std::fs::rename(tmp, &path)?;
+    prune_in(dir, KEEP_NEWEST, ext, &path);
     Ok(())
 }
 
@@ -403,11 +405,11 @@ fn exists_in(dir: &Path, session_id: &str) -> bool {
 #[must_use]
 pub fn session_ids() -> std::collections::HashSet<String> {
     conspects_dir()
-        .map(|dir| session_ids_in(&dir))
+        .map(|dir| session_ids_in(&dir, &[".json", ".json.bak"]))
         .unwrap_or_default()
 }
 
-fn session_ids_in(dir: &Path) -> std::collections::HashSet<String> {
+fn session_ids_in(dir: &Path, suffixes: &[&str]) -> std::collections::HashSet<String> {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return Default::default();
     };
@@ -416,16 +418,16 @@ fn session_ids_in(dir: &Path) -> std::collections::HashSet<String> {
         .filter_map(|entry| {
             let file = entry.file_name();
             let file = file.to_string_lossy();
-            file.strip_suffix(".json")
-                .or_else(|| file.strip_suffix(".json.bak"))
+            suffixes
+                .iter()
+                .find_map(|suffix| file.strip_suffix(*suffix))
                 .and_then(safe_stem)
         })
         .collect()
 }
 
-// ===== Post-meeting debrief sidecar (D) — coaching text, re-viewable in the
-// archive next to the summary. Same dir / safe_stem / atomic pattern as the
-// conspect above, but ONE plain-text string per session (no map-reduce). =====
+// Debriefs use their own directory and one plain-text file per session.
+// They share name validation and atomic writes with the summary store.
 
 /// The debriefs directory under the resolved data root, if resolvable.
 fn debriefs_dir() -> Option<PathBuf> {
@@ -442,15 +444,7 @@ fn save_debrief_in(dir: &Path, session_id: &str, text: &str) -> anyhow::Result<(
     let stem = safe_stem(session_id).ok_or_else(|| anyhow::anyhow!("unsafe debrief session id"))?;
     // SECURITY: Enforce owner-only permissions (0o700) on sidecar directory on POSIX/Unix.
     crate::paths::ensure_private_dir(dir)?;
-    let path = dir.join(format!("{stem}.txt"));
-    let tmp = dir.join(format!("{stem}.txt.tmp"));
-    // SECURITY: Enforce owner-only permissions (0o600) on temporary sidecar file on POSIX/Unix.
-    crate::paths::write_private(&tmp, text.as_bytes())?;
-    std::fs::rename(&tmp, &path)?;
-    // Bound the dir to the newest N, same policy as the conspect store (a debrief
-    // is written once per session, so mtime == creation order).
-    prune_in(dir, KEEP_NEWEST, "txt");
-    Ok(())
+    save_sidecar(dir, &stem, "txt", text.as_bytes())
 }
 
 /// Load a session's saved debrief text, or `None` if absent / unreadable.
@@ -469,19 +463,7 @@ fn load_debrief_in(dir: &Path, session_id: &str) -> Option<String> {
 #[must_use]
 pub fn debrief_session_ids() -> std::collections::HashSet<String> {
     debriefs_dir()
-        .and_then(|dir| std::fs::read_dir(dir).ok())
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.extension().is_some_and(|x| x == "txt") {
-                        p.file_stem().map(|s| s.to_string_lossy().into_owned())
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
+        .map(|dir| session_ids_in(&dir, &[".txt"]))
         .unwrap_or_default()
 }
 
@@ -589,18 +571,19 @@ fn drop_backup_in(dir: &Path, session_id: &str) {
     }
 }
 
-/// Keep the newest `keep` `*.<ext>` sidecars by mtime (falling back to name
-/// order when mtime is unreadable); delete the rest. Best-effort, never panics.
+/// Keep the just-written file even after a clock rollback. Fill the remaining
+/// slots by mtime, falling back to name when mtime is unreadable.
 /// `ext` is the bare extension (`"json"` conspects, `"txt"` debriefs) — the
 /// `.tmp`/`.bak` companions have a different final extension and are left alone.
-fn prune_in(dir: &Path, keep: usize, ext: &str) {
+fn prune_in(dir: &Path, keep: usize, ext: &str, current: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
+    let keep = keep.saturating_sub(1);
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == ext))
+        .filter(|p| p != current && p.extension().is_some_and(|x| x == ext))
         .map(|p| {
             let mtime = p
                 .metadata()
@@ -727,7 +710,15 @@ mod tests {
         for i in 0..5 {
             save_debrief_in(dir, &format!("s{i}"), "x").unwrap();
         }
-        prune_in(dir, 2, "txt");
+        let current = dir.join("s0.txt");
+        std::fs::File::options()
+            .write(true)
+            .open(&current)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        prune_in(dir, 2, "txt", &current);
+        assert!(session_ids_in(dir, &[".txt"]).contains("s0"));
         let remaining = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
@@ -812,7 +803,7 @@ mod tests {
         save_in(dir, &previous).unwrap();
         assert!(backup_in(dir, "crash"));
         assert!(exists_in(dir, "crash"));
-        assert!(session_ids_in(dir).contains("crash"));
+        assert!(session_ids_in(dir, &[".json", ".json.bak"]).contains("crash"));
         assert_eq!(load_in(dir, "crash").unwrap(), previous);
         let mut draft = sample("crash");
         std::fs::write(dir.join("crash.json"), serde_json::to_vec(&draft).unwrap()).unwrap();
@@ -892,7 +883,7 @@ mod tests {
             let c = sample(&format!("s{i}"));
             save_in(tmp.path(), &c).unwrap();
         }
-        prune_in(tmp.path(), 2, "json");
+        prune_in(tmp.path(), 2, "json", &tmp.path().join("s4.json"));
         let remaining = std::fs::read_dir(tmp.path())
             .unwrap()
             .flatten()

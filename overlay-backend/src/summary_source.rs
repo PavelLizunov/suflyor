@@ -6,22 +6,13 @@
 //! summary input from what IS still on disk, so an old / audio-less session can
 //! be summarized after the fact.
 //!
-//! Caller priority: saved catalog transcript → (re-STT of audio, the existing
-//! `re_transcribe` path) → journal `ai_request` prompts. Every helper yields the
-//! `Vec<TranscriptLine>` that `runtime::run_meeting_summary` already consumes —
-//! NOTHING here touches that flow; these are additive INPUT sources only.
+//! The archive uses recorded audio first. A transcription failure is reported
+//! to the user. If audio is absent it tries the catalog transcript, then journal
+//! `ai_request` prompts. Both text sources feed `runtime::run_meeting_summary`.
 
 use crate::audio::{AudioSource, TranscriptLine};
 use crate::persistence::Store;
 use std::path::Path;
-
-/// A session id is a journal file stem; reject path-escapes before we join it.
-fn is_plain_id(session_id: &str) -> bool {
-    !session_id.is_empty()
-        && !session_id.contains('/')
-        && !session_id.contains('\\')
-        && !session_id.contains("..")
-}
 
 /// The saved transcript from the catalog — the cheapest, freshest source (no
 /// re-STT, no AI cost). `None` when the session has no indexed utterances.
@@ -61,14 +52,14 @@ pub fn from_jsonl_prompts(session_id: &str) -> Option<Vec<TranscriptLine>> {
 /// Pure variant (test seam): read `<dir>/<id>.jsonl` instead of the real
 /// sessions dir.
 fn from_jsonl_prompts_in(dir: &Path, session_id: &str) -> Option<Vec<TranscriptLine>> {
-    if !is_plain_id(session_id) {
+    if !crate::session_admin::is_safe_id(session_id) {
         return None;
     }
-    let content = std::fs::read_to_string(dir.join(format!("{session_id}.jsonl"))).ok()?;
+    let content = std::fs::read(dir.join(format!("{session_id}.jsonl"))).ok()?;
     let mut seen = std::collections::HashSet::new();
     let mut lines: Vec<String> = Vec::new();
-    for raw in content.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+    for raw in content.split(|byte| *byte == b'\n') {
+        let Ok(v) = serde_json::from_slice::<serde_json::Value>(raw) else {
             continue; // skip a torn / corrupt journal line
         };
         if v.get("kind").and_then(serde_json::Value::as_str) != Some("ai_request") {
@@ -155,7 +146,9 @@ mod tests {
             r#"{"kind":"ai_response","unix_ms":4,"text":"ответ — не источник"}"#,
         ]
         .join("\n");
-        std::fs::write(dir.join("S1.jsonl"), jsonl).unwrap();
+        let mut bytes = jsonl.into_bytes();
+        bytes.extend_from_slice(b"\n{\"kind\":\"ai_request\",\"user_prompt\":\"\xd0");
+        std::fs::write(dir.join("S1.jsonl"), bytes).unwrap();
 
         let lines = from_jsonl_prompts_in(dir, "S1").unwrap();
         assert_eq!(lines.len(), 1);
@@ -165,7 +158,9 @@ mod tests {
         assert!(text.contains("Q2 сложность поиска"));
         assert!(!text.contains("ответ — не источник")); // ai_response is NOT a source
 
-        assert!(from_jsonl_prompts_in(dir, "../escape").is_none()); // traversal guard
+        let nested = dir.join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        assert!(from_jsonl_prompts_in(&nested, "../S1").is_none());
         assert!(from_jsonl_prompts_in(dir, "missing").is_none()); // no journal → None
     }
 }

@@ -275,15 +275,14 @@ pub fn system_recording_ms(session_id: &str) -> Option<i64> {
 
 /// Sample index for a session-relative offset (ms) at `sample_rate`, clamped to
 /// `[0, total]` so a click past the end seeks to the end, never out of bounds
-/// (ТЗ2b: "таймкод за пределами — clamp"). Sample index ≈ time here — one sample
-/// rate; channels co-align only to ~sub-second (see the module header).
+/// even if an old timestamp is outside the recording timeline.
 #[must_use]
 pub fn sample_for_ms(ms: i64, sample_rate: u32, total: usize) -> usize {
     if ms <= 0 {
         return 0;
     }
-    let s = (i128::from(ms) * i128::from(sample_rate) / 1000) as usize;
-    s.min(total)
+    let s = i128::from(ms) * i128::from(sample_rate) / 1000;
+    s.min(total as i128) as usize
 }
 
 /// Session-relative offset (ms) for a sample index at `sample_rate` (0 → 0). The
@@ -293,17 +292,15 @@ pub fn ms_for_sample(sample: usize, sample_rate: u32) -> i64 {
     if sample_rate == 0 {
         return 0;
     }
-    (sample as i128 * 1000 / i128::from(sample_rate)) as i64
+    i64::try_from(sample as i128 * 1000 / i128::from(sample_rate)).unwrap_or(i64::MAX)
 }
 
 /// Session-relative START offset (ms) of utterance `i`. PREFERS the persisted
 /// per-line `audio_ms` (ms from audio-capture start, on sessions recorded after
 /// the audio_ms migration) — this removes the STT-FINALIZE lag that made the old
-/// wall-clock basis SECONDS late. NOT sample-perfect: a sub-second residual remains
-/// (chunk granularity ~200ms + per-channel capture skew — the recorder appends from
-/// its first chunk, not a shared epoch), so it's "much closer", within the
-/// «доли секунды» tolerance; true sample-accuracy would need a recording-epoch +
-/// WAV-padding change to the live capture pipeline (deferred — see F1 notes).
+/// wall-clock basis seconds late. The recorder pads pauses using timestamps.
+/// Capture starts and chunk boundaries can still differ across devices, and
+/// older recordings may already have shortened gaps.
 /// When `audio_ms` is absent (old sessions), falls back to a wall-clock
 /// approximation: utterances are stamped at FINALIZE (≈ the line's END), so a
 /// line's START ≈ the PREVIOUS line's timestamp and the first line = the session
@@ -325,8 +322,30 @@ pub fn line_start_offset_ms(
     let origin = session_start_ms.filter(|&ms| ms > 0)?;
     match i {
         0 => Some(0),
-        _ => utts.get(i - 1).map(|p| (p.unix_ms - origin).max(0)),
+        _ => utts
+            .get(i - 1)
+            .map(|p| p.unix_ms.saturating_sub(origin).max(0)),
     }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn write_test_wav(
+    path: &Path,
+    samples: impl IntoIterator<Item = i16>,
+    sample_rate: u32,
+) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for s in samples {
+        w.write_sample(s).unwrap();
+    }
+    w.finalize().unwrap();
 }
 
 #[cfg(test)]
@@ -365,6 +384,8 @@ mod tests {
         // Neither audio_ms nor a usable origin → None (no timecode, seek 0).
         assert_eq!(line_start_offset_ms(&old, 1, None), None);
         assert_eq!(line_start_offset_ms(&old, 1, Some(0)), None);
+        let damaged = [mk(i64::MIN, None), mk(1, None)];
+        assert_eq!(line_start_offset_ms(&damaged, 1, start), Some(0));
     }
 
     #[test]
@@ -374,6 +395,9 @@ mod tests {
         assert_eq!(sample_for_ms(-5, sr, 100_000), 0); // negative offset → start
         assert_eq!(sample_for_ms(1000, sr, 100_000), 16_000); // 1s = sr samples
         assert_eq!(sample_for_ms(1000, sr, 8_000), 8_000); // past end → clamp to total
+        assert_eq!(sample_for_ms(1_i64 << 60, sr, 8_000), 8_000);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(ms_for_sample(usize::MAX, 1), i64::MAX);
         assert_eq!(ms_for_sample(16_000, sr), 1000);
         assert_eq!(ms_for_sample(0, sr), 0);
         assert_eq!(ms_for_sample(8_000, 0), 0); // sample_rate guard
@@ -393,22 +417,8 @@ mod tests {
         assert_eq!(mix_pcm(&[], &[]), Vec::<i16>::new());
     }
 
-    fn write_wav_at(path: &Path, samples: &[i16], sample_rate: u32) {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(path, spec).unwrap();
-        for &s in samples {
-            w.write_sample(s).unwrap();
-        }
-        w.finalize().unwrap();
-    }
-
     fn write_wav(path: &Path, samples: &[i16]) {
-        write_wav_at(path, samples, 16_000);
+        write_test_wav(path, samples.iter().copied(), 16_000);
     }
 
     #[test]
@@ -482,6 +492,21 @@ mod tests {
     }
 
     #[test]
+    fn playback_balances_active_audio_and_limits_overlapping_peaks() {
+        let rate = crate::recorder::SAMPLE_RATE;
+        let n = rate as usize / 10;
+        let quiet = vec![1_000; n];
+        let loud = vec![8_000; n];
+        let balanced = mix_playback_pcm(quiet.clone(), loud, rate);
+        assert_eq!(balanced, vec![6_554; n]);
+        let mut peak = quiet.clone();
+        peak[0] = i16::MAX;
+        let mixed = mix_playback_pcm(quiet, peak, rate);
+        assert_eq!(mixed[0], 30_000);
+        assert!(mixed[1..].iter().all(|&value| (1..30_000).contains(&value)));
+    }
+
+    #[test]
     fn playback_reuses_the_larger_channel_in_either_order() {
         for system_longer in [true, false] {
             let longer = vec![20_000, -10_000, 20_000];
@@ -504,8 +529,8 @@ mod tests {
         let dir = tmp.path();
         let mic = dir.join("mic.wav");
         let sys = dir.join("system.wav");
-        write_wav_at(&mic, &[100, 200, 300], 16_000);
-        write_wav_at(&sys, &[1, 2, 3], 8_000);
+        write_test_wav(&mic, [100, 200, 300], 16_000);
+        write_test_wav(&sys, [1, 2, 3], 8_000);
         let mic_before = std::fs::read(&mic).unwrap();
         let sys_before = std::fs::read(&sys).unwrap();
         assert!(load_mixed_from_dir(dir).is_err());
@@ -570,8 +595,11 @@ mod tests {
         )
         .unwrap();
         let (masked, _) = load_mixed_from_dir(dir).unwrap();
-        assert_eq!(masked, vec![11, 10, 10, 10, 15]);
-        assert_eq!(masked.len(), 5, "masking must preserve timecodes");
+        assert_eq!(
+            masked,
+            vec![11, 10, 10, 10, 15],
+            "masking preserves timecodes"
+        );
 
         std::fs::write(dir.join(crate::recorder::TTS_MASK_FILE), "truncated").unwrap();
         let (raw, _) = load_mixed_from_dir(dir).unwrap();
