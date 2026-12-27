@@ -505,24 +505,30 @@ fn parse_playback_event(line: &str) -> Result<Option<PlaybackEvent>, &'static st
 /// generations. The mapping makes delayed terminal events harmless.
 #[derive(Default)]
 struct PlaybackTracker {
-    pending: VecDeque<u64>,
+    // None keeps the wire position of a delivered SPEAK stopped before
+    // its STARTED/REJECTED arrived. Only failed writes remove a slot.
+    pending: VecDeque<Option<u64>>,
     utterances: BTreeMap<u64, u64>,
 }
 
 impl PlaybackTracker {
     fn register_speak(&mut self, generation: u64) {
-        self.pending.push_back(generation);
+        self.pending.push_back(Some(generation));
     }
 
     fn cancel_speak(&mut self, generation: u64) -> bool {
-        let Some(index) = self.pending.iter().position(|queued| *queued == generation) else {
+        let Some(index) = self
+            .pending
+            .iter()
+            .position(|queued| *queued == Some(generation))
+        else {
             return false;
         };
         self.pending.remove(index).is_some()
     }
 
     fn started(&mut self, id: u64) -> Option<u64> {
-        let generation = self.pending.pop_front()?;
+        let generation = self.pending.pop_front()??;
         self.utterances.insert(id, generation);
         Some(generation)
     }
@@ -538,7 +544,12 @@ impl PlaybackTracker {
     /// Forget a host generation stopped explicitly before the sidecar's DONE
     /// arrives. The delayed terminal line then cannot affect newer playback.
     fn stop_generation(&mut self, generation: u64) -> bool {
-        if self.cancel_speak(generation) {
+        if let Some(slot) = self
+            .pending
+            .iter_mut()
+            .find(|slot| **slot == Some(generation))
+        {
+            *slot = None;
             return true;
         }
         let sidecar_id = self
@@ -557,11 +568,11 @@ impl PlaybackTracker {
         if !matches!(reason, "invalid-base64" | "invalid-utf8") {
             return None;
         }
-        self.pending.pop_front()
+        self.pending.pop_front().flatten()
     }
 
     fn drain_generations(&mut self) -> Vec<u64> {
-        let mut generations: Vec<u64> = self.pending.drain(..).collect();
+        let mut generations: Vec<u64> = self.pending.drain(..).flatten().collect();
         generations.extend(std::mem::take(&mut self.utterances).into_values());
         generations
     }
@@ -776,7 +787,21 @@ mod speech_text {
         if close + 1 >= b.len() || b[close + 1] != '(' {
             return None;
         }
-        let paren_close = (close + 2..b.len()).find(|&j| b[j] == ')')?;
+        let mut depth = 1;
+        let mut escaped = false;
+        let paren_close = (close + 2..b.len()).find(|&j| {
+            if escaped {
+                escaped = false;
+            } else {
+                match b[j] {
+                    '\\' => escaped = true,
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    _ => {}
+                }
+            }
+            depth == 0
+        })?;
         let text: String = b[open + 1..close].iter().collect();
         Some((text, paren_close + 1))
     }
@@ -825,6 +850,12 @@ mod speech_text {
                 to_speech("См. [ссылку](http://x.com) тут"),
                 "См. ссылку тут"
             );
+            assert_eq!(
+                to_speech("См. [пример](https://example.invalid/a(b)tail) тут"),
+                "См. пример тут"
+            );
+            assert_eq!(to_speech(r"![план](a\)b)"), "план");
+            assert_eq!(to_speech("[текст](a(b)"), "[текст](a(b)");
             assert_eq!(to_speech("1. первый\n2. второй"), "первый\nвторой");
         }
 
@@ -903,11 +934,7 @@ impl Sidecar {
             return;
         }
         if !self.exe.is_file() {
-            log::warn!(
-                "tts: {:?} sidecar exe not found at {:?}",
-                self.kind,
-                self.exe
-            );
+            log::warn!("tts: {:?} sidecar executable not found", self.kind);
             return;
         }
         match spawn_engine_sidecar(&self.exe, self.kind) {
@@ -929,6 +956,9 @@ impl Sidecar {
                                 let Ok(line) = line else { break };
                                 if engine == EngineKind::Tera {
                                     if let Some(parsed) = parse_ready_line(&line) {
+                                        if parsed.state == "error" {
+                                            crate::teratts_install::request_recheck();
+                                        }
                                         if let Ok(mut guard) = slot.lock() {
                                             *guard = Some(parsed);
                                         }
@@ -1075,6 +1105,13 @@ impl Sidecar {
             .unwrap_or(false);
         alive && self.write_raw(line)
     }
+}
+
+fn speak_command(text: &str) -> String {
+    format!(
+        "SPEAK {}",
+        base64::engine::general_purpose::STANDARD.encode(text)
+    )
 }
 
 const TARGET_NONE: u8 = 0;
@@ -1227,8 +1264,7 @@ impl Tts {
     pub fn tera_voices() -> Vec<String> {
         crate::teratts_install::manifest()
             .map(|m| {
-                let mut voices: Vec<String> = m
-                    .files
+                m.files
                     .iter()
                     .filter_map(|f| {
                         let path = f.path.strip_prefix("styles/")?;
@@ -1236,21 +1272,9 @@ impl Tts {
                     })
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
-                    .collect();
-                voices.sort();
-                voices
+                    .collect()
             })
             .unwrap_or_default()
-    }
-
-    /// Send `line` to the target sidecar (respawning it if needed — used for
-    /// commands that START work). Reports whether the line was delivered.
-    fn send_to(&self, target: u8, line: &str) -> bool {
-        let sidecar = match target {
-            TARGET_TERA => &self.tera,
-            _ => &self.piper,
-        };
-        sidecar.lock().map(|mut s| s.send(line)).unwrap_or(false)
     }
 
     fn send_tera_speak(&self, line: &str, chars: usize) -> bool {
@@ -1297,10 +1321,11 @@ impl Tts {
         if spoken.trim().is_empty() {
             return false;
         }
-        let b64 = base64::engine::general_purpose::STANDARD.encode(&spoken);
+        let line = speak_command(&spoken);
         if self.engine_kind() == EngineKind::Tera {
             if self.tera_usable() {
-                if self.send_tera_speak(&format!("SPEAK {b64}"), spoken.chars().count()) {
+                self.stop_other_engine(TARGET_TERA);
+                if self.send_tera_speak(&line, spoken.chars().count()) {
                     self.last_target.store(TARGET_TERA, Ordering::Release);
                     return true;
                 }
@@ -1312,12 +1337,22 @@ impl Tts {
         if !available_on_disk() {
             return false;
         }
-        if !self.send_piper_speak(&format!("SPEAK {b64}"), spoken.chars().count()) {
+        self.stop_other_engine(TARGET_PIPER);
+        if !self.send_piper_speak(&line, spoken.chars().count()) {
             return false;
         }
         self.last_target.store(TARGET_PIPER, Ordering::Release);
         true
     }
+    // A sidecar replaces its own utterance, but cannot silence the other
+    // process. Stop the previous target before transferring playback.
+    fn stop_other_engine(&self, next: u8) {
+        let previous = self.last_target.load(Ordering::Acquire);
+        if previous != TARGET_NONE && previous != next {
+            self.stop();
+        }
+    }
+
     pub fn pause(&self) {
         // Preserve the remaining suppression before telling the sidecar to
         // pause, so a long pause can't let the deadline expire.
@@ -1339,9 +1374,13 @@ impl Tts {
         // Serialize the generation snapshot with the target's SPEAK/STOP wire
         // order. Otherwise a concurrent newer SPEAK could slip between two
         // sidecar locks and receive this older utterance's STOP.
-        let (generation, tracked, delivered) = match target {
-            TARGET_TERA => self
-                .tera
+        let selected = match target {
+            TARGET_TERA => Some(&self.tera),
+            TARGET_PIPER => Some(&self.piper),
+            _ => None,
+        };
+        let (generation, tracked, delivered) = match selected {
+            Some(sidecar) => sidecar
                 .lock()
                 .map(|mut sidecar| {
                     let generation = active_speaking_generation();
@@ -1358,25 +1397,7 @@ impl Tts {
                     (generation, tracked, delivered)
                 })
                 .unwrap_or((None, false, false)),
-            TARGET_PIPER => self
-                .piper
-                .lock()
-                .map(|mut sidecar| {
-                    let generation = active_speaking_generation();
-                    let tracked = generation
-                        .map(|generation| {
-                            sidecar
-                                .playback
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .stop_generation(generation)
-                        })
-                        .unwrap_or(false);
-                    let delivered = sidecar.send_if_alive("STOP");
-                    (generation, tracked, delivered)
-                })
-                .unwrap_or((None, false, false)),
-            _ => (active_speaking_generation(), false, false),
+            None => (active_speaking_generation(), false, false),
         };
         let cleared = generation.map(clear_speaking_generation).unwrap_or(false);
         log::info!(
@@ -1389,19 +1410,16 @@ impl Tts {
         }
     }
     /// Set the read rate (−10…+10, 0 = normal). Applies to the next utterance.
-    /// Stored on both sidecars (survives respawn/fallback); sent live to the
-    /// one that last spoke.
+    /// Update both running engines and store it for the next spawn.
     pub fn set_rate(&self, rate: i32) {
         let r = rate.clamp(-10, 10);
         SPEAK_RATE.store(r, Ordering::Release);
+        let command = format!("RATE {r}");
         for sidecar in [&self.piper, &self.tera] {
             if let Ok(mut s) = sidecar.lock() {
                 s.rate = r;
+                s.send_if_alive(&command);
             }
-        }
-        let target = self.last_target.load(Ordering::Acquire);
-        if target != TARGET_NONE {
-            self.send_to(target, &format!("RATE {r}"));
         }
     }
     /// Set pitch-preserving playback speed (0.5–3.0×). The client preserves a
@@ -1410,15 +1428,13 @@ impl Tts {
     pub fn set_playback_speed(&self, speed: f32) {
         let next = playback_speed_percent(speed);
         let previous = PLAYBACK_SPEED_PERCENT.swap(next, Ordering::AcqRel);
+        extend_speaking_for_slower_playback(previous, next);
+        let command = format!("SPEED {next}");
         for sidecar in [&self.piper, &self.tera] {
             if let Ok(mut sidecar) = sidecar.lock() {
                 sidecar.playback_speed_percent = next;
+                sidecar.send_if_alive(&command);
             }
-        }
-        extend_speaking_for_slower_playback(previous, next);
-        let target = self.last_target.load(Ordering::Acquire);
-        if target != TARGET_NONE {
-            self.control_to(target, &format!("SPEED {next}"));
         }
     }
     /// Seek the active read-aloud relative to its current audible cursor.
@@ -1641,7 +1657,7 @@ fn sidecar_stderr(kind: EngineKind) -> Stdio {
 
 fn spawn_engine_sidecar(exe: &Path, kind: EngineKind) -> std::io::Result<Proc> {
     let mut cmd = Command::new(exe);
-    if let Some(root) = tts_root() {
+    if let Some(root) = crate::tts_install::tts_dir() {
         cmd.env("SUFLYOR_TTS_DIR", root);
     }
     cmd.stdin(Stdio::piped())
@@ -1653,15 +1669,10 @@ fn spawn_engine_sidecar(exe: &Path, kind: EngineKind) -> std::io::Result<Proc> {
     Ok(proc)
 }
 
-/// `%APPDATA%\suflyor\tts`.
-fn tts_root() -> Option<PathBuf> {
-    crate::paths::speech_model_dir("tts")
-}
-
 /// Scan the installed voices for the chooser (a subdir with `*.onnx` +
 /// `tokens.txt`). Pure filesystem — does not touch the engine.
 fn scan_installed_voices(ru: bool) -> Vec<VoiceInfo> {
-    let Some(tts_dir) = tts_root() else {
+    let Some(tts_dir) = crate::tts_install::tts_dir() else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -1676,7 +1687,7 @@ fn scan_installed_voices(ru: bool) -> Vec<VoiceInfo> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if has_onnx(&path) && path.join("tokens.txt").is_file() {
+        if crate::tts_install::pack_installed(&path) {
             out.push(VoiceInfo {
                 id: name.to_string(),
                 name: friendly_name(name, ru),
@@ -1685,15 +1696,6 @@ fn scan_installed_voices(ru: bool) -> Vec<VoiceInfo> {
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
     out
-}
-
-fn has_onnx(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return false;
-    };
-    entries
-        .flatten()
-        .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("onnx"))
 }
 
 /// Choose which voice id to load: configured if installed, else Irina → any
@@ -1771,8 +1773,18 @@ mod tests {
 
     #[test]
     fn rate_is_clamped() {
-        assert_eq!(20_i32.clamp(-10, 10), 10);
-        assert_eq!((-20_i32).clamp(-10, 10), -10);
+        let _lock = SPEAKING_GLOBAL_LOCK.lock().unwrap();
+        let tts = Tts::spawn(EngineKind::Piper, None, 20, "ru");
+        for sidecar in [&tts.piper, &tts.tera] {
+            assert_eq!(sidecar.lock().unwrap().rate, 10);
+        }
+        tts.set_rate(-20);
+        for sidecar in [&tts.piper, &tts.tera] {
+            let s = sidecar.lock().unwrap();
+            assert_eq!(s.rate, -10);
+            assert!(s.proc.is_none());
+        }
+        tts.set_rate(0);
     }
 
     #[test]
@@ -1827,9 +1839,11 @@ mod tests {
     fn speak_encodes_base64() {
         // The wire format must round-trip arbitrary text (incl. newlines).
         let text = "Привет!\nВторая строка.";
-        let b64 = base64::engine::general_purpose::STANDARD.encode(text);
+        let command = speak_command(text);
+        assert_eq!(command.lines().count(), 1);
+        let b64 = command.strip_prefix("SPEAK ").unwrap();
         let decoded = base64::engine::general_purpose::STANDARD
-            .decode(&b64)
+            .decode(b64)
             .ok()
             .and_then(|b| String::from_utf8(b).ok());
         assert_eq!(decoded.as_deref(), Some(text));
@@ -2142,30 +2156,96 @@ mod tests {
         let _lock = SPEAKING_GLOBAL_LOCK.lock().unwrap();
         clear_speaking();
 
-        let failed_generation = mark_speaking_for(10_000);
-        let mut failed = PlaybackTracker::default();
-        failed.register_speak(failed_generation);
-        failed.started(4).unwrap();
-        assert!(clear_speaking_generation(failed.terminal(4).unwrap()));
-
-        let rejected_generation = mark_speaking_for(10_000);
-        let mut rejected = PlaybackTracker::default();
-        rejected.register_speak(rejected_generation);
-        assert!(rejected.rejected("unknown-voice").is_none());
-        assert!(is_speaking(), "config rejection must not consume SPEAK");
-        assert_eq!(
-            rejected.rejected("invalid-base64"),
-            Some(rejected_generation)
-        );
-        assert!(clear_speaking_generation(rejected_generation));
-
-        let eof_generation = mark_speaking_for(10_000);
-        let mut eof = PlaybackTracker::default();
-        eof.register_speak(eof_generation);
-        for generation in eof.drain_generations() {
-            clear_speaking_generation(generation);
-        }
+        let tracker = Mutex::new(PlaybackTracker::default());
+        let engine = EngineKind::Tera;
+        let register = || {
+            tracker
+                .lock()
+                .unwrap()
+                .register_speak(mark_speaking_for(10_000))
+        };
+        register();
+        handle_playback_line(engine, &tracker, "STARTED id=4");
+        handle_playback_line(engine, &tracker, "FAILED id=4 reason=synth");
         assert!(!is_speaking());
+
+        register();
+        handle_playback_line(engine, &tracker, "REJECTED reason=unknown-voice");
+        assert!(is_speaking(), "config rejection must not consume SPEAK");
+        handle_playback_line(engine, &tracker, "REJECTED reason=invalid-base64");
+        assert!(!is_speaking());
+
+        register();
+        handle_playback_eof(engine, &tracker);
+        assert!(!is_speaking());
+        assert!(tracker.lock().unwrap().drain_generations().is_empty());
+    }
+
+    #[test]
+    fn stop_before_started_consumes_only_the_stopped_reply() {
+        let _lock = SPEAKING_GLOBAL_LOCK.lock().unwrap();
+        for late_reply in ["STARTED id=1", "REJECTED reason=invalid-utf8"] {
+            clear_speaking();
+            let tts = Tts::spawn(EngineKind::Tera, None, 0, "ru");
+            let tracker = tts.tera.lock().unwrap().playback.clone();
+            tracker
+                .lock()
+                .unwrap()
+                .register_speak(mark_speaking_for(100));
+            tts.last_target.store(TARGET_TERA, Ordering::Release);
+            tts.stop();
+            let next = mark_speaking_for(100);
+            tracker.lock().unwrap().register_speak(next);
+            handle_playback_line(EngineKind::Tera, &tracker, late_reply);
+            handle_playback_line(EngineKind::Tera, &tracker, "DONE id=1");
+            assert_eq!(active_speaking_generation(), Some(next));
+            handle_playback_line(EngineKind::Tera, &tracker, "STARTED id=2");
+            assert_eq!(tracker.lock().unwrap().generation(2), Some(next));
+            handle_playback_line(EngineKind::Tera, &tracker, "DONE id=2");
+            assert!(!is_speaking());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_engines_share_speed_and_only_the_previous_target_receives_stop() {
+        use std::io::Read;
+        let _lock = SPEAKING_GLOBAL_LOCK.lock().unwrap();
+        clear_speaking();
+        let tts = Tts::spawn(EngineKind::Piper, None, 0, "ru");
+        for sidecar in [&tts.piper, &tts.tera] {
+            let mut echo = Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut s = sidecar.lock().unwrap();
+            s.stdin = echo.stdin.take();
+            s.proc = Some(echo);
+        }
+        tts.last_target.store(TARGET_PIPER, Ordering::Release);
+        tts.set_rate(14);
+        tts.set_playback_speed(1.25);
+        tts.stop_other_engine(TARGET_PIPER);
+        tts.stop_other_engine(TARGET_TERA);
+        for (sidecar, expected) in [
+            (&tts.piper, "RATE 10\nSPEED 125\nSTOP\n"),
+            (&tts.tera, "RATE 10\nSPEED 125\n"),
+        ] {
+            let mut s = sidecar.lock().unwrap();
+            s.stdin = None;
+            let mut echo = s.proc.take().unwrap();
+            let mut output = String::new();
+            echo.stdout
+                .take()
+                .unwrap()
+                .read_to_string(&mut output)
+                .unwrap();
+            assert!(echo.wait().unwrap().success());
+            assert_eq!(output, expected);
+        }
+        tts.set_rate(0);
+        tts.set_playback_speed(1.0);
     }
 
     #[test]

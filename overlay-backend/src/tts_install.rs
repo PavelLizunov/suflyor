@@ -3,10 +3,9 @@
 //! The voices are large (~63 MB each) so they are NOT bundled in the app
 //! installer; the user installs them with a button in Settings → «Озвучка»,
 //! exactly like the local-AI model installer ([`crate::local_ai`]). The flow
-//! mirrors that module: `curl.exe` download → SHA-256 verify (pinned below) →
-//! extract with the system `bsdtar` (`%SystemRoot%\System32\tar.exe`, Win10
-//! 1803+; libarchive decompresses bz2 in-process) into `%APPDATA%\suflyor\tts\`.
-//! We pin the System32 path so PATH order can't decide which `tar` runs.
+//! downloads with curl, verifies SHA-256 and extracts with tar into the
+//! selected speech model directory. Windows prefers the System32 tools
+//! when present. Other platforms resolve both commands by name.
 //!
 //! Sources are the sherpa-onnx `tts-models` GitHub release (the same Piper
 //! voices the app already loads). SHA-256 pins make the download verify-before-
@@ -89,21 +88,23 @@ pub enum VoiceProgress {
     PartiallyInstalled(String),
 }
 
-/// `%APPDATA%\suflyor\tts` — where voices install. Same dir the sidecar scans.
+/// Shared model root for both installers and speech processes.
 #[must_use]
 pub fn tts_dir() -> Option<PathBuf> {
     crate::paths::speech_model_dir("tts")
 }
 
 /// True when a given pack is already installed (its dir has a model + tokens).
-fn pack_installed(dir: &Path) -> bool {
+pub(crate) fn pack_installed(dir: &Path) -> bool {
     if !dir.join("tokens.txt").is_file() {
         return false;
     }
     std::fs::read_dir(dir)
         .map(|rd| {
-            rd.flatten()
-                .any(|e| e.path().extension().and_then(|x| x.to_str()) == Some("onnx"))
+            rd.flatten().any(|e| {
+                let path = e.path();
+                path.extension().and_then(|x| x.to_str()) == Some("onnx") && path.is_file()
+            })
         })
         .unwrap_or(false)
 }
@@ -146,8 +147,8 @@ pub fn install_voices(cancel: &AtomicBool, on: &dyn Fn(VoiceProgress), ru: bool)
         }
         match install_one(pack, &root, &dir, ru, on) {
             Ok(()) => ok += 1,
-            Err(e) => {
-                log::warn!("voice pack '{}' failed: {e:#}", pack.id);
+            Err(_) => {
+                log::warn!("voice pack '{}' failed", pack.id);
                 failed.push(pack.label_for(ru));
                 on(VoiceProgress::PackFailed(pack.label_for(ru).to_string()));
             }
@@ -200,6 +201,20 @@ fn install_one(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pack_needs_regular_model_and_token_files() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path();
+        std::fs::write(dir.join("tokens.txt"), b"tokens")?;
+        std::fs::create_dir(dir.join("voice.onnx"))?;
+        assert!(!pack_installed(dir));
+        std::fs::write(dir.join("valid.onnx"), b"model")?;
+        assert!(pack_installed(dir));
+        std::fs::remove_file(dir.join("tokens.txt"))?;
+        assert!(!pack_installed(dir));
+        Ok(())
+    }
 
     #[test]
     fn packs_have_valid_pins() {
