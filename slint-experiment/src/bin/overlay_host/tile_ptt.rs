@@ -1,9 +1,9 @@
 //! A push-to-talk recording becomes a separate turn after transcription.
 use super::{
     ai, audio, resolve_route_endpoint, route_needs_mlx, select_recent_labeled, stt,
-    user_turn_markdown, Arc, AskRoute, ComponentHandle, ModelRc, Ordering, OverlayBarBridge,
-    OverlayBarWindow, RuntimeEvents, SharedSlintRuntime, SharedString, TileStream, TileWindow,
-    TileWindows, VecModel, TILE_DISPLAY_SEQ,
+    user_turn_markdown, Arc, AskRoute, ModelRc, Ordering, OverlayBarBridge, OverlayBarWindow,
+    RuntimeEvents, SharedSlintRuntime, SharedString, TileStream, TileWindow, TileWindows, VecModel,
+    TILE_DISPLAY_SEQ,
 };
 use overlay_backend::config::SttBackendCfg;
 use slint_replay::runtime_state::lock;

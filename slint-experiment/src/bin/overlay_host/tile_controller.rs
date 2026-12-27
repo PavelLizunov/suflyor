@@ -3,8 +3,9 @@
 //! before the UI has created a window. Both paths share conversation state.
 use super::{
     ai, classify_ai_error, to_md_blocks, to_md_blocks_streaming, tokio_mpsc, Arc, AtomicBool,
-    AtomicU64, ModelRc, MonitorHint, Ordering, OverlayBarWindow, RuntimeEvents, SharedSlintRuntime,
-    SharedString, SlintUiBridge, TileKind, TileSpec, TileWindow, TileWindows, VecModel,
+    AtomicU64, ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarWindow, RuntimeEvents,
+    SharedSlintRuntime, SharedString, SlintUiBridge, TileKind, TileSpec, TileWindow, TileWindows,
+    VecModel,
 };
 use overlay_backend::semantic_engine::OpenTileSummary;
 use slint_replay::runtime_state::lock;
@@ -1228,7 +1229,6 @@ mod tests {
     #[cfg(not(feature = "remote-ui"))]
     #[tokio::test]
     async fn delayed_updates_cannot_land_on_a_restored_tile_or_a_new_meeting() {
-        use slint::ComponentHandle;
         i_slint_backend_testing::init_no_event_loop();
         let tile = TileWindow::new().unwrap();
         let id = crate::next_tile_id();
