@@ -58,7 +58,8 @@ validate() (
 
 gate() {
   validate "$gate_run" CHANGES_RESULT="$1" VALIDATE_RESULT="$2" RUST_NEEDED="$3" \
-    RUST_RESULT="$4" LINUX_RESULT="$5" MACOS_RESULT="$6"
+    RUST_RESULT="$4" LINUX_RESULT="$5" MACOS_RESULT="$6" \
+    LOCAL_RESULT="${7-success}" MACOS_ROUTE="${8-cloud}" MACOS_VERIFIED="${9-}"
 }
 
 cargo_deny_validate() {
@@ -84,7 +85,7 @@ t() {
 }
 
 # ---- ci.yml gate ----
-t 'gate: docs-only, platforms skipped'     pass  gate success success false skipped   skipped   skipped
+t 'gate: docs-only, platforms skipped'     pass  gate success success false skipped   skipped   skipped skipped ""
 t 'gate: docs-only, platforms forced'      pass  gate success success false success   success   success
 t 'gate: docs-only, stray cancellation'    fail  gate success success false skipped   cancelled skipped
 t 'gate: docs-only, validate failed'       fail  gate success failure false skipped   skipped   skipped
@@ -102,6 +103,18 @@ t 'gate: changes cancelled'                fail  gate cancelled success ''  ''  
 t 'gate: code, rust skipped (bug)'         fail  gate success success true  skipped   success   success
 t 'gate: invalid rust value (empty)'       fail  gate success success ''    skipped   skipped   skipped
 t 'gate: invalid rust value (junk)'        fail  gate success success maybe success   success   success
+
+t 'gate: verified mini' pass gate success success true success success skipped success mini true
+t 'gate: missing mini proof' fail gate success success true success success skipped success mini
+t 'gate: both paths' fail gate success success true success success success success mini true
+t 'gate: no route' fail gate success success true success success success success ""
+t 'gate: cloud skipped' fail gate success success true success success skipped success cloud
+t 'gate: cloud with stale proof' fail gate success success true success success success success cloud true
+for state in failure cancelled abandoned skipped ""; do
+  t "gate: mini $state" fail gate success success true success success skipped "$state" mini true
+  t "gate: unconfirmed fallback $state" fail gate success success true success success success "$state" cloud
+done
+t 'gate: docs with failed router' fail gate success success false skipped skipped skipped failure
 
 # ---- security.yml cargo-deny validate ----
 t 'deny: docs-only'                   pass  cargo_deny_validate success true
@@ -205,7 +218,7 @@ required_job() {
     }
   '
 }
-t 'CI: gate always needs all platforms and validate' pass required_job gate 'changes validate rust linux macos' <<< "$gate_job"
+t 'CI: gate always needs all platforms and validate' pass required_job gate 'changes validate rust linux macos-local macos' <<< "$gate_job"
 t 'security: cargo-deny always needs changes' pass required_job cargo-deny changes <<< "$deny_job"
 # The synthetic inputs above must also be bound to the right Actions results.
 check_bindings() {
@@ -218,7 +231,9 @@ check_bindings() {
 t 'CI: gate input bindings' pass check_bindings "$gate_job" \
   CHANGES_RESULT=needs.changes.result VALIDATE_RESULT=needs.validate.result \
   RUST_NEEDED=needs.changes.outputs.rust RUST_RESULT=needs.rust.result \
-  LINUX_RESULT=needs.linux.result MACOS_RESULT=needs.macos.result
+  LINUX_RESULT=needs.linux.result MACOS_RESULT=needs.macos.result \
+  LOCAL_RESULT=needs.macos-local.result MACOS_ROUTE=needs.macos-local.outputs.route \
+  MACOS_VERIFIED=needs.macos-local.outputs.verified
 t 'security: cargo-deny input bindings' pass check_bindings "$deny_job" \
   CHANGES_RESULT=needs.changes.result DOCS_ONLY=needs.changes.outputs.docs_only
 macos="$ROOT/scripts/git-gate-macos.sh"

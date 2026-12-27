@@ -2,11 +2,11 @@
 #
 # Local `.githooks` route commits and pushes through the native gate selector,
 # but a different machine or `--no-verify` can still bypass local enforcement.
-# This workflow recomputes the checks on GitHub regardless of how the commit
-# was made, so a broken fmt/clippy/test can't reach a release unnoticed.
+# This workflow requires fresh checks regardless of how the commit was made.
+# A trusted Mac may supply the macOS result. No public self-hosted runner.
 #
 # The required `gate` context waits for `changes`, `validate`, and — on code
-# changes — Windows (`rust`, covering all five crates), `linux`, and `macos`.
+# changes — Windows (`rust`, covering all five crates), `linux`, and one macOS path.
 # Docs-only PRs skip the platform Rust jobs while still requiring `changes`
 # and `validate` to succeed; unexpected failures or cancellations fail closed.
 #
@@ -236,9 +236,55 @@ jobs:
         if: matrix.suite == 'backend'
         run: cargo test --locked --manifest-path suflyor-teratts/Cargo.toml
 
-  macos:
+  # No repository runner, SSH key or write token on the public job. The
+  # private controller independently authorizes each job via GitHub's API.
+  macos-local:
     needs: changes
     if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      route: ${{ steps.cloud.outputs.route || steps.offer.outputs.route }}
+      verified: ${{ steps.verify.outputs.verified }}
+    env:
+      USE_MINI: >-
+        ${{ vars.SUFLYOR_MAC_MINI == '1' && github.repository_id == '1249322771' &&
+            github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+            ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.id == github.event.repository.id &&
+              github.event.pull_request.user.id == github.event.repository.owner.id && !startsWith(github.head_ref, 'dependabot/')) ||
+             github.event_name == 'push' ||
+             (github.event_name == 'workflow_dispatch' && !inputs.package_macos &&
+              (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/heads/codex/')))) }}
+      FULL_GATE: ${{ needs.changes.outputs.full }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - id: cloud
+        if: env.USE_MINI != 'true'
+        run: echo "route=cloud" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: env.USE_MINI == 'true'
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/mac-mini
+      - name: Mac mini offer ${{ github.sha }} ${{ needs.changes.outputs.full }} ${{ github.event.pull_request.number || 0 }}
+        if: env.USE_MINI == 'true'
+        id: offer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/mac-mini/bridge.py offer
+      - name: Verify Mac mini result
+        id: verify
+        if: steps.offer.outputs.route == 'mini'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/mac-mini/bridge.py wait
+
+  macos:
+    needs: [changes, macos-local]
+    if: needs.changes.outputs.rust == 'true' && needs.macos-local.outputs.route == 'cloud'
     runs-on: macos-26
     # Swift tests, release and Metal use one locked package checkout.
     # Keep Rust on one runner to reuse its dependencies and avoid a third
@@ -435,7 +481,7 @@ jobs:
   # and concludes across Windows (`rust`), Linux, and macOS.
   gate:
     if: always()
-    needs: [changes, validate, rust, linux, macos]
+    needs: [changes, validate, rust, linux, macos-local, macos]
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -444,6 +490,9 @@ jobs:
           RUST_NEEDED: ${{ needs.changes.outputs.rust }}
           RUST_RESULT: ${{ needs.rust.result }}
           LINUX_RESULT: ${{ needs.linux.result }}
+          LOCAL_RESULT: ${{ needs.macos-local.result }}
+          MACOS_ROUTE: ${{ needs.macos-local.outputs.route }}
+          MACOS_VERIFIED: ${{ needs.macos-local.outputs.verified }}
           MACOS_RESULT: ${{ needs.macos.result }}
         run: |
           # The path selector and workflow validation must have completed —
@@ -459,7 +508,7 @@ jobs:
           # "skipped" (or "success" if forced). Reject unexpected failures or
           # cancellations.
           if [ "$RUST_NEEDED" != "true" ]; then
-            for r in "$RUST_RESULT" "$LINUX_RESULT" "$MACOS_RESULT"; do
+            for r in "$RUST_RESULT" "$LINUX_RESULT" "$LOCAL_RESULT" "$MACOS_RESULT"; do
               test "$r" = "skipped" || test "$r" = "success" || exit 1
             done
             exit 0
@@ -467,7 +516,11 @@ jobs:
           # Code/mixed (rust == true): Windows, Linux, and macOS must all succeed.
           test "$RUST_RESULT" = "success" || exit 1
           test "$LINUX_RESULT" = "success" || exit 1
-          test "$MACOS_RESULT" = "success" || exit 1
+          test "$LOCAL_RESULT" = "success" || exit 1
+          case "$MACOS_ROUTE:$MACOS_VERIFIED:$MACOS_RESULT" in
+            mini:true:skipped|cloud::success) ;;
+            *) echo "Missing or inconsistent macOS result" >&2; exit 1 ;;
+          esac
 
   # Required offline regression tests use tools already on the runner.
   validate:
@@ -494,6 +547,8 @@ jobs:
         run: |
           ./.github/scripts/test-post-release-cleanup.ps1
           ./.github/scripts/test-offline-setup.ps1
+      - name: Verify Mac mini routing and failure handling
+        run: python3 -m unittest discover -s .github/mac-mini
       - name: Verify macOS parts cover the local gate
         run: bash .github/scripts/test-macos-parts.sh
       - name: release documentation guard regression test
