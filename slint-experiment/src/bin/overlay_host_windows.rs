@@ -2810,19 +2810,21 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     #[cfg(target_os = "macos")]
                     let windows = hp_windows.clone();
                     let copy_selection = Rc::new(move || {
-                        // Snapshot only when the modifiers have been released. On
-                        // Wayland the primary selection never uses the clipboard.
                         #[cfg(not(target_os = "linux"))]
-                        let saved = Rc::new(slint_replay::win32::clipboard_read_text());
-                        #[cfg(not(target_os = "linux"))]
-                        slint_replay::win32::clipboard_clear();
+                        let Some(saved) = slint_replay::native::clipboard::SelectionClipboard::capture() else {
+                            selection_notice(&events_sa1, &title, if is_ru {
+                                "Не удалось сохранить содержимое буфера обмена. Копирование отменено."
+                            } else {
+                                "Could not preserve the clipboard. Selection copy canceled."
+                            });
+                            return;
+                        };
                         #[cfg(target_os = "macos")]
                         let needs_native_copy = !copy_in_own_window(&windows);
                         #[cfg(windows)]
                         let needs_native_copy = true;
                         #[cfg(not(target_os = "linux"))]
                         if needs_native_copy && !slint_replay::win32::send_ctrl_c() {
-                            restore_text_clipboard(saved.as_ref());
                             #[cfg(target_os = "macos")]
                             let copy_failure = if is_ru {
                                 "Для копирования выделенного текста нужен доступ «Универсальный доступ» в macOS."
@@ -2835,19 +2837,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             } else {
                                 "Could not copy the selected text."
                             };
-                            let _ = events_sa1.spawn_tile_full(
-                                TileSpec {
-                                    question: title.clone(),
-                                    answer: copy_failure.into(),
-                                    source: "read_aloud_error".into(),
-                                    is_translation: false,
-                                    highlights: vec![],
-                                    summary_session: None,
-                                },
-                                MonitorHint::Auto,
-                                false,
-                                TileKind::Error,
-                            );
+                            selection_notice(&events_sa1, &title, copy_failure);
                             return;
                         }
                         let bridge_sa1 = bridge_sa1.clone();
@@ -2862,15 +2852,20 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // on its own message loop; read after a short second delay.
                         request.after_copy(move || {
                             #[cfg(not(target_os = "linux"))]
-                            let copied = slint_replay::win32::clipboard_read_text();
+                            let Ok(copied) = saved.finish() else {
+                                selection_notice(&events_sa1, &title, if is_ru {
+                                    "Буфер обмена изменился или недоступен. Проверьте его содержимое."
+                                } else {
+                                    "The clipboard changed or is unavailable. Check its contents."
+                                });
+                                return;
+                            };
                             #[cfg(target_os = "linux")]
                             let copied = slint_replay::native::clipboard::read_primary();
                             diag!(
                                 "[overlay-host] sa1: copied {} chars from selection",
                                 copied.as_ref().map(|s| s.chars().count()).unwrap_or(0)
                             );
-                            #[cfg(not(target_os = "linux"))]
-                            restore_text_clipboard(saved.as_ref());
                             if let Some(text) = copied.filter(|text| !text.trim().is_empty()) {
                                 // Spawn a visible tile showing the text + 🔊/⏯/📋/✕,
                                 // which auto-starts the read-aloud.
@@ -2892,19 +2887,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 } else {
                                     format!("No text is selected. Select text in any window and press {shortcut}.")
                                 };
-                                let _ = events_sa1.spawn_tile_full(
-                                    TileSpec {
-                                        question: title.clone(),
-                                        answer: nothing_selected,
-                                        source: "read_aloud_error".into(),
-                                        is_translation: false,
-                                        highlights: vec![],
-                                        summary_session: None,
-                                    },
-                                    MonitorHint::Auto,
-                                    false,
-                                    TileKind::Error,
-                                );
+                                selection_notice(&events_sa1, &title, &nothing_selected);
                             }
                         });
                     });

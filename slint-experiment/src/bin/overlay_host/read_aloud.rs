@@ -51,14 +51,21 @@ impl SelectionRead {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(super) fn restore_text_clipboard(saved: &Option<String>) {
-    // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
-    // and format if non-text clipboard parity becomes a product requirement.
-    match saved {
-        Some(text) => slint_replay::win32::clipboard_write_text(text),
-        None => slint_replay::win32::clipboard_clear(),
-    }
+pub(super) fn selection_notice(events: &Arc<dyn RuntimeEvents>, title: &str, message: &str) {
+    use overlay_backend::events::{MonitorHint, TileKind, TileSpec};
+    let _ = events.spawn_tile_full(
+        TileSpec {
+            question: title.into(),
+            answer: message.into(),
+            source: "read_aloud_error".into(),
+            is_translation: false,
+            highlights: vec![],
+            summary_session: None,
+        },
+        MonitorHint::Auto,
+        false,
+        TileKind::Error,
+    );
 }
 
 /// Spawn a conversational tile that DISPLAYS `text` and immediately reads it
@@ -378,7 +385,6 @@ mod selection_tests {
 
         let request = SelectionRead::begin().unwrap();
         let saved = platform.clipboard_text(DefaultClipboard).unwrap();
-        platform.set_clipboard_text("", DefaultClipboard);
         copy_slint_selection(window);
         let read_back = Rc::new(RefCell::new(Vec::new()));
         let results = read_back.clone();
