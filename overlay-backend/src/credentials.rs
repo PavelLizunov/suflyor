@@ -1,5 +1,6 @@
-//! Windows Credential Manager storage for direct cloud-provider API keys and
-//! the guided-setup VPNRouter subscription link.
+//! Direct provider keys and the guided-setup subscription use Windows
+//! Credential Manager on Windows and a private file in the active application
+//! data directory on macOS and Linux.
 //!
 //! Legacy bridge/STT/Hermes secrets intentionally remain in the existing
 //! config format for compatibility. New OpenAI and Anthropic keys and the
@@ -125,7 +126,7 @@ mod posix_credentials {
     use std::collections::HashMap;
     use std::fs;
     #[cfg(unix)]
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
 
     pub(super) fn ensure_dir_permissions(dir: &Path) -> Result<()> {
@@ -145,9 +146,8 @@ mod posix_credentials {
     }
 
     fn credentials_path() -> Result<PathBuf> {
-        let dir = dirs::config_dir()
-            .ok_or_else(|| anyhow!("could not resolve user config dir"))?
-            .join("suflyor");
+        let dir = crate::paths::data_root()
+            .ok_or_else(|| anyhow!("could not resolve user config dir"))?;
         ensure_dir_permissions(&dir)?;
         Ok(dir.join("credentials.json"))
     }
@@ -167,43 +167,16 @@ mod posix_credentials {
     }
 
     pub(super) fn write_to_path(path: &Path, bytes: &[u8]) -> Result<()> {
-        // SECURITY: Atomic write via temp file prevents truncating or corrupting
-        // credentials.json on write/flush failure or process crash.
-        let tmp = path.with_extension("tmp");
-        #[cfg(unix)]
-        {
-            use std::io::Write;
-
-            let res = (|| -> Result<()> {
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create(true)
-                    .truncate(true)
-                    .mode(0o600)
-                    .open(&tmp)?;
-                file.set_permissions(fs::Permissions::from_mode(0o600))?;
-                file.write_all(bytes)?;
-                file.flush()?;
-                fs::rename(&tmp, path)?;
-                Ok(())
-            })();
-            if res.is_err() {
-                let _ = fs::remove_file(&tmp);
-            }
-            res
-        }
-        #[cfg(not(unix))]
-        {
-            fs::write(&tmp, bytes)?;
-            if let Err(e) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(e.into());
-            }
-            Ok(())
-        }
+        crate::paths::replace_private(path, bytes)?;
+        Ok(())
     }
 
+    static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     pub(super) fn write_slot_to_path(path: &Path, slot: SecretSlot, secret: &str) -> Result<()> {
+        // Updating one slot rewrites the whole map. Keep concurrent Settings
+        // changes to different slots from overwriting one another.
+        let _writer = WRITE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let trimmed = secret.trim();
         let mut map = read_map_from_path(path)?;
         if trimmed.is_empty() {
@@ -226,11 +199,7 @@ mod posix_credentials {
     }
 
     pub fn delete(slot: SecretSlot) -> Result<()> {
-        let path = credentials_path()?;
-        let mut map = read_map_from_path(&path)?;
-        map.remove(slot.target());
-        let bytes = serde_json::to_vec_pretty(&map)?;
-        write_to_path(&path, &bytes)
+        write(slot, "")
     }
 }
 
@@ -244,24 +213,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn secret_slots_are_stable_and_distinct() {
+    fn secret_slot_names_are_stable() {
         assert_eq!(SecretSlot::OpenAi.target(), "suflyor/ai/openai/v1");
         assert_eq!(SecretSlot::Anthropic.target(), "suflyor/ai/anthropic/v1");
         assert_eq!(
             SecretSlot::Subscription.target(),
             "suflyor/assistant/subscription/v1"
         );
-        let targets = [
-            SecretSlot::OpenAi.target(),
-            SecretSlot::Anthropic.target(),
-            SecretSlot::Subscription.target(),
-        ];
-        for (index, target) in targets.iter().enumerate() {
-            assert!(
-                !targets[..index].contains(target),
-                "credential targets must be distinct"
-            );
-        }
     }
 
     #[cfg(unix)]
@@ -284,10 +242,7 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(
-            !path.with_extension("tmp").exists(),
-            "temporary file must be cleaned up on completion"
-        );
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
     }
 
     #[cfg(unix)]
