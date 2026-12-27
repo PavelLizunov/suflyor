@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Fast fmt/compile/unit/static-guard checks by default; Clippy for stable --full.
 usage() {
-  echo "usage: $0 [--full] [--part rust-checks|slint-tests|mlx]" >&2
+  echo "usage: $0 [--full] [--part rust|mlx]" >&2
   exit 1
 }
 
@@ -17,7 +17,7 @@ esac
 if (($#)); then
   [[ $# == 2 && $1 == --part ]] || usage
   case "$2" in
-    rust-checks|slint-tests|mlx) part="$2" ;;
+    rust|mlx) part="$2" ;;
     *) usage ;;
   esac
 fi
@@ -53,7 +53,7 @@ fi
 printf 'macOS memory preflight: %s%% free; Cargo jobs=%s; Rust test threads=%s\n' \
   "$free_percent" "$CARGO_BUILD_JOBS" "$RUST_TEST_THREADS"
 
-if [[ $part == all || $part == rust-checks ]]; then
+if [[ $part == all || $part == rust ]]; then
   echo "=== macOS backend ==="
   cargo fmt --manifest-path overlay-backend/Cargo.toml --all -- --check
   if $full; then
@@ -79,9 +79,7 @@ if [[ $part == all || $part == rust-checks ]]; then
     cargo clippy --locked --lib --bin slint-replay --bin markdown-spike --bin overlay-host --tests \
       --manifest-path slint-experiment/Cargo.toml -- -D warnings
   fi
-fi
 
-if [[ $part == all || $part == slint-tests ]]; then
   echo "=== macOS Slint tests ==="
   if $full; then
     cargo test --locked --bin slint-replay --manifest-path slint-experiment/Cargo.toml
@@ -136,7 +134,7 @@ if [[ $part == all || $part == mlx ]]; then
   test -s "$mlx_metallib"
 fi
 
-if [[ $part == all || $part == rust-checks ]]; then
+if [[ $part == all || $part == rust ]]; then
   echo "=== macOS TTS sidecar ==="
   cargo fmt --manifest-path suflyor-tts/Cargo.toml --all -- --check
   if $full; then

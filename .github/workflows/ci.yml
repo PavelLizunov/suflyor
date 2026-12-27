@@ -242,12 +242,13 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: macos-26
     # Swift tests, release and Metal use one locked package checkout.
-    # Keep the two Cargo profiles off each other's critical path.
+    # Keep Rust on one runner to reuse its dependencies and avoid a third
+    # arm64 queue. Swift still runs in parallel with all Rust checks.
     strategy:
       fail-fast: false
       matrix:
         # Packaging needs all checks to succeed on the machine building the DMG.
-        part: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.package_macos && '["all"]' || '["slint-tests","rust-checks","mlx"]') }}
+        part: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.package_macos && '["all"]' || '["rust","mlx"]') }}
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"

@@ -35,7 +35,7 @@ workflow="$root/.github/workflows/ci.yml"
 matrix=$(grep '^        part: ' "$workflow")
 [[ $matrix == *"github.event_name == 'workflow_dispatch' && inputs.package_macos && '[\"all\"]' || "* ]]
 parts=$(sed -n "s/.* || '\\[\\(.*\\)\\]'.*/\\1/p" <<< "$matrix" | tr -d '"' | tr ',' ' ')
-[[ $parts == "slint-tests rust-checks mlx" ]]
+[[ $parts == "rust mlx" ]]
 # Exercise the workflow's actual argument forwarding, including the single
 # packaging job. macOS bash 3.2 also supports set -- and "$@".
 run_gate=$(awk '
@@ -61,8 +61,8 @@ done
 
 if TRACE="$tmp/blocked" bash "$gate" --part typo 2>/dev/null; then exit 1; fi
 if FREE=39 TRACE="$tmp/blocked" bash "$gate" --part mlx 2>/dev/null; then exit 1; fi
-if BUSY=rustc TRACE="$tmp/blocked" bash "$gate" --part slint-tests 2>/dev/null; then exit 1; fi
+if BUSY=rustc TRACE="$tmp/blocked" bash "$gate" --part rust 2>/dev/null; then exit 1; fi
 test ! -e "$tmp/blocked"
-if FAIL_TEST=test TRACE="$tmp/fail" bash "$gate" --part rust-checks; then exit 1; fi
+if FAIL_TEST=test TRACE="$tmp/fail" bash "$gate" --part rust; then exit 1; fi
 grep -q '^cargo test ' "$tmp/fail"
 echo "macOS parts cover both gate modes."

@@ -116,7 +116,9 @@ targeted="$(awk '/^foreach \(\$crate in \$affectedCrates\)/ {copy=1} copy' "$nat
 t 'targeted: no clippy' fail grep -qi clippy <<< "$targeted"
 t 'targeted: no all-targets' fail grep -q -- --all-targets <<< "$targeted"
 t 'targeted: overlay compile' pass grep -Fq 'check --locked --manifest-path $manifest --bin overlay-host' <<< "$targeted"
-t 'targeted: unit tests only' pass grep -Fq 'test --locked --manifest-path $manifest --lib --bin overlay-host' <<< "$targeted"
+t 'targeted: include host and library tests for Rust changes' pass grep -Fq "\$testArgs += @('--lib', '--bin', 'overlay-host')" <<< "$targeted"
+t 'targeted: one Slint test build' pass test "$(grep -Fc '& $cargo @testArgs --no-run' <<< "$targeted")" -eq 1
+t 'targeted: one Slint DirectML stage' pass test "$(grep -Fc "Run 'slint stage DirectML'" <<< "$targeted")" -eq 1
 t 'targeted: one shared guard list' pass test "$(grep -Fc 'codex_copy_guard' "$native")" -eq 1
 t 'targeted: other crates run their tests' pass grep -Eq '^[[:space:]]*& \$cargo test --manifest-path \$manifest[[:space:]]*$' <<< "$targeted"
 t 'CI: five full-only clippy steps' pass test "$(awk '/- name: .* clippy -D warnings/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 5

@@ -23,6 +23,11 @@ Set-Location $projectRoot
 # keeps incremental. Mirror of the same line in .claude/hooks/git-gate.ps1.
 $env:CARGO_INCREMENTAL = "0"
 
+# Match the CI test profile and reuse builds between targeted and full checks.
+# Keep assertions and the caller's explicit symbol settings. Release is unchanged.
+if (-not $env:CARGO_PROFILE_DEV_DEBUG) { $env:CARGO_PROFILE_DEV_DEBUG = '0' }
+if (-not $env:CARGO_PROFILE_TEST_DEBUG) { $env:CARGO_PROFILE_TEST_DEBUG = '0' }
+
 # Memory hygiene (2026-06-23): cap parallel rustc jobs for the gate. A COLD
 # `cargo test` (e.g. right after a toolchain bump / cargo clean, when the
 # artifact cache is empty) codegens the 4 heavy Slint bins (overlay-host,
