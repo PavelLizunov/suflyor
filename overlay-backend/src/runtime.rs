@@ -105,8 +105,8 @@ pub async fn run_post_meeting_debrief(
             c.stealth_enabled,
         )
     };
-    // Mic-only transcript for "you" coaching. Snapshot is already capped
-    // at TRANSCRIPT_MAX_LINES (=80) upstream so no second cap needed.
+    // The host sends up to 80 recent mic lines. Other callers can pass a
+    // mixed transcript, so select only the speaker being coached.
     let mic_text: String = transcript
         .iter()
         .filter(|l| matches!(l.source, AudioSource::Mic))
@@ -117,7 +117,7 @@ pub async fn run_post_meeting_debrief(
     // chrome and notices follow the independent application UI language.
     let is_ru = response_language == "ru";
     let system_prompt = if is_ru {
-        "Ты — speech coach. На входе — полный mic-транскрипт пользователя за встречу \
+        "Ты — speech coach. На входе — фрагмент речи пользователя за встречу \
          (только реплики самого пользователя, без собеседника). \
          Дай РОВНО 3 конкретных наблюдения о его манере речи: \
          (1) ритм/темп, (2) слова-паразиты, (3) структура высказываний / уверенность. \
@@ -126,7 +126,7 @@ pub async fn run_post_meeting_debrief(
          Не хвали зря, не пиши воды. Отвечай на русском языке."
             .to_string()
     } else {
-        "You are a speech coach. The input is the user's full mic transcript from a meeting \
+        "You are a speech coach. The input is the user's recent mic transcript from a meeting \
          (their own lines only, no interlocutor). \
          Provide EXACTLY 3 specific observations about their speaking: \
          (1) pace/rhythm, (2) filler words, (3) structure / confidence. \

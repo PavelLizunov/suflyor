@@ -64,16 +64,7 @@ fn prime_live_prompt(cfg: &SharedConfig) {
         if !auto_tile_fast(&c) || c.ai_provider != "local" || c.deep_lock {
             return;
         }
-        let ep = c.ai_endpoint(false);
-        let endpoint = ai::AiEndpoint {
-            protocol: ep.protocol,
-            base_url: ep.base_url,
-            bearer: ep.bearer,
-            model: ep.model,
-            reasoning_effort: ep.reasoning_effort,
-            is_local: true,
-            local_policy: ep.local_policy,
-        };
+        let endpoint = c.ai_endpoint(false);
         let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
             &backend_runtime::Trigger::Question(String::new()),
             &[],
@@ -1437,57 +1428,33 @@ async fn maybe_spawn_auto_tile(
     let (
         every_line,
         trigger_keywords,
-        protocol,
-        base_url,
-        bearer,
-        model,
-        reasoning_effort,
-        local_policy,
+        endpoint,
         response_language,
         meeting_context,
         cap_usd,
         preferred_monitor,
         stealth,
-        is_local,
-        requires_bearer,
-        cost_free,
         is_mlx,
         fast,
     ) = {
         let c = cfg.read();
-        let ep = c.ai_endpoint(false);
-        let is_local = ep.is_local;
-        let requires_bearer = ep.requires_bearer();
-        let cost_free = ep.is_cost_free();
-        let is_mlx = c.ai_provider == "mlx";
         (
             c.auto_tile_every_line,
             c.trigger_keywords.clone(),
-            ep.protocol,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.reasoning_effort,
-            ep.local_policy,
+            c.ai_endpoint(false),
             c.response_language.clone(),
             c.meeting_context.clone(),
             c.max_session_cost_usd,
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            is_local,
-            requires_bearer,
-            cost_free,
-            is_mlx,
+            c.ai_provider == "mlx",
             auto_tile_fast(&c),
         )
     };
-    // A bearer is required only for remote endpoints; local servers
-    // (llama.cpp / Ollama) need no auth, so an empty bearer is valid there —
-    // gating on it blocked ALL auto-spawn when the local provider was active.
-    // The P100 gateway is remote and keeps requiring its scoped bearer.
-    if requires_bearer && bearer.trim().is_empty() {
+    if endpoint.requires_bearer() && endpoint.bearer.trim().is_empty() {
         return;
     }
+    let model = &endpoint.model;
 
     // ===== Detector trigger =====
     let trigger = if epoch.is_some() {
@@ -1584,10 +1551,13 @@ async fn maybe_spawn_auto_tile(
         normalized_full,
     );
     // Current web facts must not reuse a ten-minute answer cached without a lookup.
-    let cache_hit: Option<String> = if is_local && ai::tools::web_enabled() {
+    let cache_hit: Option<String> = if endpoint.is_local && ai::tools::web_enabled() {
         None
     } else {
         let mut s = lock(&rt);
+        if s.session_gen != session_gen || !s.accepts_audio(source) {
+            return;
+        }
         let now = Instant::now();
         let ttl = Duration::from_secs(QA_CACHE_TTL_SECS);
         s.qa_cache
@@ -1595,30 +1565,26 @@ async fn maybe_spawn_auto_tile(
         s.qa_cache.get(&cache_key).map(|(a, _)| a.clone())
     };
 
+    let monitor_hint = preferred_monitor
+        .filter(|name| !name.is_empty())
+        .map_or(MonitorHint::Auto, MonitorHint::Named);
+    let question_label = shown_question(&trigger, &text);
+    let highlights_for_spec = trigger_highlights(&trigger);
     if let Some(cached_answer) = cache_hit {
         if !allowed() {
             return;
         }
-        // No transcript text in the log (shareable via "Collect logs").
-        log_info("qa_cache HIT (avoided AI call)");
-        let trigger_text_for_q = shown_question(&trigger, &text);
-        // Phase E6 v12 — populate highlights with the trigger keyword
-        // (or "❓" + question prefix) so the tile UI can show a badge
-        // explaining why this tile spawned. User: "ключевые слова не
-        // помечены я не понимаю на какое окно смотреть".
-        let highlights_for_spec = trigger_highlights(&trigger);
         {
             let mut s = lock(&rt);
-            s.last_question = Some(trigger_text_for_q.clone());
+            if s.session_gen != session_gen || !s.accepts_audio(source) {
+                return;
+            }
+            s.last_question = Some(question_label.clone());
             s.last_answer = Some(cached_answer.clone());
         }
-        let monitor_hint = match preferred_monitor.as_deref() {
-            Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-            _ => MonitorHint::Auto,
-        };
         let _ = events.spawn_tile_full(
             TileSpec {
-                question: trigger_text_for_q,
+                question: question_label,
                 answer: cached_answer,
                 source: "auto_tile_cached".into(),
                 is_translation: false,
@@ -1649,7 +1615,7 @@ async fn maybe_spawn_auto_tile(
     // by returning after the notice — manual F9/F6 asks still proceed (that
     // path deliberately only warns). Audit #18: the cap previously warned but
     // proceeded, so it never actually capped.
-    if !cost_free {
+    if !endpoint.is_cost_free() {
         let current_micro = lock(&rt).session_cost_microcents;
         if let Some(reason) = crate::runtime_state::cost_cap_reason(cap_usd, current_micro) {
             events.emit(
@@ -1665,13 +1631,6 @@ async fn maybe_spawn_auto_tile(
     }
 
     // ===== Build prompts + AI call =====
-    let trigger_text = match &trigger {
-        backend_runtime::Trigger::Question(q) => q.clone(),
-        backend_runtime::Trigger::Keyword(kw, _) => kw.clone(),
-    };
-    // Phase 3b.4 — fold the user's APPROVED memory into the background block.
-    // Audit (prompt-context): reuse the SAME effective context hashed for the
-    // cache key above (computed once; off the audio thread).
     let (system_prompt, prompt) = if fast {
         backend_runtime::build_fast_auto_tile_prompts(
             &trigger,
@@ -1690,19 +1649,7 @@ async fn maybe_spawn_auto_tile(
             is_mlx,
         )
     };
-    let sys_full = system_prompt.clone();
-    let usr_full = prompt.clone();
-    let input_tokens_est = ((sys_full.chars().count() + usr_full.chars().count()) as u64) / 4;
-    let messages = vec![
-        ai::ChatMessage {
-            role: "system".into(),
-            content: ai::MessageContent::Text(system_prompt),
-        },
-        ai::ChatMessage {
-            role: "user".into(),
-            content: ai::MessageContent::Text(prompt),
-        },
-    ];
+    let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;
     }
@@ -1710,23 +1657,13 @@ async fn maybe_spawn_auto_tile(
     journal.write(&JournalEvent::AiRequest {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",
-        model: &model,
-        system_prompt: &sys_full,
-        user_prompt: &usr_full,
+        model,
+        system_prompt: &system_prompt,
+        user_prompt: &prompt,
         attached_screenshot: false,
         input_tokens_est,
     });
-
     let t0 = Instant::now();
-    let endpoint = ai::AiEndpoint {
-        protocol,
-        base_url,
-        bearer,
-        model: model.clone(),
-        reasoning_effort,
-        is_local,
-        local_policy,
-    };
     let max_tokens = if fast {
         AUTO_TILE_MAX_TOKENS_FAST
     } else {
@@ -1741,20 +1678,22 @@ async fn maybe_spawn_auto_tile(
     if fast {
         ai::local_server::set_hot_prompt(
             endpoint.clone(),
-            sys_full.clone(),
+            system_prompt.clone(),
             backend_runtime::FAST_USER_HEAD,
         );
     } else {
         ai::local_server::clear_hot_prompt();
     }
-    let question_label = shown_question(&trigger, &text);
-    let monitor_hint = match preferred_monitor.as_deref() {
-        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-        _ => MonitorHint::Auto,
-    };
-    // Phase E6 v12 — pass trigger info so the tile shows a badge
-    // explaining which keyword/question spawned it.
-    let highlights_for_spec = trigger_highlights(&trigger);
+    let messages = vec![
+        ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(system_prompt),
+        },
+        ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text(prompt),
+        },
+    ];
     // Open the tile now and stream the answer into it: on a call the first
     // words must show in a second or two, not after the whole answer is
     // written (about 10 s for 500 tokens on a local model).
@@ -1815,10 +1754,6 @@ async fn maybe_spawn_auto_tile(
             return;
         }
         Ok((t, reason)) => {
-            lock(&rt)
-                .health
-                .last_ai_ok_ms
-                .store(now_unix_ms() as u64, Ordering::Relaxed);
             let t = t.trim();
             // The fast prompt answers "—" when the line needs no hint.
             let t = if fast && t == "—" { "" } else { t };
@@ -1834,41 +1769,20 @@ async fn maybe_spawn_auto_tile(
             if cancelled {
                 return;
             }
-            // V0.8.0 (Поток A) — the auto-tile AI call failed. Previously
-            // this returned SILENTLY (log + journal only), so the user saw
-            // auto-tiles simply stop with no explanation ("почему тайлы
-            // перестали появляться"). Now we (1) mark AI down so the bar
-            // flips to "AI недоступен" within one 2s health tick, and
-            // (2) spawn ONE debounced, sanitized error tile.
             let chain = format!("{e:#}");
-            log_warn(&format!("auto-tile AI failed: {chain}"));
+            log_warn("auto-tile AI request failed");
             journal.write(&JournalEvent::Error {
                 unix_ms: now_unix_ms(),
                 module: "auto_tile_ai",
-                message: &chain,
+                message: "AI request failed",
             });
-            // v0.8.2 (M1 fix) — mirror the success path's session_gen guard
-            // (the `if … != session_gen` check below). If the session was
-            // stopped/restarted DURING this (up to ~9-min, with retries)
-            // failing call, do NOT poison the NEXT session: skip marking AI
-            // down (would flip the new session's bar to "AI недоступен" until
-            // its first success) and skip spawning a stray error tile into it.
-            // The log + journal above stay unconditional (local diagnostics).
-            if lock(&rt).session_gen != session_gen {
-                log_info("auto-tile: session changed during failed AI call — not surfacing error");
-                return;
-            }
-            // Mark AI down immediately (snapshot returns "down" while this
-            // err is newer than the last ok; auto-clears on next success).
-            lock(&rt)
-                .health
-                .last_ai_err_ms
-                .store(now_unix_ms() as u64, Ordering::Relaxed);
-            // Debounce: at most one error tile per AI_ERROR_TILE_DEBOUNCE_MS,
-            // so a sustained outage (detector fires per line) doesn't spam.
             let now = now_unix_ms() as u64;
             let should_notify = {
                 let mut s = lock(&rt);
+                if s.session_gen != session_gen || !s.accepts_audio(source) {
+                    return;
+                }
+                s.health.last_ai_err_ms.store(now, Ordering::Relaxed);
                 if now.saturating_sub(s.last_ai_error_tile_ms) >= AI_ERROR_TILE_DEBOUNCE_MS {
                     s.last_ai_error_tile_ms = now;
                     true
@@ -1954,50 +1868,46 @@ async fn maybe_spawn_auto_tile(
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
 
-    // E9 — if the session was stopped/restarted during this (up to
-    // ~9-minute, with retries) AI call, abandon the result: don't cache,
-    // bill, or spawn a tile into a session that no longer exists.
-    if lock(&rt).session_gen != session_gen {
-        log_info("auto-tile: session changed during AI call — discarding result");
-        drop_placeholder(&events);
-        return;
-    }
-
-    // ===== Cache the answer =====
-    // An empty answer or one cut off by a closed connection is not reused.
-    if !answer.is_empty() && finish_reason != "eof" {
-        let mut s = lock(&rt);
-        if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
-            let now = Instant::now();
-            let mut by_age: Vec<(String, Duration)> = s
-                .qa_cache
-                .iter()
-                .map(|(k, (_, ts))| (k.clone(), now.duration_since(*ts)))
-                .collect();
-            by_age.sort_by_key(|(_, age)| std::cmp::Reverse(*age));
-            for (k, _) in by_age.into_iter().take(QA_CACHE_MAX_ENTRIES / 2) {
-                s.qa_cache.remove(&k);
-            }
-        }
-        s.qa_cache
-            .insert(cache_key, (answer.clone(), Instant::now()));
-    }
-
-    // ===== Cost accumulate + emit =====
-    // The stream reports no usage, so output is estimated as chars/4, the
-    // same estimate the F9 stream uses.
     let output_tokens_est = (answer.chars().count() as u64) / 4;
-    // Local, Codex and the owner's P100 subscription are free; billed cloud is
-    // unchanged.
-    let micro = if cost_free {
-        0
-    } else {
-        ai::cost_microcents(&model, input_tokens_est, output_tokens_est)
-    };
-    let total_usd = {
+    let micro = endpoint.billed_microcents(input_tokens_est, output_tokens_est);
+    // Check the generation under the same lock as all the writebacks.
+    let (total_usd, show_answer) = {
         let mut s = lock(&rt);
+        if s.session_gen != session_gen {
+            drop(s);
+            drop_placeholder(&events);
+            return;
+        }
+        s.health
+            .last_ai_ok_ms
+            .store(now_unix_ms() as u64, Ordering::Relaxed);
         s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
-        ai::microcents_to_usd(s.session_cost_microcents)
+        let show_answer = !answer.is_empty() && s.accepts_audio(source);
+        if show_answer {
+            s.last_question = Some(question_label.clone());
+            s.last_answer = Some(answer.clone());
+        }
+        if show_answer && finish_reason != "eof" {
+            if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
+                let now = Instant::now();
+                let mut by_age: Vec<(String, Duration)> = s
+                    .qa_cache
+                    .iter()
+                    .map(|(k, (_, ts))| (k.clone(), now.duration_since(*ts)))
+                    .collect();
+                by_age.sort_by_key(|(_, age)| std::cmp::Reverse(*age));
+                for (k, _) in by_age.into_iter().take(QA_CACHE_MAX_ENTRIES / 2) {
+                    s.qa_cache.remove(&k);
+                }
+            }
+            s.qa_cache
+                .insert(cache_key, (answer.clone(), Instant::now()));
+        }
+
+        (
+            ai::microcents_to_usd(s.session_cost_microcents),
+            show_answer,
+        )
     };
     events.emit(
         "cost:update",
@@ -2007,7 +1917,7 @@ async fn maybe_spawn_auto_tile(
     journal.write(&JournalEvent::AiResponse {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",
-        model: &model,
+        model,
         latency_ms,
         // The provider's real reason ("stop", "length" = truncated, …) from
         // the stream's Done event (audit D4; previously hardcoded).
@@ -2017,18 +1927,10 @@ async fn maybe_spawn_auto_tile(
         cost_microcents: micro,
     });
 
-    if answer.is_empty() {
+    if !show_answer {
         drop_placeholder(&events);
         return;
     }
-
-    // ===== Finish the auto-tile =====
-    {
-        let mut s = lock(&rt);
-        s.last_question = Some(question_label.clone());
-        s.last_answer = Some(answer.clone());
-    }
-    let label_for_log = question_label.clone();
     let answer_for_journal = answer.clone();
     // The streamed tile gets the complete answer in place, with the same
     // dialog wiring a finished auto tile gets; without one (its spawn
@@ -2066,13 +1968,12 @@ async fn maybe_spawn_auto_tile(
             journal.write(&JournalEvent::TileSpawn {
                 unix_ms: now_unix_ms(),
                 label: &label,
-                question: &label_for_log,
+                question: &question_label,
                 answer: &answer_for_journal,
             });
         }
         Err(e) => log_warn(&format!("auto-tile spawn failed: {e}")),
     }
-    let _ = trigger_text;
 }
 
 /// Stop the active session: aborts all spawned tasks, drops the
@@ -2128,7 +2029,17 @@ pub fn stop_session_with_events(
     // and re-arm the mic-down notice for the next session.
     s.health.last_mic_frame_ms.store(0, Ordering::Relaxed);
     s.mic_down_notified = false;
-    let snapshot: Vec<TranscriptLine> = s.transcript.iter().cloned().collect();
+    // Keep the existing cost bound, but apply it to the speaker the coach
+    // evaluates. A long answer from the other party must not erase earlier speech.
+    let mut snapshot: Vec<_> = s
+        .full_transcript
+        .iter()
+        .rev()
+        .filter(|line| line.source == AudioSource::Mic)
+        .take(crate::runtime_state::TRANSCRIPT_MAX_LINES)
+        .cloned()
+        .collect();
+    snapshot.reverse();
     s.transcript.clear();
     // v0.12.0 — deliberately NOT clearing s.full_transcript here: the
     // Summary button must still work after Стоп (it resets on the next
@@ -2310,11 +2221,8 @@ pub fn debrief_gate(
     Ok(())
 }
 
-/// Phase E5 — call the ported `run_post_meeting_debrief` if the gate
-/// allows. Fire-and-forget — on AI error the ported fn logs + drops
-/// silently (matches src-tauri behavior). Caller should pass the
-/// transcript snapshot returned by `stop_session` and the session
-/// duration in ms.
+/// Run coaching in the background for eligible meetings. Report failed
+/// requests and missing setup, keeping deliberate skips quiet.
 pub fn maybe_run_debrief(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -2418,9 +2326,6 @@ pub fn meeting_ending_phrase_match(text: &str) -> bool {
     false
 }
 
-// Tiny log shims — slint-experiment doesn't depend on the `log`
-// crate. Match the existing eprintln pattern used elsewhere in
-// the binary.
 fn log_warn(msg: &str) {
     eprintln!("[slint-session] WARN: {msg}");
 }
@@ -2701,7 +2606,11 @@ mod tests {
             meeting_context: String::new(),
         }));
         let recorder = Arc::new(RecordingEvents::default());
-        for _ in 0..2 {
+        // Switching to local inference still works after a paid session hit its cap.
+        cfg.write().max_session_cost_usd = 1.0;
+        lock(&rt).session_cost_microcents = 100_000_000;
+        lock(&rt).session_gen = 1;
+        for generation in [0, 1, 1] {
             maybe_spawn_auto_tile(
                 recorder.clone(),
                 cfg.clone(),
@@ -2712,10 +2621,15 @@ mod tests {
                     source: AudioSource::System,
                     epoch: Some(0),
                 },
-                0,
+                generation,
             )
             .await;
+            if generation == 0 {
+                assert!(lock(&rt).recent_questions.is_empty());
+                assert!(lock(&rt).last_answer.is_none());
+            }
         }
+        assert_eq!(lock(&rt).session_cost_microcents, 100_000_000);
         assert_eq!(lock(&rt).recent_questions.len(), 1);
         assert_eq!(lock(&rt).last_question.as_deref(), Some(text));
         assert!(lock(&rt).last_answer.is_some());
@@ -2735,7 +2649,6 @@ mod tests {
         drop(second);
         assert!(try_acquire_auto_tile(&state, 1).is_none());
         assert!(try_acquire_auto_tile(&state, 2).is_some());
-        assert_eq!(AUTO_TILE_MAX_TOKENS, 4096);
     }
 
     #[test]
@@ -3172,6 +3085,7 @@ mod tests {
                 timestamp_ms: 0,
             },
         );
+        assert_eq!(state.system_audio_collector.as_deref(), Some([].as_slice()));
         collect_system_audio(
             &mut state,
             &AudioChunk {
@@ -3221,9 +3135,36 @@ mod tests {
         assert_eq!(state.session_cost_microcents, 0);
     }
 
-    /// v0.12.0 — stop_session clears the rolling window (debrief snapshot
-    /// semantics unchanged) but KEEPS the full transcript so the Summary
-    /// button still works between Стоп and the next Старт.
+    #[test]
+    fn debrief_retains_earlier_mic_lines_past_a_long_system_reply() {
+        let rt = crate::runtime_state::shared_runtime();
+        let limit = crate::runtime_state::TRANSCRIPT_MAX_LINES;
+        {
+            let mut state = lock(&rt);
+            for n in 0..(2 * limit + 5) {
+                push_transcript_line(
+                    &mut state,
+                    TranscriptLine {
+                        source: if n < limit + 5 {
+                            AudioSource::Mic
+                        } else {
+                            AudioSource::System
+                        },
+                        text: n.to_string(),
+                        timestamp_ms: n as u64,
+                    },
+                );
+            }
+        }
+        let cfg = overlay_backend::config::shared_from(Default::default());
+        let snapshot = stop_session(rt.clone(), &cfg);
+        assert_eq!(snapshot.len(), limit);
+        assert!(snapshot.iter().all(|line| line.source == AudioSource::Mic));
+        assert_eq!(snapshot[0].timestamp_ms, 5);
+        assert_eq!(snapshot[limit - 1].timestamp_ms, (limit + 4) as u64);
+        assert_eq!(lock(&rt).full_transcript.len(), 2 * limit + 5);
+    }
+
     #[test]
     fn stop_session_keeps_full_transcript_for_summary() {
         use crate::runtime_state::{lock, push_transcript_line, shared_runtime};
