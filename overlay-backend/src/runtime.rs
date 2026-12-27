@@ -1,36 +1,7 @@
-//! Runtime fns ported from `src-tauri/src/runtime.rs` (Phase B2).
-//!
-//! Each ported fn takes `Arc<dyn RuntimeEvents>` instead of
-//! Tauri's `AppHandle` + `SharedTiles`. The src-tauri side keeps
-//! thin shim wrappers that construct a `TauriEvents` adapter +
-//! delegate here, so React/Tauri callers (Tauri command registry)
-//! see zero signature changes during the migration.
-//!
-//! Port order per `docs/PHASE-B2-RUNTIME-PORT-PLAN.md`:
-//!   #1 run_post_meeting_debrief   ← landed
-//!   #2 reask_last                 ← landed
-//!   #3 manual_spawn_tile          ← landed
-//!   #4 ask (stream loop)          ← landed
-//!   #5 manual_ask_source          ← removed (dead; PTT ships via fire_ptt_ask)
-//!   #6 manual_ask_window_end      ← removed (dead; PTT ships via fire_ptt_ask)
-//!   #7 maybe_spawn_tile + start_session  DEFERRED — entry-point
-//!      orchestrators stay binary-specific. See plan doc § Execution
-//!      status for the architectural rationale + the prescription if
-//!      a future revisit is warranted.
-//!   #8 stop_session               DEFERRED — same reason as #7.
-//!
-//! ## State-flow pattern (introduced in port #2)
-//!
-//! Ports that need src-tauri's `SharedRuntime` state DO NOT take
-//! `SharedRuntime` directly (the type lives in src-tauri until a
-//! future cleanup phase). Instead they take a small per-port
-//! `*Inputs` struct (snapshot built by the shim) and return a
-//! `*Outcome` (writebacks the shim applies under the rt lock).
-//!
-//! Rationale: keeps each port focused on its trait-relevant work
-//! (emit / spawn_tile / journal) without dragging RuntimeState into
-//! overlay-backend, while still letting the Slint binary (which has
-//! its own state) call the same ported fns.
+//! The Slint host snapshots session state before each F3/F6 request. The
+//! backend builds prompts, writes the journal and reports tiles through
+//! RuntimeEvents. The host applies successful outcomes under its runtime
+//! lock before broadcasting the new session cost.
 
 use crate::ai;
 use crate::audio::{AudioSource, TranscriptLine};
@@ -57,9 +28,8 @@ pub use summary_plan::{
     truncate_transcript_middle,
 };
 use summary_plan::{
-    managed_summary_context, partial_summary_prompt, summary_request_fits,
-    SUMMARY_INPUT_BUDGET_CLOUD_CHARS, SUMMARY_INPUT_BUDGET_LOCAL_CHARS, SUMMARY_MAX_TOKENS,
-    SUMMARY_PARTIAL_MAX_TOKENS,
+    partial_summary_prompt, summary_request_fits, SUMMARY_INPUT_BUDGET_CLOUD_CHARS,
+    SUMMARY_INPUT_BUDGET_LOCAL_CHARS, SUMMARY_MAX_TOKENS, SUMMARY_PARTIAL_MAX_TOKENS,
 };
 pub use terms::{
     build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line,
@@ -71,16 +41,8 @@ pub use trigger_detect::{
     strip_filler_prefix, Trigger, FAST_ANSWER_FORMAT, FAST_USER_HEAD,
 };
 
-/// Post-meeting debrief — run Sonnet over the user's MIC-side
-/// transcript for 3 concise coaching observations: pace, fillers,
-/// dominance, story structure, vocabulary. Spawn the result as a
-/// debrief tile so the user sees it after the meeting ends.
-/// Fire-and-forget — if the AI call fails for any reason, log + drop.
-///
-/// Port #1 of Phase B2 (smallest, private, 0 emits, 1 tile spawn).
-/// Replaces `tile::spawn_tile_with_stealth` with the trait method
-/// `events.spawn_tile_full(...)` which carries `TileKind::Debrief` +
-/// the session-wide stealth flag.
+/// Coach the user's recent microphone turns using the selected preparation
+/// model. The background task shows a debrief tile or a localized failure.
 pub async fn run_post_meeting_debrief(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -178,16 +140,7 @@ pub async fn run_post_meeting_debrief(
     } else {
         "Debrief: what to improve".to_string()
     };
-    // Carry the OS-side monitor-name pin from cfg through the trait
-    // boundary. The Tauri adapter passes the name straight into
-    // `tile::pick_monitor(name)` for exact match; the Slint adapter
-    // ignores Named today (no enumerator yet) and falls back to Auto.
-    // Empty/None → Auto so we don't burden either side with empty-string
-    // edge cases.
-    let monitor_hint = match preferred_monitor.as_deref() {
-        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-        _ => MonitorHint::Auto,
-    };
+    let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
 
     if let Err(e) = events.spawn_tile_full(
         TileSpec {
@@ -214,10 +167,7 @@ pub fn spawn_debrief_notice(events: &dyn RuntimeEvents, cfg: &SharedConfig, body
         let c = cfg.read();
         (c.ui_is_ru(), c.tile_monitor_name.clone(), c.stealth_enabled)
     };
-    let monitor_hint = match preferred_monitor.as_deref() {
-        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-        _ => MonitorHint::Auto,
-    };
+    let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
     if let Err(e) = events.spawn_tile_full(
         TileSpec {
             question: if ui_is_ru { "Разбор" } else { "Debrief" }.to_string(),
@@ -237,15 +187,8 @@ pub fn spawn_debrief_notice(events: &dyn RuntimeEvents, cfg: &SharedConfig, body
 
 // ===== Meeting summary (v0.12.0 — «Summary созвона», tester request) =====
 
-/// Meeting summary — run the FULL session transcript (both channels)
-/// through the structuring model and spawn the result as a Summary tile.
-/// Triggered by the bar's Summary button (works mid-session and after
-/// stop), NOT automatically — the debrief keeps the on-stop slot.
-///
-/// Unlike the fire-and-forget debrief, an AI failure here spawns a
-/// GENERIC error tile: the user explicitly pressed a button, so silence
-/// would read as "broken". Security boundary: the tile text carries no
-/// error chain / base_url — the full chain goes to the log only.
+/// Summarize both channels on request, during or after a meeting. Show a
+/// generic error tile on failure and offer Retry when there is a saved plan.
 pub async fn run_meeting_summary(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -256,34 +199,15 @@ pub async fn run_meeting_summary(
     let Some(_lease) = SessionLease::acquire(&session_id, Job::Summary) else {
         return;
     };
-    let (
-        response_language,
-        ui_is_ru,
-        preferred_monitor,
-        stealth,
-        endpoint,
-        local_recipe,
-        local_ownership,
-        prefer_quality,
-        local_context,
-    ) = {
+    let (response_language, ui_is_ru, preferred_monitor, stealth) = {
         let c = cfg.read();
-        // Same endpoint policy as the debrief: prep=true picks the
-        // structuring model (local honors ai_local_prep_model).
-        let ep = c.ai_endpoint(true);
         (
             c.response_language.clone(),
             c.ui_is_ru(),
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            ep,
-            c.ai_local_recipe.clone(),
-            c.ai_local_ownership,
-            c.ai_local_quality,
-            c.ai_local_context.clone(),
         )
     };
-    let is_local = endpoint.is_local;
     let is_ru = response_language == "ru";
     let tile_title = summary_tile_title(ui_is_ru);
     let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
@@ -328,45 +252,9 @@ pub async fn run_meeting_summary(
         }
     }
 
-    // Build a fresh conspect. The part SOURCES are recorded up front and
-    // persisted BEFORE any AI call, so a crash / error mid-map keeps them.
-    let context_tokens = managed_summary_context(
-        is_local,
-        &endpoint.base_url,
-        local_recipe.as_deref(),
-        local_ownership,
-        prefer_quality,
-        &local_context,
-    );
-    let direct_memory_ref = crate::memory::summary_reference_for_transcript(&formatted);
-    let direct_messages = build_summary_seed_from_formatted(
-        &formatted,
-        is_ru,
-        is_local,
-        direct_memory_ref.as_deref(),
-    );
-    let direct = summary_request_fits(
-        &endpoint,
-        &direct_messages,
-        SUMMARY_MAX_TOKENS,
-        context_tokens,
-    )
-    .await;
-    let cs = if direct {
-        // Within budget → single pass; the one "source" is the whole transcript.
-        Conspect::new(session_id, is_ru, fp, true, vec![formatted])
-    } else {
-        // Over budget → map every consecutive slice. No cap and no middle cut:
-        // every transcript line reaches a map request.
-        let budget = if is_local {
-            SUMMARY_INPUT_BUDGET_LOCAL_CHARS
-        } else {
-            SUMMARY_INPUT_BUDGET_CLOUD_CHARS
-        };
-        let parts = split_transcript_for_map(&formatted, budget);
-        log::info!("meeting summary: map-reduce over {} part(s)", parts.len());
-        Conspect::new(session_id, is_ru, fp, false, parts)
-    };
+    // Store the complete source before preparing a model. Fresh and retried
+    // requests both select a plan against the actual active context below.
+    let cs = Conspect::new(session_id, is_ru, fp, true, vec![formatted]);
     // Save the pending attempt beside the published result before contacting
     // the model. Never offer Retry for some older attempt if this write failed.
     if !cs.session_id.is_empty() && !conspect::save(&cs) {
@@ -438,6 +326,32 @@ pub async fn retry_meeting_summary(
     .await;
 }
 
+/// Capture the endpoint and its server ownership together. A saved llama.cpp
+/// profile can coexist with MLX or Codex, and settings may change during startup.
+struct SummaryRoute {
+    endpoint: ai::AiEndpoint,
+    managed: Option<(
+        crate::local_ai::ManagedModel,
+        crate::local_ai::LocalContextPreset,
+    )>,
+}
+
+impl SummaryRoute {
+    fn from_config(c: &crate::config::Config) -> Self {
+        let endpoint = c.ai_endpoint(true);
+        let managed = (c.ai_provider == "local"
+            && endpoint.is_local
+            && crate::local_ai::is_managed_llama_config(c))
+        .then(|| {
+            (
+                crate::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality),
+                crate::local_ai::LocalContextPreset::from_config(&c.ai_local_context),
+            )
+        });
+        Self { endpoint, managed }
+    }
+}
+
 struct ManagedPrepSession {
     _ai: ai::AiPermit,
     _lifecycle: tokio::sync::OwnedSemaphorePermit,
@@ -450,19 +364,10 @@ struct ManagedPrepSession {
 }
 
 impl ManagedPrepSession {
-    async fn start(cfg: &SharedConfig) -> anyhow::Result<Option<Self>> {
-        let (managed, model, context) = {
-            let c = cfg.read();
-            let ep = c.ai_endpoint(true);
-            (
-                ep.is_local && crate::local_ai::is_managed_llama_config(&c),
-                crate::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality),
-                crate::local_ai::LocalContextPreset::from_config(&c.ai_local_context),
-            )
-        };
-        if !managed {
+    async fn start(route: &SummaryRoute) -> anyhow::Result<Option<Self>> {
+        let Some((model, context)) = route.managed else {
             return Ok(None);
-        }
+        };
         // Deep lock (bar lock chip): the managed server is deliberately
         // unloaded — a summary must not restart it. The request-level guard
         // would refuse the AI calls anyway; bail BEFORE draining permits and
@@ -638,6 +543,39 @@ fn map_messages(cs: &Conspect, index: usize) -> Vec<ai::ChatMessage> {
     ]
 }
 
+/// Reuse the exact messages that passed the budget check. A plan saved for
+/// a larger model can be split when the user changes providers before Retry.
+async fn plan_direct_summary(
+    cs: &mut Conspect,
+    source: &str,
+    memory_ref: Option<&str>,
+    endpoint: &ai::AiEndpoint,
+    context_tokens: Option<u32>,
+) -> Option<Vec<ai::ChatMessage>> {
+    if !cs.single_pass {
+        return None;
+    }
+    let messages =
+        build_summary_seed_from_formatted(source, cs.is_ru, endpoint.is_local, memory_ref);
+    if summary_request_fits(endpoint, &messages, SUMMARY_MAX_TOKENS, context_tokens).await {
+        return Some(messages);
+    }
+    let budget = if endpoint.is_local {
+        SUMMARY_INPUT_BUDGET_LOCAL_CHARS
+    } else {
+        SUMMARY_INPUT_BUDGET_CLOUD_CHARS
+    };
+    cs.parts = split_transcript_for_map(source, budget)
+        .into_iter()
+        .map(|source| ConspectPart {
+            source,
+            summary: None,
+        })
+        .collect();
+    cs.single_pass = false;
+    None
+}
+
 async fn ensure_map_parts_fit(
     cs: &mut Conspect,
     endpoint: &ai::AiEndpoint,
@@ -645,6 +583,16 @@ async fn ensure_map_parts_fit(
 ) -> bool {
     let mut index = 0;
     while index < cs.parts.len() {
+        // Completed map summaries remain valid even if their original source
+        // no longer fits the new provider. Only missing parts need a request.
+        if cs.parts[index]
+            .summary
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            index += 1;
+            continue;
+        }
         let messages = map_messages(cs, index);
         if summary_request_fits(
             endpoint,
@@ -675,7 +623,6 @@ async fn ensure_map_parts_fit(
             ],
         );
     }
-    conspect::save(cs);
     true
 }
 
@@ -784,7 +731,8 @@ async fn finish_summary_from_conspect(
     stealth: bool,
     ui_is_ru: bool,
 ) {
-    let prep = match ManagedPrepSession::start(cfg).await {
+    let route = SummaryRoute::from_config(&cfg.read());
+    let prep = match ManagedPrepSession::start(&route).await {
         Ok(prep) => prep,
         Err(error) => {
             log::warn!("meeting summary: prep route unavailable: {error:#}");
@@ -801,7 +749,7 @@ async fn finish_summary_from_conspect(
     };
     finish_summary_from_conspect_inner(
         events,
-        cfg,
+        route,
         cs,
         tile_title,
         monitor_hint,
@@ -820,7 +768,7 @@ async fn finish_summary_from_conspect(
 #[allow(clippy::too_many_arguments)]
 async fn finish_summary_from_conspect_inner(
     events: &Arc<dyn RuntimeEvents>,
-    cfg: &SharedConfig,
+    route: SummaryRoute,
     mut cs: Conspect,
     tile_title: String,
     monitor_hint: MonitorHint,
@@ -828,26 +776,36 @@ async fn finish_summary_from_conspect_inner(
     ui_is_ru: bool,
     exclusive: bool,
 ) {
-    let (endpoint, local_recipe, local_ownership, prefer_quality, local_context) = {
-        let c = cfg.read();
-        (
-            c.ai_endpoint(true),
-            c.ai_local_recipe.clone(),
-            c.ai_local_ownership,
-            c.ai_local_quality,
-            c.ai_local_context.clone(),
-        )
-    };
-    let is_local = endpoint.is_local;
+    let endpoint = route.endpoint;
     let is_ru = cs.is_ru;
-    let context_tokens = managed_summary_context(
-        is_local,
-        &endpoint.base_url,
-        local_recipe.as_deref(),
-        local_ownership,
-        prefer_quality,
-        &local_context,
-    );
+    let context_tokens = route.managed.map(|(model, context)| {
+        let profile = crate::local_ai::current_server_profile(model.is_quality());
+        context.context_tokens(profile, true)
+    });
+
+    // v0.16.0 — keyword-gated memory reference, computed from the reconstructed
+    // transcript. None (the common case) keeps the request byte-identical to a
+    // no-memory build. (For a single pass the one source IS the transcript.)
+    let joined = cs
+        .parts
+        .iter()
+        .map(|p| p.source.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let memory_ref = crate::memory::summary_reference_for_transcript(&joined);
+    if memory_ref.is_some() {
+        log::info!("meeting summary: keyword-gated memory reference attached");
+    }
+
+    let direct = plan_direct_summary(
+        &mut cs,
+        &joined,
+        memory_ref.as_deref(),
+        &endpoint,
+        context_tokens,
+    )
+    .await;
+    drop(joined);
 
     // MAP — fill every part still missing its conspectus (no-op for a single
     // pass or an already-mapped conspect). Never reduce an incomplete map:
@@ -865,6 +823,10 @@ async fn finish_summary_from_conspect_inner(
             );
             return;
         }
+        if !cs.session_id.is_empty() && !conspect::save(&cs) {
+            spawn_summary_storage_error(events, tile_title, monitor_hint, stealth, ui_is_ru, None);
+            return;
+        }
         let total = cs.parts.len();
         let missing = cs.missing_part_indices();
         if !missing.is_empty() {
@@ -880,7 +842,17 @@ async fn finish_summary_from_conspect_inner(
                 Ok(t) => {
                     log::info!("meeting summary: part {n}/{total} done ({} chars)", t.len());
                     cs.parts[idx].summary = Some(t);
-                    conspect::save(&cs); // persist each completed part immediately
+                    if !cs.session_id.is_empty() && !conspect::save(&cs) {
+                        spawn_summary_storage_error(
+                            events,
+                            tile_title,
+                            monitor_hint,
+                            stealth,
+                            ui_is_ru,
+                            None,
+                        );
+                        return;
+                    }
                 }
                 Err(e) => {
                     log::warn!("meeting summary: part {n}/{total} failed: {e:#}");
@@ -900,30 +872,8 @@ async fn finish_summary_from_conspect_inner(
         }
     }
 
-    // v0.16.0 — keyword-gated memory reference, computed from the reconstructed
-    // transcript. None (the common case) keeps the request byte-identical to a
-    // no-memory build. (For a single pass the one source IS the transcript.)
-    let joined = cs
-        .parts
-        .iter()
-        .map(|p| p.source.as_str())
-        .collect::<Vec<_>>()
-        .join("\n");
-    let memory_ref = crate::memory::summary_reference_for_transcript(&joined);
-    if memory_ref.is_some() {
-        log::info!("meeting summary: keyword-gated memory reference attached");
-    }
-
-    let result = if cs.single_pass {
-        let messages =
-            build_summary_seed_from_formatted(&joined, is_ru, is_local, memory_ref.as_deref());
-        if !summary_request_fits(&endpoint, &messages, SUMMARY_MAX_TOKENS, context_tokens).await {
-            Err(anyhow::anyhow!(
-                "single-pass summary no longer fits the active context"
-            ))
-        } else {
-            summary_complete(&endpoint, messages, SUMMARY_MAX_TOKENS, exclusive).await
-        }
+    let result = if let Some(messages) = direct {
+        summary_complete(&endpoint, messages, SUMMARY_MAX_TOKENS, exclusive).await
     } else {
         let summaries = cs.usable_summaries();
         if summaries.is_empty() {
@@ -1109,13 +1059,7 @@ fn spawn_summary_error_tile(
 
 // ===== F3 Reask (Phase B2 port #2) =====
 
-/// Snapshot of `SharedRuntime` state the ported `reask_last` reads.
-/// Built by the src-tauri shim under one rt lock acquisition, then
-/// passed into the async port body (which never re-locks).
-///
-/// Does NOT derive `Debug` — `Journal` doesn't impl `Debug` (Arc'd
-/// mpsc sender + file path; adding `Debug` would cascade through
-/// the journal module without value here).
+/// Last question, answer and recent transcript captured together by the host.
 #[derive(Clone)]
 pub struct ReaskInputs {
     /// Last AI question shown to the user. Raw on first F3 of a
@@ -1138,8 +1082,7 @@ pub struct ReaskInputs {
     pub health: Arc<HealthSignals>,
 }
 
-/// Writeback the shim applies under the rt lock after the port
-/// finishes. Returned only on AI success — on early-return paths
+/// The host applies this result under the runtime lock. Returned only on AI success — on early-return paths
 /// (no last QA, AI error) the port returns `None`.
 #[derive(Debug, Clone)]
 pub struct ReaskOutcome {
@@ -1148,9 +1091,7 @@ pub struct ReaskOutcome {
     pub display_question: String,
     /// Trimmed model answer to store as the new `last_answer`.
     pub answer_trimmed: String,
-    /// Microcents to add to `session_cost_microcents` (saturating
-    /// add on the shim side). Zero only if the model returned
-    /// zero-token usage (degenerate).
+    /// Session cost increment. Local and subscription routes are unbilled.
     pub cost_microcents_delta: u64,
 }
 
@@ -1170,19 +1111,8 @@ fn reask_title(last_q: &str, is_ru: bool) -> String {
     }
 }
 
-/// F3 Reask: builds a fresh AI call using the LAST question + previous
-/// answer + LATEST transcript context, and spawns a new Manual-kind
-/// tile with the refined response. Useful when the conversation has
-/// moved past the original trigger and the previous answer is now too
-/// shallow or off-target.
-///
-/// Port #2 of Phase B2. Inputs are pre-snapshotted by the src-tauri
-/// shim (under rt lock); outcome (cost + last_qa update) is returned
-/// for shim writeback. Emits `tile:error` directly on no-last-QA +
-/// AI-error paths. Does NOT emit `cost:update` — that's the shim's
-/// job after applying the writeback so the rt lock spans the
-/// session-cost add + the emit (preserves wire-level ordering with
-/// the pre-port code).
+/// F3 asks for a refined answer using the last Q&A and the latest transcript.
+/// The host applies the returned state before sending its cost update.
 pub async fn reask_last(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -1348,10 +1278,7 @@ pub async fn reask_last(
                         highlights: vec![],
                         summary_session: None,
                     },
-                    match preferred_monitor.as_deref() {
-                        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-                        _ => MonitorHint::Auto,
-                    },
+                    monitor_hint_from(preferred_monitor.as_deref()),
                     stealth,
                     TileKind::Ai,
                 );
@@ -1362,12 +1289,6 @@ pub async fn reask_last(
     // free — do not bill them at the cloud fallback rate (cost_microcents maps
     // an unknown local model id to Sonnet pricing). Billed cloud is unchanged.
     let micro = endpoint.billed_microcents(usage.input, usage.output);
-    // cost:update emit + session_cost accumulation both happen in the
-    // shim writeback (under one rt lock), so the port intentionally
-    // does NOT emit cost:update — preserves wire-parity with the
-    // pre-port ordering (emit fires AFTER the mutation, carrying the
-    // new session total).
-
     if let Some(j) = journal.as_ref() {
         j.write(&JournalEvent::AiResponse {
             unix_ms: crate::journal::now_unix_ms(),
@@ -1383,13 +1304,7 @@ pub async fn reask_last(
         });
     }
 
-    // Spawn as Manual kind (gray) to visually distinguish from the
-    // original. Phase B2 TileKind::Manual lives in src-tauri only;
-    // here we use the closest semantic kind (Ai) — the TauriEvents
-    // adapter collapses all kinds to Manual today so the visible
-    // tile chrome is preserved. (Per port #1 review-agent note,
-    // a future polish round will give the adapter real per-kind
-    // branches.)
+    // F3 uses the AI tile with a localized re-ask title.
     let display_q = reask_title(&last_q, ui_is_ru);
     let answer_trimmed = answer.trim().to_string();
     if let Err(e) = events.spawn_tile_full(
@@ -1401,10 +1316,7 @@ pub async fn reask_last(
             highlights: vec![],
             summary_session: None,
         },
-        match preferred_monitor.as_deref() {
-            Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-            _ => MonitorHint::Auto,
-        },
+        monitor_hint_from(preferred_monitor.as_deref()),
         stealth,
         TileKind::Ai,
     ) {
@@ -1422,8 +1334,7 @@ pub async fn reask_last(
 
 // ===== F6 Manual spawn tile (Phase B2 port #3) =====
 
-/// Snapshot of `SharedRuntime` state the ported `manual_spawn_tile`
-/// reads. Built by the src-tauri shim under one rt lock acquisition.
+/// Recent transcript and cost state captured by the host for F6.
 #[derive(Clone)]
 pub struct ManualSpawnInputs {
     /// Last ≤8 transcript lines, each pre-formatted with the speaker
@@ -1432,7 +1343,7 @@ pub struct ManualSpawnInputs {
     pub recent_transcript_labeled: Vec<String>,
     /// Most recent transcript line (any source) — port uses its
     /// text as the AI question trigger. `None` means transcript
-    /// is empty → port emits `tile:error` + returns `None`.
+    /// is empty. The user gets a feedback tile.
     pub last_line: Option<TranscriptLine>,
     /// Pre-computed cost-cap reason from `over_cost_budget(cap_usd,
     /// current_micro)`. `Some(reason)` means we're at/over the
@@ -1446,8 +1357,7 @@ pub struct ManualSpawnInputs {
     pub health: Arc<HealthSignals>,
 }
 
-/// Writeback the shim applies under the rt lock after the port
-/// finishes. Returned only on AI success.
+/// The host applies this result under the runtime lock. Returned only on AI success.
 #[derive(Debug, Clone)]
 pub struct ManualSpawnOutcome {
     /// Display question to store as the new `last_question`.
@@ -1463,11 +1373,8 @@ pub struct ManualSpawnOutcome {
 /// LAST transcript line (any source) as the trigger + last 8 lines
 /// of cross-source context.
 ///
-/// Port #3 of Phase B2. Same snapshot-and-writeback pattern as port
-/// #2 (reask_last). Emits `tile:error` on empty transcript and
-/// `cost:cap-hit` (non-blocking) when over the per-session budget.
-/// Does NOT emit `cost:update` — that's the shim's job after
-/// applying the writeback (preserves wire-level ordering).
+/// An empty transcript shows a notice. A budget warning allows the request
+/// to continue. The host applies the outcome before sending a cost update.
 pub async fn manual_spawn_tile(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -1513,10 +1420,7 @@ pub async fn manual_spawn_tile(
             c.stealth_enabled,
         )
     };
-    let monitor_hint = match preferred_monitor.as_deref() {
-        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-        _ => MonitorHint::Auto,
-    };
+    let monitor_hint = monitor_hint_from(preferred_monitor.as_deref());
 
     // Deep lock is an explicit user choice to unload the managed local AI.
     // Surface that state before transcript/config preconditions so F6 never
@@ -1699,12 +1603,6 @@ pub async fn manual_spawn_tile(
     let question = line.text.clone();
     // `monitor_hint` + `stealth` were resolved up-front (shared with the
     // empty/error feedback tiles above), so just reuse them here.
-    // TileKind::Manual (NOT Ai) — F6 / manual chip / PTT is the
-    // user explicitly asking, so the tile chrome stays gray to
-    // distinguish from auto-detector Ai (blue) spawns. Today the
-    // TauriEvents adapter collapses both to tile::TileKind::Manual
-    // so behavior is identical; the explicit variant locks in
-    // wire-parity once the adapter gets per-kind branches.
     match events.spawn_tile_full(
         TileSpec {
             question: question.clone(),
@@ -1740,34 +1638,21 @@ pub async fn manual_spawn_tile(
     })
 }
 
-// ===== F9 Live Ask streaming loop (Phase B2 port #4) =====
-//
-// Different shape from ports #2/#3: takes a stream receiver directly
-// (not a pre-built Inputs struct) since the receiver comes from
-// ai::stream_chat which the SHIM kicks off after building messages.
-// The port is the body of what was previously a `tokio::spawn(async move
-// { ... })` block; the shim still does the spawn (so the Tauri side
-// keeps owning the JoinHandle for rt.ai_task cancellation).
-//
-// The cost-mutation closure is the new pattern: the port can't touch
-// SharedRuntime (which lives in src-tauri) so the shim provides a
-// callback that mutates session_cost + returns the new USD total.
-// The port calls the callback once at end-of-stream, then emits
-// cost:update with the returned total — preserves the original
-// mutate-then-emit ordering exactly.
+// The host owns cancellation. The stream loop receives provider events
+// and asks the host to update the session cost once before emitting it.
 
 /// Closure type for "apply cost delta + return new session total in USD".
-/// Provided by the shim; called once by `ask_stream_loop` at end-of-stream.
+/// Provided by the host; called once by `ask_stream_loop` at end-of-stream.
 /// `Send` bound is required because `ask_stream_loop` runs as a
 /// `tokio::spawn`'d task on potentially a different thread.
 pub type CostApplyFn = Box<dyn FnOnce(u64) -> f64 + Send>;
 
 /// Streaming body of a streamed ask (F9 live/text, PTT, follow-up,
-/// regenerate, vision). Runs inside the `tokio::spawn` that the shim
+/// regenerate, vision). Runs inside the `tokio::spawn` that the host
 /// creates — owns the AiEvent stream receiver, emits each event verbatim
 /// to the UI side, accumulates the answer text, then at end-of-stream
-/// estimates token cost, invokes the shim-provided `cost_apply` callback
-/// to mutate session_cost (under rt lock on the shim side), writes
+/// estimates token cost, invokes the host-provided `cost_apply` callback
+/// to mutate session_cost (under rt lock on the host side), writes
 /// JournalEvent::AiResponse on successful completion, and emits `cost:update`
 /// with the new session USD total.
 ///
@@ -1788,7 +1673,7 @@ pub type CostApplyFn = Box<dyn FnOnce(u64) -> f64 + Send>;
 /// 4. Health `last_ai_ok_ms` bumped on each Delta (atomic store, no lock);
 ///    AiEvent::Error bumps `last_ai_err_ms` so the bar flips to "AI down".
 /// 5. AiEvent::Error path writes JournalEvent::Error AND still emits
-///    the `ai:event` payload so the React side sees the error chip.
+///    the `ai:event` payload so the host can display the error.
 ///
 /// `cost_free` zeroes the JOURNALED cost for a local model, Codex, or the
 /// owner's remote P100 subscription (the live meter is already zeroed by the
@@ -1856,8 +1741,7 @@ pub async fn ask_stream_loop(
             _ => {}
         }
         let done = matches!(ev, ai::AiEvent::Done { .. } | ai::AiEvent::Error { .. });
-        // Serialize AiEvent → Value for the trait. The Tauri adapter
-        // re-encodes to JSON internally; net wire format identical.
+        // The host receives the serialized event via RuntimeEvents.
         // unwrap_or(Null) is unreachable in practice (AiEvent variants
         // are all serde-derive-clean) but keeps the hot loop panic-free.
         let payload = serde_json::to_value(&ev).unwrap_or(serde_json::Value::Null);
@@ -1879,7 +1763,7 @@ pub async fn ask_stream_loop(
     // + debrief tally. The live meter is zeroed separately by the caller's
     // `cost_apply` closure; billed cloud is unchanged.
     let micro = if cost_free { 0 } else { micro };
-    // Shim-provided closure: lock rt, add micro to session_cost,
+    // Host-provided closure: lock rt, add micro to session_cost,
     // return new total in USD. Single call, FnOnce, no re-entry.
     let total_usd = cost_apply(micro);
     if let (Some(j), Some(finish)) = (journal.as_ref(), finish.as_deref()) {

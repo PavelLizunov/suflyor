@@ -72,12 +72,14 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    type RecordedSpawn = (TileSpec, TileKind, MonitorHint, bool);
+
     /// Recording bridge for unit tests — captures every forwarded
     /// event + spawn call without touching Slint.
     #[derive(Default)]
     struct RecordingBridge {
         events: Mutex<Vec<(String, serde_json::Value)>>,
-        spawns: Mutex<Vec<(TileSpec, TileKind)>>,
+        spawns: Mutex<Vec<RecordedSpawn>>,
         next_label: std::sync::atomic::AtomicU64,
     }
 
@@ -92,8 +94,8 @@ mod tests {
         fn schedule_spawn_tile(
             &self,
             spec: TileSpec,
-            _monitor: MonitorHint,
-            _stealth: bool,
+            monitor: MonitorHint,
+            stealth: bool,
             kind: TileKind,
         ) -> Result<String, String> {
             let n = self
@@ -103,7 +105,7 @@ mod tests {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            g.push((spec, kind));
+            g.push((spec, kind, monitor, stealth));
             Ok(format!("slint-tile-{n}"))
         }
     }
@@ -117,9 +119,7 @@ mod tests {
         }
     }
 
-    fn lock_spawns(
-        bridge: &RecordingBridge,
-    ) -> std::sync::MutexGuard<'_, Vec<(TileSpec, TileKind)>> {
+    fn lock_spawns(bridge: &RecordingBridge) -> std::sync::MutexGuard<'_, Vec<RecordedSpawn>> {
         match bridge.spawns.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -152,7 +152,7 @@ mod tests {
     #[test]
     fn spawn_tile_full_returns_label_and_records_spec() {
         let bridge = Arc::new(RecordingBridge::default());
-        let events = SlintEvents::new(bridge.clone());
+        let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge.clone()));
         let label1 = match events.spawn_tile_full(
             TileSpec {
                 question: "q1".into(),
@@ -193,5 +193,9 @@ mod tests {
         assert_eq!(spawns[0].1, TileKind::Ai);
         assert_eq!(spawns[0].0.highlights, vec!["k8s".to_string()]);
         assert_eq!(spawns[1].1, TileKind::Kb);
+        assert_eq!(spawns[0].2, MonitorHint::Auto);
+        assert!(!spawns[0].3);
+        assert_eq!(spawns[1].2, MonitorHint::Named("\\\\.\\DISPLAY2".into()));
+        assert!(spawns[1].3);
     }
 }

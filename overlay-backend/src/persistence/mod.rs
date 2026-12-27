@@ -54,7 +54,15 @@ pub fn reindex_default(skip_active: Option<&str>) -> Result<IndexStats> {
 /// Open the default catalog for reads and edits. This can create the file,
 /// enable WAL, take a snapshot and migrate the schema. The archive reuses a
 /// handle across list, search and detail queries and explicit user actions.
+#[cfg(not(test))]
 pub fn open_default_store() -> Result<Store> {
     let db = Store::default_path().context("resolve catalog path")?;
     Store::open(&db)
+}
+
+/// Unit tests of prompts and tools must never load a developer's memory.
+/// Persistence tests open their own named temporary database across calls.
+#[cfg(test)]
+pub fn open_default_store() -> Result<Store> {
+    Store::open_in_memory()
 }
