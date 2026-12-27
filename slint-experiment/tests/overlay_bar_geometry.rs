@@ -3,14 +3,11 @@
 
 use i_slint_backend_testing::ElementHandle;
 use slint::{ComponentHandle, LogicalSize};
+use slint_replay::ui;
 use std::cell::Cell;
 use std::fs;
 use std::path::Path;
 use std::rc::Rc;
-
-mod ui {
-    slint::include_modules!();
-}
 
 fn element(bar: &ui::OverlayBarWindow, label: &str) -> ElementHandle {
     ElementHandle::find_by_accessible_label(bar, label)

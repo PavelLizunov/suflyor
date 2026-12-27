@@ -3,12 +3,9 @@
 
 use i_slint_backend_testing::ElementHandle;
 use slint::ComponentHandle;
+use slint_replay::ui;
 use std::cell::Cell;
 use std::rc::Rc;
-
-mod ui {
-    slint::include_modules!();
-}
 
 #[test]
 fn lock_chip_opens_visible_menu_and_unlocked_row_selects() {

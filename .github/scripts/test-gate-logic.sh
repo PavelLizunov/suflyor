@@ -94,13 +94,31 @@ t 'selector: manual default fast' pass selects false true workflow_dispatch refs
 t 'selector: manual full' pass selects true true workflow_dispatch refs/heads/master true
 t 'selector: manual tag still fast' pass selects false true workflow_dispatch refs/tags/v1.2.3 false
 
+# Every command in the required Windows matrix must select a real suite.
+# A typo in a step condition would otherwise silently skip that command.
+windows="$(sed -n '/^  rust:$/,/^  [^ ]/p' "$CI")"
+t 'Windows: all suites' pass grep -Fq 'suite: [slint, backend, ui-mcp]' <<< "$windows"
+t 'Windows: independent results' pass grep -Fq 'fail-fast: false' <<< "$windows"
+t 'Windows: commands have one valid suite' pass awk -v quote="'" '
+  /^      - / {selected=0}
+  /^        if:/ && index($0, "matrix.suite == " quote) {
+    split($0, parts, "matrix.suite == " quote)
+    split(parts[2], value, quote)
+    if (value[1] ~ /^(slint|backend|ui-mcp)$/) selected++
+  }
+  /^        run:/ {if (selected != 1) bad=1; count++}
+  END {exit bad || !count}
+' <<< "$windows"
+
 # Native targeted code starts after the full-tier early exit.
 native="$ROOT/scripts/git-gate-native.ps1"
 targeted="$(awk '/^foreach \(\$crate in \$affectedCrates\)/ {copy=1} copy' "$native")"
 t 'targeted: no clippy' fail grep -qi clippy <<< "$targeted"
 t 'targeted: no all-targets' fail grep -q -- --all-targets <<< "$targeted"
 t 'targeted: overlay compile' pass grep -Fq 'check --locked --manifest-path $manifest --bin overlay-host' <<< "$targeted"
-t 'targeted: unit tests only' pass grep -Fq 'test --locked --manifest-path $manifest --lib --bin overlay-host' <<< "$targeted"
+t 'targeted: include host and library tests for Rust changes' pass grep -Fq "\$testArgs += @('--lib', '--bin', 'overlay-host')" <<< "$targeted"
+t 'targeted: one Slint test build' pass test "$(grep -Fc '& $cargo @testArgs --no-run' <<< "$targeted")" -eq 1
+t 'targeted: one Slint DirectML stage' pass test "$(grep -Fc "Run 'slint stage DirectML'" <<< "$targeted")" -eq 1
 t 'targeted: one shared guard list' pass test "$(grep -Fc 'codex_copy_guard' "$native")" -eq 1
 t 'targeted: other crates run their tests' pass grep -Eq '^[[:space:]]*& \$cargo test --manifest-path \$manifest[[:space:]]*$' <<< "$targeted"
 t 'CI: five full-only clippy steps' pass test "$(awk '/- name: .* clippy -D warnings/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 5
@@ -114,7 +132,7 @@ t 'CI: gate needs all platforms and validate' pass grep -Fq '    needs: [changes
 t 'CI: always condition unchanged' pass grep -Fq '    if: always()' "$CI"
 macos="$ROOT/scripts/git-gate-macos.sh"
 t 'macOS: full flag' pass grep -Fq -- '--full) full=true' "$macos"
-t 'macOS: all five clippy calls guarded' pass test "$(awk '/if \$full; then/ {guard=1} /^fi$/ {guard=0} /^ *cargo clippy/ {if (!guard) bad=1; n++} END {print (!bad && n==5)}' "$macos")" -eq 1
+t 'macOS: all five clippy calls guarded' pass test "$(awk '/if \$full; then/ {guard=1} /^ *fi$/ {guard=0} /^ *cargo clippy/ {if (!guard) bad=1; n++} END {print (!bad && n==5)}' "$macos")" -eq 1
 t 'macOS: combined unit tests' pass grep -Fq 'cargo test --locked --lib --bin overlay-host' "$macos"
 
 [ "$fail" -eq 0 ] || { echo "logic tests FAILED"; exit 1; }

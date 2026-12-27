@@ -10,29 +10,11 @@
 
 mod replay_backend;
 
-// Slint's generated code uses `unwrap`/`expect`/`panic`/index-slicing
-// extensively inside its VTable + property machinery. Our package-level
-// `[lints.clippy]` (Tier 3 baseline) forbids those, so we wrap the
-// generated code in a module with explicit allows. Our hand-written
-// code outside this module still enforces the strict lints.
-#[allow(
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::panic,
-    clippy::indexing_slicing,
-    clippy::pedantic,
-    clippy::nursery,
-    clippy::all
-)]
-mod ui {
-    slint::include_modules!();
-}
-
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint_replay::ui::{FilterChip, MainWindow, ReplayEvent};
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
-use ui::{FilterChip, MainWindow, ReplayEvent};
 
 use crate::replay_backend::{
     fmt_clock, list_sessions, load_session, render_event, total_cost_usd, SessionInfo,

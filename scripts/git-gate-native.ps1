@@ -14,6 +14,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $env:CARGO_INCREMENTAL = '0'
+# Match the CI test profile and reuse builds between targeted and full checks.
+# Keep assertions and the caller's explicit symbol settings. Release is unchanged.
+if (-not $env:CARGO_PROFILE_DEV_DEBUG) { $env:CARGO_PROFILE_DEV_DEBUG = '0' }
+if (-not $env:CARGO_PROFILE_TEST_DEBUG) { $env:CARGO_PROFILE_TEST_DEBUG = '0' }
 if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = '2' }
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -163,17 +167,11 @@ foreach ($crate in $affectedCrates) {
         Run 'slint UI compile check' {
             & $cargo check --locked --manifest-path $manifest --bin overlay-host
         }
+        # Build the selected tests together. Cargo must produce DirectML.dll
+        # before staging it beside the binaries, then run the same selection.
+        $testArgs = @('test', '--locked', '--manifest-path', $manifest)
         if (-not $slintUiOnly) {
-            # Build only unit-test binaries before staging their DirectML.dll.
-            Run 'slint unit tests build' {
-                & $cargo test --locked --manifest-path $manifest --lib --bin overlay-host --no-run
-            }
-            Run 'slint stage DirectML' {
-                & (Join-Path $PSScriptRoot 'stage-directml.ps1') -CrateDir (Join-Path $root $crate)
-            }
-            Run 'slint unit tests' {
-                & $cargo test --locked --manifest-path $manifest --lib --bin overlay-host
-            }
+            $testArgs += @('--lib', '--bin', 'overlay-host')
         }
         $guards = @(
             'audio_settings_guard', 'codex_copy_guard', 'design_guard',
@@ -186,16 +184,15 @@ foreach ($crate in $affectedCrates) {
             'tera_tts_layout_guard', 'tile_player_layout_guard',
             'tray_guard', 'version_guard'
         )
-        $guardArgs = @('test', '--locked', '--manifest-path', $manifest)
-        foreach ($guard in $guards) { $guardArgs += @('--test', $guard) }
-        Run 'slint static guard tests build' {
-            & $cargo @guardArgs --no-run
+        foreach ($guard in $guards) { $testArgs += @('--test', $guard) }
+        Run 'slint selected tests build' {
+            & $cargo @testArgs --no-run
         }
         Run 'slint stage DirectML' {
             & (Join-Path $PSScriptRoot 'stage-directml.ps1') -CrateDir (Join-Path $root $crate)
         }
-        Run 'slint static guard tests' {
-            & $cargo @guardArgs
+        Run 'slint selected tests' {
+            & $cargo @testArgs
         }
     }
     else {

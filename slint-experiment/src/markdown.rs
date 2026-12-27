@@ -35,8 +35,8 @@ pub mod kind {
     pub const TABLE: i32 = 7;
 }
 
-/// Plain-Rust block record. Binaries map this to whatever Slint
-/// MarkdownBlock struct they include via `include_modules!()`.
+/// Plain-Rust block record. Binaries map this to the window backend's
+/// generated `MarkdownBlock` type.
 #[derive(Debug, Clone)]
 pub struct Block {
     pub kind: i32,
