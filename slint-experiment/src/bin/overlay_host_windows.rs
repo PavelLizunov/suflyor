@@ -3201,8 +3201,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         // FIX #8 — prune each closed tile's conversation too (no-op for the
         // non-conversational ones), so bulk-close doesn't orphan ConvoState.
         let bridge_for_close_all = bridge.clone();
-        // Phase 1 (§5.1) — refresh the bar's open-tile chip through the registry.
-        let registry_close_all = registry.clone();
         overlay.on_close_all_tiles_clicked(move || {
             // Abort every tile's in-flight AI request so bulk-close frees the
             // GPU instead of leaving the model generating for closed tiles.
@@ -3210,11 +3208,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             bridge_for_close_all.cancel_pending_tiles();
             AUTO_STREAM_TILES.with(|m| m.borrow_mut().clear());
             AUTO_STREAM_EARLY.with(|m| m.borrow_mut().clear());
-            // Reset cascade placement — close-all clears the screen, so the next
-            // tile must restart from the top-right cluster. This bulk path calls
-            // refresh_tiles_chip (NOT refresh_open_tiles), so it would otherwise
-            // miss the n==0 reset and keep marching left — the user's exact repro.
-            TILE_SLOT_COUNTER.store(0, std::sync::atomic::Ordering::Relaxed);
             let n = {
                 let mut v = tiles_ref.borrow_mut();
                 let count = v.len();
@@ -3237,9 +3230,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             if let Some(o) = weak.upgrade() {
                 o.set_tiles_spawned(0);
                 o.set_can_restore_tile(false);
-                // #B1 — vec was just cleared; sync the live open-tile count to 0.
-                registry_close_all.refresh_tiles_chip(&o);
             }
+            refresh_open_tiles(&weak, &tiles_ref);
         });
     }
 
@@ -4874,7 +4866,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // install is logged and non-fatal. The bar stays usable, while its hide
     // callback refuses to strand the user without a restore surface.
     let tray_menu = Rc::new(TrayMenuWindow::new()?);
-    let tray_menu_focus = Rc::new(RefCell::new(false));
+    let tray_menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
     {
         use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
         use winit::event::WindowEvent;
@@ -4884,19 +4876,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let WindowEvent::Focused(focused) = event else {
                 return EventResult::Propagate;
             };
-            if *focused {
-                *focus.borrow_mut() = true;
-            } else {
-                let should_hide = {
-                    let mut armed = focus.borrow_mut();
-                    let was_armed = *armed;
-                    *armed = false;
-                    was_armed
-                };
-                if should_hide {
-                    if let Some(menu) = menu_weak.upgrade() {
-                        dismiss_tray_menu(menu.as_ref(), focus.as_ref());
-                    }
+            let transition = focus.borrow_mut().focus_changed(*focused);
+            if transition == FocusTransition::DismissOutside {
+                if let Some(menu) = menu_weak.upgrade() {
+                    dismiss_tray_menu(menu.as_ref(), focus.as_ref());
                 }
             }
             EventResult::Propagate

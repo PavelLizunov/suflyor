@@ -6,6 +6,7 @@ use crate::ui::{OverlayBarWindow, TrayMenuWindow};
 #[cfg(windows)]
 use overlay_backend::config;
 use slint::{ComponentHandle, SharedString};
+use slint_replay::lock_menu::FocusState;
 
 #[allow(unused_imports)]
 use slint_replay::win32::{
@@ -109,7 +110,6 @@ pub(super) fn get_sys_active(state: &slint_replay::app_state::SharedState) -> bo
     state.lock().map(|s| s.sys_active).unwrap_or(false)
 }
 
-/// Apply transparent-overlay HWND flags to the overlay bar.
 /// V0.8.0 (Поток B) — spawn a fresh copy of ourselves (with `--relaunch`) and
 /// quit the current event loop so the post-`run()` teardown runs (kills the
 /// possibly-hung local-AI servers; the child's `ensure_servers` then starts
@@ -289,17 +289,11 @@ pub(super) fn tray_menu_action(index: i32) -> Option<slint_replay::tray::TrayAct
     }
 }
 
-#[cfg(windows)]
-pub(super) fn dismiss_tray_menu(menu: &TrayMenuWindow, focus_armed: &RefCell<bool>) {
-    *focus_armed.borrow_mut() = false;
+pub(super) fn dismiss_tray_menu(menu: &TrayMenuWindow, focus_armed: &RefCell<FocusState>) {
+    focus_armed.borrow_mut().close();
     let _ = menu.hide();
+    #[cfg(windows)]
     slint_replay::tray::return_focus();
-}
-
-#[cfg(not(windows))]
-pub(super) fn dismiss_tray_menu(menu: &TrayMenuWindow, focus_armed: &RefCell<bool>) {
-    *focus_armed.borrow_mut() = false;
-    let _ = menu.hide();
 }
 
 #[cfg(windows)]
@@ -309,7 +303,7 @@ fn open_tray_menu(
     anchor_y: i32,
     state: &slint_replay::app_state::SharedState,
     cfg: &config::SharedConfig,
-    focus_armed: &Rc<RefCell<bool>>,
+    focus_armed: &Rc<RefCell<FocusState>>,
 ) {
     let (paused, running) = state
         .lock()
@@ -333,7 +327,7 @@ fn open_tray_menu(
 
     let Some(work) = work_area_for_point(anchor_x, anchor_y) else {
         diag!("tray menu open failed: no monitor work area");
-        slint_replay::tray::return_focus();
+        dismiss_tray_menu(menu, focus_armed);
         return;
     };
     let scale = menu.window().scale_factor().max(0.1);
@@ -344,42 +338,53 @@ fn open_tray_menu(
     let x = (anchor_x - width).clamp(work.left, max_x);
     let y = (anchor_y - height - (8.0 * scale).round() as i32).clamp(work.top, max_y);
 
-    *focus_armed.borrow_mut() = false;
+    focus_armed.borrow_mut().close();
     if menu.window().is_visible() {
         let _ = menu.hide();
     }
     menu.window()
         .set_position(slint::PhysicalPosition::new(-32000, -32000));
+    let generation = focus_armed.borrow_mut().begin_open();
     if let Err(e) = menu.show() {
         diag!("tray menu show failed: {e}");
-        slint_replay::tray::return_focus();
+        dismiss_tray_menu(menu, focus_armed);
         return;
     }
 
+    let focus_for_reveal = focus_armed.clone();
     let reveal = Rc::new(move |window: &TrayMenuWindow| {
+        if !focus_for_reveal.borrow().is_current_open(generation) {
+            return true;
+        }
         let Ok(hwnd) = grab_hwnd(window.window()) else {
             return false;
         };
         if set_skip_taskbar(hwnd, true).is_err() || set_always_on_top(hwnd, true).is_err() {
             return false;
         }
-        if (global_stealth() || cfg!(target_os = "linux"))
-            && set_stealth(hwnd, global_stealth()).is_err()
-        {
+        if global_stealth() && set_stealth(hwnd, true).is_err() {
             return false;
         }
         if move_window_pos_only(hwnd, x, y).is_err() {
             return false;
         }
+        if !focus_for_reveal.borrow_mut().mark_revealed(generation) {
+            return true;
+        }
         focus_window(hwnd);
+        let focus = focus_for_reveal.clone();
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            focus.borrow_mut().arm(generation);
+        });
         diag!("tray menu shown x={x} y={y}");
         true
     });
     let armed_for_fallback = focus_armed.clone();
     let fallback = Rc::new(move |window: &TrayMenuWindow| {
-        *armed_for_fallback.borrow_mut() = false;
-        let _ = window.hide();
-        slint_replay::tray::return_focus();
+        if !armed_for_fallback.borrow().is_current_open(generation) {
+            return;
+        }
+        dismiss_tray_menu(window, &armed_for_fallback);
         diag!("tray menu show failed: native window unavailable");
     });
     realize_with_retries(menu.as_ref(), reveal, fallback);
@@ -413,6 +418,12 @@ pub(super) fn hide_bar_to_tray(weak: &slint::Weak<OverlayBarWindow>) {
 #[allow(dead_code)]
 pub(super) fn restore_bar_from_tray(weak: &slint::Weak<OverlayBarWindow>) {
     let Some(o) = weak.upgrade() else { return };
+    // Tray actions, Super+F10 and a second launch can all request show on
+    // Wayland. Only a remapped surface needs its saved position restored.
+    #[cfg(all(target_os = "linux", not(feature = "remote-ui")))]
+    if !BAR_TRAY_HIDDEN.load(Ordering::Relaxed) && o.window().is_visible() {
+        return;
+    }
     BAR_TRAY_HIDDEN.store(false, Ordering::Relaxed);
     #[cfg(windows)]
     slint_replay::tray::hide_icon();
@@ -457,7 +468,7 @@ pub(super) fn tray_action_dispatch(
     state: &slint_replay::app_state::SharedState,
     cfg: &config::SharedConfig,
     menu: &Rc<TrayMenuWindow>,
-    focus_armed: &Rc<RefCell<bool>>,
+    focus_armed: &Rc<RefCell<FocusState>>,
 ) {
     use slint_replay::tray::TrayAction;
     if !matches!(action, TrayAction::OpenMenu { .. }) {
@@ -541,6 +552,7 @@ pub(super) fn apply_overlay_hwnd(
         // driver) the overlay renders OPAQUE no matter the wiring. This is
         // NOT the Windows "Transparency effects" toggle. Logged so a
         // tester's "transparency doesn't work" report is diagnosable.
+        #[cfg(windows)]
         if slint_replay::win32::composition_enabled() {
             eprintln!("[overlay-host] DWM composition: ON (overlay transparency available)");
         } else {
