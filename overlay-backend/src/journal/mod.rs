@@ -40,7 +40,21 @@ impl<T> PendingAi<T> {
     }
 
     pub(crate) fn response(&mut self, event: &serde_json::Value) -> Option<T> {
-        let key = request_key(event)?;
+        let mut key = request_key(event)?;
+        // The earliest responses omitted both fields. Only a single pending
+        // legacy request can be paired without inventing a conversation.
+        if key.0.is_none() && event.get("purpose").is_none() {
+            let mut legacy = self.entries.keys().take_while(|(id, _)| id.is_none());
+            key = legacy.next()?.clone();
+            if legacy.next().is_some() {
+                for ((id, _), (_, value)) in &mut self.entries {
+                    if id.is_none() {
+                        *value = None;
+                    }
+                }
+                return None;
+            }
+        }
         let (count, _) = self.entries.get_mut(&key)?;
         if *count > 1 {
             *count -= 1;

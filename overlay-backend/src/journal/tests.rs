@@ -1038,6 +1038,27 @@ fn old_journals_pair_by_purpose_and_never_guess_ambiguous_answers() {
 }
 
 #[test]
+fn responses_without_a_purpose_need_one_unambiguous_legacy_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut events = vec![
+        start_line(0),
+        ai_request_line("A"),
+        r#"{"kind":"ai_response","text":"first"}"#.to_owned(),
+    ];
+    let path = write_jsonl(dir.path(), "session.jsonl", &events);
+    let pair = ("A".to_string(), "first".to_string());
+    assert_eq!(parse_unfinished(&path).unwrap().last_qa, Some(pair.clone()));
+    assert_eq!(indexed_pairs(&path), [pair]);
+    events.insert(2, ai_request_line("B").replace("auto_tile", "live_ask"));
+    events.push(ai_response_line("second"));
+    write_jsonl(dir.path(), "session.jsonl", &events);
+    assert_eq!(parse_unfinished(&path).unwrap().last_qa, None);
+    assert!(indexed_pairs(&path)
+        .iter()
+        .all(|(q, a)| q.is_empty() || a.is_empty()));
+}
+
+#[test]
 fn torn_utf8_tail_does_not_hide_valid_recovery_lines() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("session.jsonl");
