@@ -9,26 +9,12 @@
 use std::fs;
 use std::path::Path;
 
-/// Production source files that spawn external processes.
-const SPAWN_FILES: &[&str] = &[
-    "src/download.rs",
-    "src/local_ai.rs",
-    "src/local_ai/catalog/engines/basalt.rs",
-    "src/local_ai/catalog/runtime.rs",
-    "src/tts.rs",
-    "src/zonos.rs",
-    "src/ocr.rs",
-    "src/diarize.rs",
-    "src/update.rs",
-    "src/codex_subscription.rs",
-];
-
 fn collect_rs_files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_symlink() {
+            continue;
+        }
         if path.is_dir() {
             collect_rs_files_under(&path, out);
         } else if path.extension().and_then(|s| s.to_str()) == Some("rs")
@@ -42,61 +28,281 @@ fn collect_rs_files_under(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// Substrings that mark a `Command::new` site as intentionally windowless.
-const HIDDEN_MARKERS: &[&str] = &["no_window", "hidden_command", "creation_flags"];
+fn erase(bytes: &mut [u8]) {
+    for byte in bytes {
+        if *byte != b'\n' {
+            *byte = b' ';
+        }
+    }
+}
 
-/// `Command::new` targets that are GUI applications — no console to hide.
-/// Matched against the ±12-line context (function names, comments, etc.).
-const GUI_ALLOWLIST: &[&str] = &["explorer", "run_installer"];
+/// Keep offsets and line numbers while removing Rust comments and quoted text.
+/// In particular a description of creation_flags must never count as a call.
+fn code_only(src: &str) -> String {
+    let mut bytes = src.as_bytes().to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        let tail = &bytes[i..];
+        if tail.starts_with(b"//") {
+            i += tail.iter().position(|&b| b == b'\n').unwrap_or(tail.len());
+        } else if tail.starts_with(b"/*") {
+            let mut depth = 1;
+            i += 2;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i..].starts_with(b"/*") {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i..].starts_with(b"*/") {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+        } else if tail[0] == b'r' && tail.get(1) == Some(&b'#') {
+            let hashes = tail[1..].iter().take_while(|&&b| b == b'#').count();
+            if tail.get(1 + hashes) != Some(&b'"') {
+                i += 1;
+                continue;
+            }
+            let end = format!("\"{}", "#".repeat(hashes));
+            i += hashes + 2;
+            i += src[i..]
+                .find(&end)
+                .map_or(bytes.len() - i, |p| p + end.len());
+        } else if tail[0] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                let byte = bytes[i];
+                i += 1;
+                if byte == b'\\' {
+                    i = (i + 1).min(bytes.len());
+                } else if byte == b'"' {
+                    break;
+                }
+            }
+        } else if tail[0] == b'\'' && tail.get(2) == Some(&b'\'') {
+            i += 3;
+        } else if tail.starts_with(b"'\\") && tail.get(3) == Some(&b'\'') {
+            i += 4;
+        } else {
+            i += 1;
+            continue;
+        }
+        erase(&mut bytes[start..i]);
+    }
+    // A test/helper/OS-specific block can be followed by more production code.
+    // Skip its own item only, retaining every following function.
+    for (start, _) in src.match_indices("#[") {
+        if bytes[start] != b'#' {
+            continue;
+        }
+        let Some(offset) = src[start..].find(']') else {
+            continue;
+        };
+        let end = start + offset + 1;
+        if !matches!(
+            compact(&src[start..end]).as_str(),
+            "#[cfg(test)]"
+                | "#[test]"
+                | "#[tokio::test]"
+                | "#[cfg(unix)]"
+                | "#[cfg(not(windows))]"
+                | "#[cfg(target_os=\"macos\")]"
+                | "#[cfg(target_os=\"linux\")]"
+        ) {
+            continue;
+        }
+        let end = item_end(&bytes, end);
+        erase(&mut bytes[start..end]);
+    }
+    String::from_utf8(bytes).unwrap()
+}
+
+fn item_end(bytes: &[u8], start: usize) -> usize {
+    let mut depth = 0usize;
+    for (offset, &byte) in bytes[start..].iter().enumerate() {
+        match byte {
+            b'{' => depth += 1,
+            b'}' if depth > 1 => depth -= 1,
+            b'}' => return start + offset + 1,
+            b';' if depth == 0 => return start + offset + 1,
+            _ => {}
+        }
+    }
+    bytes.len()
+}
+
+fn compact(text: &str) -> String {
+    text.split_whitespace().collect()
+}
+
+fn failures(file: &str, src: &str) -> Vec<usize> {
+    let code = code_only(src);
+    let mut missing = vec![];
+    for (at, _) in code.match_indices("Command::new") {
+        let start = code[..at].rfind("fn ").unwrap_or(0);
+        let end = item_end(code.as_bytes(), start).max(at);
+        let before = &code[start..at];
+        let after = compact(&code[at..end]);
+        let header = before.split_once('(').map_or(before, |(name, _)| name);
+        let prefix = compact(before);
+        if (file == "src/update.rs"
+            && header == "fn run_installer"
+            && after.starts_with("Command::new(path).spawn("))
+            || prefix.ends_with("no_window(")
+            || prefix.ends_with("no_window(&mut")
+        {
+            continue;
+        }
+        // The catalogue builder returns an unstarted command to one of
+        // the checked launchers below. It may never launch it directly.
+        let stop = [".spawn(", ".output(", ".status("]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .unwrap_or(after.len());
+        if file == "src/local_ai/strata_catalogue.rs"
+            && header == "fn catalogue_command"
+            && stop == after.len()
+        {
+            continue;
+        }
+        let before_launch = &after[..stop];
+        let variable = before
+            .rsplit_once('=')
+            .and_then(|(lhs, _)| lhs.split_whitespace().last());
+        let guarded = variable.is_some_and(|var| {
+            before_launch.contains(&format!("no_window(&mut{var})"))
+                || before_launch.contains(&format!("{var}.creation_flags(CREATE_NO_WINDOW)"))
+                || before_launch.contains(&format!("spawn_owned(&mut{var})"))
+                || before_launch.contains(&format!("spawn_server(&mut{var},"))
+                || before_launch.contains(&format!("command_json(&mut{var},"))
+                || before_launch.contains(&format!("command_json_with_timeout(&mut{var},"))
+        });
+        // Strata returns the platform-specific command from a cfg block,
+        // then passes that result to the checked setup wrapper.
+        let setup =
+            file == "src/local_ai/strata.rs" && before_launch.contains("run_setup_command(");
+        if !guarded && !setup {
+            missing.push(code[..at].bytes().filter(|&b| b == b'\n').count() + 1);
+        }
+    }
+    missing
+}
 
 #[test]
 fn every_command_spawn_hides_its_console() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut paths: Vec<std::path::PathBuf> = SPAWN_FILES.iter().map(|f| root.join(f)).collect();
-    collect_rs_files_under(&root.join("src/local_ai/catalog"), &mut paths);
+    let mut paths = vec![];
+    collect_rs_files_under(&root.join("src"), &mut paths);
     paths.sort();
-    paths.dedup();
-    let mut failures = Vec::new();
-
-    for path in &paths {
+    let mut issues = Vec::new();
+    for path in paths {
         let file = path
             .strip_prefix(root)
-            .unwrap_or(path)
-            .display()
-            .to_string();
-        let src = fs::read_to_string(path).unwrap_or_else(|e| {
-            panic!("read {file}: {e}");
-        });
-        // Only scan production code — stop at the first #[cfg(test)] module.
-        let prod = src.split("#[cfg(test)]").next().unwrap_or(&src);
-        let lines: Vec<&str> = prod.lines().collect();
-
-        for (i, line) in lines.iter().enumerate() {
-            if !line.contains("Command::new") {
-                continue;
-            }
-            // Check a ±12-line window for a hidden-console marker or a
-            // known GUI-app spawn (function name / comment in context).
-            let start = i.saturating_sub(12);
-            let end = (i + 13).min(lines.len());
-            let context: String = lines[start..end].join("\n");
-            let is_gui = GUI_ALLOWLIST.iter().any(|g| context.contains(g));
-            if is_gui {
-                continue;
-            }
-            let has_marker = HIDDEN_MARKERS.iter().any(|m| context.contains(m));
-            if !has_marker {
-                failures.push(format!(
-                    "{file}:{}: Command::new without CREATE_NO_WINDOW",
-                    i + 1
-                ));
-            }
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if file == "src/update/macos.rs" {
+            continue;
+        }
+        let src = fs::read_to_string(&path).unwrap();
+        if !src.contains("Command::new") {
+            continue;
+        }
+        for line in failures(&file, &src) {
+            issues.push(format!(
+                "{file}:{line}: Command::new without CREATE_NO_WINDOW"
+            ));
         }
     }
-
     assert!(
-        failures.is_empty(),
+        issues.is_empty(),
         "console-window guard failed:\n{}",
-        failures.join("\n")
+        issues.join("\n")
     );
+}
+
+#[test]
+fn launch_wrappers_keep_their_windowless_contract() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for (file, name, call) in [
+        (
+            "download.rs",
+            "no_window",
+            "cmd.creation_flags(CREATE_NO_WINDOW)",
+        ),
+        ("local_ai.rs", "spawn_owned", "no_window(cmd)"),
+        ("local_ai/port_auth.rs", "spawn_server", "spawn_owned(cmd)"),
+        (
+            "local_ai/strata.rs",
+            "run_setup_command",
+            "spawn_owned(cmd)",
+        ),
+        (
+            "local_ai/strata_catalogue.rs",
+            "command_json",
+            "command_json_with_timeout(command,",
+        ),
+        (
+            "local_ai/strata_catalogue.rs",
+            "command_json_with_timeout",
+            "spawn_owned(command)",
+        ),
+    ] {
+        let code = code_only(&fs::read_to_string(root.join(file)).unwrap());
+        let start = code
+            .find(&format!("fn {name}("))
+            .or_else(|| code.find(&format!("fn {name}<")))
+            .unwrap();
+        let body = compact(&code[start..item_end(code.as_bytes(), start)]);
+        assert!(body.contains(call), "{file}: {name} must call {call}");
+    }
+}
+
+#[test]
+fn comments_strings_and_other_commands_cannot_hide_a_missing_flag() {
+    let source = r##"#[cfg(test)]
+mod tests { fn mock() { Command::new("ignored"); } }
+fn live() {
+    let mut cmd = Command::new("first");
+    // cmd.creation_flags(CREATE_NO_WINDOW);
+    /* nested /* no_window(&mut cmd) */ */
+    let _comment = r#"no_window(&mut cmd)"#;
+    no_window(&mut another);
+    cmd.spawn();
+    no_window(&mut cmd);
+}
+fn hidden() {
+    let mut cmd = Command::new("second");
+    no_window(&mut cmd).spawn();
+}"##;
+    assert_eq!(failures("fixture.rs", source), [4]);
+}
+
+#[test]
+fn removing_real_window_flags_breaks_the_guard() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for (file, marker) in [
+        (
+            "src/codex_subscription.rs",
+            "crate::download::no_window(&mut command)",
+        ),
+        ("src/tts.rs", "crate::download::no_window(&mut cmd)"),
+        ("src/diarize.rs", "crate::download::no_window(&mut cmd)"),
+        (
+            "src/nemotron_diar.rs",
+            "crate::download::no_window(&mut cmd)",
+        ),
+        ("src/local_ai.rs", "crate::download::no_window(&mut cmd)"),
+    ] {
+        let src = fs::read_to_string(root.join(file)).unwrap();
+        let altered = src.replace(marker, "/* no_window(&mut cmd) */");
+        assert!(
+            !failures(file, &altered).is_empty(),
+            "missing protection went unnoticed in {file}"
+        );
+    }
 }

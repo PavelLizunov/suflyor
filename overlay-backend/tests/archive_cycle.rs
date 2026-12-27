@@ -1,22 +1,14 @@
-//! v0.17.2 — сквозной (E2E) backend-тест цикла архива, явно запрошенный
-//! тестером (P0.1: «звонок → запись → транскрибация → сводка → архив»).
-//!
-//! Покрывает РЕАЛЬНУЮ цепочку на диске: рекордер пишет настоящие Opus из
-//! синтетических аудио-чанков → Opus читаются/валидируются тем же кодом, что
-//! и офлайн ре-STT → транскрипт собирается из канальных текстов (сам
-//! STT-движок подменён готовым текстом — единственное звено, требующее
-//! модели) → журнал сессии проецируется индексером в SQLite-каталог → архив
-//! отвечает теми же запросами, которыми его рисует F7-окно.
-//!
-//! Плюс регресс на корневую причину «0 и 0»: сессия, завершённая в ТЕКУЩЕМ
-//! запуске, пропускалась launch-реиндексом (skip_active) и не появлялась в
-//! каталоге до перезапуска; точечный `index_journal_file` на stop_session
-//! обязан делать её видимой и заменять строку wholesale.
+//! On-disk recorder and archive contracts. The recorder writes simulated
+//! audio to two real Opus files that the offline decoder must read back.
+//! Separately, a synthetic live transcript in JSONL is indexed into SQLite
+//! and read using the same archive queries as the host. No STT model or
+//! host window is started here.
+
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use overlay_backend::audio::{AudioChunk, AudioSource};
 use overlay_backend::persistence::{index_all, index_journal_file, Store};
-use overlay_backend::re_transcribe::{assemble_lines, load_wav_pcm};
+use overlay_backend::re_transcribe::load_wav_pcm;
 use overlay_backend::recorder::SessionRecorder;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,11 +23,10 @@ fn write_journal(dir: &Path, id: &str, lines: &[&str]) -> PathBuf {
 }
 
 #[test]
-fn full_cycle_record_transcribe_journal_index_archive() {
+fn recorder_writes_two_decodable_opus_channels() {
     let tmp = tempfile::tempdir().unwrap();
     let id = "2026-06-11_10-00-00_e2e1";
 
-    // ── 1) ЗАПИСЬ: рекордер пишет настоящие mic.opus / system.opus ──
     let rec_dir = tmp.path().join("recordings").join(id);
     {
         let rec = SessionRecorder::start_in(rec_dir.clone()).unwrap();
@@ -53,15 +44,20 @@ fn full_cycle_record_transcribe_journal_index_archive() {
         assert_eq!(rec.dropped_chunks(), 0);
     } // drop → Opus-заголовки финализированы
 
-    // ── 2) РЕ-ТРАНСКРИБАЦИЯ: тот же загрузчик/валидатор, что у офлайн ре-STT ──
-    let mic_pcm = load_wav_pcm(&rec_dir.join("mic.opus")).unwrap();
-    assert_eq!(mic_pcm.len(), 16_000, "длительность записи сохраняется");
-    assert!(rec_dir.join("system.opus").is_file());
-    // STT-движок подменён готовым текстом; сборка транскрипта — боевая.
-    let lines = assemble_lines("привет, это сквозной тест", "ответ собеседника");
-    assert_eq!(lines.len(), 2, "оба канала попали в транскрипт");
+    for name in ["mic.opus", "system.opus"] {
+        let pcm = load_wav_pcm(&rec_dir.join(name)).unwrap();
+        assert_eq!(pcm.len(), 16_000, "длительность записи сохраняется");
+        assert!(
+            pcm.iter().any(|sample| *sample != 0),
+            "пустая дорожка {name}"
+        );
+    }
+}
 
-    // ── 3) ЖУРНАЛ → 4) ИНДЕКС: проекция в каталог (как на stop_session) ──
+#[test]
+fn journal_is_visible_to_archive_queries() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = "2026-06-11_10-00-00_e2e1";
     let sess_dir = tmp.path().join("sessions");
     std::fs::create_dir_all(&sess_dir).unwrap();
     let jpath = write_journal(
@@ -83,7 +79,7 @@ fn full_cycle_record_transcribe_journal_index_archive() {
     assert_eq!(sess.ai_turns_count, 1, "счётчик AI НЕ «0»");
     assert_eq!(sess.started_at_ms, Some(1_779_580_800_000));
 
-    // ── 5) АРХИВ: ровно те запросы, которыми F7-окно рисует список/тайл ──
+    // Запросы списка встреч и содержимого встречи в архиве.
     let listed = store.list_sessions().unwrap();
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, id);
@@ -163,7 +159,18 @@ fn stop_index_replaces_partial_row_wholesale() {
     assert_eq!(fixed.status, "completed");
     assert_eq!(fixed.transcript_lines, 2);
     let listed = store.list_sessions().unwrap();
-    assert_eq!(listed.len(), 1, "замена wholesale — без дублей");
+    assert_eq!(listed.len(), 1, "повторная индексация не создаёт дубликат");
+    assert_eq!(listed[0].id, id);
+    assert_eq!(listed[0].status, "completed");
+    assert_eq!(listed[0].transcript_lines, 2);
+    let saved = store.session_utterances(id).unwrap();
+    assert_eq!(
+        saved
+            .iter()
+            .map(|u| (u.source.as_str(), u.text.as_str()))
+            .collect::<Vec<_>>(),
+        [("mic", "первая"), ("system", "вторая")]
+    );
 }
 
 #[test]

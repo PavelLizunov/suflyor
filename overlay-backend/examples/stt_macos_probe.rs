@@ -26,27 +26,9 @@ fn usage() -> &'static str {
     "usage: stt_macos_probe <cpu|coreml> <model-dir> <wav> <expected-substring> [repeats 1-5]"
 }
 
-#[cfg(target_os = "macos")]
-fn read_pcm(path: &str) -> Result<(Vec<i16>, f64)> {
-    let mut reader = hound::WavReader::open(path).context("open probe WAV")?;
-    let spec = reader.spec();
-    if spec.channels != 1
-        || spec.sample_rate != 16_000
-        || spec.bits_per_sample != 16
-        || spec.sample_format != hound::SampleFormat::Int
-    {
-        bail!("probe WAV must be 16 kHz mono signed 16-bit PCM");
-    }
-    let samples = reader
-        .samples::<i16>()
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .context("decode probe WAV")?;
-    if samples.is_empty() {
-        bail!("probe WAV is empty");
-    }
-    let duration = samples.len() as f64 / f64::from(spec.sample_rate);
-    Ok((samples, duration))
-}
+#[cfg(any(target_os = "macos", test))]
+#[path = "support/stt_wav.rs"]
+mod stt_wav;
 
 #[cfg(target_os = "macos")]
 #[tokio::main]
@@ -72,7 +54,8 @@ async fn main() -> Result<()> {
         bail!("expected substring must not be empty");
     }
 
-    let (pcm, audio_seconds) = read_pcm(&wav)?;
+    let pcm = stt_wav::read_pcm(&wav)?;
+    let audio_seconds = pcm.len() as f64 / 16_000.0;
     let backend = SttBackendCfg::Gigaam { model_dir };
     overlay_backend::stt::configure_gigaam_accelerator(use_coreml);
     overlay_backend::stt::reset_gigaam_cache();

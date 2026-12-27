@@ -29,9 +29,9 @@
 use overlay_backend::audio::{self, AudioSource, MicrophonePermission};
 #[cfg(target_os = "macos")]
 use std::sync::mpsc;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use std::time::{Duration, Instant};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 use tokio::sync::mpsc::error::TryRecvError;
 
 #[cfg(target_os = "macos")]
@@ -131,6 +131,37 @@ impl SourceStats {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn next_before<T>(rx: &mut tokio::sync::mpsc::Receiver<T>, deadline: Instant) -> Option<T> {
+    while Instant::now() < deadline {
+        match rx.try_recv() {
+            Ok(chunk) => return (Instant::now() < deadline).then_some(chunk),
+            Err(TryRecvError::Empty) => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                std::thread::sleep(left.min(Duration::from_millis(20)));
+            }
+            Err(TryRecvError::Disconnected) => break,
+        }
+    }
+    None
+}
+
+#[test]
+fn sampling_stops_at_the_deadline_with_a_full_queue() {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+    assert!(tx.try_send(42).is_ok());
+    assert_eq!(next_before(&mut rx, Instant::now()), None);
+    assert_eq!(
+        next_before(&mut rx, Instant::now() + Duration::from_secs(1)),
+        Some(42)
+    );
+    drop(tx);
+    assert_eq!(
+        next_before(&mut rx, Instant::now() + Duration::from_secs(1)),
+        None
+    );
+}
+
 #[cfg(target_os = "macos")]
 fn main() {
     let duration = probe_duration();
@@ -152,19 +183,10 @@ fn main() {
     let deadline = Instant::now() + duration;
     let mut mic = SourceStats::new();
     let mut sys = SourceStats::new();
-    loop {
-        match rx.try_recv() {
-            Ok(chunk) => match chunk.source {
-                AudioSource::Mic => mic.observe(&chunk.pcm_i16),
-                AudioSource::System => sys.observe(&chunk.pcm_i16),
-            },
-            Err(TryRecvError::Empty) => {
-                if Instant::now() >= deadline {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(TryRecvError::Disconnected) => break,
+    while let Some(chunk) = next_before(&mut rx, deadline) {
+        match chunk.source {
+            AudioSource::Mic => mic.observe(&chunk.pcm_i16),
+            AudioSource::System => sys.observe(&chunk.pcm_i16),
         }
     }
     // Snapshot while the handle is still alive, then explicit teardown:

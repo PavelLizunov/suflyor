@@ -1,37 +1,35 @@
-//! Reproduce the app's crash trigger: load GigaAM (ort/DirectML), DROP it, load
-//! it AGAIN — while sherpa-onnx is LINKED into this binary (overlay-backend pulls
-//! it in) but never called. The app does exactly this (warm load + session load)
-//! and dies natively on the second. The single-load spike survives.
+//! Historical GigaAM/DirectML diagnostic. Older builds linked sherpa-onnx
+//! into the host and crashed on the second GigaAM load. Today TTS runs
+//! separately and STT shares a cache. This probe deliberately bypasses it.
+//!
+//! Run the example with an optional model directory. With no argument it
+//! uses the managed GigaAM installation.
 //!
 //!   CARGO_TARGET_DIR=slint-experiment/target \
 //!     cargo run --manifest-path overlay-backend/Cargo.toml --example stt_double
 
 #[cfg(windows)]
-use std::path::Path;
+fn main() -> std::process::ExitCode {
+    use overlay_backend::{local_ai, stt};
+    use transcribe_rs::onnx::{gigaam::GigaAMModel, Quantization};
 
-#[cfg(windows)]
-const GIGAAM_DIR: &str = r"C:\Users\x3d_mutant\suflyor-local-ai\gigaam-v3";
-
-#[cfg(windows)]
-fn load_once(tag: &str) {
-    overlay_backend::stt::configure_gigaam_accelerator(true); // DirectML, like the app
-    match transcribe_rs::onnx::gigaam::GigaAMModel::load(
-        Path::new(GIGAAM_DIR),
-        &transcribe_rs::onnx::Quantization::Int8,
-    ) {
-        Ok(_m) => eprintln!("[double] {tag}: GigaAM loaded OK"),
-        Err(e) => eprintln!("[double] {tag}: load Err (not a crash): {e}"),
+    let dir = std::env::args_os()
+        .nth(1)
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| local_ai::gigaam_default_dir(&local_ai::default_root()));
+    stt::configure_gigaam_accelerator(true);
+    for attempt in 1..=2 {
+        eprintln!("[double] loading GigaAM #{attempt}");
+        match GigaAMModel::load(&dir, &Quantization::Int8) {
+            Ok(model) => drop(model),
+            Err(_) => {
+                eprintln!("[double] GigaAM load #{attempt} failed");
+                return std::process::ExitCode::FAILURE;
+            }
+        }
     }
-    // _m dropped here → onnxruntime session torn down
-}
-
-#[cfg(windows)]
-fn main() {
-    eprintln!("[double] === load #1 (warm) ===");
-    load_once("load#1");
-    eprintln!("[double] === load #2 (session) — the app's crash point ===");
-    load_once("load#2");
-    eprintln!("[double] SURVIVED both loads (crash NOT reproduced here)");
+    eprintln!("[double] SURVIVED both loads");
+    std::process::ExitCode::SUCCESS
 }
 
 #[cfg(not(windows))]
