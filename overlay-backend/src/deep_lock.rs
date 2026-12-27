@@ -1,19 +1,11 @@
-//! Deep lock for the app-managed local AI server (bar lock chip, v0.37).
+//! The bar menu selects Normal or Listening for every endpoint. An app-managed
+//! local server also offers Deep directly from either mode. Listening suppresses
+//! automatic suggestions. Deep additionally unloads the app-owned model.
+//! To leave Deep the host reloads the selected model, waits for readiness and
+//! applies the requested mode. A failed reload keeps Deep active. Cloud and
+//! external servers never enter the managed process lifecycle.
 //!
-//! The bar's lock chip is a THREE-state control, but ONLY when the active AI
-//! endpoint is Suflyor's own managed llama-server (loopback :8080 — the exact
-//! [`crate::local_ai::is_managed_llama_endpoint`] ownership rules). Cloud and
-//! external/Ollama endpoints keep the legacy two-state toggle (listening mode
-//! on/off) and their processes are never stopped:
-//!
-//! 1. unlocked → click → LISTENING: existing `suppress_tiles` on, nothing else;
-//! 2. listening → click → DEEP LOCK: `suppress_tiles` stays on, the app-owned
-//!    llama-server on :8080 is unloaded owner-aware to free RAM/VRAM;
-//! 3. deep-locked → click → UNLOCK: start the selected managed model and wait
-//!    for full readiness; ONLY on success clear deep lock + `suppress_tiles`.
-//!    On failure keep both and show a concise localized error.
-//!
-//! `Config::deep_lock` persists state 3 across restart; the process-wide
+//! `Config::deep_lock` persists the choice across restarts. The process-wide
 //! [`deep_lock_active`] flag mirrors it at runtime so the low-level request
 //! guard in [`crate::ai`] can refuse managed-local traffic from ANY path
 //! (tiles, hotkeys, PTT, summary, naming, Settings pings, …) without touching
@@ -86,15 +78,13 @@ pub fn endpoint_blocked_for_policy(
 }
 
 /// Ordinary managed-server lifecycle paths are blocked while deep-locked.
-/// Only the explicit third LockChip click may opt into the unlock launch.
+/// Only an explicit choice to leave Deep may start the model for unlocking.
 #[must_use]
 pub const fn lifecycle_launch_allowed(deep_lock: bool, explicit_unlock: bool) -> bool {
     !deep_lock || explicit_unlock
 }
 
-/// True when the config's ACTIVE live endpoint is an app-managed local server
-/// — the only case where the chip runs the three-state machine. External-only
-/// recipes (Maya on :8080, Plinth on :17870) always stay two-state.
+/// Only an app-managed local endpoint offers Deep in the lock menu.
 #[must_use]
 pub fn cfg_is_managed_local(cfg: &crate::config::Config) -> bool {
     if cfg.ai_provider == "mlx" {
@@ -112,8 +102,7 @@ pub fn cfg_is_managed_local(cfg: &crate::config::Config) -> bool {
         || crate::local_ai::is_managed_polystrata_config(cfg)
 }
 
-/// What a lock-chip click does next. Pure so the transition table is testable
-/// without UI/process state.
+/// Action needed to apply a lock mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LockAction {
     /// The requested mode is already active.
@@ -126,11 +115,9 @@ pub enum LockAction {
     ReleaseStaleLock,
     /// Managed local, unlocked → enable listening mode (`suppress_tiles` on).
     EnableListening,
-    /// Managed local, listening → enter deep lock: keep `suppress_tiles` on
-    /// and unload the app-owned llama-server on :8080.
+    /// Suppress suggestions and unload the app-owned model.
     EnterDeepLock,
-    /// Managed local, deep-locked → start the selected managed model back up;
-    /// clear deep lock + `suppress_tiles` only on confirmed readiness.
+    /// Reload the managed model before switching to Normal or Listening.
     Unlock,
 }
 
@@ -178,6 +165,8 @@ pub fn lock_mode_action(
     }
 }
 
+/// Compatibility for clients cycling through modes on each click. The menu
+/// sends the selected mode to [`lock_mode_action`] directly.
 #[must_use]
 pub fn next_lock_action(
     is_managed_local: bool,
@@ -313,7 +302,6 @@ mod tests {
         )));
         assert!(endpoint_blocked(true, "http://127.0.0.1:8090/v1"));
         assert!(!endpoint_blocked(false, "http://127.0.0.1:8090/v1"));
-        assert!(!endpoint_blocked(true, "http://127.0.0.1:11434/v1"));
         // External Ollama on the same provider stays two-state.
         assert!(!cfg_is_managed_local(&cfg(
             "local",

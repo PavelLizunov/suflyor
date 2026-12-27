@@ -16,8 +16,6 @@ use std::process::Command;
 /// `--retry … --retry-all-errors` is essential. Follows redirects, fails on HTTP
 /// error, no console window. Blocking. Removes a partial file on failure.
 pub(crate) fn curl_download(url: &str, dest: &Path) -> Result<()> {
-    // SECURITY: sanitize and trim input URL to prevent leading/trailing control characters or whitespace
-    // from reaching the external process command invocation.
     let trimmed_url = url.trim();
     if !trimmed_url.starts_with("https://") {
         bail!("refusing to download from a non-HTTPS URL");
@@ -95,7 +93,6 @@ pub(crate) fn system_bsdtar() -> PathBuf {
 /// Verify a file's SHA-256 against `expected_hex`; delete + error on mismatch.
 pub(crate) fn verify_sha256(path: &Path, expected_hex: &str, label: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
-    // SECURITY: sanitize expected digest string by trimming surrounding whitespace before comparison.
     let expected_trimmed = expected_hex.trim();
     let bytes = std::fs::read(path).with_context(|| format!("read {label} to verify"))?;
     let got = hex(&Sha256::digest(&bytes));
@@ -144,7 +141,10 @@ mod tests {
     fn curl_download_rejects_non_https_urls() {
         let dest = std::env::temp_dir().join("suflyor-non-https-test");
         for url in ["http://example.com/model", "file:///tmp/model", ""] {
-            assert!(curl_download(url, &dest).is_err());
+            assert_eq!(
+                curl_download(url, &dest).unwrap_err().to_string(),
+                "refusing to download from a non-HTTPS URL"
+            );
         }
     }
 
