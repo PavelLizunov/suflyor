@@ -15,7 +15,6 @@ $marker = Join-Path $projectRoot ".claude/autonomous_active"
 if (-not (Test-Path $marker)) { exit 0 }  # only enforce while autonomous
 
 $counterFile = Join-Path $projectRoot ".claude/_progress_counter"
-$planFile = Join-Path $projectRoot "NIGHT_RUN_PLAN.md"
 
 $stdin = ""
 try { $stdin = [Console]::In.ReadToEnd() } catch {}
