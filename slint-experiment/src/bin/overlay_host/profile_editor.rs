@@ -412,8 +412,13 @@ fn wire_dictation(win: &SettingsWindow, cfg: &config::SharedConfig, runtime: &Ha
         runtime.spawn(async move {
             let progress = weak.clone();
             let result = input
-                .transcribe(move || {
-                    let _ = progress.upgrade_in_event_loop(|w| show_transcribing(&w));
+                .transcribe(move |permit| {
+                    let _ = progress.upgrade_in_event_loop(move |w| {
+                        show_transcribing(&w);
+                        if w.get_profile_task() == ProfileTask::Transcribing {
+                            let _ = permit.send(());
+                        }
+                    });
                 })
                 .await;
             let _ = weak.upgrade_in_event_loop(move |w| finish_dictation(&w, result, ru));

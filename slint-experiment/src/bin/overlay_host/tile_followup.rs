@@ -248,6 +248,19 @@ fn show_transcribing(tile: &TileWindow, ru: bool) {
     }));
 }
 
+fn approve_voice_followup(
+    tile: &TileWindow,
+    task: tokio::task::Id,
+    ru: bool,
+    permit: tokio::sync::oneshot::Sender<()>,
+) {
+    if super::tile_task_is_current(tile.get_tile_id(), task) {
+        // The Stop button can already have switched to "transcribing".
+        show_transcribing(tile, ru);
+        let _ = permit.send(());
+    }
+}
+
 fn wire_voice_followup(
     tile: &TileWindow,
     cfg: &overlay_backend::config::SharedConfig,
@@ -294,13 +307,9 @@ fn wire_voice_followup(
             let task_id = tokio::task::id();
             let progress = weak.clone();
             let result = input
-                .transcribe(move || {
+                .transcribe(move |permit| {
                     let _ = progress.upgrade_in_event_loop(move |tile| {
-                        if super::tile_task_is_current(tile_id, task_id)
-                            && tile.get_voice_recording()
-                        {
-                            show_transcribing(&tile, ru);
-                        }
+                        approve_voice_followup(&tile, task_id, ru, permit)
                     });
                 })
                 .await;
@@ -1002,6 +1011,37 @@ mod tests {
     //! user(new question)]` — one user turn, no prior "conversation" to continue.
     //! Vision dialogs stay multi-turn. Pure: no UI, no network.
     use super::*;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[tokio::test]
+    async fn only_the_original_voice_request_can_authorize_transcription(
+    ) -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new()?;
+        let id = crate::next_tile_id();
+        tile.set_tile_id(id);
+        crate::open_tile_request(id);
+        let original = tokio::spawn(std::future::pending::<()>());
+        crate::register_tile_stream(id, original.abort_handle());
+        crate::abort_tile_stream(id);
+
+        // Undo restores the same card, possibly with another active recording.
+        crate::open_tile_request(id);
+        let current = tokio::spawn(std::future::pending::<()>());
+        crate::register_tile_stream(id, current.abort_handle());
+        tile.set_voice_recording(true);
+        let (permit, approved) = tokio::sync::oneshot::channel();
+        approve_voice_followup(&tile, original.id(), false, permit);
+        assert!(approved.await.is_err());
+        assert!(tile.get_voice_recording());
+
+        show_transcribing(&tile, false);
+        let (permit, approved) = tokio::sync::oneshot::channel();
+        approve_voice_followup(&tile, current.id(), false, permit);
+        assert!(approved.await.is_ok());
+        crate::abort_tile_stream(id);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn closing_during_voice_followup_signals_the_recorder() {
