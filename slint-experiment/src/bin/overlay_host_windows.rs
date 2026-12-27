@@ -79,15 +79,6 @@ use diagnostics::*;
 mod hotkeys;
 use hotkeys::{hotkey_diag_row, register_hotkeys};
 
-// Phase 4 of the modularization (docs/overlay-host-modularization-plan.md §5.5):
-// crash-recovery — the recovered-context string composition (`build_recovery_block`
-// / `strip_recovery_block` / `compose_recovery_context` / `seed_recovery_context`,
-// with their `RECOVERY_CONTEXT_HEADER`/`_FOOTER` sentinels) + the on-demand
-// `open_recover_offer` window live in their own file alongside the binary.
-// `use recovery::*;` re-exports them so the ask/follow-up callers (which call
-// `strip_recovery_block` / `compose_recovery_context`) and `main`'s delayed
-// `open_recover_offer` Timer resolve unchanged. The recovery FEATURE stays gated
-// off behind the `SLINT_OVERLAY_RECOVERY` env in `main` — the move is mechanical.
 #[path = "overlay_host/recovery.rs"]
 mod recovery;
 use recovery::*;
@@ -1857,11 +1848,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // The chip's local AppState.timer_active flag tracks the user's
-    // INTENT (toggle on / toggle off). The real session lifecycle
-    // (capture handle, tasks) lives in SlintRuntime — they're kept
-    // in sync via this handler.
-    {
+    // Recovery and the timer share one serialized session lifecycle.
+    let toggle_session = {
         let s = state.clone();
         let weak = overlay.as_weak();
         let events_for_timer = events.clone();
@@ -1873,8 +1861,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let generation_for_timer_toggle = session_intent_generation.clone();
         let lifecycle_for_timer_toggle = session_lifecycle.clone();
         let stop_pending_for_timer_toggle = capture_stop_pending.clone();
-        overlay.on_timer_toggle_clicked(move || {
-            if stop_pending_for_timer_toggle.load(Ordering::Acquire) {
+        move |recovery: Option<journal::UnfinishedSession>| {
+            if stop_pending_for_timer_toggle.load(Ordering::Acquire)
+                || (recovery.is_some() && s.lock().unwrap_or_else(|p| p.into_inner()).timer_active)
+            {
                 return;
             }
             #[cfg(target_os = "macos")]
@@ -1937,14 +1927,33 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let weak_revert = weak.clone();
                 let lifecycle_c = lifecycle_for_timer_toggle.clone();
                 let generation_c = generation_for_timer_toggle.clone();
+                let recovery =
+                    recovery.map(|session| (session, cfg_c.read().active_profile.clone()));
                 rt_handle_for_timer.spawn(async move {
                     let _lifecycle_guard = lifecycle_c.lock().await;
                     if generation_c.load(Ordering::Acquire) != session_intent {
                         return;
                     }
                     let ui_is_ru = cfg_c.read().ui_is_ru();
-                    if let Err(e) = slint_session::start_session(events_c, cfg_c, rt_c) {
-                        eprintln!("[overlay-host] start_session failed: {e:#}");
+                    let result = match recovery {
+                        Some((session, profile)) => slint_session::start_session_with_recovery(
+                            events_c,
+                            cfg_c,
+                            rt_c,
+                            session.session_id.clone(),
+                            |cfg| {
+                                seed_recovery_context(
+                                    cfg,
+                                    &profile,
+                                    &session,
+                                    overlay_backend::config::save,
+                                )
+                            },
+                        ),
+                        None => slint_session::start_session(events_c, cfg_c, rt_c),
+                    };
+                    if let Err(e) = result {
+                        eprintln!("[overlay-host] session start failed");
                         let message =
                             status_copy::session_start_failed(ui_is_ru, &format!("{e:#}"));
                         // Revert UI toggle since the pipeline didn't start.
@@ -1983,8 +1992,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let session_secs_snapshot = session_secs_at_stop;
                 let pending = stop_pending_for_timer_toggle.clone();
                 let lifecycle_c = lifecycle_for_timer_toggle.clone();
+                let generation_c = generation_for_timer_toggle.clone();
                 rt_handle_for_timer.spawn(async move {
                     let _lifecycle_guard = lifecycle_c.lock().await;
+                    if generation_c.load(Ordering::Acquire) != session_intent {
+                        pending.store(false, Ordering::Release);
+                        return;
+                    }
                     let session_id_snapshot = slint_replay::runtime_state::lock(&rt_c)
                         .current_session_id
                         .clone()
@@ -2004,8 +2018,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     });
                 });
             }
-        });
-    }
+        }
+    };
+    let toggle = toggle_session.clone();
+    overlay.on_timer_toggle_clicked(move || toggle(None));
 
     // macOS-only fail-safe for an already-flowing capture that stops making
     // progress. It finalizes this host's sole session and waits for manual Start.
@@ -2144,7 +2160,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     {
                         diag!("[macos] capture watchdog: error tile spawn failed");
                     }
-                    stop_pending.store(false, Ordering::Release);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        stop_pending.store(false, Ordering::Release);
+                    });
                 });
             },
         );
@@ -5186,13 +5204,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // exit and newest-journal rules still need fixing before recovery is re-enabled.
     if !first_run && std::env::var("SLINT_OVERLAY_RECOVERY").is_ok() {
         let ro = recover_offer.clone();
-        let cfg_r = cfg.clone();
-        let events_r = events.clone();
-        let rt_r = slint_rt.clone();
-        let rth_r = rt_handle.clone();
-        let state_r = state.clone();
-        let ow_r = overlay.as_weak();
+        let generation = session_intent_generation.clone();
+        let initial = generation.load(Ordering::Acquire);
         Timer::single_shot(Duration::from_millis(2200), move || {
+            if generation.load(Ordering::Acquire) != initial {
+                return;
+            }
             match journal::find_unfinished_session_in_default_dir() {
                 Some(unfinished) => {
                     // Log the LINK id + counts only — never transcript/answer text.
@@ -5202,9 +5219,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         unfinished.last_lines.len(),
                         unfinished.last_qa.is_some(),
                     );
-                    open_recover_offer(
-                        &ro, unfinished, &cfg_r, &events_r, &rt_r, &rth_r, &state_r, &ow_r,
-                    );
+                    open_recover_offer(&ro, unfinished, move |session| {
+                        if generation.load(Ordering::Acquire) == initial {
+                            toggle_session(Some(session));
+                        }
+                    });
                 }
                 None => {
                     eprintln!("[overlay-host] no unfinished session to recover");

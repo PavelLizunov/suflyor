@@ -478,31 +478,32 @@ pub fn start_session(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
 ) -> Result<()> {
-    start_session_inner(events, cfg, rt, None)
+    start_session_inner(events, cfg, rt, None, |_| Ok(()))
 }
 
-/// Memory Phase 1 (crash recovery) entry point. Identical to
-/// [`start_session`] except the new session's `SessionStart` event records
-/// `recovered_from` (the unfinished session's `session_id`) so the two
-/// journals are linked on disk. The recovered context itself is seeded by
-/// the caller into `cfg.meeting_context` BEFORE this call (so STT's whisper
-/// prompt + every AI ask pick it up via the live config), which is why this
-/// function takes no transcript payload — only the link id.
-///
-/// # Errors
-/// Same as [`start_session`].
+/// Link a new journal to the previous meeting. The UI supplies the context
+/// update so that a failed device or STT check never changes the profile.
 pub fn start_session_with_recovery(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     recovered_from: String,
+    seed: impl FnOnce(&SharedConfig) -> Result<()>,
 ) -> Result<()> {
-    start_session_inner(events, cfg, rt, Some(recovered_from))
+    {
+        let state = lock(&rt);
+        anyhow::ensure!(
+            state.capture.is_none() && state.journal.is_none() && !state.capture_stopping,
+            "A session is already active"
+        );
+    }
+    start_session_inner(events, cfg, rt, Some(recovered_from), seed)
 }
 
 fn prepare_session_start<T>(
     rt: &SharedSlintRuntime,
     open_capture: impl FnOnce() -> Result<T>,
+    on_ready: impl FnOnce() -> Result<()>,
 ) -> Result<(SystemAudioSessionStartGuard, T)> {
     // A restart must release its previous capture before claiming ownership.
     let prior_capture = {
@@ -521,11 +522,13 @@ fn prepare_session_start<T>(
     }
     let system_audio_owner = SystemAudioSessionStartGuard::acquire()?;
     let capture = open_capture()?;
+    anyhow::ensure!(!lock(rt).capture_stopping, "Session start cancelled");
+    // Do not hold the runtime lock while saving a recovered profile.
+    on_ready()?;
 
     // A rejected start leaves the stopped session's Summary source intact.
     {
         let mut s = lock(rt);
-        anyhow::ensure!(!s.capture_stopping, "Session start cancelled");
         s.system_audio_collector = None;
         s.transcript.clear();
         // v0.12.0 — the Summary accumulator resets at session START (not
@@ -590,15 +593,15 @@ fn start_session_inner(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     recovered_from: Option<String>,
+    seed: impl FnOnce(&SharedConfig) -> Result<()>,
 ) -> Result<()> {
-    let (mic_dev, sys_dev, stt_backend, language, whisper_prompt) = {
+    let (mic_dev, sys_dev, stt_backend, language) = {
         let c = cfg.read();
         (
             c.mic_capture_device(),
             c.system_capture_device(),
             c.stt_backend(),
             c.stt_language.clone(),
-            stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context),
         )
     };
     // QA builds may replay transcript lines instead; then no STT is checked.
@@ -639,12 +642,22 @@ fn start_session_inner(
             audio::CaptureHandle,
         ),
     }
-    let (mut system_audio_owner, input) = prepare_session_start(&rt, || match qa_rx {
-        Some(rx) => Ok(Input::Replay(rx)),
-        None => audio::start_capture(mic_dev, sys_dev)
-            .context("audio::start_capture failed (check mic / system audio devices in Settings)")
-            .map(|(rx, handle)| Input::Devices(rx, handle)),
-    })?;
+    let (mut system_audio_owner, input) = prepare_session_start(
+        &rt,
+        || match qa_rx {
+            Some(rx) => Ok(Input::Replay(rx)),
+            None => audio::start_capture(mic_dev, sys_dev)
+                .context(
+                    "audio::start_capture failed (check mic / system audio devices in Settings)",
+                )
+                .map(|(rx, handle)| Input::Devices(rx, handle)),
+        },
+        || seed(&cfg),
+    )?;
+    let whisper_prompt = {
+        let c = cfg.read();
+        stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context)
+    };
     events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
 
     // ===== 3. Open fresh journal =====
@@ -2428,6 +2441,22 @@ mod tests {
     static SYSTEM_AUDIO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn recovery_does_not_replace_a_running_session() {
+        let rt = crate::runtime_state::shared_runtime();
+        lock(&rt).journal = Some(Journal::default());
+        let cfg = overlay_backend::config::shared_from(Default::default());
+        let result = start_session_with_recovery(
+            Arc::new(RecordingEvents::default()),
+            cfg,
+            rt.clone(),
+            "previous".into(),
+            |_| panic!("a live meeting must not be modified"),
+        );
+        assert!(result.unwrap_err().to_string().contains("already active"));
+        assert!(lock(&rt).journal.is_some());
+    }
+
+    #[test]
     fn rejected_session_start_preserves_previous_transcript_and_bookkeeping() {
         let _guard = SYSTEM_AUDIO_TEST_LOCK.lock().unwrap();
         SYSTEM_AUDIO_SESSION_STUCK.store(false, Ordering::Release);
@@ -2449,9 +2478,20 @@ mod tests {
             state.paused = true;
         }
         let aux = try_acquire_system_audio_aux().unwrap();
-        assert!(prepare_session_start(&rt, || Ok(())).is_err());
+        assert!(prepare_session_start(&rt, || Ok(()), || Ok(())).is_err());
         drop(aux);
-        assert!(prepare_session_start::<()>(&rt, || anyhow::bail!("no input")).is_err());
+        assert!(prepare_session_start::<()>(
+            &rt,
+            || anyhow::bail!("no input"),
+            || panic!("must not update context")
+        )
+        .is_err());
+        assert!(
+            prepare_session_start(&rt, || Ok(()), || anyhow::bail!("context rejected")).is_err()
+        );
+        lock(&rt).capture_stopping = true;
+        assert!(prepare_session_start(&rt, || Ok(()), || panic!("already stopped")).is_err());
+        lock(&rt).capture_stopping = false;
         {
             let state = lock(&rt);
             assert_eq!(state.transcript.len(), 1);
@@ -2463,7 +2503,7 @@ mod tests {
             assert_eq!(state.session_gen, 7);
             assert!(state.paused);
         }
-        let (owner, ()) = prepare_session_start(&rt, || Ok(())).unwrap();
+        let (owner, ()) = prepare_session_start(&rt, || Ok(()), || Ok(())).unwrap();
         let state = lock(&rt);
         assert!(state.transcript.is_empty());
         assert!(state.full_transcript.is_empty());

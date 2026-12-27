@@ -81,9 +81,18 @@ fn canonical_runtime_owns_the_macos_watchdog_timer() {
 #[test]
 fn manual_session_tasks_drop_stale_macos_intents() {
     let host = read("src/bin/overlay_host_windows.rs");
-    assert!(host.contains(
-        "generation_for_timer_toggle\n                    .fetch_add(1, Ordering::AcqRel)\n                    .wrapping_add(1)"
-    ));
+    let intent = host
+        .split_once("let session_intent =")
+        .expect("manual session actions share an intent generation")
+        .1
+        .split_once(';')
+        .unwrap()
+        .0;
+    let intent: String = intent.split_whitespace().collect();
+    assert_eq!(
+        intent,
+        "generation_for_timer_toggle.fetch_add(1,Ordering::AcqRel).wrapping_add(1)"
+    );
 
     let start = host
         .split_once("if new_active {")
@@ -99,9 +108,12 @@ fn manual_session_tasks_drop_stale_macos_intents() {
         .find("generation_c.load(Ordering::Acquire) != session_intent")
         .expect("start rejects stale intent");
     let start_call = start
-        .find("slint_session::start_session")
+        .find("slint_session::start_session(")
         .expect("start calls the session owner");
-    assert!(start_lock < start_stale && start_stale < start_call);
+    let resume = start
+        .find("slint_session::start_session_with_recovery(")
+        .expect("recovery shares the manual session lifecycle");
+    assert!(start_lock < start_stale && start_stale < start_call && start_stale < resume);
 
     let revert = start
         .split_once("slint::invoke_from_event_loop")
