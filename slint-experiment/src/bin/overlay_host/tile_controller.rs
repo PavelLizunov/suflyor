@@ -128,7 +128,9 @@ impl TileTarget {
     }
 }
 
-fn disable_dialog(tile: &TileWindow) {
+pub(super) fn disable_dialog(tile: &TileWindow) {
+    super::tile_copy::disable_speak(tile);
+    tile.set_can_copy(false);
     tile.set_can_regenerate(false);
     tile.set_can_escalate(false);
     tile.set_convo_id(-1);
@@ -817,7 +819,8 @@ const AUTO_STREAM_EARLY_MAX: usize = 8;
 pub(crate) struct SpawnTileRequest {
     pub(crate) label: String,
     pub(crate) tile_id: i32,
-    pub(crate) generation: u64,
+    generation: u64,
+    session: Option<tokio::sync::watch::Receiver<()>>,
     /// New tile, or the end of a streaming auto tile with this label.
     pub(crate) action: SpawnAction,
     pub(crate) spec: TileSpec,
@@ -825,7 +828,54 @@ pub(crate) struct SpawnTileRequest {
     pub(crate) kind: TileKind,
 }
 
+impl SpawnTileRequest {
+    pub(super) fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation
+            && self
+                .session
+                .as_ref()
+                .is_none_or(|scope| matches!(scope.has_changed(), Ok(false)))
+    }
+}
+
+/// F3 and F6 first wait for the entire reply. Keep the original queue and
+/// meeting alive only as receivers, so Stop or Close all can discard a queued tile.
+struct ManualEvents {
+    bridge: Arc<OverlayBarBridge>,
+    session: tokio::sync::watch::Receiver<()>,
+    generation: u64,
+}
+
+impl RuntimeEvents for ManualEvents {
+    fn emit(&self, channel: &str, payload: serde_json::Value) {
+        if matches!(self.session.has_changed(), Ok(false)) {
+            self.bridge.forward_event(channel.to_string(), payload);
+        }
+    }
+
+    fn spawn_tile_full(
+        &self,
+        spec: TileSpec,
+        _monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+    ) -> Result<String, String> {
+        self.bridge.enqueue_tile(spec, stealth, kind, Some(self))
+    }
+}
+
 impl OverlayBarBridge {
+    pub(super) fn manual_events(
+        self: &Arc<Self>,
+        session: tokio::sync::watch::Receiver<()>,
+    ) -> Arc<dyn RuntimeEvents> {
+        Arc::new(ManualEvents {
+            bridge: self.clone(),
+            session,
+            generation: self.spawn_generation.load(Ordering::SeqCst),
+        })
+    }
+
     /// UI close, bulk close and cap eviction all retire the same request owner.
     pub(crate) fn cancel_tile_request(&self, tile: &TileWindow) {
         let id = tile.get_tile_id();
@@ -994,6 +1044,7 @@ impl OverlayBarBridge {
             label,
             tile_id,
             generation,
+            session: None,
             action,
             spec: TileSpec {
                 question: text("question"),
@@ -1203,10 +1254,24 @@ impl SlintUiBridge for OverlayBarBridge {
         stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
+        self.enqueue_tile(spec, stealth, kind, None)
+    }
+}
+
+impl OverlayBarBridge {
+    fn enqueue_tile(
+        &self,
+        spec: TileSpec,
+        stealth: bool,
+        kind: TileKind,
+        manual: Option<&ManualEvents>,
+    ) -> Result<String, String> {
         let n = self.tile_seq.fetch_add(1, Ordering::Relaxed);
         let label = format!("slint-tile-{n}");
         let tile_id = super::next_tile_id();
-        let generation = {
+        let generation = if let Some(owner) = manual {
+            owner.generation
+        } else {
             let mut requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
             let generation = self.spawn_generation.load(Ordering::SeqCst);
             if spec.source == slint_replay::slint_session::AUTO_TILE_STREAM_SOURCE {
@@ -1218,6 +1283,7 @@ impl SlintUiBridge for OverlayBarBridge {
             label: label.clone(),
             tile_id,
             generation,
+            session: manual.map(|owner| owner.session.clone()),
             action: SpawnAction::New,
             spec,
             stealth,
@@ -1244,6 +1310,8 @@ mod tests {
         let runtime = slint_replay::runtime_state::shared_runtime();
         tile.set_tile_id(id);
         tile.set_convo_id(8);
+        tile.set_can_copy(true);
+        tile.set_can_regenerate(true);
         tile.set_followup_busy(true);
         crate::open_tile_request(id);
         let task = tokio::spawn(std::future::pending::<()>());
@@ -1273,7 +1341,29 @@ mod tests {
         assert!(!tile.get_followup_busy());
         assert_eq!(tile.get_source_label(), "Request interrupted");
         assert_eq!(tile.get_convo_id(), -1);
+        assert!(!tile.get_can_copy());
+        assert!(!tile.get_can_regenerate());
         crate::abort_tile_stream(id);
+    }
+
+    #[test]
+    fn manual_reply_waiting_in_the_ui_queue_expires_on_stop_or_close_all() {
+        let mut state = slint_replay::runtime_state::SlintRuntime::default();
+        let request = SpawnTileRequest {
+            label: "f6".into(),
+            tile_id: 5,
+            generation: 7,
+            session: Some(state.session_request_scope()),
+            action: SpawnAction::New,
+            spec: TileSpec::default(),
+            stealth: true,
+            kind: TileKind::Manual,
+        };
+        assert!(request.is_current(7));
+        assert!(!request.is_current(8));
+        state.cancel_session_requests();
+        let _new_session = state.session_request_scope();
+        assert!(!request.is_current(7));
     }
 
     #[test]

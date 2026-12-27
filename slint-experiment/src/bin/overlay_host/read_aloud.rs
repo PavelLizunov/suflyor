@@ -281,10 +281,7 @@ pub(super) fn fill_ocr_tile(
         };
         tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(empty))));
         tile.set_source_label(SharedString::from(source));
-        // Nothing to read or copy — don't present no-op 🔊/📋 controls (the
-        // conversation is never seeded on this path, so they'd be dead anyway).
-        super::tile_copy::disable_speak(&tile);
-        tile.set_can_copy(false);
+        super::disable_dialog(&tile);
         return;
     }
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(trimmed))));
@@ -323,10 +320,7 @@ pub(super) fn fill_ocr_error_tile(
     } else {
         "Text recognition failed."
     });
-    tile.set_followup_busy(false);
-    tile.set_can_regenerate(false);
-    super::tile_copy::disable_speak(&tile);
-    tile.set_can_copy(false);
+    super::disable_dialog(&tile);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));
 }
@@ -355,6 +349,22 @@ mod selection_tests {
         denied(false);
         drop(denied);
         assert!(SelectionRead::begin().is_some());
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn failed_ocr_retires_all_actions_that_need_a_conversation() {
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new().unwrap();
+        tile.set_convo_id(41);
+        tile.set_followup_busy(true);
+        tile.set_can_speak(true);
+        tile.set_can_copy(true);
+        tile.set_can_regenerate(true);
+        fill_ocr_error_tile(tile.as_weak(), false, None);
+        assert_eq!(tile.get_convo_id(), -1);
+        assert!(!tile.get_followup_busy());
+        assert!(!tile.get_can_speak() || tile.get_can_copy() || tile.get_can_regenerate());
     }
 
     #[cfg(not(feature = "remote-ui"))]

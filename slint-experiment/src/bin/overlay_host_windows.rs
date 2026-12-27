@@ -2098,11 +2098,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 break;
             };
             processed += 1;
-            if req.generation != bridge_for_poll.spawn_generation.load(Ordering::SeqCst) {
+            if !req.is_current(bridge_for_poll.spawn_generation.load(Ordering::SeqCst)) {
                 continue;
             }
-            // Auto tiles show terms as buttons. Preserve the provider's
-            // complete answer for follow-ups, just as F9 and PTT do.
+            // Auto tiles show terms as separate buttons, just like F9 and PTT.
             let (display_answer, answer_terms) = completed_tile_body(req.kind, &req.spec.answer);
             // The end of a streaming auto tile reuses its window. A tile the
             // user already closed (or the cap evicted) stays closed.
@@ -2626,19 +2625,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         open_help(&hp_help, &hp_weak_overlay);
                     }
                 } else if command == "f7" {
-                    // Phase 3a — F7 toggles the 🗄 session archive (focus-
-                    // independent, like F4/F1; a hotkey-spawned always-on-top
-                    // window starts unfocused, so a toggle is the reliable
-                    // closer rather than relying on Esc landing).
-                    let archive_open = hp_archive.borrow().is_some();
-                    if archive_open {
+                    // The close callback can take the slot and refuses to close a busy archive.
+                    let archive = hp_archive.borrow().as_ref().map(|a| a.clone_strong());
+                    if let Some(archive) = archive {
                         diag!("[overlay-host] F7 pressed — closing archive (toggle)");
-                        if let Some(a) = hp_archive.borrow_mut().take() {
-                            let _ = a.hide();
-                        }
-                        if let Some(o) = hp_weak_overlay.upgrade() {
-                            o.set_archive_open(false);
-                        }
+                        archive.invoke_close_requested();
                     } else {
                         diag!("[overlay-host] F7 pressed — opening archive");
                         open_archive(
@@ -2659,7 +2650,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // newest transcript context. Replaces the prior D2
                     // stub that re-invoked the +tile chip.
                     diag!("[overlay-host] F3 pressed — reask_last");
-                    fire_f3_reask(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
+                    fire_f3_reask(&hp_bridge, &hp_cfg, &hp_rt, &hp_rt_handle);
                 } else if command == "f6" {
                     // Phase E3 slice 3 — F6 manual spawn from last
                     // transcript line (bypasses auto-detector).
@@ -2672,7 +2663,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             &hp_tiles, &hp_weak_overlay, AskRoute::Text, None,
                         );
                     } else {
-                        fire_f6_manual_spawn(&hp_events, &hp_cfg, &hp_rt, &hp_rt_handle);
+                        fire_f6_manual_spawn(&hp_bridge, &hp_cfg, &hp_rt, &hp_rt_handle);
                     }
                 } else if command == "f9" {
                     diag!("[overlay-host] F9 pressed — live ask streaming");

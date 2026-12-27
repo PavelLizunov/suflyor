@@ -13,7 +13,7 @@ use overlay_backend::semantic_engine::live::SelectedQuestion;
 use slint_replay::runtime_state::{lock, until_session_changes};
 
 pub(crate) fn fire_f3_reask(
-    events: &Arc<dyn RuntimeEvents>,
+    bridge: &Arc<OverlayBarBridge>,
     cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
     rt_handle: &tokio::runtime::Handle,
@@ -39,8 +39,12 @@ pub(crate) fn fire_f3_reask(
             journal: s.journal.clone(),
             health: s.health.clone(),
         };
+        if s.capture_stopping {
+            return;
+        }
         (inputs, s.session_request_scope(), s.session_gen)
     };
+    let events = bridge.manual_events(scope.clone());
     // The key must visibly react: with nothing to re-ask, say so in a notice
     // tile instead of doing nothing.
     if inputs.last_question.is_none() || inputs.last_answer.is_none() {
@@ -72,7 +76,7 @@ pub(crate) fn fire_f3_reask(
     }
     run_manual(
         ManualAsk::Reask(inputs),
-        events,
+        &events,
         cfg,
         slint_rt,
         rt_handle,
@@ -82,7 +86,7 @@ pub(crate) fn fire_f3_reask(
 }
 
 pub(crate) fn fire_f6_manual_spawn(
-    events: &Arc<dyn RuntimeEvents>,
+    bridge: &Arc<OverlayBarBridge>,
     cfg: &overlay_backend::config::SharedConfig,
     slint_rt: &SharedSlintRuntime,
     rt_handle: &tokio::runtime::Handle,
@@ -107,11 +111,15 @@ pub(crate) fn fire_f6_manual_spawn(
             journal: s.journal.clone(),
             health: s.health.clone(),
         };
+        if s.capture_stopping {
+            return;
+        }
         (inputs, s.session_request_scope(), s.session_gen)
     };
+    let events = bridge.manual_events(scope.clone());
     run_manual(
         ManualAsk::Spawn(inputs),
-        events,
+        &events,
         cfg,
         slint_rt,
         rt_handle,
