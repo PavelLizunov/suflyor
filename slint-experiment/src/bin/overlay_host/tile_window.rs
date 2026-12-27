@@ -122,6 +122,15 @@ pub(crate) fn register_tile_term_stream(tile_id: i32, handle: tokio::task::Abort
     });
 }
 
+pub(super) fn tile_term_task_is_current(tile_id: i32, task: tokio::task::Id) -> bool {
+    TILE_TERM_STREAMS.with(|streams| {
+        streams
+            .borrow()
+            .get(&tile_id)
+            .is_some_and(|handle| handle.id() == task)
+    })
+}
+
 /// Abort + forget any in-flight term-definition lookup for `tile_id`.
 pub(crate) fn abort_tile_term_stream(tile_id: i32) {
     if tile_id < 0 {
@@ -768,6 +777,9 @@ mod cascade_tests {
         // Superseding a term lookup on the same tile cancels the previous one.
         let term_a2 = tokio::spawn(std::future::pending::<()>());
         register_tile_term_stream(first, term_a2.abort_handle());
+        assert!(!tile_term_task_is_current(first, term_a.id()));
+        let second_term_id = term_a2.id();
+        assert!(tile_term_task_is_current(first, second_term_id));
         assert!(term_a.await.unwrap_err().is_cancelled());
 
         // Closing the tile aborts its active term task without touching other tiles.
@@ -779,6 +791,10 @@ mod cascade_tests {
         let late = tokio::spawn(std::future::pending::<()>());
         register_tile_term_stream(first, late.abort_handle());
         assert!(late.await.unwrap_err().is_cancelled());
+
+        open_tile_request(first);
+        assert!(!tile_term_task_is_current(first, second_term_id));
+        assert!(tile_term_task_is_current(second, term_b.id()));
 
         // Close-all cancels remaining term tasks too.
         abort_all_tile_streams();

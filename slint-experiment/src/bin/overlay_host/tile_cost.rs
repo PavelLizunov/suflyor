@@ -25,7 +25,7 @@ pub(crate) fn select_recent_labeled(
 /// Cancellation can race a response already posted to the UI queue.
 pub(crate) fn record_manual_cost(rt: &SharedSlintRuntime, generation: u64, micro: u64) -> bool {
     let mut state = slint_replay::runtime_state::lock(rt);
-    if state.session_gen != generation || state.capture_stopping {
+    if !state.accepts_request(generation) {
         return false;
     }
     state.session_cost_microcents = state.session_cost_microcents.saturating_add(micro);

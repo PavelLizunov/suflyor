@@ -78,6 +78,17 @@ fn term_is_prose(term: &str) -> bool {
 /// ("Terms: payment is due within thirty days after delivery").
 #[must_use]
 pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
+    split_answer(answer, false)
+}
+
+/// In a fast answer the final label is metadata, even when the model
+/// supplied no terms. The generic parser keeps a bare heading as prose.
+#[must_use]
+pub fn split_fast_answer(answer: &str) -> (String, Vec<String>) {
+    split_answer(answer, true)
+}
+
+fn split_answer(answer: &str, hide_empty_label: bool) -> (String, Vec<String>) {
     let trimmed = answer.trim_end();
     let (head, last) = trimmed.rsplit_once('\n').unwrap_or(("", trimmed));
     let Some(rest) = terms_line_rest(last) else {
@@ -99,7 +110,7 @@ pub fn split_terms_line(answer: &str) -> (String, Vec<String>) {
             terms.push(term.to_owned());
         }
     }
-    if terms.is_empty() {
+    if terms.is_empty() && !hide_empty_label {
         return (answer.to_string(), Vec::new());
     }
     (head.trim_end().to_string(), terms)

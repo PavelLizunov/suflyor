@@ -188,7 +188,7 @@ fn run_manual(
         if let Some((question, answer, cost)) = result {
             let total = {
                 let mut state = lock(&runtime);
-                if state.session_gen != generation || state.capture_stopping {
+                if !state.accepts_request(generation) {
                     return;
                 }
                 state.session_cost_microcents = state.session_cost_microcents.saturating_add(cost);

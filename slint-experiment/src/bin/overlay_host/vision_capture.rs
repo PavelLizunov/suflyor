@@ -9,6 +9,7 @@ use super::{
     OverlayBarWindow, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind,
     TileSpec, TileStream, TileWindow, TileWindows, VecModel, TILE_DISPLAY_SEQ,
 };
+use slint_replay::runtime_state::lock;
 
 /// Build a Slint RGBA image from a top-down BGRA capture. Alpha is forced
 /// opaque — GDI BitBlt leaves garbage in the alpha byte. Used by the V3 capture
@@ -210,7 +211,7 @@ pub(crate) fn fire_f8_vision_capture(
     // local engine (Tesseract on Windows, Apple Vision on macOS), so it remains
     // available when the VLM route is off.
     let generation = {
-        let state = slint_replay::runtime_state::lock(slint_rt);
+        let state = lock(slint_rt);
         if state.capture_stopping {
             return;
         }
@@ -332,7 +333,7 @@ pub(crate) fn fire_f8_vision_capture(
             worker,
             Box::new(move |result| {
                 BUSY.with(|busy| busy.set(false));
-                if !capture_is_current(&slint_rt, generation) {
+                if !lock(&slint_rt).accepts_request(generation) {
                     return;
                 }
                 match result {
@@ -472,7 +473,7 @@ pub(crate) fn fire_f8_vision_capture(
                     );
                     return;
                 }
-                if !capture_is_current(&rt_c, generation) {
+                if !lock(&rt_c).accepts_request(generation) {
                     return;
                 }
                 let cropped = slint_replay::capture::crop_bgra(&frame, px1, py1, cw, ch);
@@ -530,11 +531,6 @@ enum CaptureRoute {
         endpoint: overlay_backend::config::AiEndpoint,
         mlx_pending: bool,
     },
-}
-
-fn capture_is_current(runtime: &SharedSlintRuntime, generation: u64) -> bool {
-    let state = slint_replay::runtime_state::lock(runtime);
-    !state.capture_stopping && state.session_gen == generation
 }
 
 fn vision_tile_copy(
@@ -671,7 +667,7 @@ fn launch_vision_for_bgra(
                 if !super::tile_task_is_current(tile_id, task_id) {
                     return;
                 }
-                if !capture_is_current(&runtime, generation) {
+                if !lock(&runtime).accepts_request(generation) {
                     let note = if ui_is_ru {
                         "Запрос прерван"
                     } else {
@@ -801,16 +797,16 @@ mod tests {
     fn a_selection_belongs_to_the_meeting_that_opened_the_capture_overlay() {
         let runtime = slint_replay::runtime_state::shared_runtime();
         let generation = slint_replay::runtime_state::lock(&runtime).session_gen;
-        assert!(super::capture_is_current(&runtime, generation));
+        assert!(super::lock(&runtime).accepts_request(generation));
         slint_replay::runtime_state::lock(&runtime).capture_stopping = true;
-        assert!(!super::capture_is_current(&runtime, generation));
+        assert!(!super::lock(&runtime).accepts_request(generation));
         {
             let mut state = slint_replay::runtime_state::lock(&runtime);
             state.capture_stopping = false;
             state.session_gen += 1;
         }
-        assert!(!super::capture_is_current(&runtime, generation));
-        assert!(super::capture_is_current(&runtime, generation + 1));
+        assert!(!super::lock(&runtime).accepts_request(generation));
+        assert!(super::lock(&runtime).accepts_request(generation + 1));
     }
 
     #[cfg(not(feature = "remote-ui"))]

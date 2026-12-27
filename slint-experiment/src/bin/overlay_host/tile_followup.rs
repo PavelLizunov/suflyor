@@ -658,7 +658,7 @@ fn start_tile_followup(
         || tile.get_followup_busy()
         || tile.get_voice_recording()
         || !super::tile_request_open(tile.get_tile_id())
-        || lock(slint_rt).session_gen != session_gen
+        || !lock(slint_rt).accepts_request(session_gen)
     {
         return false;
     }
@@ -710,6 +710,9 @@ fn start_tile_followup(
         Some(previous),
         on_answer,
     );
+    if route == AskRoute::Cloud && super::contains_image(&next.history) {
+        stream.track_vision_escalation(tile);
+    }
     stream.history = next.history;
     stream.question = next.question;
     stream.prefix = next.prefix;

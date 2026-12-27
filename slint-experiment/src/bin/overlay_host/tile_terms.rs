@@ -1,7 +1,7 @@
 //! Terms under a live answer and the definitions behind them.
 //!
 //! A fast answer ends with a line of terms (`overlay_backend::runtime::
-//! split_terms_line`). The tile shows them as buttons; a click asks the model
+//! split_fast_answer`). The tile shows them as buttons; a click asks the model
 //! for a short definition, which ends with terms of its own, so the listener
 //! walks a chain of definitions: Answer › StatefulSet › PVC. The chain is the
 //! tile's `term-path`; a definition already fetched in this session is shown
@@ -11,7 +11,7 @@ use crate::ui::{TermRow, TileWindow};
 use overlay_backend::ai;
 use overlay_backend::config::SharedConfig;
 use overlay_backend::runtime::{
-    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line, term_rows,
+    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_fast_answer, term_rows,
     StreamFrames, StreamUpdate, TERM_DEFINITION_MAX_TOKENS,
 };
 use overlay_backend::{
@@ -20,7 +20,6 @@ use overlay_backend::{
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use slint_replay::runtime_state::{lock, until_session_changes, SharedSlintRuntime};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -31,21 +30,26 @@ const TERM_STREAM_PUSH: Duration = Duration::from_millis(100);
 /// Definitions kept for the session; the oldest half goes when it is full.
 const TERM_CACHE_MAX: usize = 200;
 
-/// A definition and the terms it names, by `cache_key`.
-static DEFINITIONS: Mutex<Vec<(String, String, Vec<String>)>> = Mutex::new(Vec::new());
-
-/// A definition depends on the answer language and on the question it was
-/// asked for ("Service" in Kubernetes is not a Windows service), so both are
-/// part of the key with the term in any case.
-fn cache_key(term: &str, language: &str, question: &str) -> String {
-    format!(
-        "{language}\u{1}{}\u{1}{}",
-        overlay_backend::text::collapse_ws(question).to_lowercase(),
-        term.to_lowercase()
-    )
+#[derive(Clone, PartialEq, Eq)]
+struct DefinitionKey {
+    session: u64,
+    language: String,
+    question: String,
+    path: Vec<String>,
 }
 
-fn cached(key: &str) -> Option<(String, Vec<String>)> {
+static DEFINITIONS: Mutex<Vec<(DefinitionKey, String, Vec<String>)>> = Mutex::new(Vec::new());
+
+fn cache_key(session: u64, language: &str, question: &str, path: &[String]) -> DefinitionKey {
+    DefinitionKey {
+        session,
+        language: language.to_owned(),
+        question: overlay_backend::text::collapse_ws(question).to_lowercase(),
+        path: path.iter().map(|term| term.to_lowercase()).collect(),
+    }
+}
+
+fn cached(key: &DefinitionKey) -> Option<(String, Vec<String>)> {
     let cache = DEFINITIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -55,14 +59,14 @@ fn cached(key: &str) -> Option<(String, Vec<String>)> {
         .map(|(_, text, terms)| (text.clone(), terms.clone()))
 }
 
-fn remember(key: String, text: &str, terms: &[String]) {
+fn remember(key: DefinitionKey, text: &str, terms: &[String]) {
     let mut cache = DEFINITIONS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if cache.len() >= TERM_CACHE_MAX {
         cache.drain(..TERM_CACHE_MAX / 2);
     }
-    cache.retain(|(k, _, _)| *k != key);
+    cache.retain(|(k, _, _)| k.session == key.session && *k != key);
     cache.push((key, text.to_string(), terms.to_vec()));
 }
 
@@ -126,18 +130,12 @@ pub(crate) fn wire_terms(
     if terms.is_empty() {
         return;
     }
-    // Bumped by every open, back and close: a definition still being written
-    // for an earlier term does not land on the one shown now.
-    let generation = Arc::new(AtomicU64::new(0));
-    let question = Arc::new(question);
-
     let open = {
         let weak = tile.as_weak();
         let cfg = cfg.clone();
         let runtime = runtime.clone();
         let events = events.clone();
         let rt_handle = rt_handle.clone();
-        let generation = generation.clone();
         move |path: Vec<String>| {
             let Some(tile) = weak.upgrade() else { return };
             let tile_id = tile.get_tile_id();
@@ -147,9 +145,19 @@ pub(crate) fn wire_terms(
             let Some((term, earlier)) = path.split_last() else {
                 return;
             };
+            let (session, scope, journal) = {
+                let mut state = lock(&runtime);
+                if state.capture_stopping {
+                    return;
+                }
+                (
+                    state.session_gen,
+                    state.session_request_scope(),
+                    state.journal.clone(),
+                )
+            };
             crate::abort_tile_term_stream(tile_id);
             let term = term.clone();
-            let gen = generation.fetch_add(1, Ordering::SeqCst) + 1;
             tile.set_term_path(ModelRc::new(VecModel::from(
                 path.iter().map(SharedString::from).collect::<Vec<_>>(),
             )));
@@ -161,7 +169,7 @@ pub(crate) fn wire_terms(
                     c.ui_is_ru(),
                 )
             };
-            let key = cache_key(&term, &language, &question);
+            let key = cache_key(session, &language, &question, &path);
             if let Some((text, terms)) = cached(&key) {
                 tile.set_term_busy(false);
                 tile.set_term_definition(SharedString::from(text));
@@ -174,14 +182,7 @@ pub(crate) fn wire_terms(
             let (system, user) = build_term_prompts(&term, earlier, &question, &language);
             let free = endpoint.is_cost_free();
             let model = endpoint.model.clone();
-            let (session, scope, journal) = {
-                let mut state = lock(&runtime);
-                (
-                    state.session_gen,
-                    state.session_request_scope(),
-                    state.journal.clone().map(journal::Journal::for_ai_request),
-                )
-            };
+            let journal = journal.map(journal::Journal::for_ai_request);
             super::warn_if_over_cost_cap(&events, &cfg, &runtime, free, "term_definition");
             let input_tokens = ((system.chars().count() + user.chars().count()) as u64) / 4;
             if let Some(journal) = &journal {
@@ -206,9 +207,9 @@ pub(crate) fn wire_terms(
                 },
             ];
             let weak = tile.as_weak();
-            let generation = generation.clone();
             let runtime = runtime.clone();
             let task = rt_handle.spawn(async move {
+                let task_id = tokio::task::id();
                 let started = std::time::Instant::now();
                 let result = until_session_changes(scope, async {
                     let rx = ai::stream_chat_endpoint_plain(
@@ -223,16 +224,16 @@ pub(crate) fn wire_terms(
                         match frames.recv().await {
                             Some(StreamUpdate::Event(ai::AiEvent::Delta { text: delta })) => {
                                 text.push_str(&delta);
-                                if generation.load(Ordering::SeqCst) != gen {
-                                    return None;
-                                }
                             }
                             Some(StreamUpdate::Repaint) => {
                                 let shown = hide_terms_line_while_streaming(&text);
                                 let weak = weak.clone();
-                                let generation = generation.clone();
+                                let runtime = runtime.clone();
                                 let _ = slint::invoke_from_event_loop(move || {
-                                    if generation.load(Ordering::SeqCst) != gen {
+                                    if !crate::tile_term_task_is_current(tile_id, task_id) {
+                                        return;
+                                    }
+                                    if !lock(&runtime).accepts_request(session) {
                                         return;
                                     }
                                     if let Some(t) = weak.upgrade() {
@@ -271,22 +272,22 @@ pub(crate) fn wire_terms(
                             cost_microcents: cost,
                         });
                     }
-                    let (body, terms) = split_terms_line(&text);
+                    let (body, terms) = split_fast_answer(&text);
                     (!body.trim().is_empty()).then_some((body, terms))
                 })
                 .await
                 .flatten();
                 let _ = slint::invoke_from_event_loop(move || {
-                    if generation.load(Ordering::SeqCst) != gen
-                        || !crate::tile_request_open(tile_id)
-                    {
+                    if !crate::tile_term_task_is_current(tile_id, task_id) {
                         return;
                     }
                     let Some(t) = weak.upgrade() else { return };
+                    if !lock(&runtime).accepts_request(session) {
+                        t.invoke_term_closed();
+                        return;
+                    }
                     t.set_term_busy(false);
-                    if let Some((body, terms)) =
-                        result.filter(|_| lock(&runtime).session_gen == session)
-                    {
+                    if let Some((body, terms)) = result {
                         remember(key, &body, &terms);
                         let path = path_of(&t);
                         t.set_term_definition(SharedString::from(body));
@@ -329,7 +330,6 @@ pub(crate) fn wire_terms(
     {
         let weak = tile.as_weak();
         tile.on_term_closed(move || {
-            generation.fetch_add(1, Ordering::SeqCst);
             let Some(tile) = weak.upgrade() else { return };
             crate::abort_tile_term_stream(tile.get_tile_id());
             tile.set_term_path(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
@@ -354,24 +354,22 @@ mod tests {
 
     #[test]
     fn a_definition_is_remembered_per_language_and_question() {
-        let k8s = cache_key("Service-test", "ru", "Что такое  Service в Kubernetes?");
+        let path = ["Service-test".to_owned()];
+        let k8s = cache_key(42, "ru", "Что такое  Service в Kubernetes?", &path);
         remember(k8s.clone(), "Объект Kubernetes.", &["Pod".to_string()]);
-        let same = cache_key("service-TEST", "ru", "что такое service в kubernetes?");
+        let question = "что такое service в kubernetes?";
+        let same = cache_key(42, "ru", question, &["service-TEST".to_owned()]);
         let (text, terms) = cached(&same).unwrap();
         assert_eq!(text, "Объект Kubernetes.");
         assert_eq!(terms, ["Pod"]);
-        assert!(cached(&cache_key(
-            "Service-test",
-            "en",
-            "Что такое Service в Kubernetes?"
-        ))
-        .is_none());
-        assert!(cached(&cache_key(
-            "Service-test",
-            "ru",
-            "Как остановить службу Windows?"
-        ))
-        .is_none());
+        for miss in [
+            cache_key(43, "ru", question, &path),
+            cache_key(42, "en", question, &path),
+            cache_key(42, "ru", "Как остановить службу Windows?", &path),
+            cache_key(42, "ru", question, &["Cluster".into(), path[0].clone()]),
+        ] {
+            assert!(cached(&miss).is_none());
+        }
         remember(same.clone(), "Новый текст.", &[]);
         assert_eq!(cached(&k8s).unwrap().0, "Новый текст.");
     }

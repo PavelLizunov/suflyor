@@ -1434,6 +1434,15 @@ fn terms_line_is_split_off_the_answer() {
         ("Ответ.\nТермины:".to_string(), Vec::new())
     );
 
+    for bare in [
+        "Ответ.\nТермины:",
+        "Ответ.\r\n**Terms:**   \r\n",
+        "Ответ.\nTerms: ; ,",
+    ] {
+        assert_eq!(split_fast_answer(bare), ("Ответ.".into(), Vec::new()));
+    }
+    assert_eq!(split_fast_answer(prose), (prose.to_owned(), Vec::new()));
+
     // Any other last line stays, and the answer comes back unchanged.
     let plain = "**502 — шлюз.**\n- **Ключевое различие**: прокси жив.";
     assert_eq!(split_terms_line(plain), (plain.to_string(), Vec::new()));

@@ -231,6 +231,12 @@ impl SlintRuntime {
         }
     }
 
+    /// Manual asks can run outside recording. Stop and the next successful
+    /// Start both invalidate the captured generation.
+    pub fn accepts_request(&self, generation: u64) -> bool {
+        self.session_gen == generation && !self.capture_stopping
+    }
+
     pub fn session_request_scope(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_requests
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)

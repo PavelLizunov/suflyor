@@ -73,13 +73,13 @@ struct TileTarget {
     session_gen: u64,
     task: Arc<std::sync::OnceLock<tokio::task::Id>>,
     previous: Option<Arc<str>>,
+    vision_badge: Option<(String, crate::ui::TileTone)>,
     ru: bool,
 }
 
 impl TileTarget {
     fn current(&self) -> bool {
-        let state = lock(&self.runtime);
-        state.session_gen == self.session_gen && !state.capture_stopping
+        lock(&self.runtime).accepts_request(self.session_gen)
     }
 
     fn update(&self, terminal: bool, update: impl FnOnce(&TileWindow) + Send + 'static) {
@@ -110,7 +110,18 @@ impl TileTarget {
         }
     }
 
+    /// The cloud button on F8 is one-shot. Retrying in the cloud requires
+    /// another explicit press. The ordinary action still uses Vision.
+    fn restore_vision(&self, tile: &TileWindow) {
+        if let Some((label, tone)) = &self.vision_badge {
+            tile.set_trigger_label(label.as_str().into());
+            tile.set_trigger_tone(*tone);
+            tile.set_can_escalate(true);
+        }
+    }
+
     fn interrupted(&self, tile: &TileWindow) {
+        self.restore_vision(tile);
         let note = if self.current() {
             crate::tile_text::superseded_label(self.ru)
         } else if self.ru {
@@ -173,6 +184,7 @@ impl TileStream {
                 session_gen,
                 task: Default::default(),
                 previous: previous.map(Into::into),
+                vision_badge: None,
                 ru: bridge.cfg.read().ui_is_ru(),
             },
             on_answer: std::sync::Mutex::new(on_answer),
@@ -186,6 +198,13 @@ impl TileStream {
         }
     }
 
+    pub(super) fn track_vision_escalation(&mut self, tile: &TileWindow) {
+        self.target.vision_badge = Some((
+            tile.get_trigger_label().to_string(),
+            tile.get_trigger_tone(),
+        ));
+    }
+
     /// The regular F9 key supersedes its last ask. PTT and follow-ups
     /// have separate lifetimes, including while the model is starting.
     pub(crate) fn start<F: std::future::Future<Output = ()> + Send + 'static>(
@@ -196,16 +215,17 @@ impl TileStream {
     ) {
         let target = self.target.clone();
         let mut state = lock(&target.runtime);
+        let valid = state.accepts_request(target.session_gen);
         let scope = state.session_request_scope();
         let request = work(self);
         let task = handle.spawn(async move {
-            slint_replay::runtime_state::until_session_changes(scope, request).await;
+            if valid {
+                slint_replay::runtime_state::until_session_changes(scope, request).await;
+            }
         });
         let _ = target.task.set(task.id());
         super::register_tile_stream(target.tile_id, task.abort_handle());
-        if state.session_gen != target.session_gen || state.capture_stopping {
-            task.abort();
-        } else if replace_f9 {
+        if valid && replace_f9 {
             if let Some(old) = state.ai_task.replace(task) {
                 old.abort();
             }
@@ -240,7 +260,7 @@ impl TileStream {
         let generation = self.target.session_gen;
         let (journal, health) = {
             let state = lock(&runtime);
-            if state.session_gen != generation || state.capture_stopping {
+            if !state.accepts_request(generation) {
                 return;
             }
             (
@@ -364,6 +384,9 @@ impl TileStream {
             } else if !append {
                 disable_dialog(tile);
             }
+            if !success {
+                target.restore_vision(tile);
+            }
             if !success && append && tile.get_followup_text().is_empty() {
                 tile.set_followup_text(question.as_str().into());
             }
@@ -390,7 +413,7 @@ impl TileStream {
 
 fn remember_answer(runtime: &SharedSlintRuntime, generation: u64, question: &str, text: &str) {
     let mut state = lock(runtime);
-    if state.session_gen == generation && !state.capture_stopping && !text.trim().is_empty() {
+    if state.accepts_request(generation) && !text.trim().is_empty() {
         state.last_question = Some(question.to_string());
         state.last_answer = Some(text.trim().to_owned());
     }
@@ -416,7 +439,7 @@ impl Drop for TileStream {
 
 fn finished_answer(messages: &[ai::ChatMessage], text: &str) -> (String, Vec<String>) {
     if ai::uses_fast_answer_format(messages) {
-        overlay_backend::runtime::split_terms_line(text)
+        overlay_backend::runtime::split_fast_answer(text)
     } else {
         (text.to_owned(), Vec::new())
     }
@@ -575,7 +598,7 @@ pub(crate) fn completed_tile_body(
     original: &str,
 ) -> (std::borrow::Cow<'_, str>, Vec<String>) {
     if kind == TileKind::Auto {
-        let (shown, terms) = overlay_backend::runtime::split_terms_line(original);
+        let (shown, terms) = overlay_backend::runtime::split_fast_answer(original);
         (std::borrow::Cow::Owned(shown), terms)
     } else {
         (std::borrow::Cow::Borrowed(original), Vec::new())
@@ -880,6 +903,9 @@ impl OverlayBarBridge {
     pub(crate) fn cancel_tile_request(&self, tile: &TileWindow) {
         let id = tile.get_tile_id();
         super::abort_tile_stream(id);
+        if tile.get_term_busy() {
+            tile.invoke_term_closed();
+        }
         super::stop_if_speaking(tile);
         tile.set_voice_recording(false);
         self.auto_requests
@@ -1323,11 +1349,16 @@ mod tests {
             session_gen: lock(&runtime).session_gen,
             task: Arc::new(task.id().into()),
             previous: None,
+            vision_badge: Some(("vision".into(), crate::ui::TileTone::Cyan)),
             ru: false,
         };
         crate::register_tile_stream(id, task.abort_handle());
         target.apply(false, |t| t.set_source_label("first".into()));
         assert_eq!(tile.get_source_label(), "first");
+        target.restore_vision(&tile);
+        assert_eq!(tile.get_trigger_label(), "vision");
+        assert!(tile.get_can_escalate());
+        target.vision_badge = None;
         crate::abort_tile_stream(id);
         crate::open_tile_request(id);
         let next = tokio::spawn(std::future::pending::<()>());
@@ -1462,6 +1493,7 @@ mod tests {
             content: ai::MessageContent::Text(String::new()),
         }];
         ai::apply_fast_answer_format(&mut messages);
+        assert_eq!(finished_answer(&messages, "Text.\nTerms:").0, "Text.");
         let (empty, _) = finished_answer(&messages, "**Terms:** WAL, Raft");
         assert!(empty.trim().is_empty());
         remember_answer(&rt, 0, "empty", &empty);

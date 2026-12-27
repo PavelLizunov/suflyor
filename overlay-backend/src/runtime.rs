@@ -32,8 +32,8 @@ use summary_plan::{
     SUMMARY_INPUT_BUDGET_LOCAL_CHARS, SUMMARY_MAX_TOKENS, SUMMARY_PARTIAL_MAX_TOKENS,
 };
 pub use terms::{
-    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_terms_line,
-    streaming_answer_text, term_rows, TERM_DEFINITION_MAX_TOKENS,
+    build_term_prompts, hide_terms_line_while_streaming, new_terms, split_fast_answer,
+    split_terms_line, streaming_answer_text, term_rows, TERM_DEFINITION_MAX_TOKENS,
 };
 pub use trigger_detect::{
     build_auto_tile_prompts, build_fast_auto_tile_prompts, detect_trigger,
