@@ -1,4 +1,6 @@
 use super::*;
+use overlay_backend::diarize::{self, DetectionStep, DiarEngine};
+use std::task::Poll;
 
 pub(super) static DIAR_BUSY: AtomicBool = AtomicBool::new(false);
 /// V-1 — same latch for the diarization model download: the install outlives
@@ -21,34 +23,30 @@ pub(in super::super) fn fmt_offset(offset_ms: i64) -> String {
     }
 }
 
-/// Copy `text` to the LOCAL clipboard (no egress → stealth-safe) and flash the
-/// window's 1.5s "copied" badge. Empty `text` is a no-op (nothing selected).
-fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str) {
+/// Only the latest copy attempt may keep the badge lit.
+fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str, timer: &slint::Timer) {
+    timer.stop();
+    w.set_copied(false);
     if text.is_empty() {
         return;
     }
-    match slint_replay::native::clipboard::set_text(text) {
-        Ok(()) => {
-            w.set_copied(true);
-            let w2 = w.as_weak();
-            slint::Timer::single_shot(std::time::Duration::from_millis(1500), move || {
-                if let Some(w) = w2.upgrade() {
-                    w.set_copied(false);
-                }
-            });
-        }
-        Err(e) => eprintln!("[overlay-host] transcript copy failed: {e}"),
+    if slint_replay::native::clipboard::set_text(text).is_err() {
+        log::warn!("transcript copy failed");
+        return;
     }
+    w.set_copied(true);
+    let weak = w.as_weak();
+    timer.start(
+        slint::TimerMode::SingleShot,
+        std::time::Duration::from_millis(1500),
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_copied(false);
+            }
+        },
+    );
 }
 
-/// Wire the transcript window's copy + selection actions (ТЗ1, decision #7):
-/// "Copy all" / "Copy selected" (the latter honours the per-line checkboxes), the
-/// per-line toggle, and "select all". The selection lives IN the row model
-/// (`checked` per row), mutated via `set_row_data` so it survives scrolling, and
-/// is read back at copy time. Re-wired on EVERY open (fresh model + utterances)
-/// so a reused window always acts on the session currently shown. Copy formats
-/// via the pure `tile_copy::format_transcript_for_copy` and is purely local.
-///
 /// Un-mark every transcript line (shared by save-marked + clear-marks + the
 /// selection-capture, which keep the ⭐-marks and a text selection mutually exclusive).
 fn clear_transcript_marks(m: &VecModel<TranscriptLine>) {
@@ -62,11 +60,13 @@ fn clear_transcript_marks(m: &VecModel<TranscriptLine>) {
     }
 }
 
+/// Rebind selection, memory and clipboard actions to the newly opened session.
+/// The model covers a prefix of the full export. Its checked flags survive
+/// scrolling and the same indices address the sorted utterances.
 fn wire_transcript_actions(
     win: &TranscriptWindow,
     model: &Rc<VecModel<TranscriptLine>>,
-    utts: &[Utterance],
-    session_start: Option<i64>,
+    utts: Rc<Vec<Utterance>>,
     ru: bool,
 ) {
     // Reset transient UI state — the window is reused across sessions, so a fresh
@@ -81,7 +81,7 @@ fn wire_transcript_actions(
     win.set_capture_pending(false);
     win.set_capture_text(slint::SharedString::default());
     win.set_capture_line_index(-1);
-    let utts_owned: Vec<Utterance> = utts.to_vec();
+    let copy_timer = Rc::new(slint::Timer::default());
 
     // G2b (2026-07-03) — ⭐ MULTI-mark → save, mirroring the tiles: toggle a line's mark,
     // recompute the count, seed the edit buffer when EXACTLY one is marked (trim-before-save).
@@ -148,8 +148,8 @@ fn wire_transcript_actions(
         let weak = win.as_weak();
         win.on_save_marked(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_marked_count() == 1 {
-                super::tile_copy::insert_approved_note(w.get_capture_text().as_str());
+            let finished = if w.get_marked_count() == 1 {
+                super::tile_copy::insert_approved_note(w.get_capture_text().as_str())
             } else {
                 let mut joined = String::new();
                 for j in 0..m.row_count() {
@@ -166,7 +166,10 @@ fn wire_transcript_actions(
                         }
                     }
                 }
-                super::tile_copy::insert_approved_note(&joined);
+                super::tile_copy::insert_approved_note(&joined)
+            };
+            if !finished {
+                return;
             }
             clear_transcript_marks(&m);
             w.set_marked_count(0);
@@ -193,7 +196,7 @@ fn wire_transcript_actions(
         let weak = win.as_weak();
         win.on_capture_line_selection(move |idx, a, c| {
             let Some(w) = weak.upgrade() else { return };
-            let i = idx.max(0) as usize;
+            let Ok(i) = usize::try_from(idx) else { return };
             let Some(row) = m.row_data(i) else {
                 return;
             };
@@ -218,7 +221,9 @@ fn wire_transcript_actions(
         win.on_save_capture(move || {
             let Some(w) = weak.upgrade() else { return };
             // Saving is explicit approval: keep the selected text verbatim.
-            super::tile_copy::insert_approved_note(w.get_capture_text().as_str());
+            if !super::tile_copy::insert_approved_note(w.get_capture_text().as_str()) {
+                return;
+            }
             w.set_capture_pending(false);
             w.set_capture_text(slint::SharedString::default());
         });
@@ -237,15 +242,14 @@ fn wire_transcript_actions(
         let m = model.clone();
         let weak = win.as_weak();
         win.on_toggle_line(move |idx| {
-            let i = idx.max(0) as usize;
+            let Ok(i) = usize::try_from(idx) else { return };
             let Some(mut row) = m.row_data(i) else {
                 return;
             };
             row.checked = !row.checked;
             m.set_row_data(i, row);
             if let Some(w) = weak.upgrade() {
-                let all = m.row_count() > 0
-                    && (0..m.row_count()).all(|j| m.row_data(j).is_some_and(|r| r.checked));
+                let all = (0..m.row_count()).all(|j| m.row_data(j).is_some_and(|r| r.checked));
                 w.set_all_selected(all);
             }
         });
@@ -270,32 +274,24 @@ fn wire_transcript_actions(
 
     // Copy ALL lines (selected = None).
     {
-        let utts_c = utts_owned.clone();
+        let utts_c = utts.clone();
+        let copy_timer = copy_timer.clone();
         let weak = win.as_weak();
         win.on_copy_all_requested(move || {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if utts_c.is_empty() {
-                return;
-            }
             let with_tc = w.get_with_timecodes();
-            let text = super::tile_copy::format_transcript_for_copy(
-                &utts_c,
-                session_start,
-                None,
-                with_tc,
-                ru,
-            );
-            copy_to_clipboard_and_flash(&w, &text);
+            let text =
+                super::tile_copy::format_transcript_for_copy(&utts_c, None, None, with_tc, ru);
+            copy_to_clipboard_and_flash(&w, &text, &copy_timer);
         });
     }
 
-    // Copy only the CHECKED lines (no-op when nothing is selected). The model is
-    // built 1:1 with `utts`, so a checked row index is exactly the utterance index.
+    // Only visible rows can be selected.
     {
         let m = model.clone();
-        let utts_c = utts_owned;
+        let utts_c = utts;
         let weak = win.as_weak();
         win.on_copy_selected_requested(move || {
             let Some(w) = weak.upgrade() else {
@@ -308,17 +304,18 @@ fn wire_transcript_actions(
                 }
             }
             if sel.is_empty() {
+                copy_to_clipboard_and_flash(&w, "", &copy_timer);
                 return;
             }
             let with_tc = w.get_with_timecodes();
             let text = super::tile_copy::format_transcript_for_copy(
                 &utts_c,
-                session_start,
+                None,
                 Some(&sel),
                 with_tc,
                 ru,
             );
-            copy_to_clipboard_and_flash(&w, &text);
+            copy_to_clipboard_and_flash(&w, &text, &copy_timer);
         });
     }
 }
@@ -350,10 +347,13 @@ fn wire_transcript_player(
     win: &TranscriptWindow,
     session_id: &str,
     model: &Rc<VecModel<TranscriptLine>>,
+    ru: bool,
 ) {
     let has_audio = overlay_backend::session_audio::session_has_recordings(session_id);
     win.set_has_audio(has_audio);
-    win.set_audio_archived(!has_audio && overlay_backend::recording_storage::session_has_archive(session_id));
+    win.set_audio_archived(
+        !has_audio && overlay_backend::recording_storage::session_has_archive(session_id),
+    );
     win.set_playing(false);
     win.set_progress(0.0);
     win.set_time_text(SharedString::default());
@@ -375,63 +375,68 @@ fn wire_transcript_player(
         return;
     }
 
-    let id = session_id.to_string();
-    let playback_failure = if overlay_backend::config::load().ui_is_ru() {
-        "Не удалось запустить запись. Проверьте устройство вывода звука; подробности в журнале."
-    } else {
-        "Could not play the recording. Check the audio output device; details are in the log."
+    // All five actions can be the first one after opening this session.
+    let id = session_id.to_owned();
+    let weak = win.as_weak();
+    let ensure = move || {
+        let w = weak.upgrade()?;
+        if !transcript_player::ensure(&id) {
+            w.set_playback_status(
+                if ru {
+                    "Не удалось запустить запись. Проверьте устройство вывода звука."
+                } else {
+                    "Could not play the recording. Check the audio output device."
+                }
+                .into(),
+            );
+            return None;
+        }
+        w.set_playback_status(SharedString::default());
+        Some(w)
     };
     {
-        let weak = win.as_weak();
-        let id = id.clone();
+        let ensure = ensure.clone();
         win.on_toggle_play(move || {
-            if transcript_player::ensure(&id) {
+            if let Some(w) = ensure() {
                 transcript_player::toggle();
-                if let Some(w) = weak.upgrade() {
-                    w.set_playing(transcript_player::is_playing());
-                    w.set_playback_status(SharedString::default());
-                }
-            } else if let Some(w) = weak.upgrade() {
-                w.set_playback_status(SharedString::from(playback_failure));
+                w.set_playing(transcript_player::is_playing());
             }
         });
     }
     {
-        let weak = win.as_weak();
-        let id = id.clone();
+        let ensure = ensure.clone();
         let m = model.clone();
         win.on_play_line(move |idx| {
-            let Some(row) = m.row_data(idx.max(0) as usize) else {
-                return;
-            };
-            if transcript_player::ensure(&id) {
+            let Ok(i) = usize::try_from(idx) else { return };
+            let Some(row) = m.row_data(i) else { return };
+            if let Some(w) = ensure() {
                 transcript_player::seek_and_play(i64::from(row.start_ms));
-                if let Some(w) = weak.upgrade() {
-                    w.set_playing(transcript_player::is_playing());
-                }
+                w.set_playing(transcript_player::is_playing());
             }
         });
     }
-    win.on_seek_fraction(transcript_player::seek_fraction);
-    // Speed / volume-boost (owner req 2026-07-05). `ensure` first so a value chosen
-    // before pressing play loads the player (paused) and the setting sticks — the
-    // free fns are no-ops on an unloaded player.
     {
-        let id = id.clone();
+        let ensure = ensure.clone();
+        win.on_seek_fraction(move |fraction| {
+            if let Some(w) = ensure() {
+                transcript_player::seek_fraction(fraction);
+                w.set_playing(transcript_player::is_playing());
+            }
+        });
+    }
+    {
+        let ensure = ensure.clone();
         win.on_set_speed(move |s| {
-            if transcript_player::ensure(&id) {
+            if ensure().is_some() {
                 transcript_player::set_speed(s);
             }
         });
     }
-    {
-        let id = id.clone();
-        win.on_set_volume(move |v| {
-            if transcript_player::ensure(&id) {
-                transcript_player::set_volume(v);
-            }
-        });
-    }
+    win.on_set_volume(move |v| {
+        if ensure().is_some() {
+            transcript_player::set_volume(v);
+        }
+    });
 
     // 200 ms position poll → seek-bar / time / active-line / play state.
     let weak = win.as_weak();
@@ -499,11 +504,11 @@ struct DiarJobHandles {
     /// The terminal outcome (`None` while the job runs).
     slot: Arc<Mutex<Option<Result<Diarization, DiarFailure>>>>,
     /// The latest sidecar step message (taken once by the poll → status line).
-    progress: Arc<Mutex<Option<String>>>,
+    progress: Arc<Mutex<Option<DetectionStep>>>,
     /// The session the job runs for — a re-attached poll paints ONLY when the
     /// window still shows this session (it may have been repurposed mid-run).
     session_id: String,
-    engine: overlay_backend::diarize::DiarEngine,
+    engine: DiarEngine,
     cancel: Arc<AtomicBool>,
 }
 
@@ -512,7 +517,7 @@ struct DiarJobHandles {
 /// the UI-thread poll ([`start_diar_install_poll`]) takes it. Cloned between
 /// the install callback, `DIAR_INSTALL_JOB`, and the poll, so a re-attached
 /// poll after a close+reopen consumes the SAME install.
-type DiarInstallSlot = Arc<Mutex<Option<Result<overlay_backend::diarize::DiarEngine, String>>>>;
+type DiarInstallSlot = Arc<Mutex<Option<Result<DiarEngine, String>>>>;
 
 /// suflyor H3 — how a finished job failed, so the UI never paints a result that
 /// was NOT persisted. `Run` = the sidecar/parse failed (path-safe reason via
@@ -524,12 +529,78 @@ enum DiarFailure {
     Save,
 }
 
-/// A user-facing line for a rename/save failure (Rust-built RU is allowed; the
-/// `.slint` strings stay English `@tr`). Shared const so the rename callback can
-/// recognize — and clear — its OWN failure text on a later successful keystroke
-/// without touching an in-flight job's progress text.
-const DIAR_SAVE_FAILED_MSG: &str = "Не удалось сохранить результат.";
-const DIAR_RENAME_FAILED_MSG: &str = "Не удалось сохранить имя говорящего.";
+fn save_failure(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить результат."
+    } else {
+        "Could not save the result."
+    }
+}
+
+fn rename_failure(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить имя говорящего."
+    } else {
+        "Could not save the speaker name."
+    }
+}
+
+fn read_failure(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось проверить имена говорящих. Откройте встречу заново."
+    } else {
+        "Could not verify speaker names. Reopen the meeting."
+    }
+}
+
+fn has_speaker_names(d: &Diarization) -> bool {
+    d.speaker_names.values().any(|n| !n.trim().is_empty())
+}
+
+fn load_speakers(store: &StoreSlot, session_id: &str) -> Result<Option<Diarization>, ()> {
+    lock_store(store)
+        .as_ref()
+        .ok_or(())?
+        .get_diarization(session_id)
+        .map_err(|_| ())
+}
+
+fn eligible_for_diarization(finished: bool, utts: &[Utterance], system_ms: Option<i64>) -> bool {
+    finished
+        && system_ms.is_some_and(|ms| ms > 0)
+        && utts
+            .iter()
+            .any(|u| u.source == "system" && u.audio_ms.is_some())
+}
+
+fn set_diar_actions(w: &TranscriptWindow, eligible: bool, engine: DiarEngine) {
+    w.set_use_nemotron(engine == DiarEngine::Nemotron3);
+    let ready = diarize::engine_ready(engine);
+    w.set_can_diarize(eligible && ready);
+    w.set_needs_diar_models(eligible && !ready);
+}
+
+/// The worker publishes before releasing the latch. Observing the release
+/// first makes an empty slot unambiguously a failed worker, never a race.
+fn poll_completion<T>(slot: &Mutex<Option<T>>, busy: &AtomicBool) -> Poll<Option<T>> {
+    if busy.load(Ordering::Acquire) {
+        return Poll::Pending;
+    }
+    Poll::Ready(slot.lock().unwrap_or_else(|p| p.into_inner()).take())
+}
+
+fn job_pending() -> bool {
+    DIAR_JOB.with(|job| job.borrow().is_some())
+        || DIAR_INSTALL_JOB.with(|job| job.borrow().is_some())
+}
+
+impl DiarJobHandles {
+    fn cancel_for(&self, session_id: &str) {
+        if self.session_id == session_id && self.engine == DiarEngine::Nemotron3 {
+            self.cancel.store(true, Ordering::Release);
+        }
+    }
+}
 
 /// A distinct colour per speaker id (cycled), vivid enough on light + dark surfaces.
 fn speaker_palette(id: i32) -> slint::Color {
@@ -553,12 +624,18 @@ fn neutral_speaker_color() -> slint::Color {
 }
 
 /// Display label for a system speaker: the user's rename, else «Говорящий N».
-fn speaker_label(id: i32, names: &std::collections::BTreeMap<i32, String>) -> String {
+fn speaker_label(id: i32, names: &std::collections::BTreeMap<i32, String>, ru: bool) -> String {
     names
         .get(&id)
         .filter(|s| !s.trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| format!("Говорящий {}", id + 1))
+        .unwrap_or_else(|| {
+            format!(
+                "{} {}",
+                if ru { "Говорящий" } else { "Speaker" },
+                i64::from(id) + 1
+            )
+        })
 }
 
 /// Reset every row to the role view («Микрофон»/«Система»); the Slint side uses the
@@ -590,12 +667,12 @@ fn apply_voice_labels(
         };
         let mic = utts.get(i).map(|u| u.source == "mic").unwrap_or(false);
         if mic {
-            row.speaker = SharedString::from("Вы");
+            row.speaker = SharedString::from(if ru { "Вы" } else { "You" });
             row.speaker_color = neutral_speaker_color();
         } else if let Some(ids) = align.get(i).filter(|ids| !ids.is_empty()) {
             let labels: Vec<String> = ids
                 .iter()
-                .map(|id| speaker_label(*id, &diar.speaker_names))
+                .map(|id| speaker_label(*id, &diar.speaker_names, ru))
                 .collect();
             row.speaker = SharedString::from(labels.join(" + "));
             row.speaker_color = if ids.len() == 1 {
@@ -612,7 +689,7 @@ fn apply_voice_labels(
 }
 
 /// The rename-list rows: the display speakers that actually attribute ≥1 system line.
-fn speaker_rows(diar: &Diarization, utts: &[Utterance]) -> Vec<SpeakerRow> {
+fn speaker_rows(diar: &Diarization, utts: &[Utterance], ru: bool) -> Vec<SpeakerRow> {
     let align = overlay_backend::diarize::align_all_speakers(utts, &diar.segments);
     let mut ids: Vec<i32> = align.into_iter().flatten().collect();
     ids.sort_unstable();
@@ -620,26 +697,19 @@ fn speaker_rows(diar: &Diarization, utts: &[Utterance]) -> Vec<SpeakerRow> {
     ids.into_iter()
         .map(|id| SpeakerRow {
             id,
-            label: SharedString::from(speaker_label(id, &diar.speaker_names)),
+            label: SharedString::from(speaker_label(id, &diar.speaker_names, ru)),
             color: speaker_palette(id),
         })
         .collect()
 }
 
-fn set_speaker_list(win: &TranscriptWindow, diar: &Diarization, utts: &[Utterance]) {
-    let rows = speaker_rows(diar, utts);
+fn set_speaker_list(win: &TranscriptWindow, diar: &Diarization, utts: &[Utterance], ru: bool) {
+    let rows = speaker_rows(diar, utts, ru);
     win.set_speakers(ModelRc::from(Rc::new(VecModel::from(rows))));
 }
 
-/// suflyor H2 — start (replacing any prior) the UI-thread poll that consumes the
-/// running diarization job for display: progress step → status line, then the
-/// terminal outcome. The WORKER already persisted a successful result, so the Ok
-/// arm only PAINTS (re-reading the authoritative state back from the catalog);
-/// `paint_session_id` is the session the window shows now — a job that finishes
-/// for a DIFFERENT session (the window was repurposed mid-run) just clears the
-/// busy state instead of mislabelling another session's lines. Panic backstop:
-/// a worker that freed the latch without posting an outcome (it unwound) fails
-/// the UI clean instead of a forever-busy button.
+/// The worker persists independently. Reopening its session reattaches the
+/// progress display. Other sessions only wait for the global slot to free up.
 #[allow(clippy::too_many_arguments)]
 fn start_diar_poll(
     weak: slint::Weak<TranscriptWindow>,
@@ -649,157 +719,125 @@ fn start_diar_poll(
     utts: Rc<Vec<Utterance>>,
     handles: DiarJobHandles,
     paint_session_id: String,
+    eligible: bool,
     ru: bool,
 ) {
     let poll = slint::Timer::default();
-    let slot = handles.slot;
-    let progress = handles.progress;
-    let job_sid = handles.session_id;
+    let same_session = handles.session_id == paint_session_id;
     poll.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(200),
         move || {
-            if let Some(message) = progress.lock().ok().and_then(|mut value| value.take()) {
-                if let Some(w) = weak.upgrade() {
-                    w.set_diar_status(SharedString::from(message));
+            if same_session {
+                let step = handles.progress.lock().ok().and_then(|mut p| p.take());
+                if let (Some(step), Some(w)) = (step, weak.upgrade()) {
+                    w.set_diar_status(step.message(ru).into());
                 }
             }
-            let done = slot.lock().ok().and_then(|mut g| g.take());
-            let Some(result) = done else {
-                // Panic backstop: the latch is free but no outcome was posted —
-                // the worker unwound. Fail clean (the RAII guard already freed
-                // the latch, so a new job is possible once this clears).
-                if !DIAR_BUSY.load(Ordering::Acquire) {
-                    DIAR_TIMER.with(|t| *t.borrow_mut() = None); // stop + drop self
-                    DIAR_JOB.with(|j| *j.borrow_mut() = None);
-                    if let Some(w) = weak.upgrade() {
-                        w.set_diarizing(false);
-                        w.set_diar_status(SharedString::from("Не удалось определить говорящих."));
-                    }
-                }
+            let Poll::Ready(result) = poll_completion(&handles.slot, &DIAR_BUSY) else {
                 return;
             };
-            DIAR_TIMER.with(|t| *t.borrow_mut() = None); // stop + drop self
+            DIAR_TIMER.with(|t| *t.borrow_mut() = None);
             DIAR_JOB.with(|j| *j.borrow_mut() = None);
-            let Some(w) = weak.upgrade() else {
-                // Window closed — nothing to paint; the worker already persisted
-                // the result, and the next open reads it from the catalog.
-                return;
-            };
+            let Some(w) = weak.upgrade() else { return };
             w.set_diarizing(false);
+            if !same_session {
+                set_diar_actions(&w, eligible, diarize::selected_engine());
+                return;
+            }
             match result {
-                Ok(d) if job_sid == paint_session_id => {
-                    // Re-read the persisted state so the UI can never diverge
-                    // from the catalog (falls back to the worker's value if the
-                    // read races a maintenance vacuum — same data, no failure).
-                    let d = lock_store(&store)
-                        .as_ref()
-                        .and_then(|st| st.get_diarization(&job_sid).ok().flatten())
+                Some(Ok(d)) => {
+                    // A later rename may already have landed. Only the worker's
+                    // confirmed write is a valid fallback if the read fails.
+                    let d = load_speakers(&store, &paint_session_id)
+                        .ok()
+                        .flatten()
                         .unwrap_or(d);
                     apply_voice_labels(&model, &utts, &d, ru);
-                    set_speaker_list(&w, &d, &utts);
+                    set_speaker_list(&w, &d, &utts, ru);
+                    w.set_has_speaker_names(has_speaker_names(&d));
                     *diar.borrow_mut() = Some(d);
                     w.set_has_diarization(true);
                     w.set_by_voice(true);
-                    // F — a fresh result carries no custom names; clear the guard and the
-                    // confirm that may have triggered this re-run.
-                    w.set_has_speaker_names(false);
                     w.set_confirm_rediar(false);
                     w.set_diar_status(SharedString::default());
                 }
-                Ok(_) => {
-                    // The job was for another session (repurposed window): the
-                    // worker persisted it; just drop the busy state here.
-                    w.set_diar_status(SharedString::default());
+                Some(Err(DiarFailure::Run(e))) => {
+                    w.set_diar_status(diarize::friendly_error_localized(&e, ru).into());
                 }
-                Err(DiarFailure::Run(e)) => {
-                    // I-5: surface the specific, path-safe reason (>3h / no speech)
-                    // instead of a bare generic line.
-                    w.set_diar_status(SharedString::from(
-                        overlay_backend::diarize::friendly_error(&e),
-                    ));
+                Some(Err(DiarFailure::Save)) => {
+                    w.set_diar_status(save_failure(ru).into());
                 }
-                Err(DiarFailure::Save) => {
-                    // suflyor H3 — the result was NOT saved: a generic line (the
-                    // detail chain is in the log and can carry the catalog path),
-                    // and NO voice labels / has-diarization flip.
-                    w.set_diar_status(SharedString::from(DIAR_SAVE_FAILED_MSG));
-                }
+                None => w.set_diar_status(diarize::friendly_error_localized("", ru).into()),
             }
         },
     );
     DIAR_TIMER.with(|t| *t.borrow_mut() = Some(poll));
 }
 
-/// V-1 — start (replacing any prior) the UI-thread poll that consumes the
-/// running model install for display. The worker only downloads — the models
-/// land on disk window-independently — so the Ok arm re-checks the fs and flips
-/// can_diarize only when BOTH really landed (a partial install keeps the prompt
-/// up). A close+reopen re-attaches this poll to the SAME slot via
-/// `DIAR_INSTALL_JOB`; the worker's latch guard makes a second installer
-/// impossible regardless of the per-window property. Panic backstop: a worker
-/// that freed the latch without posting an outcome (it unwound) fails the UI
-/// clean instead of a forever-busy button.
-fn start_diar_install_poll(weak: slint::Weak<TranscriptWindow>, slot: DiarInstallSlot) {
+/// The download is global, but its completion may only enable speaker
+/// detection for the session currently shown, with usable system audio.
+fn start_diar_install_poll(
+    weak: slint::Weak<TranscriptWindow>,
+    slot: DiarInstallSlot,
+    eligible: bool,
+    ru: bool,
+) {
     let poll = slint::Timer::default();
     poll.start(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(300),
         move || {
-            let done = slot.lock().ok().and_then(|mut g| g.take());
-            let Some(result) = done else {
-                // Panic backstop (same as the diarization poll): the latch is
-                // free but no outcome was posted — the worker unwound.
-                if !DIAR_INSTALL_BUSY.load(Ordering::Acquire) {
-                    DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = None); // stop + drop self
-                    DIAR_INSTALL_JOB.with(|j| *j.borrow_mut() = None);
-                    if let Some(w) = weak.upgrade() {
-                        w.set_installing_diar_models(false);
-                        w.set_diar_status(SharedString::from("Не удалось скачать модели"));
-                    }
-                }
+            let Poll::Ready(result) = poll_completion(&slot, &DIAR_INSTALL_BUSY) else {
                 return;
             };
-            DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = None); // stop + drop self
+            DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = None);
             DIAR_INSTALL_JOB.with(|j| *j.borrow_mut() = None);
-            let Some(w) = weak.upgrade() else {
-                // Window closed — nothing to paint; the models are on disk and
-                // the next open recomputes readiness from the fs.
-                return;
-            };
+            let Some(w) = weak.upgrade() else { return };
             w.set_installing_diar_models(false);
-            match result {
-                Ok(engine) => {
-                    w.set_use_nemotron(engine == overlay_backend::diarize::DiarEngine::Nemotron3);
-                    let ready = overlay_backend::diarize::engine_ready(engine);
-                    w.set_can_diarize(ready);
-                    w.set_needs_diar_models(!ready);
-                    w.set_diar_status(SharedString::default());
-                }
-                Err(e) => {
-                    w.set_diar_status(SharedString::from("Не удалось скачать модели"));
-                    log::warn!("diar model install failed: {e}");
-                }
+            if !eligible {
+                return;
+            }
+            if let Some(Ok(engine)) = result {
+                set_diar_actions(&w, eligible, engine);
+                w.set_diar_status(SharedString::default());
+            } else {
+                w.set_diar_status(
+                    if ru {
+                        "Не удалось скачать модели."
+                    } else {
+                        "Could not download speaker models."
+                    }
+                    .into(),
+                );
+                log::warn!("diarization model install failed");
             }
         },
     );
     DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = Some(poll));
 }
 
-/// I (2026-07-05) — case-insensitive substring match (full Unicode lowercasing, so Cyrillic
-/// folds too). Returns the indices of `texts` containing `query`; empty/blank query → none.
-/// Pure — the search's only non-trivial logic, so it carries the unit test.
-fn transcript_search_hits(texts: &[&str], query: &str) -> Vec<usize> {
+/// Search both the source (also used for copy) and rendered math. Update only
+/// changed flags so a new query doesn't invalidate the entire list.
+fn transcript_search_hits(model: &VecModel<TranscriptLine>, query: &str) -> Vec<usize> {
     let q = query.trim().to_lowercase();
-    if q.is_empty() {
-        return Vec::new();
+    let mut hits = Vec::new();
+    for i in 0..model.row_count() {
+        let Some(mut row) = model.row_data(i) else {
+            continue;
+        };
+        let matched = !q.is_empty()
+            && (row.text.to_lowercase().contains(&q)
+                || (row.display_text != row.text && row.display_text.to_lowercase().contains(&q)));
+        if matched {
+            hits.push(i);
+        }
+        if row.matched != matched {
+            row.matched = matched;
+            model.set_row_data(i, row);
+        }
     }
-    texts
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.to_lowercase().contains(q.as_str()))
-        .map(|(i, _)| i)
-        .collect()
+    hits
 }
 
 /// I — next hit index from cursor `cur` (-1 = fresh) stepping `dir` (±1) over `n` hits (n > 0).
@@ -837,26 +875,7 @@ fn wire_transcript_search(win: &TranscriptWindow, model: &Rc<VecModel<Transcript
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            // Row texts → the pure (unit-tested) helper computes the ascending hit indices; then
-            // apply `matched` (write only on a flip — the virtualized list repaints just changed rows).
-            let texts: Vec<String> = (0..m.row_count())
-                .map(|j| {
-                    m.row_data(j)
-                        .map(|r| r.text.to_string())
-                        .unwrap_or_default()
-                })
-                .collect();
-            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-            let found = transcript_search_hits(&refs, query.as_str());
-            for j in 0..m.row_count() {
-                if let Some(mut r) = m.row_data(j) {
-                    let is_m = found.binary_search(&j).is_ok();
-                    if r.matched != is_m {
-                        r.matched = is_m;
-                        m.set_row_data(j, r);
-                    }
-                }
-            }
+            let found = transcript_search_hits(&m, query.as_str());
             w.set_search_count(found.len() as i32);
             w.set_search_pos(0);
             *hits.borrow_mut() = found;
@@ -887,7 +906,7 @@ fn wire_transcript_search(win: &TranscriptWindow, model: &Rc<VecModel<Transcript
 }
 
 /// D3 — «По голосам» diarization wiring: the role/voice toggle, the «Определить
-/// говорящих» run (worker → poll-timer → persist + repaint), and speaker rename.
+/// говорящих» run (worker persists, poll timer repaints), and speaker rename.
 /// Relabelling MUTATES the shared line model in place (same rows, only the speaker
 /// label + colour), so the copy / player / star wiring stays valid.
 #[allow(clippy::too_many_arguments)]
@@ -897,100 +916,59 @@ fn wire_transcript_diarization(
     rt_handle: &tokio::runtime::Handle,
     session_id: &str,
     session_finished: bool,
-    utts_display: &[Utterance],
+    utts_display: Vec<Utterance>,
     model: &Rc<VecModel<TranscriptLine>>,
     ru: bool,
 ) {
-    // suflyor H2 — a live job (this window's or a closed one's) outlives this
-    // wiring: grab its handles BEFORE dropping the poll timer so the job's poll
-    // is re-attached below (a close+reopen keeps consuming the running job
-    // instead of spawning a second sidecar). No live job → the timer being
-    // dropped is just a stale one from a prior session's reused window.
-    let live_job = DIAR_BUSY
-        .load(Ordering::Acquire)
-        .then(|| DIAR_JOB.with(|j| j.borrow().clone()))
-        .flatten();
-    let job_busy = live_job.is_some();
+    // A closed window releases only the timers. Reattach any running jobs
+    // and read completed work directly from the catalog or model directory.
     DIAR_TIMER.with(|t| *t.borrow_mut() = None);
-    // V-1 — same for the model install: grab the running download's slot BEFORE
-    // dropping its poll timer so the poll re-attaches below. Latch free + a slot
-    // still present = the install finished while the window was closed: readiness
-    // is recomputed from disk below, so just clear the stale handle — the new
-    // window must not show a busy button over an already-landed download.
-    let live_install = DIAR_INSTALL_BUSY
-        .load(Ordering::Acquire)
-        .then(|| DIAR_INSTALL_JOB.with(|j| j.borrow().clone()))
-        .flatten();
-    let install_busy = live_install.is_some();
     DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = None);
-    if !install_busy {
-        DIAR_INSTALL_JOB.with(|j| *j.borrow_mut() = None);
-    }
-
-    let has_sys_audio_ms = utts_display
-        .iter()
-        .any(|u| u.source == "system" && u.audio_ms.is_some());
-    // Diarizable EXCEPT for the models: a finished session with aligned system audio +
-    // a saved recording. Split out so we can offer to install the models (V-1) rather
-    // than hide the whole feature when they're absent.
-    let session_diarizable = session_finished
-        && has_sys_audio_ms
-        && overlay_backend::session_audio::session_has_recordings(session_id);
-    let engine = live_job
-        .as_ref()
+    let live_job = DIAR_JOB.with(|job| {
+        if !DIAR_BUSY.load(Ordering::Acquire) {
+            *job.borrow_mut() = None;
+        }
+        job.borrow().clone()
+    });
+    let live_install = DIAR_INSTALL_JOB.with(|job| {
+        if !DIAR_INSTALL_BUSY.load(Ordering::Acquire) {
+            *job.borrow_mut() = None;
+        }
+        job.borrow().clone()
+    });
+    let current_job = live_job.as_ref().filter(|job| job.session_id == session_id);
+    let other_busy = live_job.is_some() && current_job.is_none();
+    let system_ms = overlay_backend::session_audio::system_recording_ms(session_id);
+    let session_diarizable = eligible_for_diarization(session_finished, &utts_display, system_ms);
+    let engine = current_job
         .map(|job| job.engine)
-        .unwrap_or_else(overlay_backend::diarize::selected_engine);
+        .unwrap_or_else(diarize::selected_engine);
     win.set_nemotron_available(overlay_backend::nemotron_diar::supported());
-    win.set_use_nemotron(engine == overlay_backend::diarize::DiarEngine::Nemotron3);
-    let models_ready = overlay_backend::diarize::engine_ready(engine);
-    let can_diarize = session_diarizable && models_ready;
-    let needs_diar_models = session_diarizable && !models_ready;
-    // I-1: warn when the recording predates the wall-clock-padding fix — system.wav
-    // shorter than the transcript span means audio_ms→sample drifts and speaker labels
-    // can land on the wrong lines.
-    let timeline_unreliable = session_diarizable
-        && !overlay_backend::diarize::timeline_reliable(
-            overlay_backend::session_audio::system_recording_ms(session_id),
-            utts_display,
-        );
-
-    let diar: Rc<RefCell<Option<Diarization>>> = Rc::new(RefCell::new(
-        lock_store(store)
-            .as_ref()
-            .and_then(|st| st.get_diarization(session_id).ok().flatten()),
-    ));
-    let utts_rc: Rc<Vec<Utterance>> = Rc::new(utts_display.to_vec());
-
-    win.set_can_diarize(can_diarize);
-    win.set_needs_diar_models(needs_diar_models);
-    // V-1 — honest busy state: a download that outlived the window shows as
-    // downloading on (re)open; the re-attached poll clears it when it lands.
-    win.set_installing_diar_models(install_busy);
-    win.set_timeline_unreliable(timeline_unreliable);
-    win.set_has_diarization(diar.borrow().is_some());
-    // F — arm the re-detect guard iff the stored result already has custom names; reset the
-    // confirm on this REUSED window so it never opens stale on a fresh open (CLAUDE.md gotcha #1).
-    win.set_has_speaker_names(
-        diar.borrow()
-            .as_ref()
-            .is_some_and(|d| d.speaker_names.values().any(|n| !n.trim().is_empty())),
+    set_diar_actions(win, session_diarizable && !other_busy, engine);
+    win.set_timeline_unreliable(
+        session_diarizable && !diarize::timeline_reliable(system_ms, &utts_display),
     );
+    win.set_installing_diar_models(session_diarizable && live_install.is_some());
+    let stored = load_speakers(store, session_id);
+    let read_failed = stored.is_err();
+    let diar = Rc::new(RefCell::new(stored.unwrap_or_default()));
+    let utts_rc = Rc::new(utts_display);
+    win.set_has_diarization(diar.borrow().is_some());
+    win.set_has_speaker_names(read_failed || diar.borrow().as_ref().is_some_and(has_speaker_names));
     win.set_confirm_rediar(false);
     win.set_by_voice(false);
-    // suflyor H2 — honest busy state: a job still running (from a closed window
-    // or a rep here) shows as running on (re)open; the re-attached poll below
-    // clears it when the job lands. The run callback's latch gate makes a second
-    // sidecar impossible regardless of what this property says.
-    win.set_diarizing(job_busy);
-    win.set_diar_status(SharedString::from(if job_busy {
-        "Определение говорящих…"
+    win.set_diarizing(current_job.is_some());
+    win.set_diar_status(if current_job.is_some() {
+        DetectionStep::Fixed.message(ru).into()
+    } else if read_failed {
+        read_failure(ru).into()
     } else {
-        ""
-    }));
+        SharedString::default()
+    });
     let default_count = diar
         .borrow()
         .as_ref()
-        .map(|d| (d.num_speakers.max(1) as i32).clamp(1, 8))
+        .map(|d| d.num_speakers.clamp(1, 8) as i32)
         .unwrap_or(0);
     win.set_speaker_count(default_count);
     // Reset the rename list too (the window is reused) — masked while by-voice=false,
@@ -1010,45 +988,44 @@ fn wire_transcript_diarization(
             utts_rc.clone(),
             handles,
             session_id.to_string(),
+            session_diarizable,
             ru,
         );
     }
     // V-1 — re-attach the install poll to a download that outlived the window
     // (same lifecycle as above; the worker commits on disk window-independently).
     if let Some(slot) = live_install {
-        start_diar_install_poll(win.as_weak(), slot);
+        start_diar_install_poll(win.as_weak(), slot, session_diarizable, ru);
     }
 
     {
         let weak = win.as_weak();
         win.on_select_diar_engine(move |use_nemotron| {
             let Some(w) = weak.upgrade() else { return };
-            if DIAR_BUSY.load(Ordering::Acquire) || DIAR_INSTALL_BUSY.load(Ordering::Acquire) {
+            if job_pending() {
                 return;
             }
-            let engine = overlay_backend::diarize::DiarEngine::from_id(if use_nemotron {
+            let engine = DiarEngine::from_id(if use_nemotron {
                 "nemotron3"
             } else {
                 "pyannote"
             });
-            if let Err(error) = overlay_backend::diarize::save_engine(engine) {
-                log::warn!("diarization preference save failed: {error}");
+            if diarize::save_engine(engine).is_err() {
+                log::warn!("diarization preference save failed");
                 return;
             }
-            w.set_use_nemotron(engine == overlay_backend::diarize::DiarEngine::Nemotron3);
-            let ready = overlay_backend::diarize::engine_ready(engine);
-            w.set_can_diarize(session_diarizable && ready);
-            w.set_needs_diar_models(session_diarizable && !ready);
-            w.set_diar_status(SharedString::default());
+            set_diar_actions(&w, session_diarizable, engine);
+            if !read_failed {
+                w.set_diar_status(SharedString::default());
+            }
         });
     }
     {
+        let sid = session_id.to_owned();
         win.on_cancel_diarization(move || {
             DIAR_JOB.with(|job| {
                 if let Some(job) = job.borrow().as_ref() {
-                    if job.engine == overlay_backend::diarize::DiarEngine::Nemotron3 {
-                        job.cancel.store(true, Ordering::Release);
-                    }
+                    job.cancel_for(&sid);
                 }
             });
         });
@@ -1067,7 +1044,7 @@ fn wire_transcript_diarization(
             if v {
                 if let Some(d) = diar_c.borrow().as_ref() {
                     apply_voice_labels(&model_c, &utts_c, d, ru);
-                    set_speaker_list(&w, d, &utts_c);
+                    set_speaker_list(&w, d, &utts_c, ru);
                 }
             } else {
                 apply_role_labels(&model_c, &utts_c, ru);
@@ -1076,7 +1053,7 @@ fn wire_transcript_diarization(
         });
     }
 
-    // Rename → persist → reload → repaint (stays in voice view).
+    // Persist every edit without rebuilding the focused speaker input.
     {
         let weak = win.as_weak();
         let store_c = store.clone();
@@ -1088,38 +1065,26 @@ fn wire_transcript_diarization(
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            // suflyor H3 — the rename Result is authoritative: on failure the
-            // name was NOT saved, so the transcript is NOT relabelled from a
-            // state that never reached the catalog and no success is painted.
-            let renamed = {
-                let slot = lock_store(&store_c);
-                match slot.as_ref() {
-                    Some(st) => st.rename_speaker(&sid, id, name.as_str()),
-                    None => return,
-                }
-            };
-            if let Err(e) = renamed {
-                log::warn!("diar: rename speaker {id} NOT persisted: {e:#}");
-                w.set_diar_status(SharedString::from(DIAR_RENAME_FAILED_MSG));
+            if DIAR_JOB.with(|job| job.borrow().as_ref().is_some_and(|j| j.session_id == sid)) {
                 return;
             }
-            *diar_c.borrow_mut() = lock_store(&store_c)
-                .as_ref()
-                .and_then(|st| st.get_diarization(&sid).ok().flatten());
-            if let Some(d) = diar_c.borrow().as_ref() {
-                // F-fix (fable): the rename now commits per-keystroke (`edited`), so do NOT rebuild
-                // the speaker list here — that recreates the focused LineEdit on every keystroke and
-                // makes typing impossible. The field already shows the typed text; relabel the
-                // transcript rows live, and keep the re-detect guard in sync below.
-                apply_voice_labels(&model_c, &utts_c, d, ru);
-                let has_names = d.speaker_names.values().any(|n| !n.trim().is_empty());
-                w.set_has_speaker_names(has_names);
-                // Clear OUR failure text once a keystroke saved again — but never
-                // an in-flight job's progress line (it only re-posts on a new step).
-                if w.get_diar_status().as_str() == DIAR_RENAME_FAILED_MSG {
-                    w.set_diar_status(SharedString::default());
-                }
-                log::debug!("diar: rename speaker {id} (has_custom_names={has_names})");
+            let renamed = {
+                let current = diar_c.borrow();
+                let Some(d) = current.as_ref() else { return };
+                lock_store(&store_c)
+                    .as_ref()
+                    .and_then(|st| st.rename_displayed_speaker(d, id, name.as_str()).ok())
+            };
+            let Some(d) = renamed else {
+                log::warn!("speaker rename not persisted");
+                w.set_diar_status(rename_failure(ru).into());
+                return;
+            };
+            apply_voice_labels(&model_c, &utts_c, &d, ru);
+            w.set_has_speaker_names(has_speaker_names(&d));
+            *diar_c.borrow_mut() = Some(d);
+            if w.get_diar_status().as_str() == rename_failure(ru) {
+                w.set_diar_status(SharedString::default());
             }
         });
     }
@@ -1143,28 +1108,42 @@ fn wire_transcript_diarization(
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            if job_pending() || !session_diarizable {
+                return;
+            }
             let Some(guard) = try_acquire_busy(&DIAR_BUSY) else {
-                // A job from another (possibly closed) window is still running:
-                // honest busy state, NO second sidecar. The running job's poll
-                // (re-attached on reopen) clears this when it lands.
-                w.set_diarizing(true);
-                w.set_diar_status(SharedString::from("Определение говорящих уже выполняется…"));
-                // Dismiss the re-detect confirm (if this run came through it) so
-                // the busy line is visible and the card doesn't linger.
-                w.set_confirm_rediar(false);
                 return;
             };
-            let engine = overlay_backend::diarize::DiarEngine::from_id(if w.get_use_nemotron() {
+            let system_ms = overlay_backend::session_audio::system_recording_ms(&sid);
+            if !eligible_for_diarization(session_finished, &utts_c, system_ms) {
+                w.set_can_diarize(false);
+                w.set_needs_diar_models(false);
+                return;
+            }
+            // Only replace the row the user saw. A failed first read, a newer
+            // rename or a changed run requires a fresh opening and confirmation.
+            let Ok(expected) = load_speakers(&store_c, &sid) else {
+                w.set_diar_status(read_failure(ru).into());
+                return;
+            };
+            if expected.as_ref() != diar_c.borrow().as_ref()
+                || (expected.as_ref().is_some_and(has_speaker_names)
+                    && !(w.get_has_diarization() && w.get_has_speaker_names()))
+            {
+                w.set_diar_status(read_failure(ru).into());
+                return;
+            }
+            let engine = DiarEngine::from_id(if w.get_use_nemotron() {
                 "nemotron3"
             } else {
                 "pyannote"
             });
-            if !overlay_backend::diarize::engine_ready(engine) {
+            if !diarize::engine_ready(engine) {
                 return;
             }
             let count = w.get_speaker_count().clamp(0, 8);
             w.set_diarizing(true);
-            w.set_diar_status(SharedString::from("Определение говорящих…"));
+            w.set_diar_status(DetectionStep::Fixed.message(ru).into());
 
             let handles = DiarJobHandles {
                 slot: Arc::new(Mutex::new(None)),
@@ -1185,13 +1164,13 @@ fn wire_transcript_diarization(
                     // a panic unwinding the sidecar run (RAII; the latch can't be
                     // leaked and wedge the feature until restart).
                     let guard = guard;
-                    let outcome = match overlay_backend::diarize::run_diarization_with_engine(
+                    let outcome = match diarize::detect_speakers(
                         &sid_w,
                         count,
                         engine,
                         &utts_owned,
                         &cancel,
-                        &|overlay_backend::diarize::Progress::Step(message)| {
+                        &|message| {
                             if let Ok(mut value) = progress_w.lock() {
                                 *value = Some(message);
                             }
@@ -1204,16 +1183,18 @@ fn wire_transcript_diarization(
                             // Persist HERE, off the window: a worker-owned catalog
                             // handle (the archive window does the same). The poll's
                             // Ok arm only paints what this write committed.
-                            match open_default_store().and_then(|st| st.put_diarization(&d)) {
+                            match open_default_store().and_then(|st| {
+                                st.put_diarization_if_unchanged(&d, expected.as_ref())
+                            }) {
                                 Ok(()) => Ok(d),
-                                Err(e) => {
-                                    log::warn!("diarization result NOT persisted: {e:#}");
+                                Err(_) => {
+                                    log::warn!("diarization result not persisted");
                                     Err(DiarFailure::Save)
                                 }
                             }
                         }
                         Err(e) => {
-                            log::warn!("diarization failed: {e:#}");
+                            log::warn!("diarization failed");
                             Err(DiarFailure::Run(format!("{e:#}")))
                         }
                     };
@@ -1234,6 +1215,7 @@ fn wire_transcript_diarization(
                 utts_c.clone(),
                 handles,
                 sid.clone(),
+                session_diarizable,
                 ru,
             );
         });
@@ -1252,18 +1234,16 @@ fn wire_transcript_diarization(
             let Some(w) = weak.upgrade() else {
                 return;
             };
+            if job_pending() || !session_diarizable {
+                return;
+            }
             let Some(guard) = try_acquire_busy(&DIAR_INSTALL_BUSY) else {
-                // An install from another (possibly closed) window is still
-                // running: honest busy state, NO second worker. The running
-                // install's poll (re-attached on reopen) clears this when it lands.
-                w.set_installing_diar_models(true);
-                w.set_diar_status(SharedString::default());
                 return;
             };
             w.set_installing_diar_models(true);
             w.set_diar_status(SharedString::default());
 
-            let engine = overlay_backend::diarize::DiarEngine::from_id(if w.get_use_nemotron() {
+            let engine = DiarEngine::from_id(if w.get_use_nemotron() {
                 "nemotron3"
             } else {
                 "pyannote"
@@ -1291,9 +1271,56 @@ fn wire_transcript_diarization(
                     }
                 });
             }
-            start_diar_install_poll(weak.clone(), slot);
+            start_diar_install_poll(weak.clone(), slot, session_diarizable, ru);
         });
     }
+}
+
+/// Compute legacy offsets before sorting. Keep real audio offsets separate
+/// for speaker attribution, and freeze display offsets in the clipboard copy
+/// so it never re-derives a timestamp from the wrong preceding utterance.
+fn transcript_content(
+    utts: &[Utterance],
+    session_start: Option<i64>,
+    ru: bool,
+) -> (Vec<TranscriptLine>, Vec<Utterance>, Vec<Utterance>) {
+    let mut indexed: Vec<_> = utts
+        .iter()
+        .enumerate()
+        .map(|(i, u)| {
+            (
+                overlay_backend::session_audio::line_start_offset_ms(utts, i, session_start),
+                u,
+            )
+        })
+        .collect();
+    indexed.sort_by_key(|(off, _)| off.unwrap_or(0));
+    let mut lines = Vec::with_capacity(indexed.len().min(TRANSCRIPT_DISPLAY_CAP));
+    let mut displayed = Vec::with_capacity(lines.capacity());
+    let mut export = Vec::with_capacity(indexed.len());
+    for (off, u) in indexed {
+        let mut copy = u.clone();
+        copy.audio_ms = off;
+        export.push(copy);
+        if lines.len() >= TRANSCRIPT_DISPLAY_CAP {
+            continue;
+        }
+        displayed.push(u.clone());
+        let text = overlay_backend::text::collapse_ws(&u.text);
+        lines.push(TranscriptLine {
+            offset_label: off.map(fmt_offset).unwrap_or_default().into(),
+            speaker: super::tile_copy::transcript_role_label(u.source == "mic", ru).into(),
+            // The theme supplies the role colour until apply_voice_labels runs.
+            speaker_color: slint::Color::from_rgb_u8(0, 0, 0),
+            display_text: slint_replay::math_display::normalize_math_display(&text).into(),
+            text: text.into(),
+            checked: false,
+            marked: false,
+            start_ms: i32::try_from(off.unwrap_or(0)).unwrap_or(i32::MAX),
+            matched: false,
+        });
+    }
+    (lines, displayed, export)
 }
 
 /// Open a READ-ONLY structured transcript window for a session (ТЗ1). Reuses the
@@ -1316,71 +1343,21 @@ pub(in super::super) fn open_transcript(
     let heading = session
         .map(|s| session_title(s.started_at_ms, &s.id, ru))
         .unwrap_or_default();
-    // C1/P2 — compute each utterance's display offset in ORIGINAL order (the F1 fallback reads the
-    // PREVIOUS utterance), THEN sort utterances + rows TOGETHER by the displayed clock (audio start).
-    // Rows arrive in STT-FINALIZE order (unix_ms) but the shown timecode is the audio START; STT
-    // latency (~1-25s) makes those orders differ → out-of-order timecodes at the tail. Sorting one
-    // SHARED set keeps display, "Copy all" and copy-selected consistent AND preserves the
-    // model-index == utterance-index invariant the copy path relies on. Diagnosis: latency (H2), NOT
-    // capture-epoch skew (per-source wall-audio deltas matched ~6s), so no audio.rs change. Stable,
-    // and a no-op for old (audio_ms-less) sessions whose fallback offsets are already monotonic.
-    let mut indexed: Vec<(Option<i64>, &Utterance)> = utts
-        .iter()
-        .enumerate()
-        .take(TRANSCRIPT_DISPLAY_CAP) // memory sanity bound (not i16 — ListView virtualizes)
-        .map(|(i, u)| {
-            (
-                overlay_backend::session_audio::line_start_offset_ms(utts, i, session_start),
-                u,
-            )
-        })
-        .collect();
-    indexed.sort_by_key(|(off, _)| off.unwrap_or(0));
-    // The sorted utterances that BACK the rows — pass THESE (not raw `utts`) to the copy/selection
-    // wiring so a checked row index maps to the right utterance.
-    let utts_display: Vec<Utterance> = indexed.iter().map(|(_, u)| (*u).clone()).collect();
-    let lines: Vec<TranscriptLine> = indexed
-        .iter()
-        .map(|(off, u)| TranscriptLine {
-            offset_label: off.map(fmt_offset).unwrap_or_default().into(),
-            speaker: SharedString::from(super::tile_copy::transcript_role_label(
-                u.source == "mic",
-                ru,
-            )),
-            // Role view uses the theme accent (Slint side); this is only read in the
-            // «По голосам» view, where `rebuild_speaker_labels` overwrites it.
-            speaker_color: slint::Color::from_rgb_u8(0, 0, 0),
-            text: SharedString::from(overlay_backend::text::collapse_ws(&u.text)),
-            display_text: SharedString::from(slint_replay::math_display::normalize_math_display(
-                &overlay_backend::text::collapse_ws(&u.text),
-            )),
-            checked: false,
-            marked: false,
-            start_ms: off.unwrap_or(0) as i32,
-            matched: false,
-        })
-        .collect();
-    // Utterances hidden by the display cap — the footer discloses this (Copy all
-    // still exports every line). 0 when the whole transcript fits under the cap.
-    let overflow = utts.len().saturating_sub(TRANSCRIPT_DISPLAY_CAP) as i32;
+    let (lines, displayed, export) = transcript_content(utts, session_start, ru);
+    let overflow = i32::try_from(utts.len() - lines.len()).unwrap_or(i32::MAX);
     let session_id = session.map(|s| s.id.clone()).unwrap_or_default();
     // Drop any prior session's player + poll timer — the window is reused, so a
     // fresh open must not keep the previous session's audio playing (ТЗ2b).
     transcript_player::reset();
 
-    // Reuse if already open — repopulate (a reused window must show THIS session)
-    // and re-focus via the borrowed strong handle. Slint handles are NOT `Clone`,
-    // so the single strong handle stays in the slot and closures use weak handles.
-    if let Some(win) = slot.borrow().as_ref() {
-        win.global::<ui::Theme>()
-            .set_scheme(clamp_scheme(global_scheme()));
+    let populate = |win: &TranscriptWindow| {
         win.set_heading(SharedString::from(heading));
         win.set_empty(utts.is_empty());
         let model = Rc::new(VecModel::from(lines));
         win.set_lines(ModelRc::from(model.clone()));
         win.set_overflow_count(overflow);
-        wire_transcript_actions(win, &model, &utts_display, session_start, ru);
-        wire_transcript_player(win, &session_id, &model);
+        wire_transcript_actions(win, &model, Rc::new(export), ru);
+        wire_transcript_player(win, &session_id, &model, ru);
         wire_transcript_search(win, &model);
         wire_transcript_diarization(
             win,
@@ -1388,10 +1365,19 @@ pub(in super::super) fn open_transcript(
             rt_handle,
             &session_id,
             session_finished,
-            &utts_display,
+            displayed,
             &model,
             ru,
         );
+    };
+
+    // Reuse if already open — repopulate (a reused window must show THIS session)
+    // and re-focus via the borrowed strong handle. Slint handles are NOT `Clone`,
+    // so the single strong handle stays in the slot and closures use weak handles.
+    if let Some(win) = slot.borrow().as_ref() {
+        win.global::<ui::Theme>()
+            .set_scheme(clamp_scheme(global_scheme()));
+        populate(win);
         let _ = win.show();
         if let Ok(hwnd) = grab_hwnd(win.window()) {
             focus_window(hwnd);
@@ -1411,24 +1397,7 @@ pub(in super::super) fn open_transcript(
         .set_scheme(clamp_scheme(global_scheme()));
     win.global::<ui::Platform>()
         .set_is_macos(cfg!(target_os = "macos"));
-    win.set_heading(SharedString::from(heading));
-    win.set_empty(utts.is_empty());
-    let model = Rc::new(VecModel::from(lines));
-    win.set_lines(ModelRc::from(model.clone()));
-    win.set_overflow_count(overflow);
-    wire_transcript_actions(&win, &model, &utts_display, session_start, ru);
-    wire_transcript_player(&win, &session_id, &model);
-    wire_transcript_search(&win, &model);
-    wire_transcript_diarization(
-        &win,
-        store,
-        rt_handle,
-        &session_id,
-        session_finished,
-        &utts_display,
-        &model,
-        ru,
-    );
+    populate(&win);
 
     {
         let slot_c = slot.clone();
@@ -1450,33 +1419,8 @@ pub(in super::super) fn open_transcript(
             *slot_c.borrow_mut() = None;
         });
     }
-    {
-        let weak = win.as_weak();
-        win.on_drag_start_requested(move || {
-            if let Some(w) = weak.upgrade() {
-                #[cfg(target_os = "macos")]
-                let _ = slint_replay::native::window::begin_drag(w.window());
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_begin(hwnd);
-                }
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_drag_moved(move || {
-            if let Some(w) = weak.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_update(hwnd);
-                }
-            }
-        });
-    }
-    present_window_stealth_aware(&win, |hwnd| {
-        let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-        slint_replay::win32::set_round_corners(hwnd);
-        focus_window(hwnd);
-    });
+    wire_aux_drag!(win);
+    present_window_stealth_aware(&win, decorate_and_focus);
     *slot.borrow_mut() = Some(win);
 }
 
@@ -1524,6 +1468,10 @@ mod tests {
             );
             apply_voice_labels(&model, &utts, &diar, ru);
             assert_eq!(
+                model.row_data(0).unwrap().speaker.as_str(),
+                if ru { "Вы" } else { "You" }
+            );
+            assert_eq!(
                 model.row_data(1).unwrap().speaker.as_str(),
                 label(false, ru)
             );
@@ -1532,12 +1480,74 @@ mod tests {
         }
     }
 
+    #[test]
+    fn speaker_names_and_labels_follow_the_open_window() {
+        let audio = vec![Utterance {
+            session_id: "first".into(),
+            unix_ms: 0,
+            source: "system".into(),
+            text: String::new(),
+            audio_ms: Some(0),
+        }];
+        let mut d = Diarization {
+            session_id: "first".into(),
+            created_at_ms: 0,
+            num_speakers: 1,
+            model_id: "test".into(),
+            segments: vec![overlay_backend::persistence::DiarSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                speaker: 0,
+            }],
+            speaker_names: Default::default(),
+        };
+        assert!(!eligible_for_diarization(false, &audio, Some(3000)));
+        assert!(!eligible_for_diarization(true, &audio, None));
+        assert!(!eligible_for_diarization(true, &audio, Some(0)));
+        assert!(!eligible_for_diarization(true, &[], Some(3000)));
+        assert!(eligible_for_diarization(true, &audio, Some(3000)));
+        assert_eq!(
+            speaker_rows(&d, &audio, false)[0].label.as_str(),
+            "Speaker 1"
+        );
+        assert_eq!(
+            speaker_rows(&d, &audio, true)[0].label.as_str(),
+            "Говорящий 1"
+        );
+        assert!(!has_speaker_names(&d));
+        d.speaker_names.insert(0, "Alex".into());
+        assert!(has_speaker_names(&d));
+        assert_eq!(speaker_rows(&d, &audio, true)[0].label.as_str(), "Alex");
+    }
+
+    #[test]
+    fn completion_and_cancel_are_bound_to_the_published_job() {
+        let busy = AtomicBool::new(true);
+        let slot = Mutex::new(None);
+        assert_eq!(poll_completion(&slot, &busy), Poll::Pending);
+        *slot.lock().unwrap() = Some(42);
+        assert_eq!(poll_completion(&slot, &busy), Poll::Pending);
+        busy.store(false, Ordering::Release);
+        assert_eq!(poll_completion(&slot, &busy), Poll::Ready(Some(42)));
+        assert_eq!(poll_completion(&slot, &busy), Poll::Ready(None));
+        let job = DiarJobHandles {
+            slot: Arc::new(Mutex::new(None)),
+            progress: Arc::new(Mutex::new(None)),
+            session_id: "A".into(),
+            engine: DiarEngine::Nemotron3,
+            cancel: Arc::new(AtomicBool::new(false)),
+        };
+        job.cancel_for("B");
+        assert!(!job.cancel.load(Ordering::Acquire));
+        job.cancel_for("A");
+        assert!(job.cancel.load(Ordering::Acquire));
+    }
+
     /// Pins the one-job contract on a private atomic, so parallel tests never
     /// touch either process-global latch.
     #[test]
     fn diar_latch_is_a_single_job_gate() {
         let latch = AtomicBool::new(false);
-        assert!(!latch.load(Ordering::Acquire), "a fresh latch is free");
 
         let g1 = try_acquire_busy(&latch);
         assert!(g1.is_some(), "first acquire on a free latch must succeed");
@@ -1565,23 +1575,67 @@ mod tests {
 
     #[test]
     fn diar_failure_messages_are_distinct_and_non_empty() {
-        assert!(!DIAR_SAVE_FAILED_MSG.trim().is_empty());
-        assert!(!DIAR_RENAME_FAILED_MSG.trim().is_empty());
-        assert_ne!(DIAR_SAVE_FAILED_MSG, DIAR_RENAME_FAILED_MSG);
+        for ru in [true, false] {
+            assert!(!save_failure(ru).trim().is_empty());
+            assert!(!rename_failure(ru).trim().is_empty());
+            assert_ne!(save_failure(ru), rename_failure(ru));
+            assert_ne!(read_failure(ru), rename_failure(ru));
+        }
     }
 
     #[test]
     fn transcript_search_hits_case_insensitive_incl_cyrillic() {
-        let texts = [
-            "Обсудили бюджет на квартал",
-            "Потом про найм",
-            "Вернулись к БЮДЖЕТУ и срокам",
-        ];
+        let texts = VecModel::from(
+            [
+                "Обсудили бюджет на квартал",
+                "Потом про найм",
+                "Вернулись к БЮДЖЕТУ и срокам",
+                r"$\alpha$",
+            ]
+            .into_iter()
+            .map(|text| TranscriptLine {
+                text: text.into(),
+                display_text: slint_replay::math_display::normalize_math_display(text).into(),
+                ..TranscriptLine::default()
+            })
+            .collect::<Vec<_>>(),
+        );
+        assert_eq!(transcript_search_hits(&texts, "α"), vec![3]);
+        assert!(texts.row_data(3).unwrap().matched);
+        assert_eq!(transcript_search_hits(&texts, r"\alpha"), vec![3]);
         // Case-insensitive substring; Cyrillic folds → rows 0 and 2 match «бюджет».
         assert_eq!(transcript_search_hits(&texts, "бюджет"), vec![0, 2]);
         assert_eq!(transcript_search_hits(&texts, "  НАЙМ  "), vec![1]); // trims + folds case
         assert_eq!(transcript_search_hits(&texts, "xyz"), Vec::<usize>::new()); // no match
         assert_eq!(transcript_search_hits(&texts, "   "), Vec::<usize>::new()); // blank → none
+    }
+
+    #[test]
+    fn transcript_sorts_before_capping_and_exports_every_line() {
+        let mut utts = (0..=TRANSCRIPT_DISPLAY_CAP)
+            .map(|i| Utterance {
+                session_id: "s".into(),
+                unix_ms: (i as i64 + 10) * 1000,
+                source: "system".into(),
+                text: format!("row {i}"),
+                audio_ms: Some((i as i64 + 10) * 1000),
+            })
+            .collect::<Vec<_>>();
+        utts[1].audio_ms = None;
+        utts.last_mut().unwrap().audio_ms = Some(0);
+        let (lines, displayed, export) = transcript_content(&utts, Some(1_000), false);
+        assert_eq!(lines.len(), TRANSCRIPT_DISPLAY_CAP);
+        assert_eq!(displayed.len(), lines.len());
+        assert_eq!(lines[0].text.as_str(), "row 2000");
+        assert_eq!(lines[1].offset_label.as_str(), "00:09");
+        assert_eq!(displayed[1].audio_ms, None);
+        let all = tile_copy::format_transcript_for_copy(&export, None, None, true, false);
+        assert_eq!(all.lines().count(), utts.len());
+        assert!(all.ends_with("System: row 1999"));
+        let selected = std::collections::HashSet::from([0, 1]);
+        let copied =
+            tile_copy::format_transcript_for_copy(&export, None, Some(&selected), true, false);
+        assert_eq!(copied, "[00:00] System: row 2000\n[00:09] System: row 1");
     }
 
     #[test]

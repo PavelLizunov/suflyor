@@ -50,36 +50,8 @@ pub(in super::super) fn open_help(
         });
     }
     // Frameless drag (cursor-delta, same as Settings) — the header is the handle.
-    {
-        let weak = win.as_weak();
-        win.on_drag_start_requested(move || {
-            if let Some(w) = weak.upgrade() {
-                #[cfg(target_os = "macos")]
-                let _ = slint_replay::native::window::begin_drag(w.window());
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_begin(hwnd);
-                }
-            }
-        });
-        let weak_move = win.as_weak();
-        win.on_drag_moved(move || {
-            if let Some(w) = weak_move.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_update(hwnd);
-                }
-            }
-        });
-    }
-    present_window_stealth_aware(&win, |hwnd| {
-        // Keep these transient overlay windows out of the taskbar + Alt-Tab,
-        // like the bar/tiles — otherwise under stealth they leak an existence
-        // entry while open (content is WDA-hidden, but the window button isn't).
-        let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-        // OS-level rounded corners (opaque frameless window can't get them from
-        // an inner border-radius) — same as the archive window.
-        slint_replay::win32::set_round_corners(hwnd);
-        focus_window(hwnd);
-    });
+    wire_aux_drag!(win);
+    present_window_stealth_aware(&win, decorate_and_focus);
     *slot_ref.borrow_mut() = Some(win);
 }
 
@@ -107,10 +79,6 @@ pub(in super::super) fn open_palette(
     // ephemeral — spawned per F4 — so it just reads at construction).
     apply_scheme_palette(&win, global_scheme());
 
-    // Empty queries show the palette's search hint.
-    let initial = kb_to_palette_results(&kb::search("", 20));
-    win.set_results(slint::ModelRc::new(slint::VecModel::from(initial)));
-
     let weak_self_q = win.as_weak();
     win.on_query_changed(move |q| {
         let Some(p) = weak_self_q.upgrade() else {
@@ -132,26 +100,7 @@ pub(in super::super) fn open_palette(
 
     // Frameless drag — the new header owns the grab target; the close button
     // remains a sibling so pointer events never conflict.
-    {
-        let weak = win.as_weak();
-        win.on_drag_start_requested(move || {
-            if let Some(w) = weak.upgrade() {
-                #[cfg(target_os = "macos")]
-                let _ = slint_replay::native::window::begin_drag(w.window());
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_begin(hwnd);
-                }
-            }
-        });
-        let weak_move = win.as_weak();
-        win.on_drag_moved(move || {
-            if let Some(w) = weak_move.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_update(hwnd);
-                }
-            }
-        });
-    }
+    wire_aux_drag!(win);
 
     let s_ref = state.clone();
     let tiles_ref2 = tiles_ref.clone();
@@ -161,7 +110,7 @@ pub(in super::super) fn open_palette(
     win.on_result_activated(move |idx| {
         let Some(p) = weak_self.upgrade() else { return };
         let results = p.get_results();
-        let Some(result) = results_index(&results, idx) else {
+        let Some(result) = model_row_at(&results, idx) else {
             return;
         };
 
@@ -175,9 +124,7 @@ pub(in super::super) fn open_palette(
             &weak_overlay2,
         );
         // Close palette after activation.
-        if let Some(p) = weak_self.upgrade() {
-            let _ = p.hide();
-        }
+        let _ = p.hide();
         *palette_after.borrow_mut() = None;
     });
 
@@ -192,14 +139,6 @@ pub(in super::super) fn open_palette(
         slint_replay::win32::set_round_corners(hwnd);
     });
     *slot = Some(win);
-}
-
-fn results_index(model: &slint::ModelRc<PaletteResult>, idx: i32) -> Option<PaletteResult> {
-    use slint::Model;
-    if idx < 0 {
-        return None;
-    }
-    model.row_data(idx as usize)
 }
 
 /// Convert overlay_backend::kb::KBEntry rows into the Slint PaletteResult

@@ -7,11 +7,8 @@
 //! the installed models, runs the sidecar, parses `{num_speakers,segments}`, drops
 //! clusters that never attribute a line (the app's own read-aloud voice is recorded
 //! INTO system.wav; hold-music; pings), renumbers the survivors, and returns a
-//! [`Diarization`] for the UI thread to persist. `align_all` then maps each
-//! transcript line to a speaker at render time (both pure + unit-tested).
-//!
-//! The store is `!Sync` and lives on the UI thread, so the worker is handed the
-//! utterances as an owned slice and never touches the catalog.
+//! [`Diarization`] for the worker to persist through its own catalog handle.
+//! [`align_all_speakers`] maps transcript lines to speakers at render time.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -49,6 +46,37 @@ const MULTI_SPEAKER_MIN_OVERLAP_MS: i64 = 400;
 #[derive(Debug, Clone)]
 pub enum Progress {
     Step(String),
+}
+
+/// Deliver structured progress so a reopened window can use its current language.
+#[derive(Debug, Clone, Copy)]
+pub enum DetectionStep {
+    Nemotron,
+    Fixed,
+    Automatic(i32),
+}
+
+impl DetectionStep {
+    #[must_use]
+    pub fn message(self, ru: bool) -> String {
+        match (self, ru) {
+            (Self::Nemotron, true) => {
+                "NVIDIA Nemotron 3 определяет говорящих на GPU. При ошибке будет использован CPU."
+                    .into()
+            }
+            (Self::Nemotron, false) => {
+                "NVIDIA Nemotron 3 is detecting speakers on the GPU, with CPU fallback.".into()
+            }
+            (Self::Fixed, true) => "Определение говорящих…".into(),
+            (Self::Fixed, false) => "Detecting speakers…".into(),
+            (Self::Automatic(count), true) => {
+                format!("Подбор числа говорящих {count}/{AUTO_MAX_SPEAKERS}…")
+            }
+            (Self::Automatic(count), false) => {
+                format!("Estimating speaker count {count}/{AUTO_MAX_SPEAKERS}…")
+            }
+        }
+    }
 }
 
 /// The sidecar's stdout contract: `{"num_speakers":N,"segments":[{"s","e","sp"}]}`.
@@ -145,7 +173,7 @@ pub fn timeline_reliable(recording_ms: Option<i64>, utts: &[Utterance]) -> bool 
         .max()
         .unwrap_or(0);
     match recording_ms {
-        Some(rec) if wall > 0 => rec + TIMELINE_TOL_MS >= wall,
+        Some(rec) if wall > 0 => rec.saturating_add(TIMELINE_TOL_MS) >= wall,
         _ => true,
     }
 }
@@ -156,14 +184,36 @@ pub fn timeline_reliable(recording_ms: Option<i64>, utts: &[Utterance]) -> bool 
 /// generic line — so a screenshot can't leak a filesystem path.
 #[must_use]
 pub fn friendly_error(raw: &str) -> String {
+    friendly_error_localized(raw, true).to_string()
+}
+
+/// Only fixed labels are safe to show. The diagnostic can include a local path.
+#[must_use]
+pub fn friendly_error_localized(raw: &str, ru: bool) -> &'static str {
     if raw.contains("слишком длинная") {
-        "Запись длиннее 3 часов — определение говорящих недоступно.".to_string()
+        if ru {
+            "Запись длиннее 3 часов — определение говорящих недоступно."
+        } else {
+            "Speaker detection is unavailable for recordings longer than 3 hours."
+        }
     } else if raw.contains("Nemotron canceled") {
-        "Определение говорящих остановлено.".to_string()
+        if ru {
+            "Определение говорящих остановлено."
+        } else {
+            "Speaker detection canceled."
+        }
     } else if raw.contains("no speakers detected") {
-        "Речь не распознана — говорящие не найдены.".to_string()
+        if ru {
+            "Речь не распознана — говорящие не найдены."
+        } else {
+            "No speech or speakers detected."
+        }
     } else {
-        "Не удалось определить говорящих.".to_string()
+        if ru {
+            "Не удалось определить говорящих."
+        } else {
+            "Could not detect speakers."
+        }
     }
 }
 
@@ -199,13 +249,25 @@ pub fn run_diarization_with_engine(
     cancel: &std::sync::atomic::AtomicBool,
     on_progress: &impl Fn(Progress),
 ) -> Result<Diarization> {
+    detect_speakers(session_id, num_speakers, engine, utts, cancel, &|step| {
+        on_progress(Progress::Step(step.message(true)));
+    })
+}
+
+/// Run the chosen engine with language-independent progress notifications.
+pub fn detect_speakers(
+    session_id: &str,
+    num_speakers: i32,
+    engine: DiarEngine,
+    utts: &[Utterance],
+    cancel: &std::sync::atomic::AtomicBool,
+    on_progress: &impl Fn(DetectionStep),
+) -> Result<Diarization> {
     if engine == DiarEngine::Nemotron3 {
         let prepared = prepare_system_audio(session_id)?;
         let duration = crate::session_audio::system_recording_ms(session_id)
             .context("recording duration unavailable")?;
-        on_progress(Progress::Step(
-            "NVIDIA Nemotron 3: определение говорящих (GPU, затем CPU при ошибке)…".into(),
-        ));
+        on_progress(DetectionStep::Nemotron);
         let (segments, count, model_id) =
             crate::nemotron_diar::diarize(&prepared.wav, duration, cancel)?;
         return Ok(Diarization {
@@ -230,7 +292,7 @@ pub fn run_diarization_with_engine(
     let exe = diarization_exe_path();
     let windows = system_windows(utts);
     let (segments, real_speakers) = if num_speakers > 0 {
-        on_progress(Progress::Step("Определение говорящих…".to_string()));
+        on_progress(DetectionStep::Fixed);
         let pass = Instant::now();
         let stdout = run_sidecar(&exe, wav, &seg, &emb, num_speakers)?;
         log::info!(
@@ -243,9 +305,7 @@ pub fn run_diarization_with_engine(
     } else {
         let mut best = None;
         for count in AUTO_MIN_SPEAKERS..=AUTO_MAX_SPEAKERS {
-            on_progress(Progress::Step(format!(
-                "Автоподбор говорящих: {count}/{AUTO_MAX_SPEAKERS}…"
-            )));
+            on_progress(DetectionStep::Automatic(count));
             let pass = Instant::now();
             let stdout = run_sidecar(&exe, wav, &seg, &emb, count)?;
             log::info!(
@@ -522,11 +582,11 @@ fn system_windows(utts: &[Utterance]) -> Vec<(usize, i64, i64)> {
     let mut out = Vec::with_capacity(sys.len());
     for k in 0..sys.len() {
         let (idx, start) = sys[k];
-        let capped = start + WINDOW_CAP_MS;
+        let capped = start.saturating_add(WINDOW_CAP_MS);
         let end = sys
             .get(k + 1)
             .map_or(capped, |&(_, next)| next.min(capped))
-            .max(start + 1);
+            .max(start.saturating_add(1));
         out.push((idx, start, end));
     }
     out
@@ -538,7 +598,9 @@ fn max_overlap_speaker(start_ms: i64, end_ms: i64, segments: &[DiarSegment]) -> 
     let mut best: Option<i32> = None;
     let mut best_ov: i64 = 0;
     for s in segments {
-        let ov = end_ms.min(s.end_ms) - start_ms.max(s.start_ms);
+        let ov = end_ms
+            .min(s.end_ms)
+            .saturating_sub(start_ms.max(s.start_ms));
         if ov > best_ov {
             best_ov = ov;
             best = Some(s.speaker);
@@ -553,12 +615,14 @@ fn max_overlap_speaker(start_ms: i64, end_ms: i64, segments: &[DiarSegment]) -> 
 fn overlap_speakers(start_ms: i64, end_ms: i64, segments: &[DiarSegment]) -> Vec<i32> {
     let mut overlaps = Vec::<(i32, i64)>::new();
     for segment in segments {
-        let overlap = end_ms.min(segment.end_ms) - start_ms.max(segment.start_ms);
+        let overlap = end_ms
+            .min(segment.end_ms)
+            .saturating_sub(start_ms.max(segment.start_ms));
         if overlap <= 0 {
             continue;
         }
         if let Some((_, total)) = overlaps.iter_mut().find(|(id, _)| *id == segment.speaker) {
-            *total += overlap;
+            *total = total.saturating_add(overlap);
         } else {
             overlaps.push((segment.speaker, overlap));
         }
@@ -691,6 +755,17 @@ mod tests {
         let g = friendly_error("open C:\\Users\\bob\\recordings\\x\\system.wav: not found");
         assert_eq!(g, "Не удалось определить говорящих.");
         assert!(!g.contains("bob"));
+        assert_eq!(
+            friendly_error_localized("failed to read /private/test", false),
+            "Could not detect speakers."
+        );
+        assert_eq!(
+            friendly_error_localized("Nemotron canceled", false),
+            "Speaker detection canceled."
+        );
+        assert!(friendly_error_localized("слишком длинная", false).contains("3 hours"));
+        assert!(DetectionStep::Automatic(3).message(false).contains("3/6"));
+        assert!(DetectionStep::Fixed.message(false).contains("Detecting"));
     }
 
     #[test]
@@ -710,6 +785,17 @@ mod tests {
         assert_eq!(overlap_speakers(0, 1800, &segs), vec![0, 1]);
         assert_eq!(overlap_speakers(1000, 2000, &segs), vec![1]);
         assert_eq!(overlap_speakers(1900, 2100, &segs), vec![2]);
+    }
+
+    #[test]
+    fn invalid_extreme_offsets_do_not_wrap_into_the_recording() {
+        let audio = [utt("system", Some(i64::MAX))];
+        let malformed = [seg(i64::MIN, i64::MIN + 1, 0)];
+        assert_eq!(align_all(&audio, &malformed), vec![None]);
+        assert_eq!(
+            align_all_speakers(&audio, &malformed),
+            vec![Vec::<i32>::new()]
+        );
     }
 
     #[test]

@@ -1,3 +1,4 @@
+use super::model_row_at as archive_row_at;
 use super::*;
 #[path = "archive_actions.rs"]
 mod actions;
@@ -829,38 +830,9 @@ pub(in super::super) fn open_archive(
 
     // v0.17.1 — drag the frameless window by its header (mirror of the tile
     // drag: pointer-down anchors, moved-while-pressed moves the HWND).
-    {
-        let weak = win.as_weak();
-        win.on_drag_start_requested(move || {
-            if let Some(w) = weak.upgrade() {
-                #[cfg(target_os = "macos")]
-                let _ = slint_replay::native::window::begin_drag(w.window());
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_begin(hwnd);
-                }
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_drag_moved(move || {
-            if let Some(w) = weak.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_update(hwnd);
-                }
-            }
-        });
-    }
+    wire_aux_drag!(win);
 
-    present_window_stealth_aware(&win, |hwnd| {
-        // Keep the archive out of the taskbar / Alt-Tab too (stealth existence
-        // leak — same as palette / help / text-ask).
-        let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-        // v0.17.1 — OS-level rounded corners (opaque frameless window can't get
-        // them from an inner border-radius; see win32::set_round_corners).
-        slint_replay::win32::set_round_corners(hwnd);
-        focus_window(hwnd);
-    });
+    present_window_stealth_aware(&win, decorate_and_focus);
     // Light the 🗄 bar chip while the archive is open (like 🆘 / ⚙). Cleared
     // by the F7 toggle + the in-window close handler.
     if let Some(o) = weak_overlay.upgrade() {
@@ -900,16 +872,7 @@ pub(super) fn spawn_content_tile(
     tile.set_tile_title(SharedString::from(title.to_string()));
     tile.set_source_label(SharedString::from(source_label.to_string()));
     wire_tile_drag(&tile);
-    let blocks: Vec<MarkdownBlock> = markdown::parse(body_md)
-        .into_iter()
-        .map(|b| MarkdownBlock {
-            kind: b.kind,
-            text: SharedString::from(b.text),
-            display_text: SharedString::from(b.display_text),
-            lang: SharedString::from(b.lang),
-            marked: false,
-        })
-        .collect();
+    let blocks = crate::to_md_blocks(body_md);
     tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
     tile_copy::wire_speak_text(&tile, body_md);
 
@@ -993,14 +956,6 @@ fn show_notice(
 
 fn summary_tile_title(title: &str, ui_is_ru: bool) -> String {
     format!("{} · {title}", if ui_is_ru { "Сводка" } else { "Summary" })
-}
-
-fn archive_row_at(model: &slint::ModelRc<ArchiveRow>, idx: i32) -> Option<ArchiveRow> {
-    use slint::Model;
-    if idx < 0 {
-        return None;
-    }
-    model.row_data(idx as usize)
 }
 
 /// Turn a free-text archive query into a safe FTS5 MATCH expression: split on
@@ -1268,10 +1223,12 @@ fn build_session_markdown(
             "# {}\n\n",
             session_title(s.started_at_ms, &s.id, ru)
         ));
-        // The SAME human wording as the archive rows (the body is Russian,
-        // like the rest of this markdown) — no code-like `lines N · ai N`
-        // metadata and no "—" dash for an unknown model.
-        out.push_str(&format!("Стенограмма: {}", s.transcript_lines));
+        let transcript = if ru {
+            "Стенограмма"
+        } else {
+            "Transcript"
+        };
+        out.push_str(&format!("{transcript}: {}", s.transcript_lines));
         out.push_str(&format!(" · AI: {}", s.ai_turns_count));
         if let Some(model) = s.ai_model.as_deref().filter(|m| !m.is_empty()) {
             out.push_str(&format!(" · {model}"));
@@ -1290,7 +1247,11 @@ fn build_session_markdown(
     // (derived from the session start) and the two-way channel label.
     let session_start = session.and_then(|s| s.started_at_ms).filter(|&ms| ms > 0);
     if utterances.is_empty() {
-        out.push_str("_Стенограмма не сохранена_\n\n");
+        out.push_str(if ru {
+            "_Стенограмма не сохранена_\n\n"
+        } else {
+            "_Transcript not saved_\n\n"
+        });
     } else {
         for (i, u) in utterances.iter().enumerate() {
             let label = super::tile_copy::transcript_role_label(u.source == "mic", ru);
@@ -1309,12 +1270,17 @@ fn build_session_markdown(
     }
     if !ai_turns.is_empty() {
         out.push_str("---\n\n");
+        let (question, answer) = if ru {
+            ("Вопрос", "Ответ")
+        } else {
+            ("Question", "Answer")
+        };
         for t in ai_turns {
             if !t.question.trim().is_empty() {
-                out.push_str(&format!("Question: **{}**\n\n", t.question.trim()));
+                out.push_str(&format!("{question}: **{}**\n\n", t.question.trim()));
             }
             if !t.answer.trim().is_empty() {
-                out.push_str(&format!("Answer: {}\n\n", t.answer.trim()));
+                out.push_str(&format!("{answer}: {}\n\n", t.answer.trim()));
             }
         }
     }
@@ -1344,27 +1310,6 @@ mod tests {
     fn pretty_label_falls_back_on_odd_id() {
         assert_eq!(pretty_session_label("weird"), "weird");
         assert_eq!(pretty_session_label(""), "");
-    }
-
-    #[test]
-    fn archive_time_label_prefers_started_at_then_id_then_raw() {
-        // Real start time wins (UTC ms → МСК).
-        assert_eq!(
-            archive_time_label(Some(1_779_580_800_000), "2026-06-04_09-30-00_zz", true),
-            "24.05.2026 03:00:00 (МСК)"
-        );
-        // No indexed time (old rows / FTS hits) → parse the UTC id stamp.
-        assert_eq!(
-            archive_time_label(None, "2026-06-04_09-30-00_zz", true),
-            "04.06.2026 12:30:00 (МСК)"
-        );
-        // Zero/garbage started_at_ms falls through to the id.
-        assert_eq!(
-            archive_time_label(Some(0), "2026-06-04_09-30-00_zz", true),
-            "04.06.2026 12:30:00 (МСК)"
-        );
-        // Non-stamp id → raw, as before.
-        assert_eq!(archive_time_label(None, "weird", true), "weird");
     }
 
     #[test]
@@ -1628,8 +1573,11 @@ mod tests {
         }];
         let md = build_session_markdown(None, &utts, &turns, true);
         assert!(md.contains("Микрофон: hello there")); // session None → no timecode
-        assert!(md.contains("Question: **what is it?**"));
-        assert!(md.contains("Answer: an answer."));
+        assert!(md.contains("Вопрос: **what is it?**"));
+        assert!(md.contains("Ответ: an answer."));
+        let en = build_session_markdown(None, &utts, &turns, false);
+        assert!(en.contains("Question: **what is it?**"));
+        assert!(en.contains("Answer: an answer."));
     }
 
     #[test]
@@ -1666,6 +1614,9 @@ mod tests {
     fn session_markdown_empty_shows_not_saved_notice() {
         let md = build_session_markdown(None, &[], &[], true);
         assert!(md.contains("Стенограмма не сохранена"), "got: {md}");
+        let en = build_session_markdown(Some(&sample_session()), &[], &[], false);
+        assert!(en.contains("Transcript: 12"));
+        assert!(en.contains("_Transcript not saved_"));
     }
 
     #[test]

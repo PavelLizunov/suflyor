@@ -9,8 +9,8 @@
 //! for a seek-bar / active-line highlight). The mapping (ms ↔ sample, clamp) is
 //! the pure, unit-tested `session_audio::{sample_for_ms, ms_for_sample}`.
 //!
-//! SECURITY: playback is LOCAL output only — no network egress — so it is safe
-//! under stealth / screen-share, like the clipboard copy.
+//! Playback goes to the local output device. A screen share that captures
+//! system audio can still transmit it, even when the window is hidden.
 
 use overlay_backend::session_audio::{ms_for_sample, sample_for_ms};
 use rodio::{DeviceSinkBuilder, MixerDeviceSink, Player};
@@ -121,8 +121,7 @@ impl StretchSource {
 
     /// Refill `out` with the next stretched chunk (crossfading the boundary against the
     /// previous chunk's withheld tail), or emit the withheld tail once at input EOF.
-    /// Returns false only when fully drained. A stretch error degrades to silence for
-    /// that chunk (`unwrap_or_default`) rather than crashing the audio thread.
+    /// Returns false when drained. A stretch error skips that chunk.
     fn refill(&mut self) -> bool {
         loop {
             let mut inbuf = Vec::with_capacity(self.prev_in_tail.len() + WSOLA_CHUNK);
@@ -206,17 +205,14 @@ impl rodio::Source for StretchSource {
 
 /// A loaded, controllable playback of one session's mixed PCM.
 pub(crate) struct TranscriptPlayer {
-    // Held ONLY to keep the audio device open — dropping it stops all playback —
-    // so it is never read after construction.
-    #[allow(dead_code)]
+    // Keeps the device open and supplies the mixer on every source replacement.
     stream: MixerDeviceSink,
     player: Player,
     pcm: Arc<[i16]>,
     sample_rate: u32,
     /// Sample the current source started at (set on (re)start / seek).
     origin_sample: usize,
-    /// `Some(t0)` while playing — position = origin + t0.elapsed()*sr*speed; `None`
-    /// when paused (frozen at `cursor_sample`).
+    /// The source clock can outlive playback at EOF. A paused player has no clock.
     play_started: Option<Instant>,
     /// Frozen position while paused, and the resume point.
     cursor_sample: usize,
@@ -235,9 +231,31 @@ fn samples_advanced(elapsed_secs: f64, sample_rate: u32, speed: f32) -> usize {
     (elapsed_secs * f64::from(sample_rate) * f64::from(speed)) as usize
 }
 
+enum PlaybackAction {
+    Play,
+    Seek(usize),
+    PlayLine(usize),
+    ChangeSpeed(f32),
+}
+
+impl PlaybackAction {
+    /// Only an explicit Play can restart a finished recording. Dragging the
+    /// slider preserves the audible state, even when a clock survives EOF.
+    fn target(&self, current: usize, total: usize, clock_running: bool) -> (usize, bool) {
+        let playing = clock_running && current < total;
+        let (sample, requested) = match *self {
+            Self::Play => (if current >= total { 0 } else { current }, true),
+            Self::Seek(sample) => (sample, playing),
+            Self::PlayLine(sample) => (sample, true),
+            Self::ChangeSpeed(_) => (current, playing),
+        };
+        (sample.min(total), requested && sample < total)
+    }
+}
+
 impl TranscriptPlayer {
     /// Build a player for already-mixed PCM. Errors if there is no default audio
-    /// device (the caller then leaves the mini-player hidden).
+    /// device. The caller shows a playback error and allows a retry.
     pub(crate) fn new(pcm: Vec<i16>, sample_rate: u32) -> anyhow::Result<Self> {
         let mut stream = DeviceSinkBuilder::open_default_sink()?;
         stream.log_on_drop(false);
@@ -263,10 +281,11 @@ impl TranscriptPlayer {
     /// Live position in samples (clamped to total).
     fn position_sample(&self) -> usize {
         let s = match self.play_started {
-            Some(t0) => {
-                self.origin_sample
-                    + samples_advanced(t0.elapsed().as_secs_f64(), self.sample_rate, self.speed)
-            }
+            Some(t0) => self.origin_sample.saturating_add(samples_advanced(
+                t0.elapsed().as_secs_f64(),
+                self.sample_rate,
+                self.speed,
+            )),
             None => self.cursor_sample,
         };
         s.min(self.total())
@@ -288,7 +307,7 @@ impl TranscriptPlayer {
     }
 
     pub(crate) fn has_queued_audio(&self) -> bool {
-        !self.player.empty()
+        self.cursor_sample < self.total() && !self.player.empty()
     }
 
     /// Replace the source with one starting at sample `from` and reset the cursor.
@@ -323,23 +342,30 @@ impl TranscriptPlayer {
         self.cursor_sample = from;
     }
 
-    /// Start or resume playback. At/after the end → restart from the beginning.
-    pub(crate) fn play(&mut self) {
-        // Sync the cursor to the LIVE position first: a clip that reached its
-        // natural end leaves `cursor_sample` at the last source's START (it is not
-        // advanced while playing), so without this the end check below would miss
-        // and we'd resume from that stale point instead of restarting from 0.
-        self.cursor_sample = self.position_sample();
-        let from = if self.cursor_sample >= self.total() {
-            0
+    fn apply(&mut self, action: PlaybackAction) {
+        // Read the current position at the old speed before changing the clock.
+        let (sample, play) = action.target(
+            self.position_sample(),
+            self.total(),
+            self.play_started.is_some(),
+        );
+        if let PlaybackAction::ChangeSpeed(rate) = action {
+            self.speed = rate.clamp(0.5, 3.0);
+        }
+        if play {
+            self.load_from(sample);
+            self.player.play();
+            self.play_started = Some(Instant::now());
         } else {
-            self.cursor_sample
-        };
-        // A fresh source from the cursor keeps origin/position in lockstep with the
-        // audio (no drift between the sink's internal cursor and our clock).
-        self.load_from(from);
-        self.player.play();
-        self.play_started = Some(Instant::now());
+            self.player.pause();
+            self.play_started = None;
+            self.cursor_sample = sample;
+            self.origin_sample = sample;
+        }
+    }
+
+    pub(crate) fn play(&mut self) {
+        self.apply(PlaybackAction::Play);
     }
 
     /// Halt playback, freezing the cursor at the current position.
@@ -362,31 +388,11 @@ impl TranscriptPlayer {
     /// A timecode past the end clamps to the end (via `sample_for_ms`).
     pub(crate) fn seek_ms(&mut self, ms: i64) {
         let sample = sample_for_ms(ms, self.sample_rate, self.total());
-        if self.play_started.is_some() {
-            self.load_from(sample);
-            self.player.play();
-            self.play_started = Some(Instant::now());
-        } else {
-            self.cursor_sample = sample;
-            self.origin_sample = sample;
-        }
+        self.apply(PlaybackAction::Seek(sample));
     }
 
-    /// Set the playback rate (clamped 0.5–3.0×). While playing, the elapsed time so
-    /// far was clocked at the OLD rate, so we re-anchor: freeze the live position,
-    /// then reload from there at the new rate (load_from resets origin + restarts the
-    /// clock). Paused → just store it; the next play()/load_from applies it.
     pub(crate) fn set_speed(&mut self, speed: f32) {
-        let speed = speed.clamp(0.5, 3.0);
-        let cur = self.position_sample();
-        self.speed = speed;
-        if self.play_started.is_some() {
-            self.load_from(cur);
-            self.player.play();
-            self.play_started = Some(Instant::now());
-        } else {
-            self.cursor_sample = cur;
-        }
+        self.apply(PlaybackAction::ChangeSpeed(speed));
     }
 
     /// Set the output gain (clamped 0–3×, matching the UI slider max; >1 boosts quiet
@@ -422,7 +428,7 @@ pub(crate) fn reset() {
 }
 
 /// Lazily load the player for `session_id`'s mixed recording. Returns false when
-/// there is no audio (recordings absent/unreadable) so the caller hides controls.
+/// the recording or output device is unavailable. The caller reports failure.
 pub(crate) fn ensure(session_id: &str) -> bool {
     PLAYER.with(|p| {
         if p.borrow().is_some() {
@@ -434,13 +440,13 @@ pub(crate) fn ensure(session_id: &str) -> bool {
                     *p.borrow_mut() = Some(player);
                     true
                 }
-                Err(e) => {
-                    eprintln!("[overlay-host] transcript player init failed: {e}");
+                Err(_) => {
+                    log::warn!("transcript player init failed");
                     false
                 }
             },
-            Err(error) => {
-                log::warn!("transcript recording could not load: {error}");
+            Err(_) => {
+                log::warn!("transcript recording could not load");
                 false
             }
         }
@@ -465,15 +471,12 @@ pub(crate) fn toggle() {
     });
 }
 
-/// Seek to a session-relative offset (ms) and ensure playback is running
-/// (click-on-line). No-op if no player is loaded.
+/// Play from a line within the recording. A later line stops at the end.
 pub(crate) fn seek_and_play(ms: i64) {
     PLAYER.with(|p| {
         if let Some(pl) = p.borrow_mut().as_mut() {
-            pl.seek_ms(ms);
-            if !pl.is_playing() {
-                pl.play();
-            }
+            let sample = sample_for_ms(ms, pl.sample_rate, pl.total());
+            pl.apply(PlaybackAction::PlayLine(sample));
         }
     });
 }
@@ -482,9 +485,8 @@ pub(crate) fn seek_and_play(ms: i64) {
 pub(crate) fn seek_fraction(frac: f32) {
     PLAYER.with(|p| {
         if let Some(pl) = p.borrow_mut().as_mut() {
-            let total = pl.total_ms();
-            let ms = (f64::from(frac.clamp(0.0, 1.0)) * total as f64) as i64;
-            pl.seek_ms(ms);
+            let sample = (f64::from(frac.clamp(0.0, 1.0)) * pl.total() as f64) as usize;
+            pl.apply(PlaybackAction::Seek(sample));
         }
     });
 }
@@ -536,6 +538,22 @@ mod tests {
 
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn seek_keeps_pause_at_eof_and_only_play_restarts() {
+        use PlaybackAction::*;
+        assert_eq!(Seek(30).target(0, 100, false), (30, false));
+        assert_eq!(Play.target(30, 100, false), (30, true));
+        assert_eq!(Seek(30).target(75, 100, true), (30, true));
+        assert_eq!(Seek(30).target(100, 100, true), (30, false));
+        assert_eq!(ChangeSpeed(2.0).target(100, 100, true), (100, false));
+        assert_eq!(Seek(100).target(80, 100, true), (100, false));
+        assert_eq!(PlayLine(101).target(80, 100, true), (100, false));
+        assert_eq!(PlayLine(100).target(0, 100, false), (100, false));
+        assert_eq!(PlayLine(20).target(100, 100, true), (20, true));
+        assert_eq!(Play.target(100, 100, true), (0, true));
+        assert_eq!(Play.target(0, 0, false), (0, false));
+    }
 
     #[test]
     fn speed_scales_playback_advance() {

@@ -306,19 +306,51 @@ impl Store {
         Ok(())
     }
 
+    /// A long-running job may only replace the exact row the user reviewed.
+    /// Reserve the writer before comparing so even a concurrent rename survives.
+    pub fn put_diarization_if_unchanged(
+        &self,
+        result: &Diarization,
+        expected: Option<&Diarization>,
+    ) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(
+            &self.conn,
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .context("begin diarization update")?;
+        if self.get_diarization(&result.session_id)?.as_ref() != expected {
+            anyhow::bail!("speaker data changed during update");
+        }
+        self.put_diarization(result)?;
+        tx.commit().context("commit diarization update")
+    }
+
     /// Rename one display speaker (or clear it with an empty/blank `name`), leaving
     /// the segments untouched. No-op if the session has no diarization row.
     pub fn rename_speaker(&self, session_id: &str, speaker: i32, name: &str) -> Result<()> {
-        let Some(mut d) = self.get_diarization(session_id)? else {
+        let Some(d) = self.get_diarization(session_id)? else {
             return Ok(());
         };
+        self.rename_displayed_speaker(&d, speaker, name).map(drop)
+    }
+
+    /// Return the committed state directly. A second read could fail or see a
+    /// different run whose speaker indices no longer identify the same people.
+    pub fn rename_displayed_speaker(
+        &self,
+        displayed: &Diarization,
+        speaker: i32,
+        name: &str,
+    ) -> Result<Diarization> {
+        let mut d = displayed.clone();
         let name = name.trim();
         if name.is_empty() {
             d.speaker_names.remove(&speaker);
         } else {
             d.speaker_names.insert(speaker, name.to_string());
         }
-        self.put_diarization(&d)
+        self.put_diarization_if_unchanged(&d, Some(displayed))?;
+        Ok(d)
     }
 
     /// v0.22.x — recompute each session's headline `ai_model` from the model its
@@ -1513,6 +1545,15 @@ mod tests {
         assert_eq!(got.speaker_names.get(&1).map(String::as_str), Some("Тимур"));
         assert_eq!(got.segments, d.segments);
 
+        // Neither a missed initial read nor a late result may erase a rename.
+        assert!(store.put_diarization_if_unchanged(&d, None).is_err());
+        assert!(store.put_diarization_if_unchanged(&d, Some(&d)).is_err());
+        assert!(store.rename_displayed_speaker(&d, 0, "late").is_err());
+        assert_eq!(store.get_diarization("s1").unwrap().unwrap(), got);
+        let edited = store.rename_displayed_speaker(&got, 1, "  Alex  ").unwrap();
+        assert_eq!(edited.speaker_names[&1], "Alex");
+        assert_eq!(store.get_diarization("s1").unwrap().unwrap(), edited);
+
         // Blank name clears the rename.
         store.rename_speaker("s1", 1, "   ").unwrap();
         assert!(store
@@ -1539,5 +1580,15 @@ mod tests {
 
         // Rename on a session with no diarization is a silent no-op.
         store.rename_speaker("missing", 0, "X").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE diarization SET speaker_names_json = 'malformed'",
+                [],
+            )
+            .unwrap();
+        assert!(store.get_diarization("s1").is_err());
+        assert!(store.put_diarization_if_unchanged(&d, None).is_err());
+        assert!(store.get_diarization("s1").is_err());
     }
 }

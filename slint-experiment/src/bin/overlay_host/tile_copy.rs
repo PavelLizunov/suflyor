@@ -325,9 +325,17 @@ pub(crate) fn wire_code_copy(tile: &TileWindow) {
 /// Persist an explicitly approved note exactly as the user confirmed it. Only
 /// outer whitespace is trimmed; internal whitespace, newlines, table rows,
 /// identifiers, and repeated words are data and must not be rewritten later.
-pub(crate) fn insert_approved_note(text: &str) {
-    if let Some(verbatim) = approved_note_text(text) {
-        let _ = store_note(verbatim, None, "none");
+/// An empty confirmation dismisses the editor without writing. Keep the
+/// editor open, including all marks and edits, when storage rejects the note.
+#[must_use]
+pub(crate) fn insert_approved_note(text: &str) -> bool {
+    finish_approved_note(text, |note| store_note(note, None, "none"))
+}
+
+fn finish_approved_note(text: &str, insert: impl FnOnce(&str) -> Option<i64>) -> bool {
+    match approved_note_text(text) {
+        None => true,
+        Some(note) => insert(note).is_some(),
     }
 }
 
@@ -453,10 +461,13 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
             };
             // Single mark → the (possibly edited) buffer. Multiple → ONE joined record.
             // Keep block boundaries: they may be rows of a table or list.
-            if t.get_marked_count() == 1 {
-                insert_approved_note(t.get_capture_text().as_str());
+            let finished = if t.get_marked_count() == 1 {
+                insert_approved_note(t.get_capture_text().as_str())
             } else {
-                insert_approved_note(&join_marked_text(vm));
+                insert_approved_note(&join_marked_text(vm))
+            };
+            if !finished {
+                return;
             }
             clear_all_marks(vm);
             t.set_marked_count(0);
@@ -566,7 +577,9 @@ pub(crate) fn wire_block_capture(tile: &TileWindow) {
         let weak = tile.as_weak();
         tile.on_save_capture(move || {
             let Some(t) = weak.upgrade() else { return };
-            insert_approved_note(t.get_capture_text().as_str());
+            if !insert_approved_note(t.get_capture_text().as_str()) {
+                return;
+            }
             t.set_capture_pending(false);
             t.set_capture_text(SharedString::default());
         });
@@ -1161,6 +1174,22 @@ mod copy_tests {
             join_marked_text(&vm),
             "Имя: z14-4443-backup\nПодсеть: 10.255.28.96/27\nIP: 10.255.28.116"
         );
+    }
+
+    #[test]
+    fn approved_note_waits_for_a_successful_write_or_empty_confirmation() {
+        let edited = "  revised  line\nnext ";
+        assert!(!finish_approved_note(edited, |_| None));
+        assert!(finish_approved_note(edited, |note| {
+            assert_eq!(note, "revised  line\nnext");
+            Some(42)
+        }));
+        let mut called = false;
+        assert!(finish_approved_note("    ", |_| {
+            called = true;
+            None
+        }));
+        assert!(!called);
     }
 
     #[test]
