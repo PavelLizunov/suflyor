@@ -71,12 +71,12 @@ pub(super) fn request_body(
                 .iter()
                 .filter(|message| message.role != "system")
                 .map(|message| {
-                    Ok(json!({
+                    json!({
                         "role": message.role,
                         "content": openai_content(&message.content),
-                    }))
+                    })
                 })
-                .collect::<Result<Vec<_>>>()?;
+                .collect::<Vec<_>>();
             let mut body = json!({
                 "model": model,
                 "input": input,
@@ -195,6 +195,48 @@ fn parse_data_url(url: &str) -> Result<(&str, &str)> {
     Ok((media_type, data))
 }
 
+fn provider_error(value: &Value) -> bool {
+    value.get("error").is_some_and(|error| !error.is_null())
+        || value["type"] == "error"
+        || matches!(value["status"].as_str(), Some("failed" | "cancelled"))
+}
+
+fn incomplete_reason(response: &Value) -> String {
+    response
+        .pointer("/incomplete_details/reason")
+        .and_then(Value::as_str)
+        .filter(|reason| !reason.is_empty())
+        .unwrap_or("length")
+        .to_string()
+}
+
+fn response_text_parts(value: &Value) -> impl Iterator<Item = &str> {
+    value
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|item| item.get("content").and_then(Value::as_array))
+        .flatten()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+}
+
+/// A terminal snapshot may repeat the streamed answer or supply its missing
+/// tail. With multiple text parts we cannot tell which one a delta belongs to.
+pub(super) fn snapshot_suffix(response: &Value, streamed: &str) -> Option<String> {
+    let mut parts = response_text_parts(response);
+    let suffix = if streamed.is_empty() {
+        parts.collect::<String>()
+    } else {
+        let first = parts.next()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        first.strip_prefix(streamed)?.to_string()
+    };
+    (!suffix.is_empty()).then_some(suffix)
+}
+
 pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamEvent {
     match protocol {
         AiProtocol::OpenAiCompatible => {
@@ -222,7 +264,7 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
                 completion_tokens: value
                     .pointer("/usage/completion_tokens")
                     .and_then(Value::as_u64),
-                failed: false,
+                failed: provider_error(value),
             }
         }
         AiProtocol::OpenAiResponses => {
@@ -246,7 +288,7 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
                 done: if kind == "response.completed" {
                     Some("stop".to_string())
                 } else if kind == "response.incomplete" {
-                    Some("length".to_string())
+                    Some(incomplete_reason(value.get("response").unwrap_or(value)))
                 } else {
                     None
                 },
@@ -255,7 +297,9 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
                     .pointer("/response/usage/output_tokens")
                     .or_else(|| value.pointer("/usage/output_tokens"))
                     .and_then(Value::as_u64),
-                failed: kind == "response.failed" || kind == "error",
+                failed: matches!(kind, "response.failed" | "response.cancelled")
+                    || provider_error(value)
+                    || value.get("response").is_some_and(provider_error),
             }
         }
         AiProtocol::AnthropicMessages => {
@@ -293,7 +337,7 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
                     .pointer("/usage/output_tokens")
                     .or_else(|| value.pointer("/message/usage/output_tokens"))
                     .and_then(Value::as_u64),
-                failed: kind == "error",
+                failed: provider_error(value),
             }
         }
         AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => ParsedStreamEvent {
@@ -307,11 +351,36 @@ pub(super) fn parse_stream(protocol: AiProtocol, value: &Value) -> ParsedStreamE
     }
 }
 
+#[derive(Debug)]
+pub(super) struct InvalidCompletion;
+
+impl std::fmt::Display for InvalidCompletion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AI provider returned an invalid or failed completion")
+    }
+}
+
+impl std::error::Error for InvalidCompletion {}
+
 pub(super) fn parse_completion(
     protocol: AiProtocol,
     value: &Value,
     elapsed_secs: f64,
-) -> (String, TokenUsage) {
+) -> Result<(String, TokenUsage)> {
+    let valid = match protocol {
+        AiProtocol::OpenAiCompatible => value
+            .pointer("/choices/0/message")
+            .is_some_and(Value::is_object),
+        AiProtocol::OpenAiResponses => {
+            value["output"].is_array()
+                && !matches!(value["status"].as_str(), Some("queued" | "in_progress"))
+        }
+        AiProtocol::AnthropicMessages => value["content"].is_array(),
+        AiProtocol::CodexSubscription | AiProtocol::SubscriptionAnswers => false,
+    };
+    if !valid || provider_error(value) {
+        return Err(InvalidCompletion.into());
+    }
     let (text, input, output, finish_reason, server_tps) = match protocol {
         AiProtocol::OpenAiCompatible => (
             value
@@ -338,15 +407,7 @@ pub(super) fn parse_completion(
                 .and_then(Value::as_f64),
         ),
         AiProtocol::OpenAiResponses => (
-            value
-                .get("output")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|item| item.get("content").and_then(Value::as_array))
-                .flatten()
-                .filter_map(|part| part.get("text").and_then(Value::as_str))
-                .collect::<String>(),
+            response_text_parts(value).collect::<String>(),
             value
                 .pointer("/usage/input_tokens")
                 .and_then(Value::as_u64)
@@ -356,11 +417,7 @@ pub(super) fn parse_completion(
                 .and_then(Value::as_u64)
                 .unwrap_or(0),
             if value.get("status").and_then(Value::as_str) == Some("incomplete") {
-                value
-                    .pointer("/incomplete_details/reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("length")
-                    .to_string()
+                incomplete_reason(value)
             } else {
                 "stop".to_string()
             },
@@ -403,7 +460,7 @@ pub(super) fn parse_completion(
                 0.0
             }
         });
-    (
+    Ok((
         text,
         TokenUsage {
             input,
@@ -411,7 +468,7 @@ pub(super) fn parse_completion(
             tok_per_sec,
             finish_reason,
         },
-    )
+    ))
 }
 
 #[cfg(test)]
@@ -510,6 +567,44 @@ mod tests {
     }
 
     #[test]
+    fn response_snapshots_only_extend_unambiguous_prefixes() {
+        let single = json!({"output":[{"content":[{"text":"ответ"}]}]});
+        let multiple = json!({"output":[{"content":[{"text":"a"},{"text":"b"}]}]});
+        assert_eq!(snapshot_suffix(&single, "от").as_deref(), Some("вет"));
+        assert_eq!(snapshot_suffix(&single, "ответ"), None);
+        assert_eq!(snapshot_suffix(&single, "нет"), None);
+        assert_eq!(snapshot_suffix(&multiple, "a"), None);
+        assert_eq!(snapshot_suffix(&multiple, "").as_deref(), Some("ab"));
+    }
+
+    #[test]
+    fn responses_preserve_the_reason_and_reject_explicit_failures() {
+        let response = json!({
+            "status":"incomplete", "output":[],
+            "incomplete_details":{"reason":"content_filter"}
+        });
+        let protocol = AiProtocol::OpenAiResponses;
+        let stream = parse_stream(
+            protocol,
+            &json!({"type":"response.incomplete", "response":response}),
+        );
+        assert_eq!(stream.done.as_deref(), Some("content_filter"));
+        let (_, usage) = parse_completion(protocol, &response, 0.0).unwrap();
+        assert_eq!(usage.finish_reason, "content_filter");
+        for status in ["failed", "cancelled", "queued", "in_progress"] {
+            assert!(
+                parse_completion(protocol, &json!({"status":status,"output":[]}), 0.0).is_err()
+            );
+        }
+        assert!(parse_completion(
+            protocol,
+            &json!({"status":"completed","output":[], "error":null}),
+            0.0
+        )
+        .is_ok());
+    }
+
+    #[test]
     fn parses_native_usage_and_text() {
         let (text, usage) = parse_completion(
             AiProtocol::OpenAiResponses,
@@ -519,7 +614,8 @@ mod tests {
                 "usage":{"input_tokens":10,"output_tokens":2}
             }),
             1.0,
-        );
+        )
+        .unwrap();
         assert_eq!(text, "answer");
         assert_eq!(usage.input, 10);
         assert_eq!(usage.output, 2);

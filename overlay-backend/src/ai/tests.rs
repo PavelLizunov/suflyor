@@ -3,7 +3,31 @@ use super::control::*;
 use super::*;
 use serde_json::{json, Value};
 
-static STREAM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+pub(super) static STREAM_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct TestThinking(bool);
+
+impl TestThinking {
+    fn set(no_think: bool) -> Self {
+        Self(LOCAL_NO_THINK.swap(no_think, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
+impl Drop for TestThinking {
+    fn drop(&mut self) {
+        set_local_no_think(self.0);
+    }
+}
+
+async fn wait_for_queue_entry(expected: bool) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while super::queue::current_test_is_waiting() != expected {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the request must enter or leave the queue while permits are held");
+}
 
 #[test]
 fn managed_mlx_intent_is_exact_and_does_not_capture_external_local_servers() {
@@ -53,9 +77,9 @@ async fn queued_stream_stops_when_receiver_is_dropped() {
     let permits = acquire_exclusive_ai().await.unwrap();
 
     let rx = stream_chat(base_url, String::new(), String::new(), Vec::new(), 1);
-    tokio::task::yield_now().await;
+    wait_for_queue_entry(true).await;
     drop(rx);
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    wait_for_queue_entry(false).await;
     drop(permits);
 
     // The queue is process-wide: other tests in this binary queue behind the
@@ -150,8 +174,9 @@ async fn active_silent_stream_stops_when_receiver_is_dropped() {
 /// global `ai_local_thinking` toggle — this is the v0.18.6 fix for the tester
 /// bug where "режим рассуждение" ON broke the meeting summary. The live-answer
 /// path (`force = false`) must keep honoring the toggle.
-#[test]
-fn force_no_think_overrides_global_toggle() {
+#[tokio::test]
+async fn force_no_think_overrides_global_toggle() {
+    let _stream_guard = STREAM_TEST_LOCK.lock().await;
     fn thinking_disabled(body: &Value) -> bool {
         body.get("chat_template_kwargs")
             .and_then(|k| k.get("enable_thinking"))
@@ -159,7 +184,7 @@ fn force_no_think_overrides_global_toggle() {
             == Some(false)
     }
     // Global OFF (the default): live answers think, structuring does NOT.
-    set_local_no_think(false);
+    let _thinking = TestThinking::set(false);
     let mut live = json!({});
     apply_local_no_think(&mut live, false);
     assert!(
@@ -178,8 +203,6 @@ fn force_no_think_overrides_global_toggle() {
     let mut live2 = json!({});
     apply_local_no_think(&mut live2, false);
     assert!(thinking_disabled(&live2));
-    // Restore the default so other tests / process state aren't perturbed.
-    set_local_no_think(false);
 }
 
 // ── Regression: P0 bug — UTF-8 split across network chunks must NOT panic ──
@@ -188,7 +211,7 @@ fn force_no_think_overrides_global_toggle() {
 fn drain_returns_empty_when_no_complete_frame() {
     let mut b: Vec<u8> = b"data: hello".to_vec();
     let s = drain_complete_frames(&mut b);
-    assert_eq!(s, "");
+    assert!(s.is_empty());
     assert_eq!(b, b"data: hello"); // bytes preserved for next chunk
 }
 
@@ -196,7 +219,10 @@ fn drain_returns_empty_when_no_complete_frame() {
 fn drain_splits_at_double_newline() {
     let mut b: Vec<u8> = b"data: a\n\ndata: b".to_vec();
     let s = drain_complete_frames(&mut b);
-    assert_eq!(s, "data: a\n\n");
+    assert_eq!(
+        s.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
+        ["a"]
+    );
     assert_eq!(b, b"data: b"); // unfinished frame stays
 }
 
@@ -222,12 +248,15 @@ fn drain_does_not_panic_when_utf8_split_across_chunks() {
     let mut b: Vec<u8> = chunk1.to_vec();
     let s1 = drain_complete_frames(&mut b);
     // No \n\n yet, so nothing decoded, and no panic.
-    assert_eq!(s1, "");
+    assert!(s1.is_empty());
 
     b.extend_from_slice(chunk2);
     let s2 = drain_complete_frames(&mut b);
     // Now we have a complete frame ending in \n\n. Must decode cleanly.
-    assert_eq!(s2, full);
+    assert_eq!(
+        s2.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
+        ["\"Привет\""]
+    );
     assert!(b.is_empty());
 }
 
@@ -235,7 +264,10 @@ fn drain_does_not_panic_when_utf8_split_across_chunks() {
 fn drain_handles_multiple_frames_in_one_chunk() {
     let mut b: Vec<u8> = b"data: a\n\ndata: b\n\ndata: c".to_vec();
     let s = drain_complete_frames(&mut b);
-    assert_eq!(s, "data: a\n\ndata: b\n\n");
+    assert_eq!(
+        s.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
+        ["a", "b"]
+    );
     assert_eq!(b, b"data: c");
 }
 
@@ -244,10 +276,24 @@ fn drain_normalizes_crlf_sse_frames() {
     let mut bytes = b"event: message\r\ndata: {\"type\":\"response.completed\"}\r\n\r\n".to_vec();
     let text = drain_complete_frames(&mut bytes);
     assert_eq!(
-        text,
-        "event: message\ndata: {\"type\":\"response.completed\"}\n\n"
+        text.into_iter()
+            .collect::<anyhow::Result<Vec<_>>>()
+            .unwrap(),
+        [r#"{"type":"response.completed"}"#]
     );
     assert!(bytes.is_empty());
+}
+
+#[test]
+fn damaged_sse_frame_does_not_drop_following_multiline_events() {
+    let mut bytes = b"data: a\n\ndata: \xff\r\n\r\n: heartbeat\n\ndata: {\"n\":\r\ndata: 1}\n\r\ndata: [DONE]\n\ndata: unfinished".to_vec();
+    let mut frames = drain_complete_frames(&mut bytes).into_iter();
+    assert_eq!(frames.next().unwrap().unwrap(), "a");
+    assert!(frames.next().unwrap().is_err());
+    assert_eq!(frames.next().unwrap().unwrap(), "{\"n\":\n1}");
+    assert_eq!(frames.next().unwrap().unwrap(), "[DONE]");
+    assert!(frames.next().is_none());
+    assert_eq!(bytes, b"data: unfinished");
 }
 
 #[tokio::test]
@@ -277,16 +323,24 @@ async fn ordinary_completion_waits_for_a_permit() {
         .await
         .unwrap()
         .unwrap();
-    let result = tokio::time::timeout(
-        std::time::Duration::from_millis(100),
-        complete(":invalid", "", "m", Vec::new(), 8),
-    )
-    .await;
-    assert!(
-        result.is_err(),
-        "ordinary completion must not bypass the queue",
+    let (url, requests) = serve_one_capture(
+        r#"{"choices":[{"message":{"content":"admitted"}}]}"#,
+        "application/json",
     );
+    let request = tokio::spawn(async move { complete(&url, "", "m", Vec::new(), 8).await });
+    wait_for_queue_entry(true).await;
+    assert!(matches!(
+        requests.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
     drop(permits);
+    let answer = tokio::time::timeout(std::time::Duration::from_secs(30), request)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(answer, "admitted");
+    assert_eq!(requests.recv().unwrap().path, "/chat/completions");
 }
 
 #[test]
@@ -652,24 +706,8 @@ fn build_request_attaches_screenshot_as_image_part() {
 
 // ── Audit D4: provider finish_reason must survive the non-streaming path ──
 
-/// One-shot mock OpenAI-compatible server: answers the FIRST
-/// /chat/completions POST with `body`, then exits. Mirrors the bridge.rs
-/// tiny_http pattern (same dependency, no new test infra).
 fn serve_one_completion(body: &'static str) -> String {
-    let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
-    let url = format!("http://{}", server.server_addr());
-    std::thread::spawn(move || {
-        if let Ok(req) = server.recv() {
-            let mut resp = tiny_http::Response::from_string(body);
-            if let Ok(h) =
-                tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"application/json"[..])
-            {
-                resp = resp.with_header(h);
-            }
-            let _ = req.respond(resp);
-        }
-    });
-    url
+    serve_one_capture(body, "application/json").0
 }
 
 #[derive(Debug)]
@@ -930,6 +968,12 @@ async fn responses_terminal_snapshot_keeps_buffered_answers_without_duplicating_
     for (delta, kind, output, expected_reason) in [
         ("", "completed", "answer", "stop"),
         (
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ans\"}\n\n",
+            "completed",
+            "answer",
+            "stop",
+        ),
+        (
             "data: {\"type\":\"response.output_text.delta\",\"delta\":\"answer\"}\n\n",
             "completed",
             "answer",
@@ -1170,6 +1214,157 @@ async fn collect(mut rx: tokio::sync::mpsc::Receiver<AiEvent>) -> Vec<AiEvent> {
 }
 
 #[tokio::test]
+async fn connection_probes_require_a_completion_but_allow_empty_text() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for (body, valid) in [
+        ("<html>Not an API</html>", false),
+        ("{}", false),
+        (r#"{"error":{"message":"private details"}}"#, false),
+        (r#"{"choices":[{"message":{"content":""}}]}"#, true),
+        (
+            r#"{"choices":[{"message":{"content":null},"finish_reason":"length"}]}"#,
+            true,
+        ),
+    ] {
+        let (url, _) = serve_one_capture(body, "application/json");
+        let result = test_connection(url, String::new(), "fixture".into()).await;
+        assert_eq!(result.is_ok(), valid);
+        if let Err(error) = result {
+            assert!(!format!("{error:#}").contains("private details"));
+        }
+    }
+
+    let (url, _) = serve_one_capture(
+        r#"{"status":"failed","output":[],"error":{"message":"private details"}}"#,
+        "application/json",
+    );
+    let endpoint = AiEndpoint {
+        protocol: AiProtocol::OpenAiResponses,
+        is_local: false,
+        ..local_endpoint(url)
+    };
+    let err = complete_with_usage_endpoint(&endpoint, Vec::new(), 32)
+        .await
+        .unwrap_err();
+    assert!(err.is::<super::provider::InvalidCompletion>());
+    assert!(!format!("{err:#}").contains("private details"));
+}
+
+#[tokio::test]
+async fn streamed_errors_and_missing_final_events_never_complete_partial_answers() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    for agent in [false, true] {
+        for body in [
+            "data: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"part\"}}]}\n\ndata: {\"error\":{\"message\":\"private details\"}}\n\ndata: [DONE]\n\n",
+            "data: broken\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"part\"},\"finish_reason\":\"stop\"}]}\n\n",
+        ] {
+            set_agent_tools(agent, false);
+            let (url, _) = serve_sequence(vec![(200, body)]);
+            let events = collect(stream_chat_endpoint(local_endpoint(url), Vec::new(), 64)).await;
+            set_agent_tools(false, false);
+            assert!(matches!(&events[..], [
+                AiEvent::Delta { text }, AiEvent::Error { message, .. }
+            ] if text == "part" && !message.contains("private details")));
+        }
+    }
+}
+
+#[tokio::test]
+async fn streamed_multiline_delta_and_already_buffered_metrics_survive_finish() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    let body = "data: {\"choices\":\r\ndata: [{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\r\n\r\n\
+        data: {\"usage\":{\"completion_tokens\":42},\"timings\":{\"predicted_per_second\":12.5}}\n\ndata: [DONE]\n\n";
+    for agent in [false, true] {
+        set_agent_tools(agent, false);
+        let (url, _) = serve_sequence(vec![(200, body)]);
+        let events = collect(stream_chat_endpoint(local_endpoint(url), Vec::new(), 64)).await;
+        set_agent_tools(false, false);
+        assert!(matches!(&events[..], [
+            AiEvent::Delta { text }, AiEvent::Done { reason }
+        ] if text == "ok" && reason == "stop"));
+        let perf = latest_request_perf().unwrap();
+        assert_eq!(perf.decode_tps, Some(12.5));
+        assert!(perf.effective_tps.is_some());
+    }
+}
+
+#[tokio::test]
+async fn only_complete_agent_steps_may_dispatch_tools() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    let (call, _) = KB_CALL
+        .split_once("data: {\"id\":\"c1\",\"choices\":[{\"delta\":{},")
+        .unwrap();
+    for (tail, dispatch) in [
+        ("", false),
+        (
+            "data: {\"choices\":[{\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n",
+            false,
+        ),
+        (
+            "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+            false,
+        ),
+        (
+            "data: {\"error\":{\"message\":\"failed\"}}\n\ndata: [DONE]\n\n",
+            false,
+        ),
+        ("data: broken\n\ndata: [DONE]\n\n", false),
+        ("data: [DONE]\n\n", true),
+    ] {
+        let body = format!("{call}{tail}");
+        let fixture: &'static str = Box::leak(body.into_boxed_str());
+        let (url, requests) = serve_sequence(vec![(200, fixture), (200, ANSWER)]);
+        set_agent_tools(true, false);
+        let events = collect(stream_chat_endpoint(local_endpoint(url), Vec::new(), 32)).await;
+        set_agent_tools(false, false);
+        assert_eq!(
+            events
+                .iter()
+                .any(|event| matches!(event, AiEvent::Tool { .. })),
+            dispatch
+        );
+        requests.recv().unwrap();
+        assert_eq!(requests.try_recv().is_ok(), dispatch);
+        assert!(matches!(
+            events.last(),
+            Some(AiEvent::Done { .. } | AiEvent::Error { .. })
+        ));
+    }
+}
+
+#[tokio::test]
+async fn fast_agent_rejects_unadvertised_knowledge_lookup() {
+    let _guard = STREAM_TEST_LOCK.lock().await;
+    let (url, requests) = serve_sequence(vec![(200, KB_CALL), (200, ANSWER)]);
+    set_agent_tools(true, true);
+    let events = collect(stream_live_chat_endpoint(
+        local_endpoint(url),
+        Vec::new(),
+        32,
+        true,
+    ))
+    .await;
+    set_agent_tools(false, false);
+    assert!(!events.iter().any(|ev| matches!(ev, AiEvent::Tool { .. })));
+    assert!(matches!(events.last(), Some(AiEvent::Done { reason }) if reason == "stop"));
+    let first: Value = serde_json::from_str(&requests.recv().unwrap()).unwrap();
+    assert!(first["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|tool| tool["function"]["name"] != "kb_search"));
+    let second: Value = serde_json::from_str(&requests.recv().unwrap()).unwrap();
+    let result = &second["messages"][1];
+    assert_eq!(result["role"], "tool");
+    assert_eq!(result["tool_call_id"], "call_1");
+    assert!(result["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("This tool is unavailable."));
+}
+
+#[tokio::test]
 async fn agent_runs_a_tool_call_then_streams_the_answer() {
     let _stream_guard = STREAM_TEST_LOCK.lock().await;
     set_agent_tools(true, false);
@@ -1211,6 +1406,10 @@ async fn agent_runs_a_tool_call_then_streams_the_answer() {
     assert_eq!(msgs[1]["tool_calls"][0]["function"]["name"], "kb_search");
     assert_eq!(msgs[2]["role"], "tool");
     assert_eq!(msgs[2]["tool_call_id"], "call_1");
+    assert!(msgs[2]["content"]
+        .as_str()
+        .unwrap()
+        .starts_with("## tokio\nRust async runtime."));
 }
 
 #[tokio::test]
@@ -1218,9 +1417,12 @@ async fn agent_falls_back_when_the_server_rejects_tools() {
     let _stream_guard = STREAM_TEST_LOCK.lock().await;
     set_agent_tools(true, false);
     let (url, bodies) = serve_sequence(vec![(400, "tools are not supported"), (200, ANSWER)]);
-    let endpoint = local_endpoint(url);
+    let mut endpoint = local_endpoint(url);
+    endpoint.model = "unsupported-model".into();
     let events = collect(stream_chat_endpoint(endpoint.clone(), Vec::new(), 16)).await;
     let still_applies = super::agent::applies(&endpoint);
+    endpoint.model = "another-model".into();
+    let another_applies = super::agent::applies(&endpoint);
     set_agent_tools(false, false);
 
     assert!(events
@@ -1231,7 +1433,11 @@ async fn agent_falls_back_when_the_server_rejects_tools() {
     assert!(probe.get("tools").is_some());
     let plain: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
     assert!(plain.get("tools").is_none());
-    assert!(!still_applies, "the server is not offered tools again");
+    assert!(!still_applies, "the same model is not offered tools again");
+    assert!(
+        another_applies,
+        "a different model should get its own probe"
+    );
 }
 
 #[tokio::test]
@@ -1341,7 +1547,7 @@ async fn plain_stream_never_offers_tools() {
 #[tokio::test]
 async fn plain_stream_no_think_overrides_the_reasoning_setting() {
     let _stream_guard = STREAM_TEST_LOCK.lock().await;
-    set_local_no_think(false);
+    let _thinking = TestThinking::set(false);
     let (url, bodies) = serve_sequence(vec![(200, ANSWER), (200, ANSWER)]);
     collect(stream_chat_endpoint_plain(
         local_endpoint(url.clone()),
@@ -1597,7 +1803,7 @@ fn reasoning_effort_goes_only_to_the_configured_profile() {
 #[tokio::test]
 async fn fast_web_tools_keep_limits_with_swift() {
     let _stream_guard = STREAM_TEST_LOCK.lock().await;
-    set_local_no_think(true);
+    let _thinking = TestThinking::set(true);
     set_agent_tools(true, true);
     let (url, bodies) = serve_sequence(vec![(200, ANSWER)]);
     let cfg = crate::config::Config {
@@ -1621,7 +1827,6 @@ async fn fast_web_tools_keep_limits_with_swift() {
     ))
     .await;
     set_agent_tools(false, false);
-    set_local_no_think(false);
 
     assert!(events
         .iter()
@@ -1683,7 +1888,7 @@ async fn structured_requests_always_disable_thinking() {
 #[tokio::test]
 async fn cloud_and_p100_requests_ignore_local_recipe() {
     let _stream_guard = STREAM_TEST_LOCK.lock().await;
-    set_local_no_think(true);
+    let _thinking = TestThinking::set(true);
     let (url, bodies) = serve_sequence(vec![(200, ANSWER)]);
     let cloud_cfg = crate::config::Config {
         ai_provider: "cloud".into(),
@@ -1706,7 +1911,6 @@ async fn cloud_and_p100_requests_ignore_local_recipe() {
         true,
     ))
     .await;
-    set_local_no_think(false);
 
     let sent: Value = serde_json::from_str(&bodies.recv().unwrap()).unwrap();
     assert!(

@@ -408,7 +408,8 @@ pub(crate) async fn stream_plain(
     };
 
     let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
-    let mut buf = String::new();
+    let mut streamed_response = String::new();
+    let mut damaged = false;
     let mut id_sent = false;
     let mut delta_count: u32 = 0;
     let mut server_tps: Option<f64> = None;
@@ -419,172 +420,139 @@ pub(crate) async fn stream_plain(
 
     while let Some(chunk) = resp.chunk().await.context("read sse chunk")? {
         byte_buf.extend_from_slice(&chunk);
-        let text = drain_complete_frames(&mut byte_buf);
-        buf.push_str(&text);
-
-        while let Some(pos) = buf.find("\n\n") {
-            let frame = buf[..pos].to_string();
-            buf.drain(..pos + 2);
-
-            for line in frame.lines() {
-                let line = line.trim();
-                if !line.starts_with("data:") {
-                    continue;
-                }
-                let payload = line["data:".len()..].trim();
-                if endpoint.protocol == AiProtocol::OpenAiCompatible && payload == "[DONE]" {
-                    if delta_count > 0 && !p100_confirmed {
-                        record_p100_success_if_current(
-                            p100_gen,
-                            &endpoint,
-                            response_model.as_deref(),
-                        );
-                    }
-                    log::info!("AI stream got [DONE]: deltas={}", delta_count);
-                    record_stream_tps(
-                        request_id,
-                        request_started_at,
-                        delta_count,
-                        first_delta_at,
-                        server_tps,
-                        completion_tokens,
-                    );
-                    let _ = tx
-                        .send(AiEvent::Done {
-                            reason: "stop".into(),
-                        })
-                        .await;
-                    return Ok(());
-                }
-
-                let v: Value = match serde_json::from_str(payload) {
-                    Ok(v) => v,
-                    Err(_) => continue,
-                };
-                if response_model.is_none() {
-                    if let Some(m) = v
-                        .get("model")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|m| !m.is_empty())
-                    {
-                        response_model = Some(m.to_string());
-                    }
-                }
-
-                let mut parsed = provider::parse_stream(endpoint.protocol, &v);
-                if parsed.failed {
-                    return Err(anyhow!("AI provider stream error"));
-                }
-                // Some Responses bridges buffer text until the terminal snapshot.
-                // Reuse completion decoding only when no text was streamed; a
-                // normal stream repeats its entire answer in that snapshot.
-                if endpoint.protocol == AiProtocol::OpenAiResponses
-                    && parsed.done.is_some()
-                    && delta_count == 0
+        let mut finish = None;
+        for frame in drain_complete_frames(&mut byte_buf) {
+            let Ok(payload) = frame else {
+                damaged = true;
+                continue;
+            };
+            if payload == "[DONE]"
+                && (endpoint.protocol == AiProtocol::OpenAiCompatible || finish.is_some())
+            {
+                finish.get_or_insert_with(|| "stop".to_string());
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&payload) else {
+                damaged = true;
+                continue;
+            };
+            if response_model.is_none() {
+                if let Some(m) = v
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
                 {
-                    let response = v.get("response").unwrap_or(&v);
-                    let (text, _) = provider::parse_completion(endpoint.protocol, response, 0.0);
-                    if !text.is_empty() {
-                        parsed.delta = Some(text);
-                    }
+                    response_model = Some(m.to_string());
                 }
-                if parsed.server_tps.is_some() {
-                    server_tps = parsed.server_tps;
-                }
-                if parsed.completion_tokens.is_some() {
-                    completion_tokens = parsed.completion_tokens;
-                }
-                if !id_sent {
-                    if let Some(id) = parsed.id {
-                        let _ = tx.send(AiEvent::Start { id: id.to_string() }).await;
-                        id_sent = true;
-                    }
-                }
+            }
 
-                if let Some(content) = parsed.delta {
-                    if !content.is_empty() && !p100_confirmed {
-                        record_p100_success_if_current(
-                            p100_gen,
-                            &endpoint,
-                            response_model.as_deref(),
-                        );
-                        p100_confirmed = true;
-                    }
-                    if first_delta_at.is_none() {
-                        first_delta_at = Some(std::time::Instant::now());
-                    }
-                    delta_count += 1;
-                    if tx.send(AiEvent::Delta { text: content }).await.is_err() {
-                        return Ok(());
-                    }
+            let mut parsed = provider::parse_stream(endpoint.protocol, &v);
+            if parsed.failed {
+                return Err(anyhow!("AI provider stream error"));
+            }
+            if parsed.server_tps.is_some() {
+                server_tps = parsed.server_tps;
+            }
+            if parsed.completion_tokens.is_some() {
+                completion_tokens = parsed.completion_tokens;
+            }
+            // Consume optional metrics already buffered after a finish
+            // reason without waiting for another network read or more text.
+            if finish.is_some() {
+                continue;
+            }
+            if endpoint.protocol == AiProtocol::OpenAiResponses && parsed.done.is_some() {
+                parsed.delta =
+                    provider::snapshot_suffix(v.get("response").unwrap_or(&v), &streamed_response);
+            }
+            if !id_sent {
+                if let Some(id) = parsed.id {
+                    let _ = tx.send(AiEvent::Start { id: id.to_string() }).await;
+                    id_sent = true;
                 }
-                if let Some(reason) = parsed.done {
-                    log::info!(
-                        "AI stream finished: reason={} deltas={}",
-                        reason,
-                        delta_count
-                    );
-                    record_stream_tps(
-                        request_id,
-                        request_started_at,
-                        delta_count,
-                        first_delta_at,
-                        server_tps,
-                        completion_tokens,
-                    );
-                    let _ = tx.send(AiEvent::Done { reason }).await;
+            }
+
+            if let Some(content) = parsed.delta {
+                if endpoint.protocol == AiProtocol::OpenAiResponses {
+                    streamed_response.push_str(&content);
+                }
+                if !content.is_empty() && !p100_confirmed {
+                    record_p100_success_if_current(p100_gen, &endpoint, response_model.as_deref());
+                    p100_confirmed = true;
+                }
+                if first_delta_at.is_none() {
+                    first_delta_at = Some(std::time::Instant::now());
+                }
+                delta_count += 1;
+                if tx.send(AiEvent::Delta { text: content }).await.is_err() {
                     return Ok(());
                 }
             }
+            finish = parsed.done;
+        }
+        if let Some(reason) = finish {
+            if damaged {
+                return Err(anyhow!("Invalid AI stream"));
+            }
+            log::info!(
+                "AI stream finished: reason={} deltas={}",
+                reason,
+                delta_count
+            );
+            record_stream_tps(
+                request_id,
+                request_started_at,
+                delta_count,
+                first_delta_at,
+                server_tps,
+                completion_tokens,
+            );
+            let _ = tx.send(AiEvent::Done { reason }).await;
+            return Ok(());
         }
     }
 
-    if crate::mlx_runtime::is_owned_endpoint(&endpoint.base_url) {
-        return Err(anyhow!("AI connection error"));
-    }
-
-    log::info!("AI stream ended without [DONE]/finish_reason: deltas={delta_count}");
-    record_stream_tps(
-        request_id,
-        request_started_at,
-        delta_count,
-        first_delta_at,
-        server_tps,
-        completion_tokens,
-    );
-    let _ = tx
-        .send(AiEvent::Done {
-            reason: "eof".into(),
-        })
-        .await;
-    Ok(())
+    // Never make a partial answer available as a successful follow-up.
+    log::info!("AI stream ended without a terminal event: deltas={delta_count}");
+    Err(anyhow!("AI connection error"))
 }
 
-pub(crate) fn drain_complete_frames(byte_buf: &mut Vec<u8>) -> String {
-    let lf_boundary = byte_buf
-        .windows(2)
-        .rposition(|w| w == b"\n\n")
-        .map(|p| p + 2);
-    let crlf_boundary = byte_buf
-        .windows(4)
-        .rposition(|w| w == b"\r\n\r\n")
-        .map(|p| p + 4);
-    let last_boundary = match (lf_boundary, crlf_boundary) {
-        (Some(left), Some(right)) => Some(left.max(right)),
-        (left, right) => left.or(right),
-    };
-    let Some(split_at) = last_boundary else {
-        return String::new();
-    };
-    let decodable: Vec<u8> = byte_buf.drain(..split_at).collect();
-    match std::str::from_utf8(&decodable) {
-        Ok(s) => s.replace("\r\n", "\n"),
-        Err(e) => {
-            log::warn!("SSE utf8 error at byte {}: {}", e.valid_up_to(), e);
-            std::str::from_utf8(&decodable[..e.valid_up_to()])
-                .unwrap_or("")
-                .to_string()
+/// Split before decoding UTF-8: an incomplete character stays in byte_buf,
+/// and one damaged event cannot consume the complete events that follow.
+/// SSE joins data fields in the same event with a single LF.
+pub(crate) fn drain_complete_frames(byte_buf: &mut Vec<u8>) -> Vec<Result<String>> {
+    let mut frames = Vec::new();
+    let mut start = 0;
+    let mut line = 0;
+    for (end, &byte) in byte_buf.iter().enumerate() {
+        if byte != b'\n' {
+            continue;
         }
+        let empty = line == end || (line + 1 == end && byte_buf[line] == b'\r');
+        if empty {
+            match std::str::from_utf8(&byte_buf[start..line]) {
+                Ok(frame) => {
+                    let mut data = String::new();
+                    for field in frame
+                        .lines()
+                        .filter_map(|line| line.trim_start().strip_prefix("data:"))
+                    {
+                        if !data.is_empty() {
+                            data.push('\n');
+                        }
+                        data.push_str(field.strip_prefix(' ').unwrap_or(field));
+                    }
+                    if !data.trim().is_empty() {
+                        frames.push(Ok(data.trim().to_owned()));
+                    }
+                }
+                Err(_) => frames.push(Err(anyhow!("Invalid SSE encoding"))),
+            }
+            start = end + 1;
+        }
+        line = end + 1;
     }
+    byte_buf.drain(..start);
+    frames
 }

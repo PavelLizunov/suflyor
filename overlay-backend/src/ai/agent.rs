@@ -8,7 +8,7 @@
 //! request offers no tools, so the model has to answer.
 //!
 //! A server that rejects the `tools` field answers through the plain path,
-//! and is not offered tools again until the app restarts.
+//! and the same model is not offered tools again until the app restarts.
 
 use super::control::{
     apply_local_policy, apply_managed_gemma_sampler, apply_prompt_cache, apply_reasoning_effort,
@@ -26,15 +26,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 
 const MAX_TOOL_STEPS: usize = 4;
-/// Tools stop being offered after this long; the answer itself has the
-/// usual request timeout.
+/// Wall-clock limit for new and running lookups. The final answer
+/// retains the usual request timeout.
 const TOOL_BUDGET: Duration = Duration::from_secs(60);
 const TOOL_TIMEOUT: Duration = Duration::from_secs(20);
 const FAST_TOOL_CALLS: usize = 2;
 const FAST_TOOL_BUDGET: Duration = Duration::from_secs(15);
 
-/// Base URLs whose server rejected a request with `tools`.
-static NO_TOOLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// Servers can host models with different tool support.
+static NO_TOOLS: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
 
 /// The agent runs for the local provider's OpenAI-compatible servers when
 /// the user turned the tools on.
@@ -45,7 +45,8 @@ pub(crate) fn applies(endpoint: &AiEndpoint) -> bool {
         && !NO_TOOLS
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains(&endpoint.base_url)
+            .iter()
+            .any(|(url, model)| url == &endpoint.base_url && model == &endpoint.model)
 }
 
 /// The server said it cannot take `tools` (llama.cpp without `--jinja`,
@@ -55,10 +56,32 @@ fn rejects_tools(status: u16, body: &str) -> bool {
     matches!(status, 400 | 422 | 500 | 501) && body.to_ascii_lowercase().contains("tool")
 }
 
-fn mark_no_tools(base_url: &str) {
+fn mark_no_tools(endpoint: &AiEndpoint) {
     let mut list = NO_TOOLS.lock().unwrap_or_else(|p| p.into_inner());
-    if !list.iter().any(|u| u == base_url) {
-        list.push(base_url.to_string());
+    if !list
+        .iter()
+        .any(|(url, model)| url == &endpoint.base_url && model == &endpoint.model)
+    {
+        list.push((endpoint.base_url.clone(), endpoint.model.clone()));
+    }
+}
+
+fn tool_offered(body: &Value, name: &str) -> bool {
+    body["tools"].as_array().is_some_and(|tools| {
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"].as_str() == Some(name))
+    })
+}
+
+fn lookup_timeout(until: Instant, fast_budget: Option<Duration>, calls: usize) -> Duration {
+    let remaining = until
+        .saturating_duration_since(Instant::now())
+        .min(TOOL_TIMEOUT);
+    match fast_budget {
+        Some(_) if calls >= FAST_TOOL_CALLS => Duration::ZERO,
+        Some(budget) => remaining.min(budget),
+        None => remaining,
     }
 }
 
@@ -183,11 +206,9 @@ pub(crate) async fn stream_agent(
             return Ok(());
         }
         let offer_tools = step < MAX_TOOL_STEPS
-            && if fast {
-                tool_calls < FAST_TOOL_CALLS && !fast_tool_budget.is_zero()
-            } else {
-                Instant::now() < tools_until
-            };
+            && tools::agent_enabled()
+            && !lookup_timeout(tools_until, fast.then_some(fast_tool_budget), tool_calls).is_zero()
+            && defs.as_array().is_some_and(|defs| !defs.is_empty());
         let mut body = json!({
             "model": endpoint.model,
             "messages": history,
@@ -239,7 +260,7 @@ pub(crate) async fn stream_agent(
             // with tools next time.
             if step == 0 && offer_tools && (status.is_client_error() || status.is_server_error()) {
                 if rejects_tools(status.as_u16(), &error_body) {
-                    mark_no_tools(&endpoint.base_url);
+                    mark_no_tools(&endpoint);
                 }
                 return super::stream::stream_plain(
                     endpoint,
@@ -273,31 +294,36 @@ pub(crate) async fn stream_agent(
             }
             history.push(assistant);
             for call in &outcome.calls {
-                if fast && (tool_calls >= FAST_TOOL_CALLS || fast_tool_budget.is_zero()) {
+                // Recheck the deadline and permission after any wait for
+                // the UI. Do not report a lookup that will never run.
+                let Ok(slot) = tx.reserve().await else {
+                    return Ok(());
+                };
+                let disabled = !tools::agent_enabled()
+                    || !tool_offered(&body, &call.name)
+                    || (matches!(call.name.as_str(), tools::WEB_SEARCH | tools::OPEN_URL)
+                        && !tools::web_enabled());
+                let detail = (!disabled).then(|| tools::status_detail(&call.name, &call.arguments));
+                let timeout =
+                    lookup_timeout(tools_until, fast.then_some(fast_tool_budget), tool_calls);
+                if disabled || timeout.is_zero() {
+                    let reason = if disabled {
+                        "This tool is unavailable. Do not claim a lookup was performed."
+                    } else {
+                        "Lookup budget reached. Answer briefly from the results already available; do not claim another lookup was performed."
+                    };
                     history.push(json!({
                         "role": "tool",
                         "tool_call_id": call.id,
-                        "content": "Lookup budget reached. Answer briefly from the results already available; do not claim another lookup was performed.",
+                        "content": reason,
                     }));
                     continue;
                 }
-                // A closed tile stops the loop: no further lookup leaves the PC.
-                if tx
-                    .send(AiEvent::Tool {
-                        name: call.name.clone(),
-                        detail: tools::status_detail(&call.name, &call.arguments),
-                    })
-                    .await
-                    .is_err()
-                {
-                    return Ok(());
-                }
+                slot.send(AiEvent::Tool {
+                    name: call.name.clone(),
+                    detail: detail.unwrap_or_default(),
+                });
                 tool_calls += 1;
-                let timeout = if fast {
-                    TOOL_TIMEOUT.min(fast_tool_budget)
-                } else {
-                    TOOL_TIMEOUT
-                };
                 let tool_started_at = Instant::now();
                 let result = tokio::select! {
                     biased;
@@ -356,7 +382,7 @@ async fn read_step(
     let mut out = StepOutcome {
         text: String::new(),
         calls: Vec::new(),
-        finish: "eof".to_string(),
+        finish: String::new(),
         delta_count: 0,
         first_delta_at: None,
         server_tps: None,
@@ -364,85 +390,71 @@ async fn read_step(
     };
     let mut calls = ToolCallAccumulator::default();
     let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
-    let mut buf = String::new();
-    'read: while let Some(chunk) = resp.chunk().await.context("read sse chunk")? {
+    let mut damaged = false;
+    while let Some(chunk) = resp.chunk().await.context("read sse chunk")? {
         byte_buf.extend_from_slice(&chunk);
-        buf.push_str(&super::stream::drain_complete_frames(&mut byte_buf));
-        while let Some(pos) = buf.find("\n\n") {
-            let frame = buf[..pos].to_string();
-            buf.drain(..pos + 2);
-            for line in frame.lines() {
-                let Some(payload) = line.trim().strip_prefix("data:") else {
-                    continue;
-                };
-                let payload = payload.trim();
-                if payload == "[DONE]" {
-                    if out.finish == "eof" {
-                        out.finish = "stop".to_string();
+        for frame in super::stream::drain_complete_frames(&mut byte_buf) {
+            let Ok(payload) = frame else {
+                damaged = true;
+                continue;
+            };
+            if payload == "[DONE]" {
+                // Some compatible servers supply only this terminal marker.
+                if out.finish.is_empty() {
+                    out.finish = if calls.calls.is_empty() {
+                        "stop"
+                    } else {
+                        "tool_calls"
                     }
-                    break 'read;
+                    .into();
                 }
-                let Ok(v) = serde_json::from_str::<Value>(payload) else {
-                    continue;
-                };
-                if !*id_sent {
-                    if let Some(id) = v.get("id").and_then(Value::as_str) {
-                        let _ = tx.send(AiEvent::Start { id: id.to_string() }).await;
-                        *id_sent = true;
-                    }
-                }
-                if let Some(rate) = v
-                    .pointer("/timings/predicted_per_second")
-                    .and_then(Value::as_f64)
-                    .filter(|r| r.is_finite() && *r > 0.0)
-                {
-                    out.server_tps = Some(rate);
-                }
-                if let Some(n) = v
-                    .pointer("/usage/completion_tokens")
-                    .and_then(Value::as_u64)
-                {
-                    out.completion_tokens = Some(n);
-                }
-                let choice = v.pointer("/choices/0");
-                if let Some(delta) = choice.and_then(|c| c.get("delta")) {
-                    calls.push(delta);
-                    if let Some(text) = delta
-                        .get("content")
-                        .and_then(Value::as_str)
-                        .filter(|t| !t.is_empty())
-                    {
-                        out.first_delta_at.get_or_insert_with(Instant::now);
-                        out.delta_count += 1;
-                        out.text.push_str(text);
-                        if tx
-                            .send(AiEvent::Delta {
-                                text: text.to_string(),
-                            })
-                            .await
-                            .is_err()
-                        {
-                            break 'read;
-                        }
-                    }
-                }
-                if let Some(reason) = choice
-                    .and_then(|c| c.get("finish_reason"))
-                    .and_then(Value::as_str)
-                    .filter(|r| !r.is_empty())
-                {
-                    out.finish = reason.to_string();
-                    // Usage and timings may follow in a later frame; the
-                    // calls are complete, so the step ends here.
-                    if reason != "tool_calls" {
-                        break 'read;
-                    }
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(&payload) else {
+                damaged = true;
+                continue;
+            };
+            let parsed = super::provider::parse_stream(AiProtocol::OpenAiCompatible, &v);
+            if parsed.failed {
+                return Err(anyhow!("AI provider stream error"));
+            }
+            out.server_tps = parsed.server_tps.or(out.server_tps);
+            out.completion_tokens = parsed.completion_tokens.or(out.completion_tokens);
+            if !out.finish.is_empty() {
+                continue;
+            }
+            if !*id_sent {
+                if let Some(id) = parsed.id {
+                    let _ = tx.send(AiEvent::Start { id }).await;
+                    *id_sent = true;
                 }
             }
+            if let Some(delta) = v.pointer("/choices/0/delta") {
+                calls.push(delta);
+            }
+            if let Some(text) = parsed.delta {
+                out.first_delta_at.get_or_insert_with(Instant::now);
+                out.delta_count += 1;
+                out.text.push_str(&text);
+                if tx.send(AiEvent::Delta { text }).await.is_err() {
+                    return Ok(out);
+                }
+            }
+            if let Some(reason) = parsed.done {
+                out.finish = reason;
+            }
+        }
+        if !out.finish.is_empty() {
+            if damaged {
+                return Err(anyhow!("Invalid AI stream"));
+            }
+            if out.finish == "tool_calls" {
+                out.calls = calls.finish(step);
+            }
+            return Ok(out);
         }
     }
-    out.calls = calls.finish(step);
-    Ok(out)
+    Err(anyhow!("AI connection error"))
 }
 
 #[cfg(test)]
@@ -466,6 +478,24 @@ mod tests {
         assert_eq!(calls[0].arguments, r#"{"query":"rust"}"#);
         assert_eq!(calls[1].id, "call_2_1");
         assert_eq!(calls[1].arguments, r#"{"query":"tokio"}"#);
+    }
+
+    #[test]
+    fn tool_timeout_is_capped_by_the_available_budget() {
+        let now = Instant::now();
+        assert_eq!(lookup_timeout(now, None, 0), Duration::ZERO);
+        let deadline = now + Duration::from_secs(5);
+        assert!(lookup_timeout(deadline, None, 0) <= Duration::from_secs(5));
+        let deadline = now + Duration::from_secs(60);
+        assert_eq!(lookup_timeout(deadline, None, 0), TOOL_TIMEOUT);
+        assert_eq!(
+            lookup_timeout(deadline, Some(Duration::from_secs(2)), 1),
+            Duration::from_secs(2)
+        );
+        assert_eq!(
+            lookup_timeout(deadline, Some(FAST_TOOL_BUDGET), FAST_TOOL_CALLS),
+            Duration::ZERO
+        );
     }
 
     #[test]

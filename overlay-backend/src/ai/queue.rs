@@ -1,8 +1,8 @@
 //! Admission of provider requests: two at a time. A request the user asked
 //! for is admitted before background work (auto tiles, session names,
-//! summaries, memory), and background work holds at most one of the two slots,
-//! so a wanted answer waits behind at most one other request. A newer auto-tile
-//! question replaces an older one that has not started yet: on a call only the
+//! summaries, memory), and background work holds at most one of the two slots.
+//! Other manual requests and exclusive server switches can still delay it.
+//! A newer auto-tile question replaces an older one that has not started yet: on a call only the
 //! latest question is worth answering. The idle prompt prime takes a slot only
 //! when nothing else runs or waits.
 //!
@@ -61,6 +61,8 @@ enum Kind {
 
 struct Waiter {
     id: u64,
+    #[cfg(test)]
+    origin: std::thread::ThreadId,
     kind: Kind,
     auto_tile: bool,
     granted: oneshot::Sender<bool>,
@@ -80,6 +82,14 @@ pub(crate) struct Queue {
 }
 
 static QUEUE: Queue = Queue::new();
+
+/// Tokio's current-thread tests can observe their own request even when
+/// another test is waiting for a slot in the process-wide queue.
+#[cfg(test)]
+pub(super) fn current_test_is_waiting() -> bool {
+    let current = std::thread::current().id();
+    QUEUE.state().waiting.iter().any(|w| w.origin == current)
+}
 
 impl Queue {
     pub(crate) const fn new() -> Self {
@@ -122,6 +132,8 @@ impl Queue {
             state.next_id += 1;
             state.waiting.push_back(Waiter {
                 id,
+                #[cfg(test)]
+                origin: std::thread::current().id(),
                 kind,
                 auto_tile,
                 granted,
