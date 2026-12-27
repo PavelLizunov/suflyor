@@ -10,19 +10,41 @@ pub fn sanitize(text: &str) -> String {
         .collect()
 }
 
-pub fn chunk_text(text: &str) -> Vec<String> {
+pub fn chunk_text(text: &str) -> anyhow::Result<Vec<String>> {
+    if !crate::textnorm::has_language_tags(text) {
+        return Ok(plain_chunks(text, MAX_CHUNK_CHARS));
+    }
+    let mut chunks = Vec::new();
+    for span in crate::textnorm::validate_language_tags(text)? {
+        if let Some(lang) = span.lang {
+            // Every dispatched job is independently normalized. Keep both
+            // tags in its character budget, even across hard word breaks.
+            let budget = MAX_CHUNK_CHARS - "<en></en>".len();
+            chunks.extend(
+                plain_chunks(span.text, budget)
+                    .into_iter()
+                    .map(|piece| format!("<{lang}>{piece}</{lang}>")),
+            );
+        } else {
+            chunks.extend(plain_chunks(span.text, MAX_CHUNK_CHARS));
+        }
+    }
+    Ok(chunks)
+}
+
+fn plain_chunks(text: &str, limit: usize) -> Vec<String> {
     let mut chunks: Vec<String> = Vec::new();
     let mut cur = String::new();
     for sentence in split_sentences(text) {
         let s_len = sentence.chars().count();
-        if s_len > MAX_CHUNK_CHARS {
+        if s_len > limit {
             push_trimmed(&mut chunks, std::mem::take(&mut cur));
-            for piece in hard_split(&sentence, MAX_CHUNK_CHARS) {
+            for piece in hard_split(&sentence, limit) {
                 push_trimmed(&mut chunks, piece);
             }
             continue;
         }
-        if cur.chars().count() + s_len > MAX_CHUNK_CHARS && !cur.is_empty() {
+        if cur.chars().count() + s_len > limit && !cur.is_empty() {
             push_trimmed(&mut chunks, std::mem::take(&mut cur));
         }
         cur.push_str(&sentence);
@@ -63,7 +85,15 @@ fn hard_split(s: &str, max: usize) -> Vec<String> {
         if !cur.is_empty() {
             cur.push(' ');
         }
-        cur.push_str(word);
+        let mut count = cur.chars().count();
+        for ch in word.chars() {
+            if count == max {
+                out.push(std::mem::take(&mut cur));
+                count = 0;
+            }
+            cur.push(ch);
+            count += 1;
+        }
     }
     if !cur.is_empty() {
         out.push(cur);
@@ -79,15 +109,46 @@ mod tests {
 
     #[test]
     fn splits_on_sentence_boundaries() {
-        let chunks = chunk_text("Первое. Второе! Третье?");
-        assert_eq!(chunks.len(), 1);
-        assert_eq!(chunks[0], "Первое. Второе! Третье?");
+        let first = format!("{}!", "я".repeat(61));
+        let second = format!("{}?", "ю".repeat(61));
+        let text = format!("{first}{second}");
+        assert_eq!(chunk_text(&text).unwrap(), [first, second]);
+    }
+
+    #[test]
+    fn a_single_word_and_tagged_sentences_fit_each_job_without_losing_text() {
+        let word = "я".repeat(MAX_CHUNK_CHARS * 2 + 1);
+        let chunks = chunk_text(&word).unwrap();
+        assert_eq!(chunks.concat(), word);
+        assert!(chunks
+            .iter()
+            .all(|chunk| chunk.chars().count() <= MAX_CHUNK_CHARS));
+
+        let long = "word ".repeat(65);
+        let chunks = chunk_text(&format!("<en>{long}</en>")).unwrap();
+        assert!(chunks.len() > 2);
+        let mut words = Vec::new();
+        for chunk in &chunks {
+            assert!(chunk.chars().count() <= MAX_CHUNK_CHARS);
+            let body = chunk
+                .strip_prefix("<en>")
+                .unwrap()
+                .strip_suffix("</en>")
+                .unwrap();
+            words.extend(body.split_whitespace());
+        }
+        assert_eq!(words, vec!["word"; 65]);
+        assert_eq!(
+            chunk_text("<ru>до <en>2</en> после</ru>").unwrap(),
+            ["<ru>до</ru>", "<en>2</en>", "<ru>после</ru>"]
+        );
+        assert!(chunk_text("<ru>bad</en>").is_err());
     }
 
     #[test]
     fn hard_splits_long_sentences() {
         let long = "слово ".repeat(200);
-        let chunks = chunk_text(&long);
+        let chunks = chunk_text(&long).unwrap();
         assert!(chunks.len() > 1);
         for chunk in &chunks {
             assert!(chunk.chars().count() <= MAX_CHUNK_CHARS);
@@ -96,8 +157,8 @@ mod tests {
 
     #[test]
     fn empty_and_blank_produce_nothing() {
-        assert!(chunk_text("").is_empty());
-        assert!(chunk_text("   \n ").is_empty());
+        assert!(chunk_text("").unwrap().is_empty());
+        assert!(chunk_text("   \n ").unwrap().is_empty());
     }
 
     #[test]

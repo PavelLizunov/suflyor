@@ -14,8 +14,8 @@ pub struct NpyArray {
 }
 
 pub fn load_f32(path: &Path) -> Result<NpyArray> {
-    let bytes = std::fs::read(path).map_err(|e| anyhow!("read npy {}: {e}", path.display()))?;
-    parse_f32(&bytes).map_err(|e| anyhow!("parse npy {}: {e}", path.display()))
+    let bytes = std::fs::read(path).map_err(|_| anyhow!("synth: could not read voice style"))?;
+    parse_f32(&bytes).map_err(|_| anyhow!("synth: invalid voice style"))
 }
 
 pub fn parse_f32(bytes: &[u8]) -> Result<NpyArray> {
@@ -52,31 +52,32 @@ pub fn parse_f32(bytes: &[u8]) -> Result<NpyArray> {
         return Err(anyhow!("fortran-order arrays are not supported"));
     }
     let shape = dict_shape_field(header)?;
-    let elements: usize = shape.iter().product();
-
-    let raw = &bytes[header_end..];
-    let mut data = Vec::with_capacity(elements);
-    match descr.as_str() {
-        "<f4" => {
-            if raw.len() < elements * 4 {
-                return Err(anyhow!("data shorter than shape"));
-            }
-            for chunk in raw[..elements * 4].as_chunks::<4>().0 {
-                data.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-            }
-        }
-        "<f8" => {
-            if raw.len() < elements * 8 {
-                return Err(anyhow!("data shorter than shape"));
-            }
-            for chunk in raw[..elements * 8].as_chunks::<8>().0 {
-                let mut buf = [0u8; 8];
-                buf.copy_from_slice(chunk);
-                data.push(f64::from_le_bytes(buf) as f32);
-            }
-        }
-        _ => return Err(anyhow!("unsupported dtype '{descr}'")),
-    }
+    let elements = shape
+        .iter()
+        .try_fold(1usize, |n, dim| n.checked_mul(*dim))
+        .ok_or_else(|| anyhow!("shape element count overflow"))?;
+    let width = if descr == "<f4" { 4 } else { 8 };
+    let needed = elements
+        .checked_mul(width)
+        .ok_or_else(|| anyhow!("shape byte count overflow"))?;
+    // Do not reserve storage from the header before bounding it by the
+    // bytes that are actually present in the file.
+    let raw = bytes[header_end..]
+        .get(..needed)
+        .ok_or_else(|| anyhow!("data shorter than shape"))?;
+    let data = if width == 4 {
+        raw.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect()
+    } else {
+        raw.as_chunks::<8>()
+            .0
+            .iter()
+            .map(|bytes| f64::from_le_bytes(*bytes) as f32)
+            .collect()
+    };
     Ok(NpyArray { shape, data })
 }
 
@@ -162,6 +163,20 @@ mod tests {
         bytes.push(b'\n');
         bytes.extend_from_slice(payload);
         bytes
+    }
+
+    #[test]
+    fn rejects_impossible_or_truncated_shapes_before_allocation() {
+        for shape in [
+            usize::MAX.to_string(),
+            format!("{},2", usize::MAX),
+            (usize::MAX / 4).to_string(),
+            "1,50,256".to_string(),
+        ] {
+            for kind in ["<f4", "<f8"] {
+                assert!(parse_f32(&build_npy(kind, &shape, &[0; 4])).is_err());
+            }
+        }
     }
 
     #[test]

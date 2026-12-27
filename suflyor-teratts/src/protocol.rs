@@ -310,8 +310,6 @@ mod tests {
             ready,
             "READY engine=tera revision=abc123 voices=ru_f1,ru_m5 sample_rate=44100 state=ready"
         );
-        assert!(ready.starts_with("READY"));
-        assert!(ready.is_ascii());
         assert_eq!(Event::Started { id: 7 }.to_line(), "STARTED id=7");
         assert_eq!(Event::Playing { id: 7 }.to_line(), "PLAYING id=7");
         assert_eq!(Event::Done { id: 7 }.to_line(), "DONE id=7");

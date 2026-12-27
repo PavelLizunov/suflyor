@@ -96,6 +96,7 @@ enum Message {
     Command(Cmd),
     Reject(RejectReason),
     Synth(SynthOutcome),
+    WorkerStopped,
     PlaybackDone(u64),
     Shutdown,
 }
@@ -151,21 +152,14 @@ fn pick_default_voice(voices: &[String]) -> Option<String> {
     voices.first().cloned()
 }
 
-/// First `:`-separated segment of an anyhow chain, reduced to protocol-safe
-/// characters — the reason token. Error text (or anything resembling user
-/// content) can never leak into a status line.
+/// Only protocol constants may leave the process. Unrecognized error
+/// chains may include file names, ORT diagnostics or text from the user.
 fn reason_token(err: &anyhow::Error, fallback: &str) -> String {
-    let chain = format!("{err:#}");
-    let head = chain.split([':', '\n']).next().unwrap_or("").trim();
-    let token: String = head
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .map(|c| c.to_ascii_lowercase())
-        .collect();
-    if token.is_empty() {
-        fallback.to_string()
-    } else {
-        token
+    let message = err.to_string();
+    match message.split(':').next().unwrap_or_default() {
+        reason @ ("invalid-text" | "invalid-rate" | "not-installed" | "unknown-voice" | "synth"
+        | "load") => reason.to_owned(),
+        _ => fallback.to_owned(),
     }
 }
 
@@ -178,8 +172,7 @@ fn reason_token(err: &anyhow::Error, fallback: &str) -> String {
 /// inference results arriving later under the old id are dropped, so stale
 /// synthesis can never reach the speakers.
 struct Controller<P: Player> {
-    /// Installed voice styles (from the startup release scan; empty when the
-    /// model is missing — SPEAK then fails via the synth worker's load).
+    /// Voice styles discovered in the startup release scan.
     voices: Vec<String>,
     voice: Option<String>,
     lang: String,
@@ -223,6 +216,12 @@ impl<P: Player> Controller<P> {
     /// DONE. Interruption ends an utterance normally — exactly one terminal
     /// event per STARTED.
     fn close_active(&mut self) {
+        if let Some(id) = self.reset_active() {
+            self.emit_event(Event::Done { id });
+        }
+    }
+
+    fn reset_active(&mut self) -> Option<u64> {
         if let Some(player) = self.player.take() {
             player.stop();
         }
@@ -232,8 +231,17 @@ impl<P: Player> Controller<P> {
         self.playing_emitted = false;
         let previous = self.active.take();
         self.generation.store(0, Ordering::Release);
-        if let Some(id) = previous {
-            self.emit_event(Event::Done { id });
+        previous
+    }
+
+    // The sole synthesis worker is gone. There can be no more replies to
+    // queued jobs, including jobs from a newer generation queued just before
+    // the worker exited. An already complete utterance may still drain.
+    fn on_worker_stopped(&mut self) {
+        if self.chunks_settled < self.chunks_total {
+            if let Some(id) = self.reset_active() {
+                self.emit_failed(id, "worker");
+            }
         }
     }
 
@@ -251,13 +259,15 @@ impl<P: Player> Controller<P> {
             self.emit_failed(id, RejectReason::UnknownVoice.token());
             return;
         };
-        // With a known voice list validate up front; when it is empty (model
-        // missing) the synth worker's load failure reports the real reason.
+        // Reject unknown styles before dispatching any chunks.
         if !self.voices.is_empty() && !self.voices.iter().any(|v| v == &voice) {
             self.emit_failed(id, RejectReason::UnknownVoice.token());
             return;
         }
-        let chunks = chunk::chunk_text(&chunk::sanitize(text));
+        let Ok(chunks) = chunk::chunk_text(&chunk::sanitize(text)) else {
+            self.emit_failed(id, "invalid-text");
+            return;
+        };
         if chunks.is_empty() {
             self.emit_event(Event::Done { id });
             return;
@@ -274,7 +284,6 @@ impl<P: Player> Controller<P> {
                 self.chunks_failed = 0;
                 self.playing_emitted = false;
                 let scale = self.duration_scale();
-                let mut dispatch_failed = false;
                 for (chunk_index, chunk_text) in chunks.into_iter().enumerate() {
                     if self
                         .dispatch
@@ -289,19 +298,13 @@ impl<P: Player> Controller<P> {
                         })
                         .is_err()
                     {
-                        dispatch_failed = true;
-                        break;
+                        self.on_worker_stopped();
+                        return;
                     }
                 }
-                if dispatch_failed {
-                    self.on_synth_result(SynthOutcome {
-                        utterance: id,
-                        audio: Err("worker".to_string()),
-                    });
-                }
             }
-            Err(err) => {
-                eprintln!("[suflyor-teratts] playback start failed: {err}");
+            Err(_) => {
+                eprintln!("[suflyor-teratts] playback start failed");
                 self.emit_failed(id, "playback");
             }
         }
@@ -339,15 +342,7 @@ impl<P: Player> Controller<P> {
                 eprintln!("[suflyor-teratts] synth chunk skipped ({reason})");
                 if self.chunks_settled == self.chunks_total {
                     if self.chunks_failed == self.chunks_total {
-                        if let Some(player) = self.player.take() {
-                            player.stop();
-                        }
-                        self.active = None;
-                        self.chunks_total = 0;
-                        self.chunks_settled = 0;
-                        self.chunks_failed = 0;
-                        self.playing_emitted = false;
-                        self.generation.store(0, Ordering::Release);
+                        let _ = self.reset_active();
                         self.emit_event(Event::Failed { id: active, reason });
                     } else if let Some(player) = self.player.as_mut() {
                         // One bad browser-copied fragment must not stop all the
@@ -367,15 +362,7 @@ impl<P: Player> Controller<P> {
             return;
         }
         let failed = self.player.as_ref().map(|p| p.failed()).unwrap_or(false);
-        if let Some(player) = self.player.take() {
-            player.stop();
-        }
-        self.active = None;
-        self.chunks_total = 0;
-        self.chunks_settled = 0;
-        self.chunks_failed = 0;
-        self.playing_emitted = false;
-        self.generation.store(0, Ordering::Release);
+        let _ = self.reset_active();
         if failed {
             self.emit_failed(id, "playback");
         } else {
@@ -482,10 +469,8 @@ impl SynthDispatch for FailingDispatch {
     }
 }
 
-/// Dedicated synthesis worker: owns the lazily-loaded engine so CPU-heavy
-/// inference never blocks the protocol loop — STOP and a newer SPEAK stay
-/// observable while one chunk is synthesizing. Jobs for superseded
-/// generations are skipped before spending CPU.
+/// The engine is loaded before READY. This dedicated thread loads styles on
+/// demand and skips superseded jobs without blocking the command loop.
 fn synth_worker(
     mut engine: tera::TeraEngine,
     generation: Arc<AtomicU64>,
@@ -496,7 +481,7 @@ fn synth_worker(
         if generation.load(Ordering::Acquire) != job.utterance {
             continue;
         }
-        let (audio, panicked) = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let audio = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             engine.synthesize(
                 &job.text,
                 &job.voice,
@@ -505,21 +490,21 @@ fn synth_worker(
                 job.seed,
             )
         })) {
-            Ok(result) => (
-                result
-                    .map(|output| output.chunks)
-                    .map_err(|err| reason_token(&err, "synth")),
-                false,
-            ),
-            Err(_) => (Err("synth".to_string()), true),
+            Ok(result) => result
+                .map(|output| output.chunks)
+                .map_err(|err| reason_token(&err, "synth")),
+            Err(_) => {
+                // Shut the queue first so even a racing SPEAK gets an
+                // immediate failure instead of enqueuing unreachable jobs.
+                drop(jobs);
+                let _ = events.send(Message::WorkerStopped);
+                return;
+            }
         };
         let _ = events.send(Message::Synth(SynthOutcome {
             utterance: job.utterance,
             audio,
         }));
-        if panicked {
-            break;
-        }
     }
 }
 
@@ -529,6 +514,7 @@ fn worker(mut controller: Controller<RealPlayer>, rx: mpsc::Receiver<Message>) {
             Message::Command(cmd) => controller.on_cmd(cmd),
             Message::Reject(reason) => controller.emit_event(Event::Rejected { reason }),
             Message::Synth(outcome) => controller.on_synth_result(outcome),
+            Message::WorkerStopped => controller.on_worker_stopped(),
             Message::PlaybackDone(id) => controller.on_playback_done(id),
             Message::Shutdown => break,
         }
@@ -995,7 +981,7 @@ mod tests {
     fn closed_worker_channel_fails_instead_of_leaving_started_active() {
         let mut h = harness();
         h.controller.dispatch = Box::new(ClosedDispatch);
-        h.controller.on_cmd(Cmd::Speak("Текст.".into()));
+        h.controller.on_cmd(Cmd::Speak(long_text()));
 
         assert_eq!(
             take_events(&h),
@@ -1010,6 +996,35 @@ mod tests {
         assert_eq!(h.controller.active, None);
         assert_eq!(h.generation.load(Ordering::Acquire), 0);
         assert!(h.player_log.borrow().iter().any(|event| event == "stop:1"));
+    }
+
+    #[test]
+    fn lost_worker_terminates_pending_chunks_once_but_allows_a_complete_drain() {
+        let mut h = harness();
+        h.controller.on_cmd(Cmd::Speak(long_text()));
+        assert!(h.jobs.borrow().len() > 1);
+        h.controller.on_synth_result(ok_audio(1));
+        take_events(&h);
+        h.controller.on_worker_stopped();
+        h.controller.on_worker_stopped();
+        h.controller.on_synth_result(ok_audio(1));
+        h.controller.on_playback_done(1);
+        assert_eq!(
+            take_events(&h),
+            vec![Event::Failed {
+                id: 1,
+                reason: "worker".into()
+            }]
+        );
+        assert_eq!(h.generation.load(Ordering::Acquire), 0);
+
+        let mut h = harness();
+        h.controller.on_cmd(Cmd::Speak("Текст.".into()));
+        h.controller.on_synth_result(ok_audio(1));
+        take_events(&h);
+        h.controller.on_worker_stopped();
+        h.controller.on_playback_done(1);
+        assert_eq!(take_events(&h), vec![Event::Done { id: 1 }]);
     }
 
     #[test]
@@ -1028,6 +1043,31 @@ mod tests {
             ]
         );
         assert!(h.jobs.borrow().is_empty());
+    }
+
+    #[test]
+    fn invalid_language_tags_fail_before_playback_and_do_not_poison_the_next_read() {
+        let mut h = harness();
+        h.controller.on_cmd(Cmd::Speak("<en>bad</ru>".into()));
+        assert_eq!(
+            take_events(&h),
+            vec![
+                Event::Started { id: 1 },
+                Event::Failed {
+                    id: 1,
+                    reason: "invalid-text".into()
+                }
+            ]
+        );
+        assert!(h.jobs.borrow().is_empty());
+        assert!(h.player_log.borrow().is_empty());
+        h.controller
+            .on_cmd(Cmd::Speak(format!("<en>{}</en>", "word ".repeat(65))));
+        let jobs = h.jobs.borrow();
+        assert!(jobs.len() > 2);
+        assert!(jobs.iter().all(|job| job.utterance == 2
+            && job.text.starts_with("<en>")
+            && job.text.ends_with("</en>")));
     }
 
     #[test]
@@ -1079,10 +1119,10 @@ mod tests {
         h.controller.on_cmd(Cmd::Speak("Text.".into()));
         assert!(h.player_log.borrow().iter().any(|e| e == "speed:1:1.50"));
         h.controller.on_cmd(Cmd::Seek(-10));
-        h.controller.on_cmd(Cmd::SetPlaybackSpeed(150));
+        h.controller.on_cmd(Cmd::SetPlaybackSpeed(175));
         let log = h.player_log.borrow();
         assert!(log.iter().any(|e| e == "seek:1:-10"));
-        assert!(log.iter().any(|e| e == "speed:1:1.50"));
+        assert!(log.iter().any(|e| e == "speed:1:1.75"));
     }
 
     #[test]
@@ -1165,8 +1205,24 @@ mod tests {
             reason_token(&anyhow::anyhow!("synth: sampler failed: ORT error"), "x"),
             "synth"
         );
-        // No colon: the whole head is filtered to protocol-safe ASCII.
-        assert_eq!(reason_token(&anyhow::anyhow!("SYNTH bad"), "x"), "synthbad");
+        assert_eq!(
+            reason_token(&anyhow::anyhow!("SYNTH bad"), "synth"),
+            "synth"
+        );
+        assert_eq!(
+            reason_token(
+                &anyhow::anyhow!("read npy /private/example/style.npy: error"),
+                "synth"
+            ),
+            "synth"
+        );
+        assert_eq!(
+            reason_token(
+                &anyhow::anyhow!("load C:\\private\\model.onnx: error"),
+                "load"
+            ),
+            "load"
+        );
         // Nothing usable falls back to the generic token.
         assert_eq!(reason_token(&anyhow::anyhow!("ошибка"), "x"), "x");
         assert_eq!(reason_token(&anyhow::anyhow!(""), "fallback"), "fallback");
