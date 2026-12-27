@@ -152,6 +152,7 @@ cargo run   --bin overlay-host
 cargo build --release --bin overlay-host
 
 # Tests + lint (all five standalone crates; no root workspace)
+Set-Location ..  # Back to the repository root
 cargo test  --manifest-path overlay-backend\Cargo.toml
 cargo clippy --manifest-path overlay-backend\Cargo.toml --all-targets
 cargo clippy --manifest-path slint-experiment\Cargo.toml --bin overlay-host
