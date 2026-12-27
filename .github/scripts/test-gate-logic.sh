@@ -1,25 +1,22 @@
 #!/usr/bin/env bash
 # Verify the gate (ci.yml) and cargo-deny validate (security.yml) shell logic.
 # Also check the fast/full command text and exercise ci.yml's actual selector.
-# Gate/deny functions mirror the `run:` block of the corresponding job.
+# Exercise the actual gate body. The deny function mirrors security.yml.
 set -euo pipefail
 
-# ci.yml → gate job
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+CI="$ROOT/.github/workflows/ci.yml"
+gate_body="$(awk '
+  /^  gate:$/ {job=1}
+  job && /^        run: [|]$/ {copy=1; next}
+  copy && !/^          / {exit}
+  copy {sub(/^          /, ""); print}
+' "$CI")"
+test -n "$gate_body"
 gate() {
-  local CHANGES_RESULT="$1" VALIDATE_RESULT="$2" RUST_NEEDED="$3" RUST_RESULT="$4" LINUX_RESULT="$5" MACOS_RESULT="$6"
-  test "$CHANGES_RESULT" = "success" || return 1
-  test "$VALIDATE_RESULT" = "success" || return 1
-  case "$RUST_NEEDED" in true|false) ;; *) return 1 ;; esac
-  if [ "$RUST_NEEDED" != "true" ]; then
-    local r
-    for r in "$RUST_RESULT" "$LINUX_RESULT" "$MACOS_RESULT"; do
-      test "$r" = "skipped" || test "$r" = "success" || return 1
-    done
-    return 0
-  fi
-  test "$RUST_RESULT" = "success" || return 1
-  test "$LINUX_RESULT" = "success" || return 1
-  test "$MACOS_RESULT" = "success" || return 1
+  CHANGES_RESULT="$1" VALIDATE_RESULT="$2" RUST_NEEDED="$3" RUST_RESULT="$4" \
+  LINUX_RESULT="$5" MACOS_RESULT="$6" LOCAL_RESULT="${7-success}" \
+  MACOS_ROUTE="${8-cloud}" MACOS_VERIFIED="${9-}" bash -e -c "$gate_body"
 }
 
 # security.yml → cargo-deny "Validate path selector" step
@@ -43,7 +40,7 @@ t() {
 }
 
 # ---- ci.yml gate ----
-t 'gate: docs-only, platforms skipped'     pass  gate success success false skipped   skipped   skipped
+t 'gate: docs-only, platforms skipped'     pass  gate success success false skipped   skipped   skipped skipped ""
 t 'gate: docs-only, validate failed'       fail  gate success failure false skipped   skipped   skipped
 t 'gate: docs-only, stray failure'         fail  gate success success false failure   skipped   skipped
 t 'gate: code, all platforms success'      pass  gate success success true  success   success   success
@@ -59,6 +56,18 @@ t 'gate: code, rust skipped (bug)'         fail  gate success success true  skip
 t 'gate: invalid rust value (empty)'       fail  gate success success ''    skipped   skipped   skipped
 t 'gate: invalid rust value (junk)'        fail  gate success success maybe success   success   success
 
+t 'gate: verified mini' pass gate success success true success success skipped success mini true
+t 'gate: missing mini proof' fail gate success success true success success skipped success mini
+t 'gate: both paths' fail gate success success true success success success success mini true
+t 'gate: no route' fail gate success success true success success success success ""
+t 'gate: cloud skipped' fail gate success success true success success skipped success cloud
+t 'gate: cloud with stale proof' fail gate success success true success success success success cloud true
+for state in failure cancelled abandoned skipped ""; do
+  t "gate: mini $state" fail gate success success true success success skipped "$state" mini true
+  t "gate: unconfirmed fallback $state" fail gate success success true success success success "$state" cloud
+done
+t 'gate: docs with failed router' fail gate success success false skipped skipped skipped failure
+
 # ---- security.yml cargo-deny validate ----
 t 'deny: docs-only'                   pass  cargo_deny_validate success true
 t 'deny: code'                        pass  cargo_deny_validate success false
@@ -68,8 +77,6 @@ t 'deny: invalid docs_only (empty)'   fail  cargo_deny_validate success ''
 t 'deny: invalid docs_only (junk)'    fail  cargo_deny_validate success maybe
 
 # ---- actual workflow full selector (no Actions runner or network needed) ----
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-CI="$ROOT/.github/workflows/ci.yml"
 selector="$(awk '
   /          full=false/ {copy=1}
   copy && /^$/ {exit}
@@ -128,7 +135,7 @@ t 'CI: fast Slint unit tests' pass grep -Fq 'cargo test --locked --manifest-path
 t 'CI: full Slint tests guarded' pass test "$(awk '/- name: slint test \(full suite/ {getline; if ($0 ~ /if: needs.changes.outputs.full == '\''true'\''/) n++} END {print n+0}' "$CI")" -eq 1
 t 'CI: stable tag trigger' pass grep -Fq "tags: ['v[0-9]+.[0-9]+.[0-9]+']" "$CI"
 # Assert load-bearing gate wiring, not merely its presence.
-t 'CI: gate needs all platforms and validate' pass grep -Fq '    needs: [changes, validate, rust, linux, macos]' "$CI"
+t 'CI: gate needs all platforms and validate' pass grep -Fq '    needs: [changes, validate, rust, linux, macos-local, macos]' "$CI"
 t 'CI: always condition unchanged' pass grep -Fq '    if: always()' "$CI"
 macos="$ROOT/scripts/git-gate-macos.sh"
 t 'macOS: full flag' pass grep -Fq -- '--full) full=true' "$macos"

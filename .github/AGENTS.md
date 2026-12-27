@@ -8,7 +8,7 @@ This directory contains Suflyor's GitHub Actions workflows, path-classification 
 
 | Workflow / Config | Trigger | Target Runner | Description / Key Steps |
 |---|---|---|---|
-| **`ci.yml`** (`CI`) | `push`, `pull_request` (`master`) | `ubuntu-latest`, `windows-latest`, `macos-26` | Main build & test gate. Classifies diff using `is-docs-only.sh`. Runs `cargo fmt`, `clippy -D warnings`, `cargo test`, and `ui-mcp` QA check on Windows. Runs advisory macOS build seam. Required status check: `gate` (`if: always()`). |
+| **`ci.yml`** (`CI`) | `push`, `pull_request` (`master`) | `ubuntu-latest`, `windows-latest`, `macos-26` | Main build & test gate. Classifies diff using `is-docs-only.sh`. Runs `cargo fmt`, `clippy -D warnings`, `cargo test`, and `ui-mcp` QA check on Windows. Requires the macOS gate on the trusted Mac mini or GitHub-hosted macOS. Required status check: `gate` (`if: always()`). |
 | **`package-windows.yml`** (`Package Windows`) | `workflow_dispatch` | `windows-latest` | Manual build workflow for Windows setup executable. Installs NSIS, runs `build-slint-release.ps1 -Installer`, writes `SHA256SUMS.txt`, and uploads artifact. |
 | **`security.yml`** (`security`) | `push`, `pull_request` (`master`), schedule (`0 6 * * 1`) | `ubuntu-latest` | Supply-chain & secret scanning. Runs `gitleaks` and `cargo-deny` matrix for `overlay-backend`, `slint-experiment`, and `suflyor-tts`. Skips `cargo-deny` on docs-only PRs. |
 | **`docs-after-release.yml`** (`Documentation after release`) | `release` (`published`), schedule (`23 6 * * 1`), `workflow_dispatch` | `windows-latest` | Automates README synchronization after non-prerelease releases via `sync-release-docs.ps1`. Opens PR or issue for post-release review. |
@@ -20,7 +20,7 @@ This directory contains Suflyor's GitHub Actions workflows, path-classification 
 
 - **`package-windows.yml`**: Explicitly restricted to `permissions: { contents: read }`.
 - **`docs-after-release.yml`**: Uses `permissions: { contents: write, issues: write, pull-requests: write }` to allow branch creation, commits, PR generation, and issue creation.
-- **`ci.yml` & `security.yml`**: Rely on standard repository default read permissions for checkout and checks.
+- **`ci.yml` & `security.yml`**: Use read permissions for checkout and checks. The `macos-local` job reads commit statuses. The [private controller](mac-mini/README.md) runs outside the CI checkout and verifies GitHub identities before reserving a Mac. Never attach the home Mac as a self-hosted runner for public workflows.
 - **Separation of Concerns**: Security scans (`security.yml`) run independently of build gates (`ci.yml`) to prevent advisory database fetch latency from delaying fast CI feedback.
 
 ---
@@ -50,6 +50,8 @@ bash .github/scripts/test-docs-only-detection.sh
 
 # Run gate and cargo-deny shell logic tests
 bash .github/scripts/test-gate-logic.sh
+bash .github/scripts/test-macos-parts.sh
+python3 -m unittest discover -s .github/mac-mini
 
 # Test classification directly against local git commits
 bash .github/scripts/is-docs-only.sh BASE_SHA HEAD_SHA

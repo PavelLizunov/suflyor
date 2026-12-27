@@ -179,8 +179,15 @@ log is not visual or functional acceptance.
 ## Git and delivery
 
 - Work on `codex/<short-task-name>`; one task, one branch, one coherent change.
-  Never push directly to `master` and never merge your own PR unless explicitly
-  instructed.
+  Never push directly to `master`.
+- A request to implement a change includes merging its task-owned PR. Once
+  the required project checks and GitHub checks pass and review concerns
+  are resolved, merge it without asking for another confirmation. Verify
+  the current base and head, pin the merge to the tested head and check the
+  resulting tree. If the base changes, verify the new integration first.
+- Honor requests to stop at a draft, review or PR. Leave unrelated PRs alone.
+  For independent ready PRs, merge the one requiring platform builds before
+  a docs-only PR to avoid repeating the longer checks.
 - Enable `.githooks` in native worker/developer clones that provide
   `powershell.exe`. Do not enable the Windows-only hook in the Linux DSH
   control-plane checkout.
@@ -217,7 +224,7 @@ log is not visual or functional acceptance.
    pass. Pending, cancelled, failed or unexpectedly skipped checks block
    readiness. Recheck the PR head and base before marking it ready and again
    before merging. If the base changed, verify the new integration before
-   proceeding. Pin any authorized merge to the verified head SHA. Check
+   proceeding. Pin the merge to the verified head SHA. Check
    the merged tree against the tested tree before publishing.
 5. Use existing owner approvals only within their stated scope. If a decision
    is missing, finish independent work and report the precise remaining step,
@@ -231,8 +238,9 @@ meet the target.
 
 ### Release authorization
 
-Follow the `source-command-release` skill. Permission to prepare a release
-does not grant permission to merge a PR or publish a stable release.
+Follow the `source-command-release` skill. Merge verified release PRs under
+the delivery rules above. Publishing a stable release still requires explicit
+authorization for that version.
 
 - **Packages:** every release (RC or stable) builds and verifies all three
   platform packages from the same exact commit SHA — Windows NSIS installer,

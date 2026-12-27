@@ -1,0 +1,17 @@
+[Unit]
+Description=Suflyor macOS CI controller
+
+[Service]
+Type=simple
+WorkingDirectory=%h/.local/lib/suflyor-mac-ci
+EnvironmentFile=%h/.config/suflyor-mac-ci/worker
+ExecStart=/usr/bin/python3 -u controller.py --serve
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target
