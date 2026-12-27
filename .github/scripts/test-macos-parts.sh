@@ -38,14 +38,35 @@ parts=$(sed -n "s/.* || '\\[\\(.*\\)\\]'.*/\\1/p" <<< "$matrix" | tr -d '"' | tr
 [[ $parts == "rust mlx" ]]
 # Exercise the workflow's actual argument forwarding, including the single
 # packaging job. macOS bash 3.2 also supports set -- and "$@".
-run_gate=$(awk '
-  /- name: macOS compile-seam gate/ {gate=1}
-  gate && /run: \|/ {copy=1; next}
-  copy && !/^          / {exit}
-  copy {sub(/^          /, ""); print}
-' "$workflow")
-[[ -n $run_gate ]]
+workflow_script() {
+  awk -v name="$1" '
+    $0 == "      - name: " name {found=1}
+    found && /run: \|/ {copy=1; next}
+    copy && !/^          / {exit}
+    copy {sub(/^          /, ""); print}
+  ' "$workflow"
+}
+run_gate=$(workflow_script 'macOS compile-seam gate')
+check_dmg=$(workflow_script 'Check for restored DMG build dependencies')
+[[ -n $run_gate && -n $check_dmg ]]
 cd "$tmp"
+
+# A partial DMG cache must also prevent a second extraction into the same
+# target directories. Only a cold package job may borrow the Rust cache.
+grep -Fq "if: matrix.part == 'rust' || steps.dmg-deps.outputs.cold == 'true'" "$workflow"
+grep -Fq "save-if: \${{ matrix.part == 'rust' }}" "$workflow"
+for restored in none slint-experiment overlay-backend both; do
+  mkdir "$restored"
+  (
+    cd "$restored"
+    if [[ $restored == both || $restored == slint-experiment ]]; then mkdir -p slint-experiment/target; fi
+    if [[ $restored == both || $restored == overlay-backend ]]; then mkdir -p overlay-backend/target; fi
+    : > result
+    GITHUB_OUTPUT=result bash -e -c "$check_dmg"
+    if [[ $restored == none ]]; then grep -qx 'cold=true' result; else test ! -s result; fi
+  )
+done
+
 for mode in '' --full; do
   TRACE="$tmp/local" bash "$gate" ${mode:+"$mode"}
   export FULL_GATE=false

@@ -267,13 +267,30 @@ jobs:
         with:
           components: rustfmt, clippy
 
+      # Prefer the DMG job's own cache: it also contains release dependencies.
+      # When it is cold, seed its checks from the normal Rust job. Never
+      # unpack two caches over each other, even on a partial key match.
       - uses: Swatinem/rust-cache@v2
-        if: matrix.part != 'mlx'
+        if: matrix.part == 'all'
         with:
-          key: ${{ matrix.part }}
-          workspaces: |
+          key: all
+          workspaces: &macos-workspaces |
             overlay-backend
             slint-experiment
+      - name: Check for restored DMG build dependencies
+        id: dmg-deps
+        if: matrix.part == 'all'
+        shell: bash
+        run: |
+          if [[ ! -d slint-experiment/target && ! -d overlay-backend/target ]]; then
+            echo "cold=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.part == 'rust' || steps.dmg-deps.outputs.cold == 'true'
+        with:
+          key: rust
+          save-if: ${{ matrix.part == 'rust' }}
+          workspaces: *macos-workspaces
 
       # Use an exact match only. Even on a hit, run the Swift tests,
       # release build and Metal validation against the current checkout.
