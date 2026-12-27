@@ -209,6 +209,13 @@ pub(crate) fn fire_f8_vision_capture(
     // The VLM modes need a configured vision endpoint. OCR uses the platform's
     // local engine (Tesseract on Windows, Apple Vision on macOS), so it remains
     // available when the VLM route is off.
+    let generation = {
+        let state = slint_replay::runtime_state::lock(slint_rt);
+        if state.capture_stopping {
+            return;
+        }
+        state.session_gen
+    };
     let ocr_ready = matches!(mode, vision::VisionMode::Ocr) && local_ocr_available();
     let (ep, mlx_pending) = {
         let config = cfg.read();
@@ -217,7 +224,14 @@ pub(crate) fn fire_f8_vision_capture(
             route_needs_mlx(AskRoute::Vision, &config),
         )
     };
-    if ep.is_none() && !ocr_ready && !mlx_pending {
+    let route = if ocr_ready {
+        CaptureRoute::LocalOcr
+    } else if let Some(endpoint) = ep {
+        CaptureRoute::Model {
+            endpoint,
+            mlx_pending,
+        }
+    } else {
         spawn_vision_notice(
             events,
             cfg,
@@ -227,7 +241,7 @@ pub(crate) fn fire_f8_vision_capture(
         );
         diag!("[overlay-host] F8: vision off and no local OCR — notice shown");
         return;
-    }
+    };
 
     #[cfg(target_os = "macos")]
     match slint_replay::native::screen::request_screen_capture_access() {
@@ -318,10 +332,14 @@ pub(crate) fn fire_f8_vision_capture(
             worker,
             Box::new(move |result| {
                 BUSY.with(|busy| busy.set(false));
+                if !capture_is_current(&slint_rt, generation) {
+                    return;
+                }
                 match result {
                     Ok((frame, _, _)) => launch_vision_for_bgra(
                         frame,
-                        ep,
+                        route,
+                        generation,
                         mode,
                         &bridge,
                         &events,
@@ -454,9 +472,13 @@ pub(crate) fn fire_f8_vision_capture(
                     );
                     return;
                 }
+                if !capture_is_current(&rt_c, generation) {
+                    return;
+                }
                 let cropped = slint_replay::capture::crop_bgra(&frame, px1, py1, cw, ch);
                 launch_vision_for_bgra(
-                    cropped, ep, mode, &bridge_c, &events_c, &cfg_c, &rt_c, &h_c, &tiles_c, &wo_c,
+                    cropped, route, generation, mode, &bridge_c, &events_c, &cfg_c, &rt_c, &h_c,
+                    &tiles_c, &wo_c,
                 );
             });
         }
@@ -500,15 +522,21 @@ pub(crate) fn fire_f8_vision_capture(
     }
 }
 
-/// Spawn a vision tile for a captured BGRA frame and stream the answer into it
-/// via the SEPARATE vision endpoint. Shared entry for the F8 region capture.
-///
-/// `ep` is `Some` for the VLM modes (Describe / Translate / TestPractice) and
-/// for an OCR request that may need to fall back to the VLM; it is `None` only
-/// for a local-OCR request made while Vision is "off" (the platform engine needs
-/// no endpoint). If a non-OCR path is reached with `ep == None` — only possible
-/// if the OCR engine vanished between the `is_available()` checks (TOCTOU) — a
-/// generic "OCR недоступен" tile is shown instead of a network call.
+/// Select the destination before showing the frame. Losing a local OCR
+/// engine during the drag must never cause a network fallback.
+enum CaptureRoute {
+    LocalOcr,
+    Model {
+        endpoint: overlay_backend::config::AiEndpoint,
+        mlx_pending: bool,
+    },
+}
+
+fn capture_is_current(runtime: &SharedSlintRuntime, generation: u64) -> bool {
+    let state = slint_replay::runtime_state::lock(runtime);
+    !state.capture_stopping && state.session_gen == generation
+}
+
 fn vision_tile_copy(
     mode: vision::VisionMode,
     is_ru: bool,
@@ -557,9 +585,10 @@ fn vision_tile_copy(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn launch_vision_for_bgra(
+fn launch_vision_for_bgra(
     shot: slint_replay::capture::CapturedBgra,
-    ep: Option<overlay_backend::config::AiEndpoint>,
+    route: CaptureRoute,
+    generation: u64,
     mode: vision::VisionMode,
     bridge: &Arc<OverlayBarBridge>,
     events: &Arc<dyn RuntimeEvents>,
@@ -569,15 +598,11 @@ pub(crate) fn launch_vision_for_bgra(
     tiles: &TileWindows,
     weak_overlay: &slint::Weak<OverlayBarWindow>,
 ) {
-    let uses_local_ocr = matches!(mode, vision::VisionMode::Ocr) && local_ocr_available();
+    let uses_local_ocr = matches!(&route, CaptureRoute::LocalOcr);
     let conversation_route = if uses_local_ocr {
         AskRoute::Text
     } else {
         AskRoute::Vision
-    };
-    let mlx_pending = {
-        let config = cfg.read();
-        route_needs_mlx(AskRoute::Vision, &config)
     };
     // ===== Placeholder vision tile (mirrors the PTT tile setup) =====
     let tile = match TileWindow::new() {
@@ -615,8 +640,13 @@ pub(crate) fn launch_vision_for_bgra(
     );
     let tile_id = tile.get_tile_id();
     let convo_id = tile.get_convo_id();
-    if uses_local_ocr {
+    let CaptureRoute::Model {
+        endpoint,
+        mlx_pending,
+    } = route
+    else {
         let weak_ocr = tile.as_weak();
+        let runtime = slint_rt.clone();
         let bridge_ocr = bridge.clone();
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
         let task = rt_handle.spawn(async move {
@@ -641,6 +671,15 @@ pub(crate) fn launch_vision_for_bgra(
                 if !super::tile_task_is_current(tile_id, task_id) {
                     return;
                 }
+                if !capture_is_current(&runtime, generation) {
+                    let note = if ui_is_ru {
+                        "Запрос прерван"
+                    } else {
+                        "Request interrupted"
+                    };
+                    super::fill_ocr_error_tile(weak_ocr, ui_is_ru, Some(note));
+                    return;
+                }
                 match text {
                     Ok(text) => {
                         super::fill_ocr_tile(weak_ocr, convo_id, &bridge_ocr, &text, ui_is_ru)
@@ -653,14 +692,8 @@ pub(crate) fn launch_vision_for_bgra(
         });
         super::register_tile_stream(tile_id, task.abort_handle());
         return;
-    }
+    };
 
-    // Past the OCR branch we need a real endpoint. It is `Some` for every VLM
-    // mode; it is `None` only for an OCR request whose engine vanished after the
-    // `fire_f8` check (TOCTOU — e.g. an AV quarantine of the user-writable
-    // engine dir mid-drag). Show a generic tile instead of calling the VLM with
-    // empty credentials.
-    let generation = slint_replay::runtime_state::lock(slint_rt).session_gen;
     let stream = TileStream::new(&tile, bridge, events, slint_rt, generation, None, None);
     let response_language = cfg.read().response_language.clone();
     let prompt = match mode {
@@ -683,34 +716,8 @@ pub(crate) fn launch_vision_for_bgra(
     };
     let cfg_for_task = cfg.clone();
     stream.start(rt_handle, false, move |mut stream| async move {
-        let ep = if mlx_pending {
-            let cfg_for_resolve = cfg_for_task.clone();
-            match tokio::task::spawn_blocking(move || {
-                resolve_route_endpoint(AskRoute::Vision, &cfg_for_resolve)
-            })
-            .await
-            {
-                Ok(Ok(endpoint)) => endpoint,
-                Ok(Err(())) | Err(_) => {
-                    stream.mlx_failed();
-                    return;
-                }
-            }
-        } else if let Some(endpoint) = ep {
-            endpoint
-        } else {
-            stream.preparation_failed(
-                crate::tile_text::error_label(ui_is_ru),
-                if ui_is_ru {
-                    "Распознавание текста недоступно."
-                } else {
-                    "OCR is unavailable."
-                },
-            );
-            return;
-        };
         let (bgra, w, h) = (shot.bgra, shot.width, shot.height);
-        let gateway = ep.is_unmetered_remote();
+        let gateway = endpoint.is_unmetered_remote();
         let data_url = match tokio::task::spawn_blocking(move || {
             // Stringify the error inside the closure: Box<dyn Error> isn't Send,
             // but spawn_blocking requires a Send return.
@@ -756,6 +763,29 @@ pub(crate) fn launch_vision_for_bgra(
             .map(|m| super::message_text(&m.content))
             .unwrap_or_default();
         stream.prefix = user_turn_markdown(&stream.question);
+        // Prepare the complete image turn before starting MLX. A failed
+        // launch is retryable without asking for another screen capture.
+        let ep = if mlx_pending {
+            let requested_model = endpoint.model;
+            let resolved = tokio::task::spawn_blocking(move || {
+                if !route_needs_mlx(AskRoute::Vision, &cfg_for_task.read()) {
+                    return Err(());
+                }
+                let active = resolve_route_endpoint(AskRoute::Vision, &cfg_for_task)?;
+                (active.is_local && active.model == requested_model)
+                    .then_some(active)
+                    .ok_or(())
+            })
+            .await;
+            let Ok(Ok(endpoint)) = resolved else {
+                stream.history = messages;
+                stream.mlx_failed();
+                return;
+            };
+            endpoint
+        } else {
+            endpoint
+        };
         stream
             .send(ep, messages, "vision_ask", vision::VISION_MAX_TOKENS, false)
             .await;
@@ -766,6 +796,22 @@ pub(crate) fn launch_vision_for_bgra(
 mod tests {
     use super::vision_tile_copy;
     use overlay_backend::vision::VisionMode;
+
+    #[test]
+    fn a_selection_belongs_to_the_meeting_that_opened_the_capture_overlay() {
+        let runtime = slint_replay::runtime_state::shared_runtime();
+        let generation = slint_replay::runtime_state::lock(&runtime).session_gen;
+        assert!(super::capture_is_current(&runtime, generation));
+        slint_replay::runtime_state::lock(&runtime).capture_stopping = true;
+        assert!(!super::capture_is_current(&runtime, generation));
+        {
+            let mut state = slint_replay::runtime_state::lock(&runtime);
+            state.capture_stopping = false;
+            state.session_gen += 1;
+        }
+        assert!(!super::capture_is_current(&runtime, generation));
+        assert!(super::capture_is_current(&runtime, generation + 1));
+    }
 
     #[cfg(not(feature = "remote-ui"))]
     #[test]
