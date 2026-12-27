@@ -366,10 +366,7 @@ fn load_session_linux(path: &Path) -> Result<Session> {
         }
         Err(_) => {
             eprintln!("[suflyor-teratts] CUDA execution provider unavailable, falling back to CPU");
-            let session = Session::builder()
-                .map_err(|e| anyhow!("ort session builder: {e}"))?
-                .commit_from_file(path)
-                .map_err(|e| anyhow!("load {}: {e}", path.display()))?;
+            let session = load_cpu_session(path)?;
             eprintln!("[suflyor-teratts] CPU execution provider selected");
             Ok(session)
         }
@@ -395,7 +392,7 @@ fn try_load_cuda_session(path: &Path) -> Result<Session> {
         .with_execution_providers([cuda_ep])
         .map_err(|e| anyhow!("ort session cuda ep: {e}"))?
         .commit_from_file(path)
-        .map_err(|e| anyhow!("load {}: {e}", path.display()))
+        .map_err(|e| anyhow!("load: CUDA session failed: {e}"))
 }
 
 fn load_session(path: &Path) -> Result<Session> {
@@ -405,11 +402,15 @@ fn load_session(path: &Path) -> Result<Session> {
     }
     #[cfg(not(all(target_os = "linux", feature = "cuda")))]
     {
-        Session::builder()
-            .map_err(|e| anyhow!("ort session builder: {e}"))?
-            .commit_from_file(path)
-            .map_err(|e| anyhow!("load {}: {e}", path.display()))
+        load_cpu_session(path)
     }
+}
+
+fn load_cpu_session(path: &Path) -> Result<Session> {
+    Session::builder()
+        .map_err(|e| anyhow!("ort session builder: {e}"))?
+        .commit_from_file(path)
+        .map_err(|e| anyhow!("load: CPU session failed: {e}"))
 }
 
 /// Exact declared-output schema of the pinned graphs: each graph returns

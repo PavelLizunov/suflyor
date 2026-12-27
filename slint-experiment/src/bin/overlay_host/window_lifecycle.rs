@@ -19,8 +19,8 @@ use super::{
     enum_monitors, get_mic_active, get_sys_active, get_window_rect, grab_hwnd,
     move_window_pos_only, pick_monitor, refresh_status, set_stealth, stealth_supported, ui,
     ArchiveWindow, ComponentHandle, Duration, HelpWindow, LockModeMenuWindow, OverlayBarWindow,
-    PaletteWindow, Rc, RecoverOfferWindow, RefCell, SettingsWindow, TextAskWindow, TileWindow,
-    TileWindows, Timer, TranscriptWindow, WizardWindow,
+    PaletteWindow, Rc, RecoverOfferWindow, RefCell, SettingsWindow, TextAskWindow, TileWindows,
+    Timer, TranscriptWindow, WizardWindow,
 };
 #[cfg(not(target_os = "linux"))]
 use super::{HWND_GRAB_DELAY_MS, HWND_REVEAL_FAST_MS};
@@ -500,45 +500,23 @@ pub(crate) fn refresh_open_tiles(weak: &slint::Weak<OverlayBarWindow>, tiles: &T
     }
 }
 
-// `Theme` is a Slint GLOBAL, but globals are scoped to each window-component
-// INSTANCE — every window (bar, settings, each tile, palette) owns its own
-// copy. So switching the scheme means setting it on EVERY live window, and
-// every freshly-created window must be seeded at construction. These tiny
-// per-type helpers centralise the `global::<Theme>().set_scheme(..)` call so
-// the clamp + access pattern lives in one place.
-pub(crate) fn apply_scheme_bar(w: &OverlayBarWindow, scheme: i32) {
+// Theme is scoped to a window instance, so every new and live window gets
+// the same clamped choice through its own generated Global implementation.
+pub(crate) fn apply_window_scheme<W: ComponentHandle>(w: &W, scheme: i32)
+where
+    for<'a> ui::Theme<'a>: slint::Global<'a, W>,
+{
     w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
 }
-pub(crate) fn apply_scheme_lock_menu(w: &LockModeMenuWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_tile(w: &TileWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_settings(w: &SettingsWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_palette(w: &PaletteWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_text_ask(w: &TextAskWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_wizard(w: &WizardWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_help(w: &HelpWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_recover_offer(w: &RecoverOfferWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_transcript(w: &TranscriptWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
-pub(crate) fn apply_scheme_archive(w: &ArchiveWindow, scheme: i32) {
-    w.global::<ui::Theme>().set_scheme(clamp_scheme(scheme));
-}
+
+// Preserve the existing names used by the individual window controllers.
+pub(crate) use apply_window_scheme as apply_scheme_bar;
+pub(crate) use apply_window_scheme as apply_scheme_palette;
+pub(crate) use apply_window_scheme as apply_scheme_recover_offer;
+pub(crate) use apply_window_scheme as apply_scheme_settings;
+pub(crate) use apply_window_scheme as apply_scheme_text_ask;
+pub(crate) use apply_window_scheme as apply_scheme_tile;
+pub(crate) use apply_window_scheme as apply_scheme_wizard;
 
 /// Single owner of the on-demand overlay windows whose stealth + theme must
 /// stay in lock-step (§5.1). Every field is an `Rc<RefCell<…>>` clone of the
@@ -679,45 +657,38 @@ impl WindowRegistry {
     /// inherit the choice through `global_scheme()` at construction.
     pub(crate) fn apply_scheme(&self, scheme: i32) {
         for tile in self.tiles.borrow().iter() {
-            apply_scheme_tile(tile, scheme);
+            apply_window_scheme(tile, scheme);
         }
         if let Some(sw) = self.settings.borrow().as_ref() {
-            apply_scheme_settings(sw, scheme);
+            apply_window_scheme(sw, scheme);
         }
         if let Some(p) = self.palette.borrow().as_ref() {
-            apply_scheme_palette(p, scheme);
+            apply_window_scheme(p, scheme);
         }
         if let Some(t) = self.text_ask.borrow().as_ref() {
-            apply_scheme_text_ask(t, scheme);
+            apply_window_scheme(t, scheme);
         }
         if let Some(wz) = self.wizard.borrow().as_ref() {
-            apply_scheme_wizard(wz, scheme);
+            apply_window_scheme(wz, scheme);
         }
         if let Some(h) = self.help.borrow().as_ref() {
-            apply_scheme_help(h, scheme);
+            apply_window_scheme(h, scheme);
         }
         if let Some(ro) = self.recover_offer.borrow().as_ref() {
-            apply_scheme_recover_offer(ro, scheme);
+            apply_window_scheme(ro, scheme);
         }
         if let Some(t) = self.transcript.borrow().as_ref() {
-            apply_scheme_transcript(t, scheme);
+            apply_window_scheme(t, scheme);
         }
         if let Some(a) = self.archive.borrow().as_ref() {
-            apply_scheme_archive(a, scheme);
+            apply_window_scheme(a, scheme);
         }
         if let Some(win) = self.questions.borrow().as_ref() {
-            win.global::<ui::Theme>().set_scheme(scheme);
+            apply_window_scheme(win, scheme);
         }
         if let Some(menu) = self.lock_menu.borrow().as_ref() {
-            apply_scheme_lock_menu(menu, scheme);
+            apply_window_scheme(menu.as_ref(), scheme);
         }
-    }
-
-    /// Push the live open-tile count to the bar's `open-tiles` property (the
-    /// `+ tile (N)` label + the "close all" chip). Registry-scoped wrapper over
-    /// `refresh_open_tiles` for callers that already hold a concrete bar handle.
-    pub(crate) fn refresh_tiles_chip(&self, overlay: &OverlayBarWindow) {
-        overlay.set_open_tiles(self.tiles.borrow().len() as i32);
     }
 }
 
@@ -725,6 +696,24 @@ impl WindowRegistry {
 mod tests {
     use super::pos_on_visible_monitor;
     use slint_replay::win32::MonitorRect;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn theme_is_clamped_on_each_window_independently() -> Result<(), slint::PlatformError> {
+        use super::{apply_scheme_bar, apply_scheme_tile, ui, ComponentHandle};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let bar = ui::OverlayBarWindow::new()?;
+        let tile = ui::TileWindow::new()?;
+        apply_scheme_bar(&bar, 2);
+        apply_scheme_tile(&tile, 3);
+        assert_eq!(bar.global::<ui::Theme>().get_scheme(), 2);
+        assert_eq!(tile.global::<ui::Theme>().get_scheme(), 3);
+        apply_scheme_tile(&tile, -1);
+        assert_eq!(tile.global::<ui::Theme>().get_scheme(), 0);
+        assert_eq!(bar.global::<ui::Theme>().get_scheme(), 2);
+        Ok(())
+    }
 
     /// The owner's real dual-monitor layout: landscape primary 1920×1080 at
     /// (0,0) + PORTRAIT secondary 1200×1920 at negative x.

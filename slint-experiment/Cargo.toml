@@ -105,18 +105,16 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 # windows 0.62 is Microsoft's official Win32 binding.
 raw-window-handle = "0.6"
 
-# Phase 0.5 markdown spike: CommonMark + GFM parser. Already a transitive
-# dep of slint-build, so no new third-party risk.
-pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+# Tile and demo consume CommonMark events directly.
+pulldown-cmark = { version = "0.13.6", default-features = false }
 
 # Phase D2 — global F4 hotkey. global-hotkey is maintained by the
 # tauri-apps org (Tauri itself uses it). Provides a thread-safe
 # event channel that UI code can poll from a Slint Timer.
 global-hotkey = "0.8"
 
-# Phase E6 v28 — native file dialogs for Settings import/export.
-# rfd (PolyMeilex) wraps the OS-native picker (IFileDialog on Windows);
-# no GTK on Windows. Used only by the Settings Export/Import buttons.
+# Native file and folder dialogs for settings and models.
+# rfd uses IFileDialog on Windows without GTK.
 rfd = { version = "0.17", default-features = false }
 
 # V2 vision feature — encode the BitBlt screen capture. `image` (jpeg only,
@@ -180,6 +178,8 @@ clipboard-win = "5"
 zbus = { version = "5.19", default-features = false }
 
 [dev-dependencies]
+# Read Rust calls in the Settings reset guard without counting commented-out code.
+proc-macro2 = "1"
 # Exercise the actual patched calendar API in the host unit-test gate.
 i-slint-core = "=1.19.1"
 # i-slint-backend-testing is the OFFICIAL test framework (not

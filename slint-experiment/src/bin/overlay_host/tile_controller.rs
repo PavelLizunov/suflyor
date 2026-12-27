@@ -1,62 +1,13 @@
-//! Tile controller: the tile-streaming / conversation-WRITE machinery
-//! (Phase 7a of the `overlay_host.rs` modularization — see
-//! `docs/overlay-host-modularization-plan.md` §5.10). Wave 2 of the
-//! `tile_controller` split carved the ASK-INITIATION side (the route model + the
-//! `fire_*`/`wire_*` ask/follow-up/escalate entrypoints + the cost-cap helpers)
-//! out into `tile_ask.rs`; what's left here is the STREAM-WRITE side — which
-//! messages get STORED into a tile's conversation.
-//!
-//! This module owns the host-side conversational-tile pipeline:
-//!
-//! - the `OverlayBarBridge` (the `SlintUiBridge`/`RuntimeEvents` sink that routes
-//!   `ai:event`/`transcript`/`cost`/`health`/`session` updates to the bar and
-//!   spawns tile windows) plus its conversation map, with `handle_ai_event` the
-//!   SOLE conversation-writer (`store_conversation`, `drop_conversation`);
-//! - the streaming-tile install + generation gating
-//!   (`install_streaming_tile` + `GenGatedEvents`/`gated_events` +
-//!   `StreamingTile`), the wrong-tile-race guard: a superseded stream's emits
-//!   are DROPPED so a buffered delta from a torn-down stream can't fold into the
-//!   now-current tile (the `tile_ask.rs` ask entrypoints register through these);
-//! - the per-PTT independent sink (`PttStreamSink`/`PttSinkState`) so two rapid
-//!   push-to-talk asks don't clobber each other (`fire_ptt_ask`, in `tile_ask.rs`,
-//!   constructs it via the crate-root glob);
-//! - `StreamingTile`/`ConvoState`/`SpawnTileRequest` + the conversation map
-//!   eviction backstop (`conversations_evict_keys`, `CONVO_SEQ`,
-//!   `CONVERSATIONS_MAX_ENTRIES`).
-//!
-//! What MOVED to `tile_ask.rs` (reached here / there through the crate-root
-//! glob): the route model (`AskRoute`/`LiveRoute`/`live_route`), the ask
-//! entrypoints (`fire_f3_reask`/`fire_f6_manual_spawn`/`fire_f9_ask`/
-//! `fire_ptt_ask`), the follow-up/escalate flow (`fire_followup_ask`/
-//! `fire_regenerate`/`wire_escalate`/`wire_voice_followup`), the PTT error helper (`ptt_tile_error`), and
-//! the cost/transcript helpers (`warn_if_over_cost_cap`/`cost_cap_reason`/
-//! `select_recent_labeled`).
-//!
-//! What STAYS in `overlay_host.rs` (reached here through the glob below):
-//! - `fn main` (constructs the `OverlayBarBridge`, owns the hotkey DISPATCH +
-//!   bar-chip wiring + the spawn-tile / voice-follow-up drain timers — all of
-//!   which call the moved `fire_*` / `wire_*` / `install_streaming_tile` via the
-//!   `use tile_controller::*;` / `use tile_ask::*;` re-exports);
-//! - `to_md_blocks` (markdown→blocks, also used by `vision_capture.rs`);
-//! - the mic guard (`try_acquire_mic` / `release_mic` / `MIC_BUSY`, shared with
-//!   the wizard + Settings dictation);
-//! - the shared tuning constants (`AI_STREAM_MAX_TOKENS`, `HWND_GRAB_DELAY_MS`,
-//!   `TILE_DEFAULT_W` / `TILE_DEFAULT_H`) and window/help/palette/Settings glue.
-//!
-//! SECURITY (unchanged by this move): AI error tiles route the raw error chain
-//! through `classify_ai_error` → a generic message, so the local AI server's LAN
-//! IP:port can never leak into a screen-shared tile.
-//!
-//! NOTE (§7): this mechanical move imports the parent crate-root via
-//! `use super::*;` (the moved code reaches `TileWindow`/`OverlayBarWindow`, the
-//! win32 helpers, the runtime/journal/health glue, `to_md_blocks`, the mic
-//! guard, and `classify_ai_error` through it). That is intentional for the
-//! extraction; the imports get narrowed in a later pass.
+//! Each manual request owns a tile, a task and a session until completion.
+//! Automatic tiles use bridge labels because their answers can arrive
+//! before the UI has created a window. Both paths share conversation state.
 use super::{
     ai, classify_ai_error, to_md_blocks, to_md_blocks_streaming, tokio_mpsc, Arc, AtomicBool,
-    AtomicU64, ModelRc, MonitorHint, Ordering, OverlayBarWindow, RuntimeEvents, SharedSlintRuntime,
-    SharedString, SlintUiBridge, TileKind, TileSpec, TileWindow, TileWindows, VecModel,
+    AtomicU64, ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarWindow, RuntimeEvents,
+    SharedSlintRuntime, SharedString, SlintUiBridge, TileKind, TileSpec, TileWindow, TileWindows,
+    VecModel,
 };
+use overlay_backend::events::TileScope;
 use overlay_backend::semantic_engine::OpenTileSummary;
 use slint_replay::runtime_state::lock;
 
@@ -110,98 +61,398 @@ pub(crate) fn cost_cap_notice_spec(payload: &serde_json::Value) -> Option<(TileS
     ))
 }
 
-/// Install `new_tile` as the active streaming tile, FIRST clearing the
-/// slot's previous occupant. The single `current_streaming` slot is shared
-/// across F9/PTT/follow-up; starting a new stream aborts the prior task,
-/// which then emits no Done/Error — so without this the superseded tile
-/// would keep `followup-busy = true` (a permanently dead input). Must run
-/// on the UI thread (every ask path registers from a UI-thread callback or
-/// timer), so the direct `upgrade()` + setter is safe.
-pub(crate) fn install_streaming_tile(
-    bridge: &Arc<OverlayBarBridge>,
-    new_tile: StreamingTile,
-) -> u64 {
-    // Bump the stream generation: any still-running prior stream is now
-    // "stale" and its GenGatedEvents wrapper will drop further emits.
-    let generation = bridge.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
-    let new_convo = new_tile.convo_id;
-    let mut slot = match bridge.current_streaming.lock() {
-        Ok(g) => g,
-        Err(p) => p.into_inner(),
-    };
-    if let Some(old) = slot.take() {
-        // Re-enable only a DIFFERENT tile — the new one is intentionally
-        // busy until its own answer completes.
-        if old.convo_id != new_convo {
-            if let Some(t) = old.weak.upgrade() {
-                t.set_followup_busy(false);
-                t.set_source_label(SharedString::from(crate::tile_text::superseded_label(
-                    bridge.cfg.read().ui_is_ru(),
-                )));
+pub(crate) type TileAnswerCallback = Box<dyn FnOnce(i32) + Send>;
+
+/// A target is fixed before preparation starts. Even a callback already
+/// queued on the UI thread must still belong to this task and conversation.
+#[derive(Clone)]
+struct TileTarget {
+    tile: slint::Weak<TileWindow>,
+    tile_id: i32,
+    convo_id: i32,
+    runtime: SharedSlintRuntime,
+    session_gen: u64,
+    task: Arc<std::sync::OnceLock<tokio::task::Id>>,
+    previous: Option<Arc<str>>,
+    vision_badge: Option<(String, crate::ui::TileTone)>,
+    ru: bool,
+}
+
+impl TileTarget {
+    fn current(&self) -> bool {
+        lock(&self.runtime).accepts_request(self.session_gen)
+    }
+
+    fn update(&self, terminal: bool, update: impl FnOnce(&TileWindow) + Send + 'static) {
+        let target = self.clone();
+        let _ = slint::invoke_from_event_loop(move || target.apply(terminal, update));
+    }
+
+    fn apply(&self, terminal: bool, update: impl FnOnce(&TileWindow)) {
+        let Some(tile) = self.tile.upgrade() else {
+            return;
+        };
+        if tile.get_tile_id() != self.tile_id
+            || tile.get_convo_id() != self.convo_id
+            || !self
+                .task
+                .get()
+                .is_some_and(|&id| super::tile_task_is_current(self.tile_id, id))
+        {
+            return;
+        }
+        if terminal {
+            tile.set_followup_busy(false);
+        }
+        if self.current() {
+            update(&tile);
+        } else if terminal {
+            self.interrupted(&tile);
+        }
+    }
+
+    /// The cloud button on F8 is one-shot. Retrying in the cloud requires
+    /// another explicit press. The ordinary action still uses Vision.
+    fn restore_vision(&self, tile: &TileWindow) {
+        if let Some((label, tone)) = &self.vision_badge {
+            tile.set_trigger_label(label.as_str().into());
+            tile.set_trigger_tone(*tone);
+            tile.set_can_escalate(true);
+        }
+    }
+
+    fn interrupted(&self, tile: &TileWindow) {
+        self.restore_vision(tile);
+        let note = if self.current() {
+            crate::tile_text::superseded_label(self.ru)
+        } else if self.ru {
+            "Запрос прерван"
+        } else {
+            "Request interrupted"
+        };
+        tile.set_source_label(note.into());
+        if let Some(previous) = &self.previous {
+            super::tile_followup::render_followup_body(tile, to_md_blocks(previous));
+        } else {
+            tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(note))));
+            disable_dialog(tile);
+        }
+    }
+}
+
+pub(super) fn disable_dialog(tile: &TileWindow) {
+    super::tile_copy::disable_speak(tile);
+    tile.set_can_copy(false);
+    tile.set_can_regenerate(false);
+    tile.set_can_escalate(false);
+    tile.set_convo_id(-1);
+    tile.set_followup_busy(false);
+    tile.set_plain_notice(true);
+}
+
+pub(crate) struct TileStream {
+    bridge: Arc<OverlayBarBridge>,
+    inner: Arc<dyn RuntimeEvents>,
+    target: TileTarget,
+    on_answer: std::sync::Mutex<Option<TileAnswerCallback>>,
+    accumulated: std::sync::Mutex<String>,
+    in_flight: AtomicBool,
+    terminal: AtomicBool,
+    pub(crate) question: String,
+    pub(crate) prefix: String,
+    pub(crate) history: Vec<ai::ChatMessage>,
+    pub(crate) remember: bool,
+}
+
+impl TileStream {
+    pub(crate) fn new(
+        tile: &TileWindow,
+        bridge: &Arc<OverlayBarBridge>,
+        events: &Arc<dyn RuntimeEvents>,
+        runtime: &SharedSlintRuntime,
+        session_gen: u64,
+        previous: Option<String>,
+        on_answer: Option<TileAnswerCallback>,
+    ) -> Self {
+        Self {
+            bridge: bridge.clone(),
+            inner: events.clone(),
+            target: TileTarget {
+                tile: tile.as_weak(),
+                tile_id: tile.get_tile_id(),
+                convo_id: tile.get_convo_id(),
+                runtime: runtime.clone(),
+                session_gen,
+                task: Default::default(),
+                previous: previous.map(Into::into),
+                vision_badge: None,
+                ru: bridge.cfg.read().ui_is_ru(),
+            },
+            on_answer: std::sync::Mutex::new(on_answer),
+            accumulated: Default::default(),
+            in_flight: AtomicBool::new(false),
+            terminal: AtomicBool::new(false),
+            question: String::new(),
+            prefix: String::new(),
+            history: Vec::new(),
+            remember: false,
+        }
+    }
+
+    pub(super) fn track_vision_escalation(&mut self, tile: &TileWindow) {
+        self.target.vision_badge = Some((
+            tile.get_trigger_label().to_string(),
+            tile.get_trigger_tone(),
+        ));
+    }
+
+    /// The regular F9 key supersedes its last ask. PTT and follow-ups
+    /// have separate lifetimes, including while the model is starting.
+    pub(crate) fn start<F: std::future::Future<Output = ()> + Send + 'static>(
+        self,
+        handle: &tokio::runtime::Handle,
+        replace_f9: bool,
+        work: impl FnOnce(Self) -> F,
+    ) {
+        let target = self.target.clone();
+        let mut state = lock(&target.runtime);
+        let valid = state.accepts_request(target.session_gen);
+        let scope = state.session_request_scope();
+        let request = work(self);
+        let task = handle.spawn(async move {
+            if valid {
+                slint_replay::runtime_state::until_session_changes(scope, request).await;
+            }
+        });
+        let _ = target.task.set(task.id());
+        super::register_tile_stream(target.tile_id, task.abort_handle());
+        if valid && replace_f9 {
+            if let Some(old) = state.ai_task.replace(task) {
+                old.abort();
             }
         }
     }
-    *slot = Some(new_tile);
-    generation
-}
 
-/// RuntimeEvents wrapper that drops a SUPERSEDED AI stream's emits. Each
-/// ask captures `my_gen` (the generation current when it installed its
-/// tile); the next ask bumps `current` via `install_streaming_tile`. Once
-/// `my_gen != current` this stream is stale, so its emits — including a
-/// buffered `ai:event` Delta delivered after `JoinHandle::abort` but before
-/// the loop's next `.await` — are discarded instead of folding into the
-/// now-current tile. Closes the wrong-tile race the bare abort leaves open.
-struct GenGatedEvents {
-    inner: Arc<dyn RuntimeEvents>,
-    my_gen: u64,
-    bridge: Arc<OverlayBarBridge>,
-    in_flight: AtomicBool,
-}
+    pub(crate) fn update(&self, f: impl FnOnce(&TileWindow) + Send + 'static) {
+        self.target.update(false, f);
+    }
 
-impl GenGatedEvents {
-    fn finish(&self) {
+    pub(crate) fn preparation_failed(&self, label: &str, detail: &str) {
+        self.finish(label.to_owned(), detail.to_owned(), Vec::new(), false);
+    }
+
+    pub(crate) fn mlx_failed(&self) {
+        let ru = self.target.ru;
+        self.preparation_failed(
+            crate::tile_text::error_label(ru),
+            super::mlx_runtime_error(ru),
+        );
+    }
+
+    pub(crate) async fn send(
+        mut self,
+        endpoint: ai::AiEndpoint,
+        messages: Vec<ai::ChatMessage>,
+        purpose: &'static str,
+        max_tokens: u32,
+        fast: bool,
+    ) {
+        let runtime = self.target.runtime.clone();
+        let generation = self.target.session_gen;
+        let (journal, health) = {
+            let state = lock(&runtime);
+            if !state.accepts_request(generation) {
+                return;
+            }
+            (
+                state
+                    .journal
+                    .clone()
+                    .map(overlay_backend::journal::Journal::for_ai_request),
+                state.health.clone(),
+            )
+        };
+        let model = endpoint.model.clone();
+        let cost_free = endpoint.is_cost_free();
+        super::warn_if_over_cost_cap(&self.inner, &self.bridge.cfg, &runtime, cost_free, purpose);
+        let system = messages
+            .iter()
+            .find(|m| m.role == "system")
+            .map(|m| super::message_text(&m.content))
+            .unwrap_or_default();
+        let user = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "user")
+            .map(|m| super::message_text(&m.content))
+            .unwrap_or_default();
+        let image = contains_image(&messages);
+        if self.history.is_empty() {
+            self.history = messages.clone();
+        }
+        if image && !endpoint.accepts_images() {
+            let ru = self.target.ru;
+            self.preparation_failed(
+                crate::tile_text::error_label(ru),
+                if ru {
+                    "Выбранный поставщик ИИ не принимает снимки экрана."
+                } else {
+                    "The selected AI provider does not accept screenshots."
+                },
+            );
+            return;
+        }
+        if let Some(j) = &journal {
+            j.write(&overlay_backend::journal::JournalEvent::AiRequest {
+                unix_ms: overlay_backend::journal::now_unix_ms(),
+                purpose,
+                model: &model,
+                system_prompt: &system,
+                user_prompt: &user,
+                attached_screenshot: image,
+                input_tokens_est: ((system.chars().count() + user.chars().count()) as u64) / 4,
+            });
+        }
+        let started = std::time::Instant::now();
+        let receiver = ai::stream_live_chat_endpoint(endpoint, messages, max_tokens, fast);
+        overlay_backend::runtime::ask_stream_loop(
+            Arc::new(self),
+            receiver,
+            model,
+            purpose,
+            cost_free,
+            system,
+            user,
+            journal,
+            health,
+            started,
+            Box::new(move |micro| {
+                super::record_manual_cost(&runtime, generation, micro);
+                ai::microcents_to_usd(lock(&runtime).session_cost_microcents)
+            }),
+        )
+        .await;
+    }
+
+    fn finish_in_flight(&self) {
         if self.in_flight.swap(false, Ordering::SeqCst) {
             self.bridge.dec_ai_in_flight();
         }
     }
-}
 
-impl Drop for GenGatedEvents {
-    fn drop(&mut self) {
-        self.finish();
+    fn finish(&self, label: String, text: String, terms: Vec<String>, success: bool) {
+        if self.terminal.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.finish_in_flight();
+        let bridge = self.bridge.clone();
+        let target = self.target.clone();
+        let question = self.question.clone();
+        let mut history = self.history.clone();
+        let prefix = self.prefix.clone();
+        let remember = self.remember;
+        let callback = self
+            .on_answer
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take();
+        let events = self.inner.clone();
+        let handle = tokio::runtime::Handle::try_current().ok();
+        self.target.update(true, move |tile| {
+            let append = target.previous.is_some();
+            let body = format!("{prefix}{text}");
+            if success {
+                if remember {
+                    remember_answer(&target.runtime, target.session_gen, &question, &text);
+                }
+                history.push(ai::ChatMessage {
+                    role: "assistant".into(),
+                    content: ai::MessageContent::Text(text),
+                });
+            }
+            if !history.is_empty() {
+                // Keep the attempted user turn on failure for Regenerate.
+                // Error messages and partial replies are never sent as answers.
+                let rendered = if success {
+                    body.clone()
+                } else {
+                    target.previous.as_deref().unwrap_or_default().to_owned()
+                };
+                let mut state = ConvoState::new(history, rendered);
+                state.retry_prefix = prefix;
+                state.question = question.clone();
+                bridge.store_conversation(target.convo_id, state);
+            } else if !append {
+                disable_dialog(tile);
+            }
+            if !success {
+                target.restore_vision(tile);
+            }
+            if !success && append && tile.get_followup_text().is_empty() {
+                tile.set_followup_text(question.as_str().into());
+            }
+            render_tile_stream(tile, to_md_blocks(&body), append);
+            if let Some(handle) = handle {
+                super::tile_terms::wire_terms(
+                    tile,
+                    &terms,
+                    question,
+                    &bridge.cfg,
+                    &target.runtime,
+                    &events,
+                    &handle,
+                );
+            }
+            tile.set_source_label(label.into());
+            sync_live_tile_registry(&target.runtime, &bridge);
+            if let Some(callback) = callback.filter(|_| success) {
+                callback(tile.get_sequence());
+            }
+        });
     }
 }
 
-impl RuntimeEvents for GenGatedEvents {
+fn remember_answer(runtime: &SharedSlintRuntime, generation: u64, question: &str, text: &str) {
+    let mut state = lock(runtime);
+    if state.accepts_request(generation) && !text.trim().is_empty() {
+        state.last_question = Some(question.to_string());
+        state.last_answer = Some(text.trim().to_owned());
+    }
+}
+
+pub(crate) fn contains_image(messages: &[ai::ChatMessage]) -> bool {
+    messages.iter().any(|message| {
+        matches!(&message.content, ai::MessageContent::Parts(parts)
+            if parts.iter().any(|part| matches!(part, ai::ContentPart::ImageUrl { .. })))
+    })
+}
+
+impl Drop for TileStream {
+    fn drop(&mut self) {
+        self.finish_in_flight();
+        if !self.terminal.load(Ordering::SeqCst) {
+            let target = self.target.clone();
+            self.target
+                .update(true, move |tile| target.interrupted(tile));
+        }
+    }
+}
+
+fn finished_answer(messages: &[ai::ChatMessage], text: &str) -> (String, Vec<String>) {
+    if ai::uses_fast_answer_format(messages) {
+        overlay_backend::runtime::split_fast_answer(text)
+    } else {
+        (text.to_owned(), Vec::new())
+    }
+}
+
+impl RuntimeEvents for TileStream {
     fn repaint_stream(&self) {
-        let (weak, body) = {
-            let slot = self
-                .bridge
-                .current_streaming
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            if self.my_gen != self.bridge.stream_gen.load(Ordering::SeqCst) {
-                return;
-            }
-            let Some(stream) = slot.as_ref() else { return };
-            (
-                stream.weak.clone(),
-                streaming_tile_body(
-                    &stream.prefix,
-                    &stream.accumulated,
-                    &stream.request_messages,
-                ),
-            )
-        };
-        let generation = self.bridge.stream_gen.clone();
-        let expected = self.my_gen;
-        let _ = slint::invoke_from_event_loop(move || {
-            if generation.load(Ordering::SeqCst) == expected {
-                if let Some(tile) = weak.upgrade() {
-                    tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
-                }
-            }
+        let text = self.accumulated.lock().unwrap_or_else(|p| p.into_inner());
+        let body = streaming_tile_body(&self.prefix, &text, &self.history);
+        let append = self.target.previous.is_some();
+        self.update(move |tile| {
+            render_tile_stream(tile, to_md_blocks_streaming(&body), append);
         });
     }
 
@@ -210,21 +461,72 @@ impl RuntimeEvents for GenGatedEvents {
     }
 
     fn emit(&self, channel: &str, payload: serde_json::Value) {
-        if self.my_gen != self.bridge.stream_gen.load(Ordering::SeqCst) {
-            self.finish();
+        if channel != "ai:event" {
+            if self.target.current() {
+                self.inner.emit(channel, payload);
+            }
             return;
         }
-        if channel == "ai:event" {
-            match payload.get("type").and_then(serde_json::Value::as_str) {
-                Some("start") if !self.in_flight.swap(true, Ordering::SeqCst) => {
+        let Ok(evt) = serde_json::from_value::<ai::AiEvent>(payload) else {
+            return;
+        };
+        let ru = self.target.ru;
+        match evt {
+            ai::AiEvent::Start { .. } => {
+                if !self.in_flight.swap(true, Ordering::SeqCst) {
                     self.bridge.inc_ai_in_flight();
                 }
-                Some("done" | "error") => self.finish(),
-                _ => {}
+            }
+            ai::AiEvent::Tool { name, detail } => {
+                let text = self.accumulated.lock().unwrap_or_else(|p| p.into_inner());
+                let body = tool_status_body(&self.prefix, &text, &name, &detail, ru);
+                let append = self.target.previous.is_some();
+                self.update(move |tile| {
+                    tile.set_source_label(crate::tile_text::tool_label(ru).into());
+                    render_tile_stream(tile, to_md_blocks_streaming(&body), append);
+                });
+            }
+            ai::AiEvent::Delta { text } => {
+                self.accumulated
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push_str(&text);
+            }
+            ai::AiEvent::Done { reason } => {
+                let text = self.accumulated.lock().unwrap_or_else(|p| p.into_inner());
+                let (shown, terms) = finished_answer(&self.history, &text);
+                if shown.trim().is_empty() {
+                    self.preparation_failed(
+                        crate::tile_text::error_label(ru),
+                        crate::tile_text::empty_answer_note(ru),
+                    );
+                } else {
+                    self.finish(
+                        crate::tile_text::done_label(&reason, ru),
+                        shown,
+                        terms,
+                        true,
+                    );
+                }
+            }
+            ai::AiEvent::Error {
+                message,
+                rate_limit,
+            } => {
+                let body = if let Some(limit) = rate_limit {
+                    slint_replay::app_state::ai_rate_limit_text(limit, ru)
+                } else if overlay_backend::deep_lock::is_blocked_error(&message) {
+                    overlay_backend::deep_lock::blocked_notice(ru).to_string()
+                } else {
+                    let safe =
+                        slint_replay::app_state::ai_error_text(classify_ai_error(&message), ru);
+                    crate::tile_text::error_body(safe, ru)
+                };
+                self.preparation_failed(crate::tile_text::error_label(ru), &body);
             }
         }
-        self.inner.emit(channel, payload);
     }
+
     fn spawn_tile_full(
         &self,
         spec: TileSpec,
@@ -233,91 +535,6 @@ impl RuntimeEvents for GenGatedEvents {
         kind: TileKind,
     ) -> Result<String, String> {
         self.inner.spawn_tile_full(spec, monitor, stealth, kind)
-    }
-}
-
-/// Wrap `inner` so a stream spawned at `generation` stops emitting once a
-/// newer ask supersedes it.
-pub(crate) fn gated_events(
-    bridge: &Arc<OverlayBarBridge>,
-    inner: Arc<dyn RuntimeEvents>,
-    generation: u64,
-) -> Arc<dyn RuntimeEvents> {
-    Arc::new(GenGatedEvents {
-        inner,
-        my_gen: generation,
-        bridge: bridge.clone(),
-        in_flight: AtomicBool::new(false),
-    })
-}
-
-/// Per-tile streaming sink for push-to-talk asks. F9 shares the single
-/// `current_streaming` slot and SUPERSEDES the prior stream (latest-wins, which
-/// is correct for a re-ask). PTT is different: each push is a distinct question
-/// whose answer must survive — two rapid PTTs must NOT clobber each other. So a
-/// PTT streams its answer straight into ONE specific tile (no shared slot, no
-/// abort), reusing the bridge's conversation map (for follow-ups) and in-flight
-/// pulse counter. Mirrors `OverlayBarBridge::handle_ai_event` but bound to a
-/// fixed tile instead of "whatever is in the slot".
-pub(crate) struct PttStreamSink {
-    bridge: Arc<OverlayBarBridge>,
-    inner: Arc<dyn RuntimeEvents>,
-    tile: slint::Weak<TileWindow>,
-    convo_id: i32,
-    state: std::sync::Mutex<PttSinkState>,
-    in_flight: std::sync::atomic::AtomicBool,
-    owner: Option<Arc<TileStreamOwner>>,
-    terminal: AtomicBool,
-}
-
-pub(crate) type TileAnswerCallback = Box<dyn FnOnce(i32) + Send>;
-
-pub(crate) struct TileStreamOwner {
-    pub(crate) runtime: SharedSlintRuntime,
-    pub(crate) session_gen: u64,
-    pub(crate) tile_id: i32,
-    pub(crate) append: bool,
-    pub(crate) question: String,
-    pub(crate) preserve_rendered: Option<String>,
-    pub(crate) on_answer: std::sync::Mutex<Option<TileAnswerCallback>>,
-}
-
-impl TileStreamOwner {
-    pub(crate) fn is_current(&self) -> bool {
-        lock(&self.runtime).session_gen == self.session_gen
-    }
-
-    pub(crate) fn on_tile(
-        owner: Option<Arc<Self>>,
-        weak: slint::Weak<TileWindow>,
-        convo_id: i32,
-        terminal: bool,
-        update: impl FnOnce(&TileWindow, Option<Arc<Self>>) + Send + 'static,
-    ) {
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(tile) = weak.upgrade() else { return };
-            if tile.get_convo_id() != convo_id || !super::tile_request_open(tile.get_tile_id()) {
-                return;
-            }
-            if let Some(owner) = &owner {
-                if tile.get_tile_id() != owner.tile_id {
-                    return;
-                }
-                if !owner.is_current() {
-                    if terminal {
-                        if let Some(previous) = &owner.preserve_rendered {
-                            super::tile_followup::render_followup_body(
-                                &tile,
-                                to_md_blocks(previous),
-                            );
-                        }
-                        tile.set_followup_busy(false);
-                    }
-                    return;
-                }
-            }
-            update(&tile, owner);
-        });
     }
 }
 
@@ -352,292 +569,7 @@ fn render_tile_stream(tile: &TileWindow, body: Vec<super::MarkdownBlock>, append
     }
 }
 
-struct PttSinkState {
-    accumulated: String,
-    prefix: String,
-    request_messages: Vec<ai::ChatMessage>,
-}
-
-impl PttStreamSink {
-    pub(crate) fn new(
-        bridge: Arc<OverlayBarBridge>,
-        inner: Arc<dyn RuntimeEvents>,
-        tile: slint::Weak<TileWindow>,
-        convo_id: i32,
-        prefix: String,
-        request_messages: Vec<ai::ChatMessage>,
-    ) -> Self {
-        Self {
-            bridge,
-            inner,
-            tile,
-            convo_id,
-            state: std::sync::Mutex::new(PttSinkState {
-                accumulated: String::new(),
-                prefix,
-                request_messages,
-            }),
-            in_flight: std::sync::atomic::AtomicBool::new(false),
-            owner: None,
-            terminal: AtomicBool::new(false),
-        }
-    }
-
-    pub(crate) fn owned(mut self, owner: Arc<TileStreamOwner>) -> Self {
-        self.owner = Some(owner);
-        self
-    }
-
-    fn finish_in_flight(&self) {
-        if self.in_flight.swap(false, Ordering::SeqCst) {
-            self.bridge.dec_ai_in_flight();
-        }
-    }
-}
-
-impl Drop for PttStreamSink {
-    fn drop(&mut self) {
-        self.finish_in_flight();
-        if self.owner.is_some() && !self.terminal.load(Ordering::Relaxed) {
-            self.emit(
-                "ai:event",
-                serde_json::json!({
-                    "type": "error", "message": "Answer stream closed"
-                }),
-            );
-        }
-    }
-}
-
-impl RuntimeEvents for PttStreamSink {
-    fn repaint_stream(&self) {
-        let body = {
-            let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            streaming_tile_body(&st.prefix, &st.accumulated, &st.request_messages)
-        };
-        TileStreamOwner::on_tile(
-            self.owner.clone(),
-            self.tile.clone(),
-            self.convo_id,
-            false,
-            move |tile, owner| {
-                render_tile_stream(
-                    tile,
-                    to_md_blocks_streaming(&body),
-                    owner.is_some_and(|owner| owner.append),
-                );
-            },
-        );
-    }
-
-    fn tile_request_open(&self, label: &str) -> bool {
-        self.inner.tile_request_open(label)
-    }
-
-    fn emit(&self, channel: &str, payload: serde_json::Value) {
-        if channel != "ai:event" {
-            self.inner.emit(channel, payload);
-            return;
-        }
-        let Ok(evt) = serde_json::from_value::<ai::AiEvent>(payload) else {
-            return;
-        };
-        match evt {
-            ai::AiEvent::Start { .. } => {
-                if !self.in_flight.swap(true, Ordering::SeqCst) {
-                    self.bridge.inc_ai_in_flight();
-                }
-            }
-            ai::AiEvent::Tool { name, detail } => {
-                let ru = self.bridge.cfg.read().ui_is_ru();
-                let body = {
-                    let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    tool_status_body(&st.prefix, &st.accumulated, &name, &detail, ru)
-                };
-                TileStreamOwner::on_tile(
-                    self.owner.clone(),
-                    self.tile.clone(),
-                    self.convo_id,
-                    false,
-                    move |t, owner| {
-                        t.set_source_label(SharedString::from(crate::tile_text::tool_label(ru)));
-                        render_tile_stream(
-                            t,
-                            to_md_blocks_streaming(&body),
-                            owner.is_some_and(|owner| owner.append),
-                        );
-                    },
-                );
-            }
-            ai::AiEvent::Delta { text } => {
-                let mut st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                st.accumulated.push_str(&text);
-            }
-            ai::AiEvent::Done { reason } => {
-                self.terminal.store(true, Ordering::Relaxed);
-                self.finish_in_flight();
-                let (answer, prefix, messages) = {
-                    let st = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    (
-                        st.accumulated.clone(),
-                        st.prefix.clone(),
-                        st.request_messages.clone(),
-                    )
-                };
-                let (shown, terms) = if ai::uses_fast_answer_format(&messages) {
-                    overlay_backend::runtime::split_terms_line(&answer)
-                } else {
-                    (answer.clone(), Vec::new())
-                };
-                let question = self
-                    .owner
-                    .as_ref()
-                    .map(|owner| owner.question.clone())
-                    .unwrap_or_else(|| {
-                        messages
-                            .iter()
-                            .rev()
-                            .find(|message| message.role == "user")
-                            .map(|message| super::message_text(&message.content))
-                            .unwrap_or_default()
-                    });
-                let rendered = format!("{prefix}{shown}");
-                let answer_empty = answer.trim().is_empty();
-                // A zero-token Done (some vision servers do this on an
-                // unsupported image, or a content filter) would replace the
-                // placeholder with an empty body — show a note, not a blank tile.
-                let ru = self.bridge.cfg.read().ui_is_ru();
-                let final_body = if answer_empty {
-                    format!("{prefix}{}", crate::tile_text::empty_answer_note(ru))
-                } else {
-                    rendered
-                };
-                let bridge = self.bridge.clone();
-                let convo_id = self.convo_id;
-                let cfg = self.bridge.cfg.clone();
-                let rt_handle = tokio::runtime::Handle::try_current().ok();
-                TileStreamOwner::on_tile(
-                    self.owner.clone(),
-                    self.tile.clone(),
-                    convo_id,
-                    true,
-                    move |t, owner| {
-                        if convo_id >= 0 && !answer_empty {
-                            let mut messages = messages;
-                            messages.push(ai::ChatMessage {
-                                role: "assistant".into(),
-                                content: ai::MessageContent::Text(answer),
-                            });
-                            bridge.store_conversation(
-                                convo_id,
-                                ConvoState::new(messages, final_body.clone()),
-                            );
-                        }
-                        render_tile_stream(
-                            t,
-                            to_md_blocks(&final_body),
-                            owner.as_ref().is_some_and(|owner| owner.append),
-                        );
-                        if let Some(rt_handle) = rt_handle {
-                            super::tile_terms::wire_terms(t, &terms, question, &cfg, &rt_handle);
-                        }
-                        t.set_source_label(SharedString::from(crate::tile_text::done_label(
-                            &reason, ru,
-                        )));
-                        t.set_followup_busy(false);
-                        if let Some(owner) = owner {
-                            sync_live_tile_registry(&owner.runtime, &bridge);
-                            if !answer_empty {
-                                let callback = owner
-                                    .on_answer
-                                    .lock()
-                                    .unwrap_or_else(|p| p.into_inner())
-                                    .take();
-                                if let Some(callback) = callback {
-                                    callback(t.get_sequence());
-                                }
-                            }
-                        }
-                    },
-                );
-            }
-            ai::AiEvent::Error {
-                message,
-                rate_limit,
-            } => {
-                self.terminal.store(true, Ordering::Relaxed);
-                self.finish_in_flight();
-                // SECURITY (review C1) — the raw error chain embeds the AI
-                // base_url (the LOCAL server's LAN IP:port), which would leak
-                // into the screen-shared tile. classify_ai_error maps it to a
-                // generic &'static str (no URL/IP). Same sanitiser the non-
-                // streaming path uses; this streaming path is reached by 🔄
-                // regenerate + push-to-talk asks. A deep-locked managed server
-                // gets the specific localized notice.
-                let blocked = overlay_backend::deep_lock::is_blocked_error(&message);
-                let ru = self.bridge.cfg.read().ui_is_ru();
-                let safe = if blocked {
-                    overlay_backend::deep_lock::blocked_notice(ru)
-                } else {
-                    slint_replay::app_state::ai_error_text(classify_ai_error(&message), ru)
-                };
-                let body = if let Some(rate_limit) = rate_limit {
-                    slint_replay::app_state::ai_rate_limit_text(rate_limit, ru)
-                } else if blocked {
-                    safe.to_string()
-                } else {
-                    crate::tile_text::error_body(safe, ru)
-                };
-                let append = self.owner.as_ref().is_some_and(|owner| owner.append);
-                let body = if append {
-                    let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    format!("{}{body}", state.prefix)
-                } else {
-                    body
-                };
-                let bridge = self.bridge.clone();
-                TileStreamOwner::on_tile(
-                    self.owner.clone(),
-                    self.tile.clone(),
-                    self.convo_id,
-                    true,
-                    move |t, owner| {
-                        render_tile_stream(t, to_md_blocks(&body), append);
-                        if let Some(owner) = owner.as_ref().filter(|owner| {
-                            rate_limit.is_some() && owner.append && t.get_followup_text().is_empty()
-                        }) {
-                            t.set_followup_text(SharedString::from(owner.question.as_str()));
-                        }
-                        t.set_source_label(SharedString::from(crate::tile_text::error_label(ru)));
-                        t.set_plain_notice(!append);
-                        t.set_followup_busy(false);
-                        if let Some(owner) = owner {
-                            sync_live_tile_registry(&owner.runtime, &bridge);
-                        }
-                    },
-                );
-            }
-        }
-    }
-    fn spawn_tile_full(
-        &self,
-        spec: TileSpec,
-        monitor: MonitorHint,
-        stealth: bool,
-        kind: TileKind,
-    ) -> Result<String, String> {
-        self.inner.spawn_tile_full(spec, monitor, stealth, kind)
-    }
-}
-
-// ===== Phase E3 — OverlayBarBridge =====
-//
-// Implements SlintUiBridge so the ported overlay-backend fns (called
-// via SlintEvents) can update the overlay bar UI + spawn tile windows.
-// Tile spawning routes through an mpsc channel because slint::invoke_
-// from_event_loop requires Send + 'static closures and TileWindow is
-// not Send (Rc inside) — a Timer on the UI thread polls the channel
-// and creates real TileWindows.
+/// The UI timer drains spawn requests so native windows stay on the UI thread.
 pub(crate) struct OverlayBarBridge {
     pub(crate) overlay_weak: slint::Weak<OverlayBarWindow>,
     /// Live config — lets the streaming error render localize the deep-lock
@@ -646,23 +578,8 @@ pub(crate) struct OverlayBarBridge {
     pub(crate) spawn_tx: tokio_mpsc::UnboundedSender<SpawnTileRequest>,
     pub(crate) tile_seq: AtomicU64,
     pub(crate) spawn_generation: AtomicU64,
-    pub(crate) auto_requests: Arc<std::sync::Mutex<std::collections::HashMap<String, i32>>>,
-    /// Phase E6 v18 — last time we pushed a transcript:line update
-    /// to the bar UI. Throttle to MIN_TRANSCRIPT_PUSH_INTERVAL so
-    /// fast STT chunks (one every ~200ms in aggressive Whisper mode)
-    /// don't flood invoke_from_event_loop and saturate the UI
-    /// thread. Drops the IN-BETWEEN updates — user only ever cares
-    /// about the LATEST transcript text anyway.
-    pub(crate) last_transcript_push: std::sync::Mutex<std::time::Instant>,
-    /// Phase E3 slice 2 — weak handle to the in-flight streaming
-    /// tile plus per-tile accumulator. F9 ask handler synchronously
-    /// creates a placeholder TileWindow, registers its weak here,
-    /// then spawns `ask_stream_loop` which streams `ai:event`
-    /// payloads back through `forward_event` and these updates land
-    /// in THIS tile. Cleared on `AiEvent::Done` or `AiEvent::Error`.
-    /// Mutex (not RwLock) because only one streaming tile at a time
-    /// (rapid-F9 aborts the prior task).
-    pub(crate) current_streaming: std::sync::Mutex<Option<StreamingTile>>,
+    pub(crate) auto_requests: Arc<std::sync::Mutex<std::collections::HashMap<String, AutoRequest>>>,
+    pub(crate) transcript_preview: Arc<TranscriptPreview>,
     /// Phase E6 v11 — count of in-flight AI streams (auto-tiles run
     /// in parallel even though F9 is exclusive). Bar's ai-streaming
     /// flag mirrors `counter > 0`. Incremented on AiEvent::Start,
@@ -673,14 +590,6 @@ pub(crate) struct OverlayBarBridge {
     /// F9/PTT answer completes; read+extended on each follow-up.
     pub(crate) conversations: std::sync::Mutex<std::collections::HashMap<i32, ConvoState>>,
     pub(crate) semantic_tiles: std::sync::Mutex<Option<(u64, Vec<OpenTileSummary>)>>,
-    /// E9 — monotonic stream generation. `install_streaming_tile` bumps it
-    /// per new ask; each spawned `ask_stream_loop` runs behind a
-    /// `GenGatedEvents` wrapper carrying the generation it was spawned at.
-    /// A superseded stream (older generation) has its emits DROPPED, so a
-    /// buffered `ai:event` from a torn-down stream can't fold into the new
-    /// tile (closes the wrong-tile race that `JoinHandle::abort` alone
-    /// leaves open until the next .await).
-    pub(crate) stream_gen: Arc<AtomicU64>,
     /// Last time a cap event spawned a visible notice tile.
     pub(crate) last_cap_notice: std::sync::Mutex<std::time::Instant>,
 }
@@ -688,9 +597,10 @@ pub(crate) struct OverlayBarBridge {
 pub(crate) fn completed_tile_body(
     kind: TileKind,
     original: &str,
+    fast: bool,
 ) -> (std::borrow::Cow<'_, str>, Vec<String>) {
-    if kind == TileKind::Auto {
-        let (shown, terms) = overlay_backend::runtime::split_terms_line(original);
+    if kind == TileKind::Auto && fast {
+        let (shown, terms) = overlay_backend::runtime::split_fast_answer(original);
         (std::borrow::Cow::Owned(shown), terms)
     } else {
         (std::borrow::Cow::Borrowed(original), Vec::new())
@@ -724,36 +634,13 @@ fn tool_status_body(prefix: &str, accumulated: &str, name: &str, detail: &str, r
     }
 }
 
-/// Per-streaming-tile state: weak handle + accumulated answer text.
-/// Bridge re-renders the full markdown tree on every Delta — cheap
-/// at <500 tokens, can be windowed later if needed.
-pub(crate) struct StreamingTile {
-    pub(crate) weak: slint::Weak<TileWindow>,
-    pub(crate) accumulated: String,
-    /// Phase E6 v45 (continue-dialog) — rendered markdown of the prior
-    /// conversation turns. Each Delta re-renders `prefix + accumulated`
-    /// so a follow-up answer appends BELOW the existing thread instead of
-    /// replacing it. Empty for the first answer in a tile.
-    pub(crate) prefix: String,
-    /// Conversation key (mirrors the tile's `convo-id` property). On
-    /// `AiEvent::Done` the finished answer is folded into
-    /// `OverlayBarBridge::conversations[convo_id]` so the next follow-up
-    /// carries full context. `-1` = this stream is not part of a
-    /// continuable dialog (nothing is folded).
-    pub(crate) convo_id: i32,
-    /// The messages SENT for this turn (system + history + this user
-    /// turn). On Done we append the assistant answer → the new history.
-    pub(crate) request_messages: Vec<ai::ChatMessage>,
-}
-
-/// Phase E6 v45 — per-tile conversation, keyed by `convo-id`. Lets the
-/// user keep asking inside one tile with full context. `messages` is the
-/// running chat history (system + alternating user/assistant); `rendered`
-/// is the markdown of the whole thread shown so far (used as the next
-/// follow-up's `prefix`).
+/// The last request and the exact markdown preceding its answer are
+/// kept together, including when a failed turn has no assistant message.
 pub(crate) struct ConvoState {
     pub(crate) messages: Vec<ai::ChatMessage>,
     pub(crate) rendered: String,
+    pub(crate) retry_prefix: String,
+    pub(crate) question: String,
     pub last_updated_ms: u64,
 }
 
@@ -769,6 +656,8 @@ impl ConvoState {
         Self {
             messages,
             rendered,
+            retry_prefix: String::new(),
+            question: String::new(),
             last_updated_ms: 0,
         }
     }
@@ -949,54 +838,106 @@ thread_local! {
 /// Most early answers kept for tiles not created yet.
 const AUTO_STREAM_EARLY_MAX: usize = 8;
 
+pub(crate) struct AutoRequest {
+    tile_id: i32,
+    scope: Option<TileScope>,
+}
+
+impl AutoRequest {
+    fn is_current(&self) -> bool {
+        self.scope.as_ref().is_none_or(TileScope::is_current)
+    }
+}
+
 /// Tile-spawn request sent from the bridge (any thread) to the UI
 /// poll-Timer running on the Slint main thread. Carries everything
 /// needed to construct a TileWindow + render the markdown body.
 pub(crate) struct SpawnTileRequest {
     pub(crate) label: String,
     pub(crate) tile_id: i32,
-    pub(crate) generation: u64,
+    generation: u64,
+    pub(super) scope: Option<TileScope>,
     /// New tile, or the end of a streaming auto tile with this label.
     pub(crate) action: SpawnAction,
     pub(crate) spec: TileSpec,
-    /// Reserved for Phase E3 follow-up — pass through to a tile-
-    /// placement helper that honors MonitorHint::Named (cfg.tile_
-    /// monitor_name pin). Today apply_tile_hwnd_with_monitor reads
-    /// config directly, so the hint is dropped on this Slint
-    /// trajectory. TauriEvents adapter uses it for the React side.
-    #[allow(dead_code, reason = "reserved for monitor-name routing")]
-    monitor: MonitorHint,
     pub(crate) stealth: bool,
     pub(crate) kind: TileKind,
 }
 
+impl SpawnTileRequest {
+    pub(super) fn is_current(&self, generation: u64) -> bool {
+        self.generation == generation && self.scope.as_ref().is_none_or(TileScope::is_current)
+    }
+
+    pub(super) fn fast_auto(&self) -> bool {
+        self.kind == TileKind::Auto && self.scope.as_ref().is_some_and(|scope| scope.fast)
+    }
+}
+
+/// F3 and F6 first wait for the entire reply. Keep the original queue and
+/// meeting alive only as receivers, so Stop or Close all can discard a queued tile.
+struct ManualEvents {
+    bridge: Arc<OverlayBarBridge>,
+    scope: TileScope,
+    generation: u64,
+}
+
+impl RuntimeEvents for ManualEvents {
+    fn emit(&self, channel: &str, payload: serde_json::Value) {
+        if self.scope.is_current() {
+            self.bridge.forward_event(channel.to_string(), payload);
+        }
+    }
+
+    fn spawn_tile_full(
+        &self,
+        spec: TileSpec,
+        _monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+    ) -> Result<String, String> {
+        self.bridge.enqueue_tile(
+            spec,
+            stealth,
+            kind,
+            Some(self.generation),
+            Some(self.scope.clone()),
+        )
+    }
+}
+
 impl OverlayBarBridge {
+    pub(super) fn manual_events(
+        self: &Arc<Self>,
+        session: tokio::sync::watch::Receiver<()>,
+    ) -> Arc<dyn RuntimeEvents> {
+        Arc::new(ManualEvents {
+            bridge: self.clone(),
+            scope: TileScope {
+                session,
+                fast: false,
+            },
+            generation: self.spawn_generation.load(Ordering::SeqCst),
+        })
+    }
+
     /// UI close, bulk close and cap eviction all retire the same request owner.
     pub(crate) fn cancel_tile_request(&self, tile: &TileWindow) {
         let id = tile.get_tile_id();
         super::abort_tile_stream(id);
+        if tile.get_term_busy() {
+            tile.invoke_term_closed();
+        }
         super::stop_if_speaking(tile);
         tile.set_voice_recording(false);
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|_, owner| *owner != id);
+            .retain(|_, owner| owner.tile_id != id);
         AUTO_STREAM_TILES.with(|m| {
             m.borrow_mut()
                 .retain(|_, weak| weak.upgrade().is_some_and(|t| t.get_tile_id() != id))
         });
-        let mut slot = self
-            .current_streaming
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if slot
-            .as_ref()
-            .and_then(|s| s.weak.upgrade())
-            .is_some_and(|t| t.get_tile_id() == id)
-        {
-            self.stream_gen.fetch_add(1, Ordering::SeqCst);
-            slot.take();
-        }
     }
 
     pub(crate) fn cancel_pending_tiles(&self) {
@@ -1062,11 +1003,6 @@ impl OverlayBarBridge {
         let _ = self.schedule_spawn_tile(spec, MonitorHint::Auto, false, kind);
     }
 
-    /// Handle `ai:event` separately because it needs to look up the
-    /// `current_streaming` slot (per-call mutable state) before
-    /// scheduling the UI mutation. Mutex is released BEFORE the
-    /// invoke_from_event_loop call so the UI thread isn't blocked
-    /// on the lock if the same code path re-enters.
     /// Draw the answer so far into a streaming auto tile.
     fn handle_auto_tile_stream(&self, payload: serde_json::Value) {
         let label = payload
@@ -1093,18 +1029,23 @@ impl OverlayBarBridge {
         };
         let requests = self.auto_requests.clone();
         let _ = slint::invoke_from_event_loop(move || {
-            if !requests
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .contains_key(&label)
-            {
-                return;
-            }
+            let fast = {
+                let requests = requests.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(request) = requests.get(&label).filter(|request| request.is_current())
+                else {
+                    return;
+                };
+                request.scope.as_ref().is_some_and(|scope| scope.fast)
+            };
+            let text = if fast {
+                overlay_backend::runtime::streaming_answer_text(&text).to_owned()
+            } else {
+                text
+            };
             let tile = AUTO_STREAM_TILES.with(|m| m.borrow().get(&label).map(slint::Weak::upgrade));
             match tile {
                 Some(Some(t)) => {
-                    let shown = overlay_backend::runtime::streaming_answer_text(&text);
-                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(shown))));
+                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&text))));
                 }
                 // Closed by the user: nothing to draw.
                 Some(None) => {}
@@ -1145,17 +1086,18 @@ impl OverlayBarBridge {
             })
             .unwrap_or_default();
         let label = text("label");
-        let (tile_id, generation) = {
-            let requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(tile_id) = requests.get(&label).copied() else {
+        let (owner, generation) = {
+            let mut requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(owner) = requests.remove(&label) else {
                 return;
             };
-            (tile_id, self.spawn_generation.load(Ordering::SeqCst))
+            (owner, self.spawn_generation.load(Ordering::SeqCst))
         };
         let req = SpawnTileRequest {
             label,
-            tile_id,
+            tile_id: owner.tile_id,
             generation,
+            scope: owner.scope,
             action,
             spec: TileSpec {
                 question: text("question"),
@@ -1165,7 +1107,6 @@ impl OverlayBarBridge {
                 highlights,
                 summary_session: None,
             },
-            monitor: MonitorHint::Auto,
             stealth: payload
                 .get("stealth")
                 .and_then(serde_json::Value::as_bool)
@@ -1174,192 +1115,6 @@ impl OverlayBarBridge {
         };
         if let Err(e) = self.spawn_tx.send(req) {
             eprintln!("[overlay-bridge] auto tile {channel} not queued: {e}");
-        }
-    }
-
-    fn handle_ai_event(&self, payload: serde_json::Value) {
-        let Ok(evt) = serde_json::from_value::<ai::AiEvent>(payload) else {
-            return;
-        };
-        match evt {
-            ai::AiEvent::Delta { text } => {
-                // Frame scheduling is local to this request's receiver. Keep
-                // every delta for the final render and follow-up history.
-                let mut slot = self
-                    .current_streaming
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner());
-                if let Some(stream) = slot.as_mut() {
-                    stream.accumulated.push_str(&text);
-                }
-            }
-            ai::AiEvent::Done { reason } => {
-                // Take the finished stream out of the slot, then fold its
-                // answer into the tile's conversation so the next follow-up
-                // carries full context.
-                let finished = {
-                    let mut slot = match self.current_streaming.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    slot.take()
-                };
-                if let Some(stream) = finished {
-                    // An EMPTY answer means the model emitted a tool call (e.g. a
-                    // web-search tool the cloud bridge offers) instead of text —
-                    // which this text-stream client can't execute, so the tile
-                    // would otherwise render blank ("найди в интернете…" → nothing).
-                    // Show a generic note (no endpoint/tool internals) and do NOT
-                    // fold an empty assistant turn into the conversation.
-                    let ru = self.cfg.read().ui_is_ru();
-                    let answer_empty = stream.accumulated.trim().is_empty();
-                    let (shown, terms) = if ai::uses_fast_answer_format(&stream.request_messages) {
-                        overlay_backend::runtime::split_terms_line(&stream.accumulated)
-                    } else {
-                        (stream.accumulated.clone(), Vec::new())
-                    };
-                    let question = stream
-                        .request_messages
-                        .iter()
-                        .rev()
-                        .find(|message| message.role == "user")
-                        .map(|message| super::message_text(&message.content))
-                        .unwrap_or_default();
-                    // Final body — used for the conversation snapshot AND the
-                    // terminal render below (which is never throttled).
-                    let final_body = if answer_empty {
-                        let note = if ru {
-                            "_(Модель не вернула текст — вероятно, запросила \
-                            инструмент вроде веб-поиска, который в этом режиме не \
-                            поддерживается. Переформулируйте вопрос без «найди/загугли».)_"
-                        } else {
-                            "_(The model returned no text. It probably asked for a tool \
-                            such as web search, which this mode does not support. \
-                            Rephrase the question without asking it to search.)_"
-                        };
-                        if stream.prefix.is_empty() {
-                            note.to_string()
-                        } else {
-                            format!("{}\n\n{note}", stream.prefix)
-                        }
-                    } else {
-                        format!("{}{shown}", stream.prefix)
-                    };
-                    if stream.convo_id >= 0 && !answer_empty {
-                        let mut messages = stream.request_messages;
-                        messages.push(ai::ChatMessage {
-                            role: "assistant".into(),
-                            content: ai::MessageContent::Text(stream.accumulated.clone()),
-                        });
-                        // FIX #8 — bounded insert (caps + half-evicts the map).
-                        self.store_conversation(
-                            stream.convo_id,
-                            ConvoState::new(messages, final_body.clone()),
-                        );
-                    }
-                    let weak = stream.weak;
-                    let cfg = self.cfg.clone();
-                    let rt_handle = tokio::runtime::Handle::try_current().ok();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(tile) = weak.upgrade() {
-                            // Terminal render — NOT throttled, so the complete
-                            // answer always shows even if the throttle skipped
-                            // the last Delta repaint.
-                            tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(
-                                &final_body,
-                            ))));
-                            if let Some(rt_handle) = rt_handle {
-                                super::tile_terms::wire_terms(
-                                    &tile, &terms, question, &cfg, &rt_handle,
-                                );
-                            }
-                            tile.set_source_label(SharedString::from(
-                                crate::tile_text::done_label(&reason, ru),
-                            ));
-                            tile.set_followup_busy(false);
-                        }
-                    });
-                }
-            }
-            ai::AiEvent::Error {
-                message,
-                rate_limit,
-            } => {
-                let captured = {
-                    let mut slot = match self.current_streaming.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    slot.take()
-                };
-                if let Some(stream) = captured {
-                    let weak = stream.weak;
-                    // SECURITY (review C1) — sanitise: the raw error chain embeds
-                    // the LOCAL AI server's LAN IP:port, which would leak into the
-                    // screen-shared tile. This streaming path is reached by F9 +
-                    // voice follow-up (🎤). classify_ai_error → generic message;
-                    // a deep-locked managed server gets the localized notice.
-                    let blocked = overlay_backend::deep_lock::is_blocked_error(&message);
-                    let ru = self.cfg.read().ui_is_ru();
-                    let safe = if blocked {
-                        overlay_backend::deep_lock::blocked_notice(ru)
-                    } else {
-                        slint_replay::app_state::ai_error_text(classify_ai_error(&message), ru)
-                    };
-                    // Keep any prior thread; append the error below it so a
-                    // follow-up failure doesn't wipe the conversation.
-                    let err_line = if let Some(rate_limit) = rate_limit {
-                        slint_replay::app_state::ai_rate_limit_text(rate_limit, ru)
-                    } else if blocked {
-                        safe.to_string()
-                    } else {
-                        crate::tile_text::error_body(safe, ru)
-                    };
-                    // Only the error itself: no earlier answer worth a memory star.
-                    let only_error = stream.prefix.is_empty();
-                    let body = if only_error {
-                        err_line
-                    } else {
-                        format!("{}\n\n{err_line}", stream.prefix)
-                    };
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(tile) = weak.upgrade() {
-                            tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(&body))));
-                            tile.set_source_label(SharedString::from(
-                                crate::tile_text::error_label(ru),
-                            ));
-                            tile.set_plain_notice(only_error);
-                            tile.set_followup_busy(false);
-                        }
-                    });
-                }
-            }
-            ai::AiEvent::Tool { name, detail } => {
-                let ru = self.cfg.read().ui_is_ru();
-                let (weak, body) = {
-                    let slot = match self.current_streaming.lock() {
-                        Ok(g) => g,
-                        Err(p) => p.into_inner(),
-                    };
-                    let Some(stream) = slot.as_ref() else {
-                        return;
-                    };
-                    (
-                        stream.weak.clone(),
-                        tool_status_body(&stream.prefix, &stream.accumulated, &name, &detail, ru),
-                    )
-                };
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(tile) = weak.upgrade() {
-                        tile.set_source_label(SharedString::from(crate::tile_text::tool_label(ru)));
-                        tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(
-                            &body,
-                        ))));
-                    }
-                });
-            }
-            // The per-request sink owns its pulse, including cancellation/drop.
-            ai::AiEvent::Start { .. } => {}
         }
     }
 
@@ -1393,39 +1148,81 @@ impl OverlayBarBridge {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct TranscriptPreview(std::sync::Mutex<Option<(String, &'static str)>>);
+
+impl TranscriptPreview {
+    fn push(&self, line: (String, &'static str)) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(line)
+            .is_none()
+    }
+
+    fn take(&self) -> Option<(String, &'static str)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
+fn transcript_preview(payload: &serde_json::Value) -> (String, &'static str) {
+    let source = match payload["source"].as_str() {
+        Some("mic" | "Mic") => "mic",
+        Some("system" | "System") => "sys",
+        _ => "",
+    };
+    let text = payload["text"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    (text, source)
+}
+
+fn health_tone(down: bool, degraded: bool, paused: bool, mic: bool) -> crate::ui::StatusTone {
+    use crate::ui::StatusTone;
+    if down {
+        StatusTone::Danger
+    } else if degraded || paused || !mic {
+        StatusTone::Warning
+    } else {
+        StatusTone::Ok
+    }
+}
+
 impl SlintUiBridge for OverlayBarBridge {
     fn tile_request_open(&self, label: &str) -> bool {
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains_key(label)
+            .get(label)
+            .is_some_and(AutoRequest::is_current)
     }
 
     fn forward_event(&self, channel: String, payload: serde_json::Value) {
-        // ai:event has its own path because it needs mutable access
-        // to current_streaming before scheduling the UI update.
-        if channel == "ai:event" {
-            self.handle_ai_event(payload);
-            return;
-        }
-        // Phase E6 v18 — transcript:line throttle. STT in aggressive
-        // Whisper mode produces ~5 events/sec; each schedules an
-        // invoke_from_event_loop which the UI thread has to drain.
-        // After 30s of streaming the queue is hundreds deep and the
-        // bar (+ chip click handlers) becomes unresponsive. Drop
-        // events that arrive within 200ms of the previous push —
-        // user only ever sees the LATEST line anyway.
-        if channel == "transcript:line" {
-            const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
-            let now = std::time::Instant::now();
-            let mut last = match self.last_transcript_push.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+        // Only one callback needs to wait on the UI. A burst replaces the
+        // pending text, including the last line before a pause in speech.
+        if channel == "transcript:line" || channel == "session:started" {
+            let line = if channel == "session:started" {
+                (String::new(), "")
+            } else {
+                transcript_preview(&payload)
             };
-            if now.duration_since(*last) < MIN_INTERVAL {
+            if self.transcript_preview.push(line) {
+                let preview = self.transcript_preview.clone();
+                let weak = self.overlay_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let (Some((text, source)), Some(o)) = (preview.take(), weak.upgrade()) {
+                        o.set_last_transcript_line(text.into());
+                        o.set_last_transcript_source(source.into());
+                    }
+                });
+            }
+            if channel == "transcript:line" {
                 return;
             }
-            *last = now;
         }
         if channel == slint_replay::slint_session::AUTO_TILE_STREAM_CHANNEL {
             self.handle_auto_tile_stream(payload);
@@ -1442,42 +1239,6 @@ impl SlintUiBridge for OverlayBarBridge {
             self.handle_cost_cap_hit(payload);
             return;
         }
-        if channel == "session:stopped" {
-            // Each canceled request releases only its own pulse on Drop.
-            self.stream_gen.fetch_add(1, Ordering::SeqCst);
-            // M2 — finalize a tile that was still streaming when the session
-            // stopped. stop_session aborts the ai_task, so NO Done/Error ever
-            // arrives to take the slot or re-enable the tile: the tile would
-            // freeze forever on its partial answer with a disabled follow-up,
-            // until some LATER F9 happened to supersede the slot. Take the slot
-            // here and mark the tile interrupted, preserving whatever streamed
-            // so far. We deliberately do NOT fold the partial answer into the
-            // conversation — a later follow-up should build on the last COMPLETE
-            // turn, not a truncated one (and a never-completed first answer keeps
-            // no convo entry, so its follow-up bails cleanly).
-            let interrupted = {
-                let mut slot = match self.current_streaming.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                slot.take()
-            };
-            if let Some(stream) = interrupted {
-                let body = format!("{}{}", stream.prefix, stream.accumulated);
-                let weak = stream.weak;
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(tile) = weak.upgrade() {
-                        if !body.is_empty() {
-                            tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(&body))));
-                        }
-                        tile.set_source_label(SharedString::from(
-                            "ai · прервано (сессия остановлена)",
-                        ));
-                        tile.set_followup_busy(false);
-                    }
-                });
-            }
-        }
         let weak = self.overlay_weak.clone();
         let _ = slint::invoke_from_event_loop(move || {
             let Some(o) = weak.upgrade() else {
@@ -1485,9 +1246,9 @@ impl SlintUiBridge for OverlayBarBridge {
             };
             match channel.as_str() {
                 "session:started" => {
-                    o.set_timer_active(true);
-                    o.set_status_text(SharedString::from("recording"));
-                    o.set_status_tone(crate::ui::StatusTone::Ok);
+                    if o.get_timer_active() {
+                        super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
+                    }
                 }
                 "session:stopped" => {
                     o.set_timer_active(false);
@@ -1507,57 +1268,22 @@ impl SlintUiBridge for OverlayBarBridge {
                     let any_degraded = matches!(st("audio"), Some("degraded"))
                         || matches!(st("stt"), Some("degraded"))
                         || matches!(st("ai"), Some("degraded"));
-                    // v0.8.2 (C1 fix, cont.) — gate the down/degraded COLOR on an
-                    // active session too (mirrors the TEXT guard below). Else a
-                    // stale post-stop {ai:down} tick (queued before the emitter was
-                    // aborted) repaints the idle bar red until the next
-                    // session:started, leaving "idle" text inside a red pill.
-                    if o.get_timer_active() {
-                        if any_down {
-                            o.set_status_tone(crate::ui::StatusTone::Danger);
-                        } else if any_degraded {
-                            o.set_status_tone(crate::ui::StatusTone::Warning);
-                        } else {
-                            // All-clear during a session → restore the green
-                            // recording pill. A degraded→ok episode only ever set
-                            // the COLOR (never the AI_DOWN_MARK text), so the
-                            // text-recovery branch below can't restore it and the
-                            // pill would otherwise stay amber until the next
-                            // session start/stop.
-                            o.set_status_tone(crate::ui::StatusTone::Ok);
-                        }
+                    if !o.get_timer_active() {
+                        return;
                     }
-                    // V0.8.0 (Поток A) — surface AI-down in the bar TEXT, not just
-                    // color, so the user knows WHY auto-tiles stopped (the
-                    // reported pain). The marker is set/cleared only by this arm,
-                    // so we restore the session pill on recovery without
-                    // clobbering session:started/stopped's own text.
                     const AI_DOWN_MARK: &str = "AI unavailable";
-                    let cur = o.get_status_text();
-                    // v0.8.2 (C1 fix) — only SET the mark while a session is
-                    // active (timer_active). Without this guard a stale
-                    // health:update{ai:down} that the aborted emitter queued just
-                    // before stop_session could land AFTER session:stopped set
-                    // "idle"; with the emitter now dead nothing would ever clear
-                    // it, stranding the bar on "AI недоступен" over an idle
-                    // session — exactly when the user stops to go fix the bridge.
-                    // The clear branch stays unguarded so it can still tidy up.
-                    if ai_down && o.get_timer_active() {
-                        if cur != AI_DOWN_MARK {
-                            o.set_status_text(SharedString::from(AI_DOWN_MARK));
-                        }
-                    } else if cur == AI_DOWN_MARK {
-                        // Recovered — restore the session pill we overwrote.
-                        if o.get_timer_active() {
-                            o.set_status_text(SharedString::from("recording"));
-                            o.set_status_tone(crate::ui::StatusTone::Ok);
-                        } else {
-                            o.set_status_text(SharedString::from("idle"));
-                            o.set_status_tone(crate::ui::StatusTone::Neutral);
-                        }
+                    if ai_down {
+                        o.set_status_text(AI_DOWN_MARK.into());
+                    } else if o.get_status_text() == AI_DOWN_MARK {
+                        super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
                     }
-                    // ok / idle leaves the prior color alone
-                    // (set by session:started / session:stopped).
+                    // Recovering AI must not clear a continuing audio fault.
+                    o.set_status_tone(health_tone(
+                        any_down,
+                        any_degraded,
+                        o.get_session_paused(),
+                        o.get_mic_active(),
+                    ));
                 }
                 "meeting:ending" => {
                     // UI-audit 2026-06-13: dropped the 🏁 flag emoji — the rest
@@ -1565,30 +1291,6 @@ impl SlintUiBridge for OverlayBarBridge {
                     // word at display (`localized-status` in overlay_bar.slint).
                     o.set_status_text(SharedString::from("wrapping up"));
                 }
-                "transcript:line" => {
-                    // Phase E6 v11 — surface latest STT on bar.
-                    // (Throttle handled UPSTREAM in forward_event
-                    // before invoke_from_event_loop is scheduled —
-                    // see the early return in forward_event.)
-                    let text = payload
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    let source = payload
-                        .get("source")
-                        .and_then(|v| v.as_str())
-                        .map(|s| match s {
-                            "Mic" => "mic",
-                            "System" => "sys",
-                            _ => "",
-                        })
-                        .unwrap_or("");
-                    let truncated: String = text.chars().take(120).collect();
-                    o.set_last_transcript_line(SharedString::from(truncated));
-                    o.set_last_transcript_source(SharedString::from(source));
-                }
-                // These remaining channels have no toast UI yet.
                 "tile:error" | "tile:rate-limited" | "speech:coach" => {
                     eprintln!("[overlay-bridge] {channel}: {payload}");
                 }
@@ -1602,18 +1304,53 @@ impl SlintUiBridge for OverlayBarBridge {
     fn schedule_spawn_tile(
         &self,
         spec: TileSpec,
-        monitor: MonitorHint,
+        _monitor: MonitorHint,
         stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
+        self.enqueue_tile(spec, stealth, kind, None, None)
+    }
+
+    fn schedule_session_tile(
+        &self,
+        spec: TileSpec,
+        _monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        self.enqueue_tile(spec, stealth, kind, None, Some(scope))
+    }
+}
+
+impl OverlayBarBridge {
+    fn enqueue_tile(
+        &self,
+        spec: TileSpec,
+        stealth: bool,
+        kind: TileKind,
+        generation: Option<u64>,
+        scope: Option<TileScope>,
+    ) -> Result<String, String> {
+        if scope.as_ref().is_some_and(|s| !s.is_current()) {
+            return Err("meeting has ended".into());
+        }
         let n = self.tile_seq.fetch_add(1, Ordering::Relaxed);
         let label = format!("slint-tile-{n}");
         let tile_id = super::next_tile_id();
-        let generation = {
+        let generation = if let Some(generation) = generation {
+            generation
+        } else {
             let mut requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
             let generation = self.spawn_generation.load(Ordering::SeqCst);
             if spec.source == slint_replay::slint_session::AUTO_TILE_STREAM_SOURCE {
-                requests.insert(label.clone(), tile_id);
+                requests.insert(
+                    label.clone(),
+                    AutoRequest {
+                        tile_id,
+                        scope: scope.clone(),
+                    },
+                );
             }
             generation
         };
@@ -1621,9 +1358,9 @@ impl SlintUiBridge for OverlayBarBridge {
             label: label.clone(),
             tile_id,
             generation,
+            scope,
             action: SpawnAction::New,
             spec,
-            monitor,
             stealth,
             kind,
         };
@@ -1638,6 +1375,153 @@ impl SlintUiBridge for OverlayBarBridge {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[tokio::test]
+    async fn delayed_updates_cannot_land_on_a_restored_tile_or_a_new_meeting() {
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new().unwrap();
+        let id = crate::next_tile_id();
+        let runtime = slint_replay::runtime_state::shared_runtime();
+        tile.set_tile_id(id);
+        tile.set_convo_id(8);
+        tile.set_can_copy(true);
+        tile.set_can_regenerate(true);
+        tile.set_followup_busy(true);
+        crate::open_tile_request(id);
+        let task = tokio::spawn(std::future::pending::<()>());
+        let mut target = TileTarget {
+            tile: tile.as_weak(),
+            tile_id: id,
+            convo_id: 8,
+            runtime: runtime.clone(),
+            session_gen: lock(&runtime).session_gen,
+            task: Arc::new(task.id().into()),
+            previous: None,
+            vision_badge: Some(("vision".into(), crate::ui::TileTone::Cyan)),
+            ru: false,
+        };
+        crate::register_tile_stream(id, task.abort_handle());
+        target.apply(false, |t| t.set_source_label("first".into()));
+        assert_eq!(tile.get_source_label(), "first");
+        target.restore_vision(&tile);
+        assert_eq!(tile.get_trigger_label(), "vision");
+        assert!(tile.get_can_escalate());
+        target.vision_badge = None;
+        crate::abort_tile_stream(id);
+        crate::open_tile_request(id);
+        let next = tokio::spawn(std::future::pending::<()>());
+        crate::register_tile_stream(id, next.abort_handle());
+        target.apply(true, |_| panic!("old completion reached restored window"));
+        assert!(tile.get_followup_busy());
+        target.task = Arc::new(next.id().into());
+        lock(&runtime).session_gen += 1;
+        target.apply(false, |_| panic!("old delta reached new session"));
+        target.apply(true, |_| panic!("old result reached new session"));
+        assert!(!tile.get_followup_busy());
+        assert_eq!(tile.get_source_label(), "Request interrupted");
+        assert_eq!(tile.get_convo_id(), -1);
+        assert!(!tile.get_can_copy());
+        assert!(!tile.get_can_regenerate());
+        crate::abort_tile_stream(id);
+    }
+
+    #[test]
+    fn manual_reply_waiting_in_the_ui_queue_expires_on_stop_or_close_all() {
+        let mut state = slint_replay::runtime_state::SlintRuntime::default();
+        let request = SpawnTileRequest {
+            label: "f6".into(),
+            tile_id: 5,
+            generation: 7,
+            scope: Some(TileScope {
+                session: state.session_request_scope(),
+                fast: false,
+            }),
+            action: SpawnAction::New,
+            spec: TileSpec::default(),
+            stealth: true,
+            kind: TileKind::Manual,
+        };
+        assert!(request.is_current(7));
+        assert!(!request.is_current(8));
+        state.begin_stop();
+        assert!(state.capture_stopping);
+        assert!(!request.is_current(7));
+        let _new_session = state.session_request_scope();
+        assert!(!request.is_current(7));
+    }
+
+    #[test]
+    fn queued_auto_fill_keeps_its_format_and_expires_with_its_stream() {
+        let mut state = slint_replay::runtime_state::SlintRuntime::default();
+        let original = TileScope {
+            session: state.session_request_scope(),
+            fast: true,
+        };
+        let stream = AutoRequest {
+            tile_id: 41,
+            scope: Some(original.clone()),
+        };
+        let fill = SpawnTileRequest {
+            label: "auto".into(),
+            tile_id: stream.tile_id,
+            generation: 1,
+            scope: Some(original),
+            action: SpawnAction::Fill,
+            spec: TileSpec {
+                answer: "Short.\nTerms: DDL".into(),
+                ..TileSpec::default()
+            },
+            stealth: true,
+            kind: TileKind::Auto,
+        };
+        assert!(stream.is_current());
+        assert!(fill.is_current(1));
+        assert!(fill.fast_auto());
+        assert_eq!(
+            completed_tile_body(fill.kind, &fill.spec.answer, fill.fast_auto()).0,
+            "Short."
+        );
+        state.begin_stop();
+        assert!(!stream.is_current());
+        assert!(!fill.is_current(1));
+        let next = TileScope {
+            session: state.session_request_scope(),
+            fast: false,
+        };
+        assert!(next.is_current());
+        assert!(!fill.is_current(1));
+    }
+
+    #[test]
+    fn transcript_burst_keeps_the_last_serialized_line_and_the_correct_source() {
+        use overlay_backend::audio::{AudioSource, TranscriptLine};
+        let line = |source, text: &str| {
+            transcript_preview(&serde_json::json!(TranscriptLine {
+                source,
+                text: text.to_owned(),
+                timestamp_ms: 10,
+            }))
+        };
+        let pending = TranscriptPreview::default();
+        assert_eq!(line(AudioSource::Mic, " один "), ("один".into(), "mic"));
+        assert!(pending.push(line(AudioSource::Mic, "first")));
+        assert!(!pending.push(line(AudioSource::System, "last")));
+        assert_eq!(pending.take(), Some(("last".into(), "sys")));
+        assert!(pending.push(line(AudioSource::System, "previous")));
+        assert!(!pending.push((String::new(), "")));
+        assert_eq!(pending.take(), Some((String::new(), "")));
+    }
+
+    #[test]
+    fn recovery_tone_respects_other_devices_and_session_state() {
+        use crate::ui::StatusTone;
+        assert_eq!(health_tone(true, false, false, true), StatusTone::Danger);
+        assert_eq!(health_tone(false, true, false, true), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, true, true), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, false, false), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, false, true), StatusTone::Ok);
+    }
 
     #[test]
     fn question_queue_rejects_images_even_before_later_text_turns() {
@@ -1664,13 +1548,18 @@ mod tests {
     }
 
     #[test]
-    fn completed_auto_tile_keeps_original_terms_for_followups() {
+    fn completed_auto_tile_separates_terms_from_the_visible_answer() {
         let original = "Answer.\r\n**Terms:** etcd, Raft\r\n".to_string();
-        let (shown, terms) = completed_tile_body(TileKind::Auto, &original);
+        let (shown, terms) = completed_tile_body(TileKind::Auto, &original, true);
         assert_eq!(shown.into_owned(), "Answer.");
         assert_eq!(terms, ["etcd", "Raft"]);
-        for kind in [TileKind::Manual, TileKind::Summary, TileKind::Snippet] {
-            let (shown, terms) = completed_tile_body(kind, &original);
+        for (kind, fast) in [
+            (TileKind::Auto, false),
+            (TileKind::Manual, true),
+            (TileKind::Summary, true),
+            (TileKind::Snippet, true),
+        ] {
+            let (shown, terms) = completed_tile_body(kind, &original, fast);
             assert_eq!(shown, "Answer.\r\n**Terms:** etcd, Raft\r\n");
             assert!(terms.is_empty());
         }
@@ -1695,6 +1584,28 @@ mod tests {
             "Previous turn\n\nCurrent answer"
         );
         assert_eq!(streaming_tile_body(prefix, "**ТЕР", &messages), prefix);
+    }
+
+    #[test]
+    fn only_the_visible_answer_is_available_for_reask_in_its_own_session() {
+        let rt = slint_replay::runtime_state::shared_runtime();
+        let mut messages = vec![ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(String::new()),
+        }];
+        ai::apply_fast_answer_format(&mut messages);
+        assert_eq!(finished_answer(&messages, "Text.\nTerms:").0, "Text.");
+        let (empty, _) = finished_answer(&messages, "**Terms:** WAL, Raft");
+        assert!(empty.trim().is_empty());
+        remember_answer(&rt, 0, "empty", &empty);
+        assert!(lock(&rt).last_question.is_none());
+        let (shown, terms) = finished_answer(&messages, "An index helps.\n**Terms:** B-tree, SQL");
+        assert_eq!(terms, ["B-tree", "SQL"]);
+        remember_answer(&rt, 0, "Why?", &shown);
+        assert_eq!(lock(&rt).last_answer.as_deref(), Some("An index helps."));
+        lock(&rt).session_gen = 1;
+        remember_answer(&rt, 0, "late", "wrong");
+        assert_eq!(lock(&rt).last_question.as_deref(), Some("Why?"));
     }
 
     #[test]

@@ -881,7 +881,7 @@ impl ArchiveWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_confirm_delete_index(&self, value: i32) {
@@ -1362,11 +1362,9 @@ impl ArchiveWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -1768,7 +1766,7 @@ impl CaptureOverlay {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_dragging(&self, value: bool) {
@@ -1842,11 +1840,9 @@ impl CaptureOverlay {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -1995,7 +1991,7 @@ impl HelpWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_shortcut_labels(&self, value: slint::ModelRc<slint::SharedString>) {
@@ -2043,11 +2039,9 @@ impl HelpWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -2182,7 +2176,7 @@ impl LockModeMenuWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_managed(&self, value: bool) {
@@ -2271,11 +2265,9 @@ impl LockModeMenuWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -2535,7 +2527,7 @@ impl OverlayBarWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_active_stack(&self, value: slint::SharedString) {
@@ -3768,7 +3760,7 @@ impl PaletteWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_query(&self, value: slint::SharedString) {
@@ -3879,11 +3871,9 @@ impl PaletteWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
     pub fn invoke_source_label(&self, arg0: slint::SharedString) -> slint::SharedString {
         super::pure::palette_source_label(arg0)
@@ -4087,7 +4077,7 @@ impl QuestionsQueueWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_active_tab(&self, value: i32) {
@@ -4293,11 +4283,9 @@ impl QuestionsQueueWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -4498,7 +4486,7 @@ impl RecoverOfferWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_has_qa(&self, value: bool) {
@@ -5845,7 +5833,7 @@ impl SettingsWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_active_profile_index(&self, value: i32) {
@@ -15423,7 +15411,7 @@ impl TextAskWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_active_profile(&self, value: slint::SharedString) {
@@ -15490,11 +15478,9 @@ impl TextAskWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -15747,7 +15733,7 @@ impl TileWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_answer_terms(&self, value: slint::ModelRc<TermRow>) {
@@ -15758,6 +15744,7 @@ impl TileWindow {
         self.0.props.borrow().answer_terms.clone()
     }
     pub fn set_blocks(&self, value: slint::ModelRc<MarkdownBlock>) {
+        super::reset_tile_selection(self);
         self.0.base.send_prop("blocks", value.to_json());
         self.0.props.borrow_mut().blocks = value;
     }
@@ -16380,15 +16367,12 @@ impl TileWindow {
     }
     pub fn invoke_begin_followup_append(&self) -> () {
         self.0.base.send_invoke("begin-followup-append", vec![]);
-        Default::default()
     }
     pub fn invoke_end_followup_append(&self) -> () {
         self.0.base.send_invoke("end-followup-append", vec![]);
-        Default::default()
     }
     pub fn invoke_jump_to_bottom(&self) -> () {
         self.0.base.send_invoke("jump-to-bottom", vec![]);
-        Default::default()
     }
 }
 
@@ -16943,7 +16927,7 @@ impl TranscriptWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_active_line(&self, value: i32) {
@@ -17545,17 +17529,14 @@ impl TranscriptWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
     pub fn invoke_scroll_to_line(&self, arg0: i32) -> () {
         self.0
             .base
             .send_invoke("scroll-to-line", vec![arg0.to_json()]);
-        Default::default()
     }
 }
 
@@ -17997,7 +17978,7 @@ impl TrayMenuWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_pause_resume_label(&self, value: slint::SharedString) {
@@ -18063,11 +18044,9 @@ impl TrayMenuWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 
@@ -18317,7 +18296,7 @@ impl WizardWindow {
             inner.base.id(),
             Rc::downgrade(&inner) as std::rc::Weak<dyn RemoteObject>,
         );
-        inner.base.send_snapshot(inner.snapshot());
+        super::send(inner.snapshot());
         Ok(Self(inner))
     }
     pub fn set_ai_detail(&self, value: slint::SharedString) {
@@ -19138,11 +19117,9 @@ impl WizardWindow {
     }
     pub fn invoke_clear_focus(&self) -> () {
         self.0.base.send_invoke("clear-focus", vec![]);
-        Default::default()
     }
     pub fn invoke_focus(&self) -> () {
         self.0.base.send_invoke("focus", vec![]);
-        Default::default()
     }
 }
 

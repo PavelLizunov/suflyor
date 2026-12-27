@@ -48,6 +48,26 @@ fn process_singleton_is_owned_by_the_windows_lifecycle_adapter() {
 }
 
 #[test]
+fn only_the_instance_holding_the_lock_can_rotate_the_diagnostics_log() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bootstrap = fs::read_to_string(root.join("src/bin/overlay_host/app_bootstrap.rs"))
+        .expect("read app_bootstrap");
+    let (before, _) = bootstrap.split_once("logging::init()").expect("open log");
+    let (migration, lock) = before
+        .split_once("acquire_singleton(wait_ms)")
+        .expect("lock");
+    assert!(migration.contains("migrate_data_root()"));
+    assert!(lock.contains("return Ok(None)"));
+    let logging = fs::read_to_string(root.join("src/logging.rs")).expect("read logging");
+    let (_, direct) = logging
+        .split_once("#[cfg(any(debug_assertions, not(windows)))]")
+        .expect("direct logging outside Windows release");
+    assert!(direct
+        .trim_start()
+        .starts_with("write_file_stamped(&stamped)"));
+}
+
+#[test]
 fn macos_lifecycle_uses_a_native_file_lock() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let source = fs::read_to_string(root.join("src/native/macos/lifecycle.rs"))

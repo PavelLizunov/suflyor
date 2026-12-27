@@ -174,20 +174,14 @@ async fn measure(
                 bail!("speed response too large");
             }
             bytes.extend_from_slice(&chunk);
-            while let Some(end) = bytes.iter().position(|b| *b == b'\n') {
-                let line: Vec<u8> = bytes.drain(..=end).collect();
-                let line = std::str::from_utf8(&line)
-                    .context("invalid speed response")?
-                    .trim();
-                let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-                    continue;
-                };
+            for frame in super::stream::drain_complete_frames(&mut bytes) {
+                let data = frame.context("invalid speed response")?;
                 if data == "[DONE]" {
                     done = true;
                     break;
                 }
-                let event: Value = serde_json::from_str(data).context("invalid speed response")?;
-                if event.get("error").is_some() {
+                let event: Value = serde_json::from_str(&data).context("invalid speed response")?;
+                if super::provider::parse_stream(AiProtocol::OpenAiCompatible, &event).failed {
                     bail!("model rejected the speed measurement");
                 }
                 if let Some(model) = event

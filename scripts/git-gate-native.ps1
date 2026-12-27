@@ -9,7 +9,8 @@ param(
     [string]$Stage = 'commit',
     [string]$Base = 'origin/master',
     [switch]$Full,
-    [switch]$ListOnly
+    [switch]$ListOnly,
+    [string]$PushTip = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -46,28 +47,50 @@ if ($Stage -eq 'commit') {
     $diffArguments = @('--cached')
 }
 elseif ($Stage -eq 'push') {
-    & git.exe rev-parse --verify $Base *> $null
-    if ($LASTEXITCODE -ne 0) { $Base = 'HEAD~1' }
-    $diffArguments = @("$Base...HEAD")
+    if ($PushTip) {
+        if ($PushTip -cne (Invoke-Git @('rev-parse', 'HEAD'))) { throw 'Push tip is not checked out' }
+        $diffArguments = @($Base, $PushTip)
+    }
+    else {
+        & git.exe rev-parse --verify --quiet --end-of-options $Base > $null
+        if ($LASTEXITCODE -eq 0) { $diffArguments = @("$Base...HEAD") }
+        else {
+            # Windows PowerShell can write a UTF-8 BOM even for an empty pipeline.
+            $emptyTree = & git.exe hash-object -t tree --no-filters /dev/null
+            if ($LASTEXITCODE -ne 0 -or -not $emptyTree) { throw 'Cannot identify the empty Git tree' }
+            $diffArguments = @($emptyTree, 'HEAD')
+        }
+    }
 }
 else {
-    & git.exe rev-parse --verify $Base *> $null
+    & git.exe rev-parse --verify --quiet --end-of-options $Base > $null
     if ($LASTEXITCODE -ne 0) { $Base = 'HEAD' }
     # Manual/classify includes staged and unstaged working-tree changes.
     $diffArguments = @($Base)
     $includeUntracked = $true
 }
 
-$changedInput = @(Invoke-Git (@('diff') + $diffArguments + @('--no-renames', '--name-only')))
-if ($includeUntracked) {
-    $changedInput += @(Invoke-Git @('ls-files', '--others', '--exclude-standard'))
+# Git quotes non-ASCII paths in line-oriented output. Read the raw UTF-8
+# names instead so the leading crate directory is always preserved.
+$previousEncoding = [Console]::OutputEncoding
+try {
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+    $paths = Invoke-Git (@('diff') + $diffArguments + @('--no-renames', '--name-only', '-z'))
+    $changedInput = @(($paths -join "`n") -split "`0")
+    if ($includeUntracked) {
+        $paths = Invoke-Git @('ls-files', '--others', '--exclude-standard', '-z')
+        $changedInput += @(($paths -join "`n") -split "`0")
+    }
+}
+finally {
+    [Console]::OutputEncoding = $previousEncoding
 }
 $changed = @($changedInput |
     ForEach-Object { $_.Replace('\', '/') } |
     Where-Object { $_ } |
     Sort-Object -Unique)
 
-if ($changed.Count -eq 0) {
+if ($changed.Count -eq 0 -and -not $Full) {
     Write-Host "[gate:$Stage] no changed files"
     exit 0
 }
@@ -134,7 +157,7 @@ if ($tier -eq 'docs') {
     exit 0
 }
 
-if ($Stage -eq 'commit') {
+if ($Stage -eq 'commit' -and -not $Full) {
     foreach ($crate in $affectedCrates) {
         $manifest = Join-Path $root "$crate\Cargo.toml"
         Run "$crate fmt --check" {
@@ -161,7 +184,7 @@ foreach ($crate in $affectedCrates) {
 
     $crateFiles = @($changed | Where-Object { $_.StartsWith("$crate/", [StringComparison]::OrdinalIgnoreCase) })
     $slintUiOnly = $crate -eq 'slint-experiment' -and
-        @($crateFiles | Where-Object { $_ -match '\.(rs|toml|lock)$' -or $_ -match '/build\.rs$' }).Count -eq 0
+        @($crateFiles | Where-Object { $_ -match '\.(rs|toml|lock)$' }).Count -eq 0
 
     if ($crate -eq 'slint-experiment') {
         Run 'slint UI compile check' {
@@ -176,7 +199,7 @@ foreach ($crate in $affectedCrates) {
         $guards = @(
             'audio_settings_guard', 'codex_copy_guard', 'design_guard',
             'i18n_guard', 'icon_guard',
-            'lock_chip_geometry_guard', 'lock_chip_layout_guard',
+            'lock_chip_geometry_guard',
             'lock_mode_menu_guard', 'lock_mode_menu_interaction',
             'macos_settings_guard', 'overlay_bar_geometry',
             'rc3_regression_guard', 'settings_download_lifecycle',

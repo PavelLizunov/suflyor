@@ -1,111 +1,146 @@
-//! Server-settings import / export Settings wiring (P1 of
-//! `docs/overlay-host-gaps-and-next-checks.md` — splitting the
-//! `settings_controller.rs` god-function by domain, the same way Phase 2's
-//! `diagnostics.rs` and Wave 1-3's `settings_vision.rs` / `settings_stt.rs` /
-//! `settings_ai.rs` were extracted).
-//!
-//! This module owns the SERVER-settings export/import wiring previously inlined
-//! in `open_settings`: the server-only export (`on_export_server_settings_clicked`),
-//! the two-step server-only import preview (`on_import_server_settings_clicked`),
-//! the Apply (`on_apply_server_settings_clicked`), and the Cancel
-//! (`on_cancel_server_settings_clicked`). The blocks moved here VERBATIM — same
-//! captures (`cfg.clone()` + `win.as_weak()` per closure, plus the shared
-//! `pending_server_import` cell threaded in as `pending`), same bodies,
-//! byte-for-byte identical behavior. `open_settings` now only CALLS
-//! `wire_import_export(&win, cfg, &pending_server_import)` where the four server
-//! import/export blocks sat.
-//!
-//! NOT moved (a different — profile — domain, left in `open_settings`): the
-//! full-PROFILE export/import (`on_export_profile_clicked`,
-//! `on_import_profile_clicked`), the multi-profile management
-//! (`on_profile_*`), and `refresh_profiles`.
-//!
-//! Also moved here: `apply_server_preview` (the REDACTED preview composer) —
-//! its only caller is the `on_import_server_settings_clicked` closure moved with
-//! it, so it lives here as a `pub(crate)` item. `msg_refresh_after_import` is
-//! NOT moved: it is also called by `on_import_profile_clicked` (a PROFILE
-//! closure that STAYS in `settings_controller.rs`), so it stays at the crate
-//! root and the two server closures here reach it through `super::`.
-//!
-//! SECURITY (unchanged by this mechanical move): the import preview shows key
-//! PRESENCE only and `mask_host`s the URLs (`apply_server_preview` never carries
-//! a secret value); the result tile keeps its GENERIC messages so no `base_url`
-//! / LAN IP leaks into a screen-shared Settings window. The server export
-//! intentionally includes creds (a PC->PC transfer), exactly as before.
+//! Server transfers preview the proposed changes before applying them.
+//! Full profiles use the same invalidation and commit rules in settings_controller.
+//! The preview hides hosts, paths and secret values. The exported file includes keys.
 use super::{
     msg_refresh_after_import, refresh_lock_chip, ComponentHandle, OverlayBarWindow, Rc, RefCell,
     SettingsWindow, SharedString,
 };
+use overlay_backend::config::{self, Config, SharedConfig};
+use std::cell::Cell;
 
-/// Wire the server-settings import/export Settings callbacks onto the Settings
-/// window. Moved VERBATIM out of `open_settings` (P1 domain split) — same
-/// captures, same behavior. Needs `win` (for the closures + their `as_weak()`),
-/// `cfg` (cloned per closure), and `pending` — the `pending_server_import` cell
-/// created in `open_settings` and shared by the import-preview / Apply / Cancel
-/// closures (import stashes the parsed config, Apply takes it, Cancel drops it).
-/// None of these blocks touch `state` / `overlay_weak` / `slint_rt` /
-/// `rt_handle`, so no further params are threaded through.
-pub(crate) fn wire_import_export(
-    win: &SettingsWindow,
-    cfg: &overlay_backend::config::SharedConfig,
-    pending: &Rc<RefCell<Option<overlay_backend::config::Config>>>,
-    overlay_weak: &slint::Weak<OverlayBarWindow>,
-) {
-    // P1.7 — server-ONLY EXPORT. Native save dialog; writes ONLY the AI/STT
-    // server fields (incl. creds — intentional for a PC->PC transfer) and none
-    // of the machine-local fields (profiles/devices/snippets/context).
-    {
-        let cfg_c = cfg.clone();
-        let weak = win.as_weak();
-        win.on_export_server_settings_clicked(move || {
-            let ru = cfg_c.read().ui_is_ru();
-            let snapshot = cfg_c.read().clone();
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title(if ru {
-                    "Экспорт серверных настроек (только AI/STT — содержит API-ключи)"
-                } else {
-                    "Export server settings (AI/STT only — contains API keys)"
-                })
-                .set_file_name("suflyor-server-settings.json")
-                .add_filter("JSON", &["json"]);
-            let weak = weak.clone();
-            super::settings_dialogs::pick(dialog, super::settings_dialogs::Kind::Save, move |picked| {
-                let Some(w) = weak.upgrade() else { return };
-                let msg = match picked {
-                    None => if ru { "Экспорт отменён" } else { "Export cancelled" }.to_string(),
-                    Some(path) => {
-                        match overlay_backend::config::export_server_settings_to(&path, &snapshot) {
-                            Ok(()) => {
-                                if ru {
-                                    format!("Настройки сервера экспортированы в {}", path.display())
-                                } else {
-                                    format!("Server settings exported to {}", path.display())
-                                }
-                            }
-                            Err(e) => {
-                                // Generic + log: the error chain can carry a path /
-                                // internals into this screen-shared field (audit Q8).
-                                eprintln!("[overlay-host] server export failed: {e:#}");
-                                if ru { "Серверные настройки не экспортированы: в эту папку не удалось записать файл. Выберите другую папку и нажмите «Экспортировать серверные настройки» ещё раз." } else { "Server settings not exported: the file could not be written to that folder. Choose another folder, then press Export server settings again." }.to_string()
-                            }
-                        }
-                    }
-                };
-                w.set_profile_io_result(SharedString::from(msg));
-            });
-        });
+/// The window outlives its native picker. Closing it or choosing another
+/// import invalidates both the previous preview and any delayed picker result.
+#[derive(Default)]
+pub(super) struct PendingImport {
+    generation: Cell<u64>,
+    servers: RefCell<Option<(Config, Config)>>,
+}
+
+impl PendingImport {
+    pub(super) fn reset(&self, win: &SettingsWindow) -> u64 {
+        let next = self.generation.get().wrapping_add(1);
+        self.generation.set(next);
+        *self.servers.borrow_mut() = None;
+        win.set_server_preview_ready(false);
+        win.set_profile_io_result(SharedString::default());
+        next
     }
 
-    // P1.7 — server-ONLY settings import, NOW two-step: pick a file -> show a
-    // REDACTED preview (provider/url/model old->new + key presence as set/—;
-    // never a secret value) and stash the parsed config; the user then clicks
-    // Apply (below) to actually merge. The machine-local GigaAM model path is
-    // kept from THIS PC on apply (apply_server_settings).
+    pub(super) fn is_current(&self, request: u64) -> bool {
+        self.generation.get() == request
+    }
+
+    fn take_preview(&self, win: &SettingsWindow) -> Option<(Config, Config)> {
+        let ready = win.get_server_preview_ready();
+        win.set_server_preview_ready(false);
+        self.servers.take().filter(|_| ready)
+    }
+}
+
+/// Check the exact snapshot, including credentials hidden in the preview.
+/// Keep the write lock from comparison through persistence and publication.
+pub(super) fn commit_import(
+    shared: &SharedConfig,
+    before: &Config,
+    next: Config,
+    persist: impl FnOnce(&Config) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let mut current = shared.write();
+    if *current != *before {
+        return Ok(false);
+    }
+    persist(&next)?;
+    *current = next;
+    Ok(true)
+}
+
+pub(super) fn stale_import(ru: bool) -> &'static str {
+    if ru {
+        "Настройки изменились. Выберите файл заново и проверьте изменения."
+    } else {
+        "Settings changed. Select the file again and review the changes."
+    }
+}
+
+pub(super) fn cancelled_import(ru: bool) -> &'static str {
+    if ru {
+        "Импорт отменён"
+    } else {
+        "Import cancelled"
+    }
+}
+
+pub(crate) fn wire_import_export(
+    win: &SettingsWindow,
+    cfg: &SharedConfig,
+    pending: &Rc<PendingImport>,
+    overlay_weak: &slint::Weak<OverlayBarWindow>,
+) {
+    let export = |servers_only| {
+        let cfg = cfg.clone();
+        let weak = win.as_weak();
+        move || {
+            let snapshot = cfg.read().clone();
+            let ru = snapshot.ui_is_ru();
+            let title = match (servers_only, ru) {
+                (true, true) => "Экспорт серверных настроек AI/STT с API-ключами",
+                (true, false) => "Export AI/STT server settings with API keys",
+                (false, true) => "Экспорт настроек Суфлёра с API-ключами",
+                (false, false) => "Export Suflyor settings with API keys",
+            };
+            let dialog = rfd::AsyncFileDialog::new()
+                .set_title(title)
+                .set_file_name(if servers_only {
+                    "suflyor-server-settings.json"
+                } else {
+                    "suflyor-settings.json"
+                })
+                .add_filter("JSON", &["json"]);
+            let weak = weak.clone();
+            super::settings_dialogs::pick(
+                dialog,
+                super::settings_dialogs::Kind::Save,
+                move |picked| {
+                    let Some(w) = weak.upgrade() else { return };
+                    let result = picked.map(|path| {
+                        if servers_only {
+                            config::export_server_settings_to(&path, &snapshot)
+                        } else {
+                            config::export_to(&path, &snapshot)
+                        }
+                    });
+                    let msg = match (result, ru) {
+                        (None, true) => "Экспорт отменён",
+                        (None, false) => "Export cancelled",
+                        (Some(Ok(())), true) if servers_only => {
+                            "Серверные настройки экспортированы."
+                        }
+                        (Some(Ok(())), false) if servers_only => "Server settings exported.",
+                        (Some(Ok(())), true) => "Настройки экспортированы.",
+                        (Some(Ok(())), false) => "Settings exported.",
+                        (Some(Err(_)), true) => {
+                            "Не удалось записать файл. Выберите другую папку и повторите экспорт."
+                        }
+                        (Some(Err(_)), false) => {
+                            "Could not write the file. Choose another folder and export again."
+                        }
+                    };
+                    w.set_profile_io_result(msg.into());
+                },
+            );
+        }
+    };
+    win.on_export_profile_clicked(export(false));
+    win.on_export_server_settings_clicked(export(true));
+
+    // The preview is held separately from the live config until Apply.
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         let pending = pending.clone();
         win.on_import_server_settings_clicked(move || {
+            let Some(win) = weak.upgrade() else { return };
+            let request = pending.reset(&win);
             let snapshot = cfg_c.read().clone();
             let ru = snapshot.ui_is_ru();
             let dialog = rfd::AsyncFileDialog::new()
@@ -117,18 +152,26 @@ pub(crate) fn wire_import_export(
                 .add_filter("JSON", &["json"]);
             let weak = weak.clone();
             let pending = pending.clone();
+            let cfg_c = cfg_c.clone();
             super::settings_dialogs::pick(dialog, super::settings_dialogs::Kind::File, move |picked| {
                 let Some(w) = weak.upgrade() else { return };
+                if !pending.is_current(request) {
+                    return;
+                }
                 let Some(path) = picked else {
-                    w.set_profile_io_result(SharedString::from(if ru { "Импорт отменён" } else { "Import cancelled" }));
+                    w.set_profile_io_result(cancelled_import(ru).into());
                     return;
                 };
+                if *cfg_c.read() != snapshot {
+                    w.set_profile_io_result(stale_import(ru).into());
+                    return;
+                }
                 // Read + parse + build the redacted preview. The parse error stays
                 // value-free (parse_config_bytes inside). No save happens yet.
                 match overlay_backend::config::preview_server_settings_from(&path, &snapshot) {
                     Ok((preview, imported)) => {
                         apply_server_preview(&w, &preview, ru);
-                        *pending.borrow_mut() = Some(imported);
+                        *pending.servers.borrow_mut() = Some((snapshot, imported));
                         w.set_server_preview_ready(true);
                         w.set_profile_io_result(SharedString::from(if ru {
                             "Проверьте изменения ниже и нажмите «Применить серверные настройки»."
@@ -136,10 +179,8 @@ pub(crate) fn wire_import_export(
                             "Review the changes below, then click 'Apply server settings'."
                         }));
                     }
-                    Err(e) => {
-                        *pending.borrow_mut() = None;
-                        w.set_server_preview_ready(false);
-                        eprintln!("[overlay-host] server import preview failed: {e:#}");
+                    Err(_) => {
+                        eprintln!("[overlay-host] server import preview failed");
                         w.set_profile_io_result(SharedString::from(if ru {
                             "Серверные настройки не прочитаны: файл не читается или это не экспорт настроек Суфлёра. Выберите экспортированный .json и нажмите «Импортировать серверные настройки» ещё раз."
                         } else {
@@ -151,9 +192,6 @@ pub(crate) fn wire_import_export(
         });
     }
 
-    // P1.7 — APPLY the previewed server settings. Merges the stashed config's
-    // server fields onto the current one (EXCLUDING the machine-local GigaAM
-    // dir), persists, applies live, and refreshes the token-status display.
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
@@ -162,50 +200,43 @@ pub(crate) fn wire_import_export(
         win.on_apply_server_settings_clicked(move || {
             let ru = cfg_c.read().ui_is_ru();
             let Some(w) = weak.upgrade() else { return };
-            let Some(imported) = pending.borrow_mut().take() else {
-                w.set_server_preview_ready(false);
-                w.set_profile_io_result(SharedString::from(if ru { "Применять нечего" } else { "Nothing to apply" }));
+            let Some((before, imported)) = pending.take_preview(&w) else {
                 return;
             };
-            let merged = {
-                let current = cfg_c.read().clone();
-                overlay_backend::config::apply_server_settings(&current, imported)
-            };
-            w.set_server_preview_ready(false);
-            let msg = match overlay_backend::config::save(&merged) {
-                Ok(()) => {
-                    // Apply to the running session + refresh token-status.
-                    let _ = msg_refresh_after_import(&w, &cfg_c, merged);
+            let merged = config::apply_server_settings(&before, imported);
+            let msg = match commit_import(&cfg_c, &before, merged, config::save) {
+                Ok(true) => {
+                    msg_refresh_after_import(&w, &cfg_c, &before);
                     if let Some(o) = overlay.upgrade() {
                         refresh_lock_chip(&o, &cfg_c);
                     }
-                    if ru { "Настройки сервера применены. Профили, устройства, интерфейс, фрагменты и путь к GigaAM сохранены. Для полного применения перезапустите приложение." } else { "Server settings applied. Local profiles, devices, UI, snippets and the GigaAM path were kept. Restart the app for full effect." }.to_string()
+                    if ru {
+                        "Серверные настройки применены. Профили, устройства, интерфейс, фрагменты и путь к GigaAM сохранены. Для полного применения перезапустите приложение."
+                    } else {
+                        "Server settings applied. Local profiles, devices, UI, snippets and the GigaAM path were kept. Restart the app for full effect."
+                    }
                 }
-                Err(e) => {
-                    eprintln!("[overlay-host] server settings apply/save failed: {e:#}");
-                    if ru { "Серверные настройки не применены: не удалось сохранить файл настроек приложения. Проверьте свободное место на диске и нажмите «Импортировать серверные настройки» ещё раз." } else { "Server settings not applied: the app's settings file could not be saved. Check free disk space, then press Import server settings again." }.to_string()
-                }
+                Ok(false) => stale_import(ru),
+                Err(_) if ru => "Не удалось сохранить серверные настройки. Проверьте свободное место и повторите импорт.",
+                Err(_) => "Could not save server settings. Check free disk space and import again.",
             };
             w.set_profile_io_result(SharedString::from(msg));
         });
     }
 
-    // P1.7 — CANCEL the preview: drop the stashed config + hide the diff.
     {
         let weak = win.as_weak();
+        let cfg_c = cfg.clone();
         let pending = pending.clone();
         win.on_cancel_server_settings_clicked(move || {
             let Some(w) = weak.upgrade() else { return };
-            *pending.borrow_mut() = None;
-            w.set_server_preview_ready(false);
-            w.set_profile_io_result(SharedString::from("import cancelled"));
+            pending.reset(&w);
+            w.set_profile_io_result(cancelled_import(cfg_c.read().ui_is_ru()).into());
         });
     }
 }
 
-/// P1.7 — compose the REDACTED server-import preview into the Settings props.
-/// Each line shows localized field names and key PRESENCE only, never a secret
-/// value — `preview_server_settings` only ever fills booleans for keys.
+/// Show only key presence and masked URLs in the copyable preview.
 pub(crate) fn apply_server_preview(
     win: &SettingsWindow,
     p: &overlay_backend::config::ServerSettingsPreview,
@@ -275,27 +306,14 @@ fn server_preview_lines(
             )
         }
     };
-    // GigaAM local model path: kept from THIS PC on apply. Show the incoming
-    // path only when one side carries it, to keep the line useful.
-    // SECURITY: Redact user home directory paths (→ %USERPROFILE% or ~) so screen-sharing
-    // or copying the Settings preview never leaks the OS username (C:\Users\<name> or /Users/<name>).
+    // A path from a different PC may contain another account name, even
+    // after replacing this machine's home folder. Neither path is needed here.
     let gig = if p.gigaam_dir_incoming.trim().is_empty() && p.gigaam_dir_current.trim().is_empty() {
         String::new()
+    } else if ru {
+        "Путь к модели GigaAM на этом компьютере сохранится.".into()
     } else {
-        let text = if ru {
-            format!(
-                "Локальный путь к модели GigaAM сохраняется с этого ПК ({}); путь из импортируемого файла ({}) НЕ применяется.",
-                v(&p.gigaam_dir_current),
-                v(&p.gigaam_dir_incoming),
-            )
-        } else {
-            format!(
-                "local GigaAM model path kept from this PC ({}); the imported file's path ({}) is NOT applied",
-                v(&p.gigaam_dir_current),
-                v(&p.gigaam_dir_incoming),
-            )
-        };
-        super::diagnostics::redact_user_home(&text)
+        "The GigaAM model path on this computer will be kept.".into()
     };
     [
         line(&p.cloud_ai),
@@ -308,9 +326,8 @@ fn server_preview_lines(
 
 #[cfg(test)]
 mod tests {
-    use super::super::diagnostics::HOME_PLACEHOLDER;
-    use super::server_preview_lines;
-    use overlay_backend::config::{PreviewGroup, ServerSettingsPreview};
+    use super::{cancelled_import, commit_import, server_preview_lines};
+    use overlay_backend::config::{self, Config, PreviewGroup, ServerSettingsPreview};
 
     #[test]
     fn server_preview_localizes_fields_and_key_presence() {
@@ -336,27 +353,90 @@ mod tests {
     }
 
     #[test]
-    fn gigaam_preview_path_redacts_user_home_directory() {
-        let home = r"C:\Users\alice";
-        std::env::set_var("USERPROFILE", home);
+    fn preview_hides_both_home_directories_and_localizes_cancellation() {
         let preview = ServerSettingsPreview {
-            gigaam_dir_current: format!("{home}\\suflyor-local-ai\\gigaam-v3"),
-            gigaam_dir_incoming: format!("{home}\\imported\\gigaam-v3"),
+            gigaam_dir_current: r"C:\Users\local-name\model".into(),
+            gigaam_dir_incoming: "/home/remote-name/other-model".into(),
             ..Default::default()
         };
         for ru in [false, true] {
             let redacted = &server_preview_lines(&preview, ru)[4];
-            assert!(
-                !redacted.contains("alice"),
-                "leaked OS username in preview: {redacted}"
-            );
-            assert!(redacted.contains(HOME_PLACEHOLDER));
-            let expected = if ru {
-                format!("Локальный путь к модели GigaAM сохраняется с этого ПК ({HOME_PLACEHOLDER}\\suflyor-local-ai\\gigaam-v3); путь из импортируемого файла ({HOME_PLACEHOLDER}\\imported\\gigaam-v3) НЕ применяется.")
-            } else {
-                format!("local GigaAM model path kept from this PC ({HOME_PLACEHOLDER}\\suflyor-local-ai\\gigaam-v3); the imported file's path ({HOME_PLACEHOLDER}\\imported\\gigaam-v3) is NOT applied")
-            };
-            assert_eq!(redacted, &expected);
+            assert!(redacted.contains("GigaAM"));
+            assert!(!redacted.contains("local-name") && !redacted.contains("remote-name"));
         }
+        assert_eq!(cancelled_import(true), "Импорт отменён");
+        assert_eq!(cancelled_import(false), "Import cancelled");
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn a_cancelled_superseded_or_hidden_preview_cannot_be_applied_twice(
+    ) -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let win = super::SettingsWindow::new()?;
+        let pending = super::PendingImport::default();
+        let request = pending.reset(&win);
+        let stage = || {
+            *pending.servers.borrow_mut() = Some((Config::default(), Config::default()));
+            win.set_server_preview_ready(true);
+        };
+        stage();
+        let next = pending.reset(&win);
+        assert!(!pending.is_current(request));
+        assert!(pending.is_current(next));
+        assert!(!win.get_server_preview_ready());
+        assert!(pending.take_preview(&win).is_none());
+        stage();
+        win.set_server_preview_ready(false);
+        assert!(pending.take_preview(&win).is_none());
+        stage();
+        assert!(pending.take_preview(&win).is_some());
+        assert!(!win.get_server_preview_ready());
+        assert!(pending.take_preview(&win).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_or_failed_import_never_replaces_live_settings() -> anyhow::Result<()> {
+        let before = Config {
+            ai_bearer: "initial".into(),
+            ..Config::default()
+        };
+        let shared = config::shared_from(before.clone());
+        let replacement = Config {
+            ai_model: "new-model".into(),
+            ..Config::default()
+        };
+        shared.write().ai_bearer = "rotated".into();
+        let mut attempted = false;
+        assert!(!commit_import(
+            &shared,
+            &before,
+            replacement.clone(),
+            |_| {
+                attempted = true;
+                Ok(())
+            }
+        )?);
+        assert!(!attempted);
+        let current = shared.read().clone();
+        assert_eq!(current.ai_bearer, "rotated");
+        assert!(commit_import(&shared, &current, replacement.clone(), |_| {
+            anyhow::bail!("synthetic write error")
+        })
+        .is_err());
+        assert!(*shared.read() == current);
+        assert!(commit_import(
+            &shared,
+            &current,
+            replacement.clone(),
+            |next| {
+                assert!(shared.try_read().is_none());
+                assert!(next == &replacement);
+                Ok(())
+            }
+        )?);
+        assert!(*shared.read() == replacement);
+        Ok(())
     }
 }

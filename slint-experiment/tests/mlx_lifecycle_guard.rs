@@ -14,9 +14,42 @@ const RUNTIME: &str = include_str!("../../overlay-backend/src/mlx_runtime.rs");
 #[test]
 fn every_ask_family_crosses_the_mlx_route_boundary() {
     assert!(HOST.contains("mod mlx_lifecycle;"));
-    assert!(ASK.matches("resolve_route_endpoint(").count() >= 3);
-    assert!(PTT.contains("resolve_route_endpoint(AskRoute::Text"));
-    assert!(FOLLOWUP.matches("resolve_route_endpoint(route").count() >= 2);
+    let manual = ASK
+        .split_once("fn run_manual(")
+        .unwrap()
+        .1
+        .split_once("fn nothing_to_reask_copy")
+        .unwrap()
+        .0;
+    assert!(manual.contains("resolve_route_endpoint("));
+    for submit in ["runtime::reask_last(", "runtime::manual_spawn_tile("] {
+        assert!(manual.find("resolve_route_endpoint(").unwrap() < manual.find(submit).unwrap());
+    }
+    for (src, entry, route) in [
+        (ASK, "fn fire_f9_ask_inner(", "route"),
+        (PTT, "fn fire_ptt_ask(", "AskRoute::Text"),
+        (FOLLOWUP, "fn start_tile_followup(", "route"),
+    ] {
+        let body = src
+            .split_once(entry)
+            .unwrap()
+            .1
+            .split("\n}")
+            .next()
+            .unwrap();
+        let resolve = body
+            .find(&format!("resolve_route_endpoint({route},"))
+            .unwrap();
+        assert!(body.find("spawn_blocking(").unwrap() < resolve, "{entry}");
+        assert!(
+            resolve
+                < body
+                    .find(".send(endpoint,")
+                    .or_else(|| body.find(".send(\n"))
+                    .unwrap(),
+            "{entry}"
+        );
+    }
     assert!(VISION.contains("resolve_route_endpoint(AskRoute::Vision"));
     assert!(VISION.contains("route_needs_mlx(AskRoute::Vision"));
     assert!(AI_COMPLETION.contains("resolve_managed_mlx_endpoint(endpoint.clone()).await?"));
@@ -76,7 +109,8 @@ fn deep_unlock_serializes_the_only_temporary_guard_lowering() {
         .expect("missing MLX deep-unlock boundary");
     let body = &LIFECYCLE[unlock..];
     let lock = body
-        .find("lifecycle_lock()")
+        .find("LIFECYCLE_LOCK")
+        .and_then(|at| body[at..].find(".lock()").map(|offset| at + offset))
         .expect("missing lifecycle lock");
     let lower = body
         .find("set_deep_lock_active(false)")

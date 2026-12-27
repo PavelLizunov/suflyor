@@ -64,16 +64,7 @@ fn prime_live_prompt(cfg: &SharedConfig) {
         if !auto_tile_fast(&c) || c.ai_provider != "local" || c.deep_lock {
             return;
         }
-        let ep = c.ai_endpoint(false);
-        let endpoint = ai::AiEndpoint {
-            protocol: ep.protocol,
-            base_url: ep.base_url,
-            bearer: ep.bearer,
-            model: ep.model,
-            reasoning_effort: ep.reasoning_effort,
-            is_local: true,
-            local_policy: ep.local_policy,
-        };
+        let endpoint = c.ai_endpoint(false);
         let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
             &backend_runtime::Trigger::Question(String::new()),
             &[],
@@ -137,7 +128,7 @@ async fn stream_auto_tile_answer(
 ) -> Result<(String, String)> {
     let mut attempt = 1;
     loop {
-        if lock(rt).session_gen != session_gen
+        if !lock(rt).accepts_request(session_gen)
             || label.is_some_and(|label| !events.tile_request_open(label))
         {
             return Ok((String::new(), "cancelled".into()));
@@ -168,7 +159,7 @@ async fn stream_auto_tile_answer(
             let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
-                    if lock(rt).session_gen != session_gen {
+                    if !lock(rt).accepts_request(session_gen) {
                         break Ok("cancelled".to_string());
                     }
                     if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
@@ -180,7 +171,7 @@ async fn stream_auto_tile_answer(
                     continue;
                 }
                 Ok(None) => None,
-                Err(_) if lock(rt).session_gen != session_gen => {
+                Err(_) if !lock(rt).accepts_request(session_gen) => {
                     break Ok("cancelled".to_string());
                 }
                 Err(_) => continue,
@@ -188,7 +179,7 @@ async fn stream_auto_tile_answer(
             match next {
                 Some(ai::AiEvent::Delta { text }) => {
                     answer.push_str(&text);
-                    if lock(rt).session_gen != session_gen {
+                    if !lock(rt).accepts_request(session_gen) {
                         break Ok("cancelled".to_string());
                     }
                 }
@@ -227,7 +218,7 @@ async fn stream_auto_tile_answer(
                 let retry = answer.is_empty()
                     && attempt < AUTO_TILE_AI_ATTEMPTS
                     && !ai::is_permanent_ai_error(&message)
-                    && lock(rt).session_gen == session_gen
+                    && lock(rt).accepts_request(session_gen)
                     && label.is_none_or(|label| events.tile_request_open(label));
                 if !retry {
                     return Err(anyhow::anyhow!(message));
@@ -405,23 +396,52 @@ fn release_system_audio_session() {
     );
 }
 
-/// Start copying the already-owned session system stream for one explicit
-/// probe/PTT consumer. Returns false when no session capture is active or a
-/// consumer already owns the bounded collector.
-#[must_use]
-pub fn begin_system_audio_collector(rt: &SharedSlintRuntime) -> bool {
-    let mut state = lock(rt);
-    if state.capture.is_none() || state.system_audio_collector.is_some() {
-        return false;
-    }
-    state.system_audio_collector = Some(Vec::new());
-    true
+/// Probes and push-to-talk share the native tap with the live session.
+pub enum SystemAudioInput {
+    Standalone(SystemAudioAuxGuard),
+    Session(SystemAudioCollector),
 }
 
-/// Finish the current in-session system collector and return its PCM.
-#[must_use]
-pub fn finish_system_audio_collector(rt: &SharedSlintRuntime) -> Option<Vec<i16>> {
-    lock(rt).system_audio_collector.take()
+/// A delayed Stop from a previous meeting must never take the current buffer.
+pub struct SystemAudioCollector {
+    rt: Option<SharedSlintRuntime>,
+    generation: u64,
+}
+
+impl SystemAudioCollector {
+    fn take(&mut self) -> Option<Vec<i16>> {
+        let rt = self.rt.take()?;
+        let mut state = lock(&rt);
+        if state.session_gen != self.generation {
+            return None;
+        }
+        state.system_audio_collector.take()
+    }
+
+    pub fn finish(mut self) -> Option<Vec<i16>> {
+        self.take()
+    }
+}
+
+impl Drop for SystemAudioCollector {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
+pub fn system_audio_input(rt: &SharedSlintRuntime) -> Option<SystemAudioInput> {
+    let mut state = lock(rt);
+    if state.capture_stopping || state.system_audio_collector.is_some() {
+        return None;
+    }
+    if state.capture.is_none() {
+        return try_acquire_system_audio_aux().map(SystemAudioInput::Standalone);
+    }
+    state.system_audio_collector = Some(Vec::new());
+    Some(SystemAudioInput::Session(SystemAudioCollector {
+        rt: Some(rt.clone()),
+        generation: state.session_gen,
+    }))
 }
 
 fn collect_system_audio(state: &mut SlintRuntime, chunk: &AudioChunk) {
@@ -449,44 +469,40 @@ pub fn start_session(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
 ) -> Result<()> {
-    start_session_inner(events, cfg, rt, None)
+    start_session_inner(events, cfg, rt, None, |_| Ok(()))
 }
 
-/// Memory Phase 1 (crash recovery) entry point. Identical to
-/// [`start_session`] except the new session's `SessionStart` event records
-/// `recovered_from` (the unfinished session's `session_id`) so the two
-/// journals are linked on disk. The recovered context itself is seeded by
-/// the caller into `cfg.meeting_context` BEFORE this call (so STT's whisper
-/// prompt + every AI ask pick it up via the live config), which is why this
-/// function takes no transcript payload — only the link id.
-///
-/// # Errors
-/// Same as [`start_session`].
+/// Link a new journal to the previous meeting. The UI supplies the context
+/// update so that a failed device or STT check never changes the profile.
 pub fn start_session_with_recovery(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     recovered_from: String,
+    seed: impl FnOnce(&SharedConfig) -> Result<()>,
 ) -> Result<()> {
-    start_session_inner(events, cfg, rt, Some(recovered_from))
+    {
+        let state = lock(&rt);
+        anyhow::ensure!(
+            state.capture.is_none() && state.journal.is_none() && !state.capture_stopping,
+            "A session is already active"
+        );
+    }
+    start_session_inner(events, cfg, rt, Some(recovered_from), seed)
 }
 
-fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionStartGuard> {
+fn prepare_session_start<T>(
+    rt: &SharedSlintRuntime,
+    open_capture: impl FnOnce() -> Result<T>,
+    on_ready: impl FnOnce() -> Result<()>,
+) -> Result<(SystemAudioSessionStartGuard, T)> {
     // A restart must release its previous capture before claiming ownership.
     let prior_capture = {
         let mut s = lock(rt);
         let capture = s.capture.take();
         if capture.is_some() {
             s.system_audio_collector = None;
-            if let Some(h) = s.transcript_task.take() {
-                h.abort();
-            }
-            if let Some(h) = s.ai_task.take() {
-                h.abort();
-            }
-            if let Some(h) = s.health_task.take() {
-                h.abort();
-            }
+            s.abort_session_tasks();
         }
         capture
     };
@@ -496,6 +512,10 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         stt::reset_gigaam_cache();
     }
     let system_audio_owner = SystemAudioSessionStartGuard::acquire()?;
+    let capture = open_capture()?;
+    anyhow::ensure!(!lock(rt).capture_stopping, "Session start cancelled");
+    // Do not hold the runtime lock while saving a recovered profile.
+    on_ready()?;
 
     // A rejected start leaves the stopped session's Summary source intact.
     {
@@ -525,15 +545,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // New session generation — invalidates any in-flight auto-tile task
         // from a prior session (it bails post-AI-call on the gen mismatch).
         s.session_gen = s.session_gen.wrapping_add(1);
-        if let Some(h) = s.transcript_task.take() {
-            h.abort();
-        }
-        if let Some(h) = s.ai_task.take() {
-            h.abort();
-        }
-        if let Some(h) = s.health_task.take() {
-            h.abort();
-        }
+        s.abort_session_tasks();
         // Reset health atomics so first emit shows "idle" not stale-down.
         s.health.last_audio_frame_ms.store(0, Ordering::Relaxed);
         s.health.last_stt_ok_ms.store(0, Ordering::Relaxed);
@@ -556,6 +568,8 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         s.meeting_ending_emitted = false;
         s.recent_questions.clear();
         s.qa_cache.clear();
+        s.last_question = None;
+        s.last_answer = None;
         if let Some(j) = s.journal.take() {
             // Drop the prior session's journal — drops the Arc<mpsc::Tx>
             // which closes the writer task gracefully. (src-tauri side
@@ -564,7 +578,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
             drop(j);
         }
     }
-    Ok(system_audio_owner)
+    Ok((system_audio_owner, capture))
 }
 
 fn start_session_inner(
@@ -572,23 +586,15 @@ fn start_session_inner(
     cfg: SharedConfig,
     rt: SharedSlintRuntime,
     recovered_from: Option<String>,
+    seed: impl FnOnce(&SharedConfig) -> Result<()>,
 ) -> Result<()> {
-    // ===== 1. Stop any prior session + reset state =====
-    let mut system_audio_owner = prepare_session_start(&rt)?;
-
-    // Tell the UI cost is back to zero (chips depending on session_usd
-    // get a chance to reset). Pre-port React side did the same.
-    events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
-
-    // ===== 2. Read cfg fields needed for capture + STT =====
-    let (mic_dev, sys_dev, stt_backend, language, whisper_prompt) = {
+    let (mic_dev, sys_dev, stt_backend, language) = {
         let c = cfg.read();
         (
             c.mic_capture_device(),
             c.system_capture_device(),
             c.stt_backend(),
             c.stt_language.clone(),
-            stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context),
         )
     };
     // QA builds may replay transcript lines instead; then no STT is checked.
@@ -613,35 +619,39 @@ fn start_session_inner(
             _ => {}
         }
     }
-    // Phase E6 diagnostic — surface device names so we can debug
-    // mic-transcript-not-working complaints. Empty = "default device".
-    log_info(&format!(
-        "audio devices — mic={:?} sys={:?}",
-        mic_dev.as_deref().unwrap_or("<default>"),
-        sys_dev.as_deref().unwrap_or("<default>"),
-    ));
-    // Log the RESOLVED backend (not just cfg.stt_model, which is the Groq model
-    // and is meaningless for the local engines). model= still shown for the
-    // Whisper-family backends where it's the actual model id.
-    let backend_desc = match &stt_backend {
-        SttBackendCfg::Cloud { model, .. } => format!("cloud-groq (model={model})"),
-        SttBackendCfg::Subscription { .. } => "cloud-subscription".into(),
-        SttBackendCfg::Whisper {
-            base_url, model, ..
-        } => {
-            format!("local-whisper (url={base_url} model={model})")
-        }
-        SttBackendCfg::Gigaam { model_dir } => format!("local-gigaam (dir={model_dir})"),
+    // The previous summary and journal survive a rejected configuration,
+    // a busy input or a device that fails to open.
+    let backend = match &stt_backend {
+        SttBackendCfg::Cloud { .. } => "cloud-groq",
+        SttBackendCfg::Subscription { .. } => "cloud-subscription",
+        SttBackendCfg::Whisper { .. } => "whisper",
+        SttBackendCfg::Gigaam { .. } => "gigaam",
     };
-    log_info(&format!(
-        "stt config — backend={backend_desc} language={:?} whisper_prompt={}",
-        language.as_deref().unwrap_or("<auto>"),
-        if cfg.read().trigger_keywords.is_empty() {
-            "<no kw prompt>"
-        } else {
-            "<from trigger_keywords>"
-        }
-    ));
+    log_info(&format!("stt backend={backend}"));
+    enum Input {
+        Replay(tokio::sync::mpsc::Receiver<stt::TranscriptEvent>),
+        Devices(
+            tokio::sync::mpsc::Receiver<AudioChunk>,
+            audio::CaptureHandle,
+        ),
+    }
+    let (mut system_audio_owner, input) = prepare_session_start(
+        &rt,
+        || match qa_rx {
+            Some(rx) => Ok(Input::Replay(rx)),
+            None => audio::start_capture(mic_dev, sys_dev)
+                .context(
+                    "audio::start_capture failed (check mic / system audio devices in Settings)",
+                )
+                .map(|(rx, handle)| Input::Devices(rx, handle)),
+        },
+        || seed(&cfg),
+    )?;
+    let whisper_prompt = {
+        let c = cfg.read();
+        stt::build_whisper_prompt(&c.trigger_keywords, &c.meeting_context)
+    };
+    events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
 
     // ===== 3. Open fresh journal =====
     // v0.15.0 — journal retention from config (was hard-coded 100 / 500 MB):
@@ -693,72 +703,70 @@ fn start_session_inner(
     lock(&rt).current_session_id = Some(session_id.clone());
 
     let health = lock(&rt).health.clone();
-    let stt_rx = if let Some(rx) = qa_rx {
-        log_info("QA transcript replaces audio capture and STT");
-        rx
-    } else {
-        // ===== 4. Spawn audio capture =====
-        let (audio_rx, capture_handle) = audio::start_capture(mic_dev, sys_dev).context(
-            "audio::start_capture failed (check mic / system audio devices in Settings)",
-        )?;
-
-        // ===== 4b. Pause gate + optional raw-audio recorder (v0.13.0) =====
-        // Every chunk now crosses the same pause-aware forwarder before STT,
-        // regardless of whether recording is enabled. The recorder feed is
-        // non-blocking (drops on overflow), and forwarding to STT keeps the same
-        // bounded(128) back-pressure.
-        // One atomic snapshot — the enabled flag + both retention bounds are read
-        // under a SINGLE lock so a concurrent Settings save can't split the
-        // decision across two config states (review v0.15.0).
-        let (record_enabled, keep_sessions, keep_days, max_total_mb) = {
-            let c = cfg.read();
-            (
-                c.record_audio_enabled,
-                c.record_retention_sessions as usize,
-                c.record_retention_days,
-                c.record_max_total_mb,
-            )
-        };
-        let recorder = if record_enabled {
-            // Reuse the session id derived above (the conspect + the recordings dir
-            // share one key, so a re-Summary from the archive lines up with both).
-            match overlay_backend::recorder::SessionRecorder::start(
-                &session_id,
-                keep_sessions,
-                keep_days,
-                max_total_mb,
-            ) {
-                Ok(recorder) => {
-                    log_info("audio recording started");
-                    Some(SessionRecording {
-                        recorder,
-                        events: events.clone(),
-                        ru: cfg.read().ui_is_ru(),
-                    })
+    let stt_rx = match input {
+        Input::Replay(rx) => {
+            log_info("QA transcript replaces audio capture and STT");
+            rx
+        }
+        Input::Devices(audio_rx, capture_handle) => {
+            // ===== 4b. Pause gate + optional raw-audio recorder (v0.13.0) =====
+            // Every chunk now crosses the same pause-aware forwarder before STT,
+            // regardless of whether recording is enabled. The recorder feed is
+            // non-blocking (drops on overflow), and forwarding to STT keeps the same
+            // bounded(128) back-pressure.
+            // One atomic snapshot — the enabled flag + both retention bounds are read
+            // under a SINGLE lock so a concurrent Settings save can't split the
+            // decision across two config states (review v0.15.0).
+            let (record_enabled, keep_sessions, keep_days, max_total_mb) = {
+                let c = cfg.read();
+                (
+                    c.record_audio_enabled,
+                    c.record_retention_sessions as usize,
+                    c.record_retention_days,
+                    c.record_max_total_mb,
+                )
+            };
+            let recorder = if record_enabled {
+                // Reuse the session id derived above (the conspect + the recordings dir
+                // share one key, so a re-Summary from the archive lines up with both).
+                match overlay_backend::recorder::SessionRecorder::start(
+                    &session_id,
+                    keep_sessions,
+                    keep_days,
+                    max_total_mb,
+                ) {
+                    Ok(recorder) => {
+                        log_info("audio recording started");
+                        Some(SessionRecording {
+                            recorder,
+                            events: events.clone(),
+                            ru: cfg.read().ui_is_ru(),
+                        })
+                    }
+                    Err(_) => {
+                        // Recording is best-effort: a failure must NOT abort the session.
+                        log_warn("audio recording unavailable (continuing without it)");
+                        let ru = cfg.read().ui_is_ru();
+                        warn_recording(events.as_ref(), ru, true);
+                        None
+                    }
                 }
-                Err(_) => {
-                    // Recording is best-effort: a failure must NOT abort the session.
-                    log_warn("audio recording unavailable (continuing without it)");
-                    let ru = cfg.read().ui_is_ru();
-                    warn_recording(events.as_ref(), ru, true);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
+            } else {
+                None
+            };
+            let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
-        // ===== 5. Spawn STT pipeline =====
-        let stt_rx = stt::spawn(
-            stt_audio_rx,
-            stt_backend,
-            language,
-            whisper_prompt,
-            health.clone(),
-        );
-        lock(&rt).capture = Some(capture_handle);
-        stt_rx
+            // ===== 5. Spawn STT pipeline =====
+            let stt_rx = stt::spawn(
+                stt_audio_rx,
+                stt_backend,
+                language,
+                whisper_prompt,
+                health.clone(),
+            );
+            lock(&rt).capture = Some(capture_handle);
+            stt_rx
+        }
     };
     system_audio_owner.disarm();
 
@@ -873,6 +881,12 @@ fn start_session_inner(
     let rt_for_fwd = rt.clone();
     let journal_for_fwd = journal.clone();
     let cfg_for_fwd = cfg.clone();
+    // Reset the preview before the forwarder can deliver the first line.
+    events.emit(
+        "session:started",
+        serde_json::json!({ "unix_ms": now_unix_ms() }),
+    );
+
     let forwarder = tokio::spawn(transcript_forwarder(
         stt_rx,
         decisions,
@@ -885,12 +899,6 @@ fn start_session_inner(
     lock(&rt).transcript_task = Some(forwarder);
 
     prime_live_prompt(&cfg);
-
-    // ===== 8. Signal session start =====
-    events.emit(
-        "session:started",
-        serde_json::json!({ "unix_ms": now_unix_ms() }),
-    );
 
     Ok(())
 }
@@ -986,66 +994,49 @@ fn forward_audio_chunks(
     rt: SharedSlintRuntime,
     recorder: Option<SessionRecording>,
 ) -> tokio::sync::mpsc::Receiver<AudioChunk> {
+    let generation = lock(&rt).session_gen;
     let (stt_tx, stt_rx) = tokio::sync::mpsc::channel::<AudioChunk>(128);
     tokio::spawn(async move {
         while let Some(chunk) = src_rx.recv().await {
-            let (paused, mic_muted) = {
+            {
                 let mut state = lock(&rt);
-                let now_ms = now_unix_ms() as u64;
-                // Capture is alive even when pause/mute keeps this chunk away
-                // from STT. Keep the shared signal fresh at this common gate.
+                if state.session_gen != generation || state.capture_stopping {
+                    break;
+                }
+                // Health measures the device, including when its output is muted.
+                let now = now_unix_ms() as u64;
                 state
                     .health
                     .last_audio_frame_ms
-                    .store(now_ms, Ordering::Relaxed);
-                // Suflyor E2 — per-source mic liveness, bumped BEFORE the
-                // mute/pause gates: a muted or paused mic is still ALIVE, and
-                // only a mic that delivers nothing must age into the
-                // degraded/down health state (a failed open/capture otherwise
-                // hid behind the system loopback's shared-signal bumps).
-                if matches!(chunk.source, AudioSource::Mic) {
-                    state
-                        .health
-                        .last_mic_frame_ms
-                        .store(now_ms, Ordering::Relaxed);
+                    .store(now, Ordering::Relaxed);
+                if chunk.source == AudioSource::Mic {
+                    state.health.last_mic_frame_ms.store(now, Ordering::Relaxed);
                 }
+                // A probe or push-to-talk hold is separate from continuous recognition.
                 collect_system_audio(&mut state, &chunk);
-                (
-                    state.paused,
-                    matches!(chunk.source, AudioSource::Mic) && state.mic_muted,
-                )
-            };
-            if paused {
-                continue;
-            }
-            // Suflyor E5 — muted mic audio is dropped at the earliest shared
-            // gate, BEFORE STT submission (previously it was transcribed and
-            // only then discarded) and — unchanged — before the recorder tee
-            // (v0.13.1 mute contract: mic mute drops mic transcript + mic
-            // recording; system audio is unaffected).
-            if mic_muted {
-                continue;
-            }
-            if let Some(recorder) = recorder.as_ref() {
-                // Raw PCM is always recorded. Only direct system-loopback
-                // chunks get text-free app-TTS mask metadata; real microphone
-                // speech remains available during simultaneous read-aloud.
-                recorder.recorder.feed_with_tts_mask(
-                    &chunk,
-                    matches!(chunk.source, AudioSource::System)
-                        && overlay_backend::tts::should_suppress_stt(),
-                );
+                if !state.accepts_audio(chunk.source) {
+                    continue;
+                }
+                if let Some(recorder) = recorder.as_ref() {
+                    recorder.recorder.feed_with_tts_mask(
+                        &chunk,
+                        chunk.source == AudioSource::System
+                            && overlay_backend::tts::should_suppress_stt(),
+                    );
+                }
             }
             let permit = match stt_tx.reserve().await {
                 Ok(permit) => permit,
                 Err(_) => break,
             };
-            // Pause may have been toggled while bounded STT back-pressure held
-            // this chunk. Recheck before it can reach any provider.
-            if lock(&rt).paused {
-                continue;
+            // Mute, pause or stop can race a full recognition queue.
+            let state = lock(&rt);
+            if state.session_gen != generation || state.capture_stopping {
+                break;
             }
-            permit.send(chunk);
+            if state.accepts_audio(chunk.source) {
+                permit.send(chunk);
+            }
         }
         if let Some(recording) = recorder {
             // Join the writer on the blocking pool. The session can end while
@@ -1109,31 +1100,6 @@ async fn transcript_forwarder(
                 continue;
             }
         };
-        // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
-        // for both recording modes. This remains belt-and-braces for an STT
-        // request already in flight when pause was pressed. No transcript line,
-        // journal write, or auto-tile fires while paused. Manual F9 still reads
-        // the accumulated transcript, so it keeps working — by design.
-        if lock(&rt).paused {
-            continue;
-        }
-        // Phase E6 diagnostic — log every STT event so we can debug
-        // "mic transcript not working" complaints. COUNT only, never the
-        // recognized text: overlay-host.log is shareable ("Collect logs") and
-        // must not carry the meeting transcript.
-        log_info(&format!(
-            "transcript event: source={:?} ({} chars)",
-            ev.source,
-            ev.text.chars().count()
-        ));
-        // Mic-mute drop — same semantic as src-tauri's check. Suflyor E5 gates
-        // muted mic chunks BEFORE STT submission (in `forward_audio_chunks`),
-        // so this is now belt-and-braces for an utterance already buffered
-        // with pre-mute mic audio when mute was pressed mid-flight.
-        if matches!(ev.source, AudioSource::Mic) && lock(&rt).mic_muted {
-            log_info("  -> dropped (mic muted)");
-            continue;
-        }
         let line = TranscriptLine {
             source: ev.source,
             text: ev.text.clone(),
@@ -1145,7 +1111,7 @@ async fn transcript_forwarder(
             if s.session_gen != session_gen {
                 break;
             }
-            if s.paused || (line.source == AudioSource::Mic && s.mic_muted) {
+            if !s.accepts_audio(line.source) {
                 continue;
             }
             let detect = detector_allows(line.source, c.detector_skip_mic);
@@ -1227,6 +1193,10 @@ async fn transcript_forwarder(
                     TileKind::Error,
                 );
             }
+        }
+        // The journal can suspend long enough for the meeting to change.
+        if lock(&rt).session_gen != session_gen {
+            break;
         }
         let payload = serde_json::to_value(&line).unwrap_or(serde_json::Value::Null);
         events.emit("transcript:line", payload);
@@ -1381,8 +1351,8 @@ fn auto_allowed(c: &overlay_backend::config::Config, source: AudioSource) -> boo
 
 fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, epoch: u64) -> bool {
     s.session_gen == generation
-        && !s.paused
-        && (source != AudioSource::Mic || (!s.mic_muted && !s.semantic_skip_mic))
+        && s.accepts_audio(source)
+        && (source != AudioSource::Mic || !s.semantic_skip_mic)
         && s.active_semantic()
             .is_some_and(|session| session.is_current(epoch))
 }
@@ -1419,19 +1389,15 @@ fn admit_question(state: &mut SlintRuntime, key: &str, now: Instant, cap: usize)
     Admission::Accepted
 }
 
-/// Phase E4 — Slint-side auto-tile detector + AI ask pipeline.
-///
-/// Faithful port of src-tauri's `maybe_spawn_tile` (deferred from
-/// Phase B2 ports #7/#8 as binary-specific orchestrator). Same
-/// guardrails: cfg-disable / no-bearer bail, detector trigger,
-/// dedup, rate-limit, QA cache, AI ask, tile spawn.
-///
-/// Differences from src-tauri version:
-/// - Spawns the tile via `events.spawn_tile_full` (trait) instead of
-///   direct `tile::spawn_tile_with_stealth`. Adapter routes to the
-///   Slint binary's `SpawnTileRequest` channel + poll Timer.
-/// - Managed MLX auto-tiles use the backend prompt builder's bounded embedded-KB
-///   grounding; standard non-MLX prompts preserve the original behavior.
+fn visible_auto_answer(answer: &str, fast: bool) -> std::borrow::Cow<'_, str> {
+    if fast {
+        std::borrow::Cow::Owned(backend_runtime::split_fast_answer(answer).0)
+    } else {
+        std::borrow::Cow::Borrowed(answer)
+    }
+}
+
+/// Reject stale work both here and at the host's asynchronous display queue.
 async fn maybe_spawn_auto_tile(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -1450,8 +1416,7 @@ async fn maybe_spawn_auto_tile(
         let s = lock(&rt);
         auto_allowed(&c, source)
             && s.session_gen == session_gen
-            && !s.paused
-            && !(source == AudioSource::Mic && s.mic_muted)
+            && s.accepts_audio(source)
             && epoch.is_none_or(|epoch| {
                 !c.auto_tile_every_line
                     && s.auto_semantic
@@ -1465,57 +1430,33 @@ async fn maybe_spawn_auto_tile(
     let (
         every_line,
         trigger_keywords,
-        protocol,
-        base_url,
-        bearer,
-        model,
-        reasoning_effort,
-        local_policy,
+        endpoint,
         response_language,
         meeting_context,
         cap_usd,
         preferred_monitor,
         stealth,
-        is_local,
-        requires_bearer,
-        cost_free,
         is_mlx,
         fast,
     ) = {
         let c = cfg.read();
-        let ep = c.ai_endpoint(false);
-        let is_local = ep.is_local;
-        let requires_bearer = ep.requires_bearer();
-        let cost_free = ep.is_cost_free();
-        let is_mlx = c.ai_provider == "mlx";
         (
             c.auto_tile_every_line,
             c.trigger_keywords.clone(),
-            ep.protocol,
-            ep.base_url,
-            ep.bearer,
-            ep.model,
-            ep.reasoning_effort,
-            ep.local_policy,
+            c.ai_endpoint(false),
             c.response_language.clone(),
             c.meeting_context.clone(),
             c.max_session_cost_usd,
             c.tile_monitor_name.clone(),
             c.stealth_enabled,
-            is_local,
-            requires_bearer,
-            cost_free,
-            is_mlx,
+            c.ai_provider == "mlx",
             auto_tile_fast(&c),
         )
     };
-    // A bearer is required only for remote endpoints; local servers
-    // (llama.cpp / Ollama) need no auth, so an empty bearer is valid there —
-    // gating on it blocked ALL auto-spawn when the local provider was active.
-    // The P100 gateway is remote and keeps requiring its scoped bearer.
-    if requires_bearer && bearer.trim().is_empty() {
+    if endpoint.requires_bearer() && endpoint.bearer.trim().is_empty() {
         return;
     }
+    let model = &endpoint.model;
 
     // ===== Detector trigger =====
     let trigger = if epoch.is_some() {
@@ -1612,10 +1553,13 @@ async fn maybe_spawn_auto_tile(
         normalized_full,
     );
     // Current web facts must not reuse a ten-minute answer cached without a lookup.
-    let cache_hit: Option<String> = if is_local && ai::tools::web_enabled() {
+    let cache_hit: Option<String> = if endpoint.is_local && ai::tools::web_enabled() {
         None
     } else {
         let mut s = lock(&rt);
+        if s.session_gen != session_gen || !s.accepts_audio(source) {
+            return;
+        }
         let now = Instant::now();
         let ttl = Duration::from_secs(QA_CACHE_TTL_SECS);
         s.qa_cache
@@ -1623,30 +1567,40 @@ async fn maybe_spawn_auto_tile(
         s.qa_cache.get(&cache_key).map(|(a, _)| a.clone())
     };
 
-    if let Some(cached_answer) = cache_hit {
-        if !allowed() {
+    let tile_scope = {
+        let mut state = lock(&rt);
+        if !state.accepts_request(session_gen) {
             return;
         }
-        // No transcript text in the log (shareable via "Collect logs").
-        log_info("qa_cache HIT (avoided AI call)");
-        let trigger_text_for_q = shown_question(&trigger, &text);
-        // Phase E6 v12 — populate highlights with the trigger keyword
-        // (or "❓" + question prefix) so the tile UI can show a badge
-        // explaining why this tile spawned. User: "ключевые слова не
-        // помечены я не понимаю на какое окно смотреть".
-        let highlights_for_spec = trigger_highlights(&trigger);
+        overlay_backend::events::TileScope {
+            session: state.session_request_scope(),
+            fast,
+        }
+    };
+    let spawn = |spec, monitor, kind| {
+        events.spawn_session_tile(spec, monitor, stealth, kind, tile_scope.clone())
+    };
+    let monitor_hint = preferred_monitor
+        .filter(|name| !name.is_empty())
+        .map_or(MonitorHint::Auto, MonitorHint::Named);
+    let question_label = shown_question(&trigger, &text);
+    let highlights_for_spec = trigger_highlights(&trigger);
+    if let Some(cached_answer) = cache_hit {
+        let visible = visible_auto_answer(&cached_answer, fast);
+        if visible.trim().is_empty() || !allowed() {
+            return;
+        }
         {
             let mut s = lock(&rt);
-            s.last_question = Some(trigger_text_for_q.clone());
-            s.last_answer = Some(cached_answer.clone());
+            if s.session_gen != session_gen || !s.accepts_audio(source) {
+                return;
+            }
+            s.last_question = Some(question_label.clone());
+            s.last_answer = Some(visible.into_owned());
         }
-        let monitor_hint = match preferred_monitor.as_deref() {
-            Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-            _ => MonitorHint::Auto,
-        };
-        let _ = events.spawn_tile_full(
+        let _ = spawn(
             TileSpec {
-                question: trigger_text_for_q,
+                question: question_label,
                 answer: cached_answer,
                 source: "auto_tile_cached".into(),
                 is_translation: false,
@@ -1654,7 +1608,6 @@ async fn maybe_spawn_auto_tile(
                 summary_session: None,
             },
             monitor_hint,
-            stealth,
             TileKind::Auto,
         );
         return;
@@ -1677,7 +1630,7 @@ async fn maybe_spawn_auto_tile(
     // by returning after the notice — manual F9/F6 asks still proceed (that
     // path deliberately only warns). Audit #18: the cap previously warned but
     // proceeded, so it never actually capped.
-    if !cost_free {
+    if !endpoint.is_cost_free() {
         let current_micro = lock(&rt).session_cost_microcents;
         if let Some(reason) = crate::runtime_state::cost_cap_reason(cap_usd, current_micro) {
             events.emit(
@@ -1693,13 +1646,6 @@ async fn maybe_spawn_auto_tile(
     }
 
     // ===== Build prompts + AI call =====
-    let trigger_text = match &trigger {
-        backend_runtime::Trigger::Question(q) => q.clone(),
-        backend_runtime::Trigger::Keyword(kw, _) => kw.clone(),
-    };
-    // Phase 3b.4 — fold the user's APPROVED memory into the background block.
-    // Audit (prompt-context): reuse the SAME effective context hashed for the
-    // cache key above (computed once; off the audio thread).
     let (system_prompt, prompt) = if fast {
         backend_runtime::build_fast_auto_tile_prompts(
             &trigger,
@@ -1718,42 +1664,21 @@ async fn maybe_spawn_auto_tile(
             is_mlx,
         )
     };
-    let sys_full = system_prompt.clone();
-    let usr_full = prompt.clone();
-    let input_tokens_est = ((sys_full.chars().count() + usr_full.chars().count()) as u64) / 4;
-    let messages = vec![
-        ai::ChatMessage {
-            role: "system".into(),
-            content: ai::MessageContent::Text(system_prompt),
-        },
-        ai::ChatMessage {
-            role: "user".into(),
-            content: ai::MessageContent::Text(prompt),
-        },
-    ];
+    let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;
     }
+    let journal = journal.for_ai_request();
     journal.write(&JournalEvent::AiRequest {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",
-        model: &model,
-        system_prompt: &sys_full,
-        user_prompt: &usr_full,
+        model,
+        system_prompt: &system_prompt,
+        user_prompt: &prompt,
         attached_screenshot: false,
         input_tokens_est,
     });
-
     let t0 = Instant::now();
-    let endpoint = ai::AiEndpoint {
-        protocol,
-        base_url,
-        bearer,
-        model: model.clone(),
-        reasoning_effort,
-        is_local,
-        local_policy,
-    };
     let max_tokens = if fast {
         AUTO_TILE_MAX_TOKENS_FAST
     } else {
@@ -1768,24 +1693,26 @@ async fn maybe_spawn_auto_tile(
     if fast {
         ai::local_server::set_hot_prompt(
             endpoint.clone(),
-            sys_full.clone(),
+            system_prompt.clone(),
             backend_runtime::FAST_USER_HEAD,
         );
     } else {
         ai::local_server::clear_hot_prompt();
     }
-    let question_label = shown_question(&trigger, &text);
-    let monitor_hint = match preferred_monitor.as_deref() {
-        Some(name) if !name.is_empty() => MonitorHint::Named(name.to_string()),
-        _ => MonitorHint::Auto,
-    };
-    // Phase E6 v12 — pass trigger info so the tile shows a badge
-    // explaining which keyword/question spawned it.
-    let highlights_for_spec = trigger_highlights(&trigger);
+    let messages = vec![
+        ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(system_prompt),
+        },
+        ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text(prompt),
+        },
+    ];
     // Open the tile now and stream the answer into it: on a call the first
     // words must show in a second or two, not after the whole answer is
     // written (about 10 s for 500 tokens on a local model).
-    let stream_label = match events.spawn_tile_full(
+    let stream_label = match spawn(
         TileSpec {
             question: question_label.clone(),
             answer: String::new(),
@@ -1795,7 +1722,6 @@ async fn maybe_spawn_auto_tile(
             summary_session: None,
         },
         monitor_hint.clone(),
-        stealth,
         TileKind::Auto,
     ) {
         Ok(label) => Some(label),
@@ -1842,10 +1768,6 @@ async fn maybe_spawn_auto_tile(
             return;
         }
         Ok((t, reason)) => {
-            lock(&rt)
-                .health
-                .last_ai_ok_ms
-                .store(now_unix_ms() as u64, Ordering::Relaxed);
             let t = t.trim();
             // The fast prompt answers "—" when the line needs no hint.
             let t = if fast && t == "—" { "" } else { t };
@@ -1861,41 +1783,20 @@ async fn maybe_spawn_auto_tile(
             if cancelled {
                 return;
             }
-            // V0.8.0 (Поток A) — the auto-tile AI call failed. Previously
-            // this returned SILENTLY (log + journal only), so the user saw
-            // auto-tiles simply stop with no explanation ("почему тайлы
-            // перестали появляться"). Now we (1) mark AI down so the bar
-            // flips to "AI недоступен" within one 2s health tick, and
-            // (2) spawn ONE debounced, sanitized error tile.
             let chain = format!("{e:#}");
-            log_warn(&format!("auto-tile AI failed: {chain}"));
+            log_warn("auto-tile AI request failed");
             journal.write(&JournalEvent::Error {
                 unix_ms: now_unix_ms(),
                 module: "auto_tile_ai",
-                message: &chain,
+                message: "AI request failed",
             });
-            // v0.8.2 (M1 fix) — mirror the success path's session_gen guard
-            // (the `if … != session_gen` check below). If the session was
-            // stopped/restarted DURING this (up to ~9-min, with retries)
-            // failing call, do NOT poison the NEXT session: skip marking AI
-            // down (would flip the new session's bar to "AI недоступен" until
-            // its first success) and skip spawning a stray error tile into it.
-            // The log + journal above stay unconditional (local diagnostics).
-            if lock(&rt).session_gen != session_gen {
-                log_info("auto-tile: session changed during failed AI call — not surfacing error");
-                return;
-            }
-            // Mark AI down immediately (snapshot returns "down" while this
-            // err is newer than the last ok; auto-clears on next success).
-            lock(&rt)
-                .health
-                .last_ai_err_ms
-                .store(now_unix_ms() as u64, Ordering::Relaxed);
-            // Debounce: at most one error tile per AI_ERROR_TILE_DEBOUNCE_MS,
-            // so a sustained outage (detector fires per line) doesn't spam.
             let now = now_unix_ms() as u64;
             let should_notify = {
                 let mut s = lock(&rt);
+                if s.session_gen != session_gen || !s.accepts_audio(source) {
+                    return;
+                }
+                s.health.last_ai_err_ms.store(now, Ordering::Relaxed);
                 if now.saturating_sub(s.last_ai_error_tile_ms) >= AI_ERROR_TILE_DEBOUNCE_MS {
                     s.last_ai_error_tile_ms = now;
                     true
@@ -1910,7 +1811,7 @@ async fn maybe_spawn_auto_tile(
                 // notice so the absence of answers reads as deliberate.
                 let ui_is_ru = cfg.read().ui_is_ru();
                 if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
-                    let _ = events.spawn_tile_full(
+                    let _ = spawn(
                         TileSpec {
                             question: if ui_is_ru {
                                 "AI: лимит запросов"
@@ -1925,13 +1826,12 @@ async fn maybe_spawn_auto_tile(
                             summary_session: None,
                         },
                         MonitorHint::Auto,
-                        stealth,
                         TileKind::Error,
                     );
                     return;
                 }
                 if overlay_backend::deep_lock::is_blocked_error(&chain) {
-                    let _ = events.spawn_tile_full(
+                    let _ = spawn(
                         TileSpec {
                             question: if ui_is_ru {
                                 "Локальный AI заблокирован".into()
@@ -1945,7 +1845,6 @@ async fn maybe_spawn_auto_tile(
                             summary_session: None,
                         },
                         MonitorHint::Auto,
-                        stealth,
                         TileKind::Error,
                     );
                     return;
@@ -1954,77 +1853,78 @@ async fn maybe_spawn_auto_tile(
                     crate::app_state::classify_ai_error(&chain),
                     ui_is_ru,
                 );
-                let _ = events.spawn_tile_full(
-                        TileSpec {
-                            question: if ui_is_ru { "AI недоступен" } else { "AI unavailable" }.into(),
-                            answer: if ui_is_ru {
-                                format!(
+                let _ = spawn(
+                    TileSpec {
+                        question: if ui_is_ru {
+                            "AI недоступен"
+                        } else {
+                            "AI unavailable"
+                        }
+                        .into(),
+                        answer: if ui_is_ru {
+                            format!(
                                     "**Не получаю ответ от AI:** {reason}\n\nАвто-подсказки приостановлены, пока AI не ответит. Проверьте локальный AI-сервер или AI-мост (Настройки -> AI-провайдеры). Можно перезапустить приложение значком «Аварийный перезапуск» на панели."
                                 )
-                            } else {
-                                format!(
+                        } else {
+                            format!(
                                     "**No answer from the AI:** {reason}\n\nAuto hints are paused until the AI answers. Check the local AI server or the AI bridge (Settings -> AI providers). You can restart the app using the 'Emergency restart' icon on the bar."
                                 )
-                            },
-                            source: "ai_error".into(),
-                            is_translation: false,
-                            highlights: vec!["AI error".into()],
-                            summary_session: None,
                         },
-                        MonitorHint::Auto,
-                        stealth,
-                        TileKind::Error,
-                    );
+                        source: "ai_error".into(),
+                        is_translation: false,
+                        highlights: vec!["AI error".into()],
+                        summary_session: None,
+                    },
+                    MonitorHint::Auto,
+                    TileKind::Error,
+                );
             }
             return;
         }
     };
     let latency_ms = t0.elapsed().as_millis() as u64;
 
-    // E9 — if the session was stopped/restarted during this (up to
-    // ~9-minute, with retries) AI call, abandon the result: don't cache,
-    // bill, or spawn a tile into a session that no longer exists.
-    if lock(&rt).session_gen != session_gen {
-        log_info("auto-tile: session changed during AI call — discarding result");
-        drop_placeholder(&events);
-        return;
-    }
-
-    // ===== Cache the answer =====
-    // An empty answer or one cut off by a closed connection is not reused.
-    if !answer.is_empty() && finish_reason != "eof" {
-        let mut s = lock(&rt);
-        if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
-            let now = Instant::now();
-            let mut by_age: Vec<(String, Duration)> = s
-                .qa_cache
-                .iter()
-                .map(|(k, (_, ts))| (k.clone(), now.duration_since(*ts)))
-                .collect();
-            by_age.sort_by_key(|(_, age)| std::cmp::Reverse(*age));
-            for (k, _) in by_age.into_iter().take(QA_CACHE_MAX_ENTRIES / 2) {
-                s.qa_cache.remove(&k);
-            }
-        }
-        s.qa_cache
-            .insert(cache_key, (answer.clone(), Instant::now()));
-    }
-
-    // ===== Cost accumulate + emit =====
-    // The stream reports no usage, so output is estimated as chars/4, the
-    // same estimate the F9 stream uses.
     let output_tokens_est = (answer.chars().count() as u64) / 4;
-    // Local, Codex and the owner's P100 subscription are free; billed cloud is
-    // unchanged.
-    let micro = if cost_free {
-        0
-    } else {
-        ai::cost_microcents(&model, input_tokens_est, output_tokens_est)
-    };
-    let total_usd = {
+    let micro = endpoint.billed_microcents(input_tokens_est, output_tokens_est);
+    // Check the generation under the same lock as all the writebacks.
+    let visible = visible_auto_answer(&answer, fast);
+    let (total_usd, show_answer) = {
         let mut s = lock(&rt);
+        if !s.accepts_request(session_gen) {
+            drop(s);
+            drop_placeholder(&events);
+            return;
+        }
+        s.health
+            .last_ai_ok_ms
+            .store(now_unix_ms() as u64, Ordering::Relaxed);
         s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
-        ai::microcents_to_usd(s.session_cost_microcents)
+        let show_answer = !visible.trim().is_empty() && s.accepts_audio(source);
+        if show_answer {
+            s.last_question = Some(question_label.clone());
+            s.last_answer = Some(visible.into_owned());
+        }
+        if show_answer && finish_reason != "eof" {
+            if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
+                let now = Instant::now();
+                let mut by_age: Vec<(String, Duration)> = s
+                    .qa_cache
+                    .iter()
+                    .map(|(k, (_, ts))| (k.clone(), now.duration_since(*ts)))
+                    .collect();
+                by_age.sort_by_key(|(_, age)| std::cmp::Reverse(*age));
+                for (k, _) in by_age.into_iter().take(QA_CACHE_MAX_ENTRIES / 2) {
+                    s.qa_cache.remove(&k);
+                }
+            }
+            s.qa_cache
+                .insert(cache_key, (answer.clone(), Instant::now()));
+        }
+
+        (
+            ai::microcents_to_usd(s.session_cost_microcents),
+            show_answer,
+        )
     };
     events.emit(
         "cost:update",
@@ -2034,7 +1934,7 @@ async fn maybe_spawn_auto_tile(
     journal.write(&JournalEvent::AiResponse {
         unix_ms: now_unix_ms(),
         purpose: "auto_tile",
-        model: &model,
+        model,
         latency_ms,
         // The provider's real reason ("stop", "length" = truncated, …) from
         // the stream's Done event (audit D4; previously hardcoded).
@@ -2044,18 +1944,10 @@ async fn maybe_spawn_auto_tile(
         cost_microcents: micro,
     });
 
-    if answer.is_empty() {
+    if !show_answer {
         drop_placeholder(&events);
         return;
     }
-
-    // ===== Finish the auto-tile =====
-    {
-        let mut s = lock(&rt);
-        s.last_question = Some(question_label.clone());
-        s.last_answer = Some(answer.clone());
-    }
-    let label_for_log = question_label.clone();
     let answer_for_journal = answer.clone();
     // The streamed tile gets the complete answer in place, with the same
     // dialog wiring a finished auto tile gets; without one (its spawn
@@ -2074,7 +1966,7 @@ async fn maybe_spawn_auto_tile(
             );
             Ok(label.clone())
         }
-        None => events.spawn_tile_full(
+        None => spawn(
             TileSpec {
                 question: question_label.clone(),
                 answer,
@@ -2084,7 +1976,6 @@ async fn maybe_spawn_auto_tile(
                 summary_session: None,
             },
             monitor_hint,
-            stealth,
             TileKind::Auto,
         ),
     };
@@ -2093,13 +1984,12 @@ async fn maybe_spawn_auto_tile(
             journal.write(&JournalEvent::TileSpawn {
                 unix_ms: now_unix_ms(),
                 label: &label,
-                question: &label_for_log,
+                question: &question_label,
                 answer: &answer_for_journal,
             });
         }
         Err(e) => log_warn(&format!("auto-tile spawn failed: {e}")),
     }
-    let _ = trigger_text;
 }
 
 /// Stop the active session: aborts all spawned tasks, drops the
@@ -2122,6 +2012,7 @@ pub fn stop_session_with_events(
     ai::local_server::clear_hot_prompt();
     let mut s = lock(&rt);
     let capture = s.capture.take();
+    s.capture_stopping = false;
     #[cfg(target_os = "macos")]
     let system_start_pending = capture
         .as_ref()
@@ -2141,15 +2032,7 @@ pub fn stop_session_with_events(
     // Bump generation so an in-flight auto-tile call from this session
     // discards its result instead of spawning a tile after the stop.
     s.session_gen = s.session_gen.wrapping_add(1);
-    if let Some(h) = s.transcript_task.take() {
-        h.abort();
-    }
-    if let Some(h) = s.ai_task.take() {
-        h.abort();
-    }
-    if let Some(h) = s.health_task.take() {
-        h.abort();
-    }
+    s.abort_session_tasks();
     s.health.last_audio_frame_ms.store(0, Ordering::Relaxed);
     s.health.last_stt_ok_ms.store(0, Ordering::Relaxed);
     s.health.last_ai_ok_ms.store(0, Ordering::Relaxed);
@@ -2162,7 +2045,17 @@ pub fn stop_session_with_events(
     // and re-arm the mic-down notice for the next session.
     s.health.last_mic_frame_ms.store(0, Ordering::Relaxed);
     s.mic_down_notified = false;
-    let snapshot: Vec<TranscriptLine> = s.transcript.iter().cloned().collect();
+    // Keep the existing cost bound, but apply it to the speaker the coach
+    // evaluates. A long answer from the other party must not erase earlier speech.
+    let mut snapshot: Vec<_> = s
+        .full_transcript
+        .iter()
+        .rev()
+        .filter(|line| line.source == AudioSource::Mic)
+        .take(crate::runtime_state::TRANSCRIPT_MAX_LINES)
+        .cloned()
+        .collect();
+    snapshot.reverse();
     s.transcript.clear();
     // v0.12.0 — deliberately NOT clearing s.full_transcript here: the
     // Summary button must still work after Стоп (it resets on the next
@@ -2344,11 +2237,8 @@ pub fn debrief_gate(
     Ok(())
 }
 
-/// Phase E5 — call the ported `run_post_meeting_debrief` if the gate
-/// allows. Fire-and-forget — on AI error the ported fn logs + drops
-/// silently (matches src-tauri behavior). Caller should pass the
-/// transcript snapshot returned by `stop_session` and the session
-/// duration in ms.
+/// Run coaching in the background for eligible meetings. Report failed
+/// requests and missing setup, keeping deliberate skips quiet.
 pub fn maybe_run_debrief(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -2452,9 +2342,6 @@ pub fn meeting_ending_phrase_match(text: &str) -> bool {
     false
 }
 
-// Tiny log shims — slint-experiment doesn't depend on the `log`
-// crate. Match the existing eprintln pattern used elsewhere in
-// the binary.
 fn log_warn(msg: &str) {
     eprintln!("[slint-session] WARN: {msg}");
 }
@@ -2475,6 +2362,22 @@ mod tests {
     static SYSTEM_AUDIO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
+    fn recovery_does_not_replace_a_running_session() {
+        let rt = crate::runtime_state::shared_runtime();
+        lock(&rt).journal = Some(Journal::default());
+        let cfg = overlay_backend::config::shared_from(Default::default());
+        let result = start_session_with_recovery(
+            Arc::new(RecordingEvents::default()),
+            cfg,
+            rt.clone(),
+            "previous".into(),
+            |_| panic!("a live meeting must not be modified"),
+        );
+        assert!(result.unwrap_err().to_string().contains("already active"));
+        assert!(lock(&rt).journal.is_some());
+    }
+
+    #[test]
     fn rejected_session_start_preserves_previous_transcript_and_bookkeeping() {
         let _guard = SYSTEM_AUDIO_TEST_LOCK.lock().unwrap();
         SYSTEM_AUDIO_SESSION_STUCK.store(false, Ordering::Release);
@@ -2491,12 +2394,27 @@ mod tests {
             state.full_transcript.push_back(line);
             state.full_transcript_truncated = true;
             state.session_name = Some("Previous session".into());
+            state.last_question = Some("Previous question".into());
+            state.last_answer = Some("Previous answer".into());
             state.session_cost_microcents = 42;
             state.session_gen = 7;
             state.paused = true;
         }
         let aux = try_acquire_system_audio_aux().unwrap();
-        assert!(prepare_session_start(&rt).is_err());
+        assert!(prepare_session_start(&rt, || Ok(()), || Ok(())).is_err());
+        drop(aux);
+        assert!(prepare_session_start::<()>(
+            &rt,
+            || anyhow::bail!("no input"),
+            || panic!("must not update context")
+        )
+        .is_err());
+        assert!(
+            prepare_session_start(&rt, || Ok(()), || anyhow::bail!("context rejected")).is_err()
+        );
+        lock(&rt).capture_stopping = true;
+        assert!(prepare_session_start(&rt, || Ok(()), || panic!("already stopped")).is_err());
+        lock(&rt).capture_stopping = false;
         {
             let state = lock(&rt);
             assert_eq!(state.transcript.len(), 1);
@@ -2504,18 +2422,21 @@ mod tests {
             assert_eq!(state.full_transcript[0].text, "Previous session transcript");
             assert!(state.full_transcript_truncated);
             assert_eq!(state.session_name.as_deref(), Some("Previous session"));
+            assert_eq!(state.last_question.as_deref(), Some("Previous question"));
+            assert_eq!(state.last_answer.as_deref(), Some("Previous answer"));
             assert_eq!(state.session_cost_microcents, 42);
             assert_eq!(state.session_gen, 7);
             assert!(state.paused);
         }
-        drop(aux);
-        let owner = prepare_session_start(&rt).unwrap();
+        let (owner, ()) = prepare_session_start(&rt, || Ok(()), || Ok(())).unwrap();
         let state = lock(&rt);
         assert!(state.transcript.is_empty());
         assert!(state.full_transcript.is_empty());
         assert!(!state.full_transcript_truncated);
         assert_eq!(state.session_cost_microcents, 0);
         assert_eq!(state.session_gen, 8);
+        assert!(state.last_question.is_none());
+        assert!(state.last_answer.is_none());
         assert!(!state.paused);
         drop(state);
         drop(owner);
@@ -2553,6 +2474,16 @@ mod tests {
             Accepted
         );
         assert_eq!(s.recent_questions.len(), 1);
+    }
+
+    #[test]
+    fn only_fast_auto_replies_treat_the_last_label_as_metadata() {
+        for text in ["Terms:", "**Terms:** Raft", "Термины:  "] {
+            assert!(visible_auto_answer(text, true).is_empty());
+            assert_eq!(visible_auto_answer(text, false), text);
+        }
+        assert_eq!(visible_auto_answer("Text.\nTerms: DDL", true), "Text.");
+        assert_eq!(visible_auto_answer("Text.\nTerms:", false), "Text.\nTerms:");
     }
 
     #[tokio::test]
@@ -2707,7 +2638,11 @@ mod tests {
             meeting_context: String::new(),
         }));
         let recorder = Arc::new(RecordingEvents::default());
-        for _ in 0..2 {
+        // Switching to local inference still works after a paid session hit its cap.
+        cfg.write().max_session_cost_usd = 1.0;
+        lock(&rt).session_cost_microcents = 100_000_000;
+        lock(&rt).session_gen = 1;
+        for generation in [0, 1, 1] {
             maybe_spawn_auto_tile(
                 recorder.clone(),
                 cfg.clone(),
@@ -2718,10 +2653,15 @@ mod tests {
                     source: AudioSource::System,
                     epoch: Some(0),
                 },
-                0,
+                generation,
             )
             .await;
+            if generation == 0 {
+                assert!(lock(&rt).recent_questions.is_empty());
+                assert!(lock(&rt).last_answer.is_none());
+            }
         }
+        assert_eq!(lock(&rt).session_cost_microcents, 100_000_000);
         assert_eq!(lock(&rt).recent_questions.len(), 1);
         assert_eq!(lock(&rt).last_question.as_deref(), Some(text));
         assert!(lock(&rt).last_answer.is_some());
@@ -2741,7 +2681,6 @@ mod tests {
         drop(second);
         assert!(try_acquire_auto_tile(&state, 1).is_none());
         assert!(try_acquire_auto_tile(&state, 2).is_some());
-        assert_eq!(AUTO_TILE_MAX_TOKENS, 4096);
     }
 
     #[test]
@@ -2957,56 +2896,90 @@ mod tests {
         assert!(stt_rx.recv().await.is_none());
     }
 
-    /// Suflyor E5 (recorder half of the v0.13.1 mute contract) — muted mic
-    /// audio is NOT written to the session recording while system audio IS.
-    /// The WAV writer creates each channel file lazily on the first sample,
-    /// so a fully muted-mic stream must leave no `mic.opus` at all.
-    #[tokio::test]
-    async fn audio_forwarder_keeps_muted_mic_out_of_recording() {
-        use crate::runtime_state::{lock, shared_runtime};
+    fn sample(source: AudioSource, value: i16) -> AudioChunk {
+        AudioChunk {
+            source,
+            pcm_i16: vec![value; 320],
+            timestamp_ms: 20,
+        }
+    }
 
-        let dir = std::env::temp_dir().join(format!(
-            "suflyor-e5-test-{}",
-            overlay_backend::journal::now_unix_ms()
-        ));
-        let recorder = overlay_backend::recorder::SessionRecorder::start_in(dir.clone()).unwrap();
-        let rt = shared_runtime();
-        lock(&rt).mic_muted = true;
-        let (source_tx, source_rx) = tokio::sync::mpsc::channel(4);
-        let mut stt_rx = forward_audio_chunks(
-            source_rx,
-            rt,
-            Some(SessionRecording {
-                recorder,
-                events: Arc::new(RecordingEvents::default()),
-                ru: false,
-            }),
-        );
-        source_tx
-            .send(AudioChunk {
-                source: AudioSource::Mic,
-                pcm_i16: vec![7; 320],
-                timestamp_ms: 20,
-            })
-            .await
-            .unwrap();
-        source_tx
-            .send(AudioChunk {
-                source: AudioSource::System,
-                pcm_i16: vec![9; 320],
-                timestamp_ms: 20,
-            })
-            .await
-            .unwrap();
-        drop(source_tx);
-        while stt_rx.recv().await.is_some() {}
-        // The forwarder has joined the writer before closing its STT sender.
-        assert!(dir.join("system.opus").is_file());
-        assert!(
-            !dir.join("mic.opus").exists(),
-            "muted mic must not be recorded"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    #[tokio::test]
+    async fn muted_channel_never_reaches_the_recorder_or_stt() {
+        use AudioSource::{Mic, System};
+
+        for (muted, live, absent, present) in [
+            (Mic, System, "mic.opus", "system.opus"),
+            (System, Mic, "system.opus", "mic.opus"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "suflyor-mute-{}-{}-{muted:?}",
+                std::process::id(),
+                now_unix_ms()
+            ));
+            let rt = crate::runtime_state::shared_runtime();
+            lock(&rt).mic_muted = muted == Mic;
+            lock(&rt).system_muted = muted == System;
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            let mut speech = forward_audio_chunks(
+                rx,
+                rt.clone(),
+                Some(SessionRecording {
+                    recorder: SessionRecorder::start_in(dir.clone()).unwrap(),
+                    events: Arc::new(RecordingEvents::default()),
+                    ru: false,
+                }),
+            );
+            tx.send(sample(muted, 17)).await.unwrap();
+            tx.send(sample(live, 31)).await.unwrap();
+            drop(tx);
+            let chunk = speech.recv().await.unwrap();
+            assert_eq!(chunk.source, live);
+            assert_eq!(chunk.pcm_i16, vec![31; 320]);
+            assert!(speech.recv().await.is_none());
+            assert!(dir.join(present).is_file());
+            assert!(!dir.join(absent).exists());
+            std::fs::remove_dir_all(dir).unwrap();
+
+            lock(&rt).mic_muted = false;
+            lock(&rt).system_muted = false;
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut speech = forward_audio_chunks(rx, rt, None);
+            tx.send(sample(muted, 42)).await.unwrap();
+            assert_eq!(speech.recv().await.unwrap().pcm_i16, vec![42; 320]);
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_forwarder_rechecks_each_input_and_session_before_send() {
+        use AudioSource::{Mic, System};
+        for (source, change) in [(Mic, 0), (System, 0), (System, 1), (System, 2), (System, 3)] {
+            let rt = crate::runtime_state::shared_runtime();
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut speech = forward_audio_chunks(rx, rt.clone(), None);
+            let capacity = speech.max_capacity();
+            for _ in 0..capacity {
+                tx.send(sample(Mic, 1)).await.unwrap();
+            }
+            tx.send(sample(source, 2)).await.unwrap();
+            // The one-slot input has been consumed, but STT has no room yet.
+            drop(tx.reserve().await.unwrap());
+            drop(tx);
+            {
+                let mut state = lock(&rt);
+                match change {
+                    0 if source == Mic => state.mic_muted = true,
+                    0 => state.system_muted = true,
+                    1 => state.paused = true,
+                    2 => state.capture_stopping = true,
+                    _ => state.session_gen += 1,
+                }
+            }
+            for _ in 0..capacity {
+                assert_eq!(speech.recv().await.unwrap().pcm_i16[0], 1);
+            }
+            assert!(speech.recv().await.is_none());
+        }
     }
 
     #[tokio::test]
@@ -3110,6 +3083,27 @@ mod tests {
     }
 
     #[test]
+    fn late_finish_cannot_take_the_next_meetings_system_audio() {
+        let rt = crate::runtime_state::shared_runtime();
+        let collector = |generation| SystemAudioCollector {
+            rt: Some(rt.clone()),
+            generation,
+        };
+        let first = collector(1);
+        {
+            let mut state = lock(&rt);
+            state.session_gen = 2;
+            state.system_audio_collector = Some(vec![13, 15]);
+        }
+        let second = collector(2);
+        assert_eq!(first.finish(), None);
+        assert_eq!(second.finish(), Some(vec![13, 15]));
+        lock(&rt).system_audio_collector = Some(Vec::new());
+        drop(collector(2));
+        assert!(lock(&rt).system_audio_collector.is_none());
+    }
+
+    #[test]
     fn session_system_collector_is_source_filtered_and_bounded() {
         let mut state = SlintRuntime {
             system_audio_collector: Some(Vec::new()),
@@ -3123,6 +3117,7 @@ mod tests {
                 timestamp_ms: 0,
             },
         );
+        assert_eq!(state.system_audio_collector.as_deref(), Some([].as_slice()));
         collect_system_audio(
             &mut state,
             &AudioChunk {
@@ -3136,14 +3131,6 @@ mod tests {
             Some(SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES)
         );
     }
-
-    // NOTE: a start_session smoke test would need a hermetic
-    // `SharedConfig` (overlay-backend uses parking_lot::RwLock which
-    // isn't a direct dep of slint-experiment). The bail-on-empty-
-    // groq path is verified live whenever the user opens the
-    // overlay without setting the Groq key. For unit-test scope here
-    // we exercise only the meeting-ending phrase matcher + stop_session
-    // safety; integration testing belongs in Phase E6.
 
     /// stop_session on a never-started rt is a no-op (no panics, no
     /// resource leak — just returns empty transcript).
@@ -3162,9 +3149,16 @@ mod tests {
         let scope = lock(&rt).session_request_scope();
         let cfg = overlay_backend::config::shared_from(Default::default());
         let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<String>();
-        let pending = tokio::spawn(crate::runtime_state::until_session_changes(scope, async {
-            answer_rx.await.unwrap()
-        }));
+        let writer = rt.clone();
+        let pending = tokio::spawn(crate::runtime_state::until_session_changes(
+            scope,
+            async move {
+                let answer = answer_rx.await.unwrap();
+                let mut state = lock(&writer);
+                state.last_answer = Some(answer);
+                state.session_cost_microcents += 42;
+            },
+        ));
         stop_session(rt.clone(), &cfg);
         let _ = answer_tx.send("late answer".into());
         assert_eq!(pending.await.unwrap(), None);
@@ -3173,9 +3167,36 @@ mod tests {
         assert_eq!(state.session_cost_microcents, 0);
     }
 
-    /// v0.12.0 — stop_session clears the rolling window (debrief snapshot
-    /// semantics unchanged) but KEEPS the full transcript so the Summary
-    /// button still works between Стоп and the next Старт.
+    #[test]
+    fn debrief_retains_earlier_mic_lines_past_a_long_system_reply() {
+        let rt = crate::runtime_state::shared_runtime();
+        let limit = crate::runtime_state::TRANSCRIPT_MAX_LINES;
+        {
+            let mut state = lock(&rt);
+            for n in 0..(2 * limit + 5) {
+                push_transcript_line(
+                    &mut state,
+                    TranscriptLine {
+                        source: if n < limit + 5 {
+                            AudioSource::Mic
+                        } else {
+                            AudioSource::System
+                        },
+                        text: n.to_string(),
+                        timestamp_ms: n as u64,
+                    },
+                );
+            }
+        }
+        let cfg = overlay_backend::config::shared_from(Default::default());
+        let snapshot = stop_session(rt.clone(), &cfg);
+        assert_eq!(snapshot.len(), limit);
+        assert!(snapshot.iter().all(|line| line.source == AudioSource::Mic));
+        assert_eq!(snapshot[0].timestamp_ms, 5);
+        assert_eq!(snapshot[limit - 1].timestamp_ms, (limit + 4) as u64);
+        assert_eq!(lock(&rt).full_transcript.len(), 2 * limit + 5);
+    }
+
     #[test]
     fn stop_session_keeps_full_transcript_for_summary() {
         use crate::runtime_state::{lock, push_transcript_line, shared_runtime};

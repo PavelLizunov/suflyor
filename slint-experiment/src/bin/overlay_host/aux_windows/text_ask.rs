@@ -105,19 +105,20 @@ pub(in super::super) fn open_text_ask(
         let wov = weak_overlay.clone();
         win.on_submitted(move |q| {
             let q = q.trim().to_string();
-            if !q.is_empty() {
-                fire_f9_ask(
-                    &bridge_c,
-                    &events_c,
-                    &cfg_c,
-                    &rt_c,
-                    &rth,
-                    &tiles_c,
-                    &wov,
-                    AskRoute::Text,
-                    Some(q),
-                );
+            if q.is_empty() {
+                return;
             }
+            fire_f9_ask(
+                &bridge_c,
+                &events_c,
+                &cfg_c,
+                &rt_c,
+                &rth,
+                &tiles_c,
+                &wov,
+                AskRoute::Text,
+                Some(q),
+            );
             if let Some(w) = weak.upgrade() {
                 persist_text_ask_pos(&w, &cfg_c);
                 let _ = w.hide();
@@ -139,38 +140,11 @@ pub(in super::super) fn open_text_ask(
     }
     // ТЗ 2026-07-06 (C) — frameless drag (cursor-delta, same as help/wizard);
     // the header row is the handle.
-    {
-        let weak = win.as_weak();
-        win.on_drag_start_requested(move || {
-            if let Some(w) = weak.upgrade() {
-                #[cfg(target_os = "macos")]
-                let _ = slint_replay::native::window::begin_drag(w.window());
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_begin(hwnd);
-                }
-            }
-        });
-        let weak_move = win.as_weak();
-        win.on_drag_moved(move || {
-            if let Some(w) = weak_move.upgrade() {
-                if let Ok(hwnd) = grab_hwnd(w.window()) {
-                    drag_update(hwnd);
-                }
-            }
-        });
-    }
+    wire_aux_drag!(win);
     // Restore the last dragged position (validated against visible monitors
     // inside; stale/None → centered as before).
     let saved_pos = cfg.read().text_ask_pos;
-    present_window_stealth_aware_at(&win, saved_pos, |hwnd| {
-        // Keep these transient overlay windows out of the taskbar + Alt-Tab,
-        // like the bar/tiles — otherwise under stealth they leak an existence
-        // entry while open (content is WDA-hidden, but the window button isn't).
-        let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
-        // OS-level rounded corners (opaque frameless window) — same as archive.
-        slint_replay::win32::set_round_corners(hwnd);
-        focus_window(hwnd);
-    });
+    present_window_stealth_aware_at(&win, saved_pos, decorate_and_focus);
     *slot_ref.borrow_mut() = Some(win);
 }
 

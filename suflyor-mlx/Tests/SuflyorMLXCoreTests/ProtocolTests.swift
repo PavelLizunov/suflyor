@@ -49,6 +49,7 @@ private let lfmTemplateSeam =
     #expect(!token.contains("путь"))
     #expect(!token.contains("/"))
     #expect(!token.contains("\n"))
+    #expect(sidecarDiagnosticCase(SidecarError.unauthorized) == "unauthorized")
     #expect(sidecarDiagnosticCase(SidecarError.invalidSnapshot) == "invalid_snapshot")
     #expect(sidecarDiagnosticCase(SidecarError.reasoningBoundaryMissing) == "reasoning_boundary_missing")
     #expect(sidecarDiagnosticCase(SidecarError.generationIncomplete) == "generation_incomplete")
@@ -79,7 +80,7 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
 }
 
 @Test func startupIsPinnedToLoopbackEphemeralAndSelectedModel() throws {
-    let startup = try StartupConfiguration(data: startupData())
+    let startup = try StartupConfiguration(data: startupData(version: 1))
     #expect(StartupConfiguration.host == "127.0.0.1")
     #expect(StartupConfiguration.port == 0)
     #expect(startup.bearer == validBearer)
@@ -87,6 +88,28 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
     #expect(startup.snapshot.path == "/tmp/suflyor-model")
     #expect(startup.accepts(.lfm))
     #expect(!startup.accepts(.qwen))
+}
+
+private func readStartupFixture(_ bytes: Data) throws -> Data {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try bytes.write(to: url, options: .withoutOverwriting)
+    defer { try? FileManager.default.removeItem(at: url) }
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    return try StartupConfiguration.readStartupLine(from: file.fileDescriptor)
+}
+
+@Test func startupReaderRequiresLFAndAcceptsTheExactJSONLimit() throws {
+    var full = try startupData(version: 1)
+    full.append(Data(repeating: 0x20, count: 65_536 - full.count))
+    let exact = try readStartupFixture(full + Data([0x0A]))
+    #expect(exact == full)
+    #expect(try StartupConfiguration(data: exact).model == .lfm)
+    #expect(throws: SidecarError.invalidStartup) {
+        try readStartupFixture(full + Data([0x20, 0x0A]))
+    }
+    #expect(throws: SidecarError.invalidStartup) { try readStartupFixture(full) }
+    #expect(throws: SidecarError.invalidStartup) { try readStartupFixture(Data()) }
 }
 
 @Test func startupRejectsMalformedOrUntrustedWireValues() throws {
@@ -160,8 +183,14 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
     #expect(try disabled.feed("<think>unexpected</think>answer", finished: true) == "answer")
     var truncatedOptional = ReasoningFilter(required: false)
     #expect(try truncatedOptional.feed("<think>unfinished", finished: true) == "")
-    var ordinary = ReasoningFilter(required: SupportedModel.lfm.requiresReasoningBoundary)
-    #expect(try ordinary.feed("plain answer", finished: true) == "plain answer")
+    for model in SupportedModel.allCases {
+        var ordinary = ReasoningFilter(required: model.requiresReasoningBoundary)
+        #expect(try ordinary.feed("plain answer", finished: true) == "plain answer")
+        var split = ReasoningFilter(required: model.requiresReasoningBoundary)
+        #expect(try split.feed("<thi") == "")
+        #expect(try split.feed("nk>private</thi") == "")
+        #expect(try split.feed("nk>answer", finished: true) == "answer")
+    }
     var streaming = ReasoningFilter(required: false)
     #expect(try streaming.feed("first") == "first")
     var requiredStreaming = ReasoningFilter(required: true)
@@ -214,7 +243,7 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
         JSONSerialization.jsonObject(with: Data(line.dropLast())) as? [String: Any]
     )
     #expect(object["event"] as? String == "READY")
-    #expect(object["version"] as? Int == StartupConfiguration.protocolVersion)
+    #expect(object["version"] as? Int == 1)
     #expect(object["port"] as? Int == 49_151)
     #expect(object["model"] as? String == SupportedModel.qwen.rawValue)
     #expect(throws: SidecarError.invalidStartup) { try readyLine(port: 0, model: .qwen) }
@@ -229,21 +258,57 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
     #expect(SupportedModel.gemma4.supportsVision == true)
 }
 
+private actor GateAttempt {
+    enum Outcome: Sendable, Equatable { case waiting, acquired, cancelled, failed }
+    private(set) var outcome = Outcome.waiting
+
+    func run(_ gate: GenerationGate) async {
+        do {
+            try await gate.acquire()
+            outcome = .acquired
+        } catch is CancellationError {
+            outcome = .cancelled
+        } catch {
+            outcome = .failed
+        }
+    }
+}
+
+private func waitForGate(_ condition: @Sendable () async -> Bool) async throws -> Bool {
+    let clock = ContinuousClock()
+    let deadline = clock.now.advanced(by: .seconds(3))
+    while clock.now < deadline {
+        if await condition() { return true }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    return false
+}
+
 @Test func cancellingQueuedGenerationDoesNotStrandGate() async throws {
     let gate = GenerationGate()
     try await gate.acquire()
-    let waiting = Task { try await gate.acquire() }
+    let attempt = GateAttempt()
+    let waiting = Task { await attempt.run(gate) }
+    let queued = try await waitForGate { await gate.waitingCount == 1 }
+    #expect(queued)
     waiting.cancel()
 
-    var cancelled = false
-    do {
-        try await waiting.value
-    } catch is CancellationError {
-        cancelled = true
-    }
+    // Keep the first lease until cancellation has removed the continuation.
+    // Always release on timeout so a broken cancellation path cannot hang CI.
+    let cancelled = try await waitForGate { await attempt.outcome == .cancelled }
+    let remaining = await gate.waitingCount
     #expect(cancelled)
+    #expect(remaining == 0)
+    await gate.release()
+    guard queued && cancelled && remaining == 0 else { return }
 
-    await gate.release()
-    try await gate.acquire()
-    await gate.release()
+    let retry = GateAttempt()
+    let next = Task { await retry.run(gate) }
+    let acquired = try await waitForGate { await retry.outcome == .acquired }
+    #expect(acquired)
+    if acquired {
+        await gate.release()
+    } else {
+        next.cancel()
+    }
 }

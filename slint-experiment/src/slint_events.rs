@@ -1,48 +1,10 @@
-//! Slint-binary implementation of `overlay_backend::events::RuntimeEvents`.
-//!
-//! This is the analog of `src-tauri/src/lib.rs::TauriEvents` — when
-//! the ported overlay-backend fns (reask_last, manual_spawn_tile,
-//! ask_stream_loop, run_post_meeting_debrief) call `events.emit(...)` or
-//! `events.spawn_tile_full(...)`, this adapter is what receives the
-//! call from the Slint binary side and updates the UI accordingly.
-//!
-//! Threading: trait methods can be called from ANY thread (tokio
-//! worker, Slint main, std::thread). UI mutations go through
-//! `slint::invoke_from_event_loop` because Slint property setters
-//! must execute on the main event-loop thread. Tile-spawn requests
-//! follow the same pattern — the actual `TileWindow::new()` call
-//! happens inside the invoked closure.
-//!
-//! Channel-name routing (in `emit`):
-//! - "transcript:line"  → append to overlay's transcript model.
-//! - "cost:update"      → set cost_usd property.
-//! - "cost:cap-hit"     → show over-budget chip.
-//! - "health:update"    → update 3 health-dot states.
-//! - "speech:coach"     → update WPM + filler-density labels.
-//! - "tile:error"       → eprintln + (future) toast.
-//! - "tile:rate-limited" → eprintln + (future) throttle indicator.
-//! - "ai:event"         → streamed F9 deltas; forwarder updates the
-//!   most recent in-flight tile.
-//! - "meeting:ending"   → show 🏁 chip.
-//! - "session:started" / "session:stopped" → toggle UI state.
-//!
-//! All channel names match the React-side `app.emit_to("overlay", ...)`
-//! convention from `src-tauri/src/lib.rs::TauriEvents` so the ported
-//! fns are oblivious to which binary they're running in.
+//! The host bridge posts property changes to the Slint event loop and queues
+//! tile requests separately. The UI timer creates each tile from that queue.
 
-use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
+use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileScope, TileSpec};
 use std::sync::Arc;
 
-/// Trait the Slint binary's main `overlay_host.rs` implements on a
-/// struct that holds the `Weak<OverlayBarWindow>` + tile registry.
-/// SlintEvents calls it from inside `invoke_from_event_loop` so the
-/// actual UI mutations happen on the main thread.
-///
-/// Keeping the surface narrow lets us swap implementations in tests
-/// (e.g. a recording sink that captures events for assertions) AND
-/// avoid pulling Slint-generated UI types into the SlintEvents impl
-/// itself (which would prevent the impl from compiling outside the
-/// binary crate).
+/// Implementations receive calls from both the UI thread and worker tasks.
 pub trait SlintUiBridge: Send + Sync {
     /// Forward a backend event to the UI thread. Implementor uses
     /// `slint::invoke_from_event_loop` to schedule the property
@@ -53,17 +15,22 @@ pub trait SlintUiBridge: Send + Sync {
         true
     }
 
-    /// Spawn a tile window matching the spec. Implementor schedules
-    /// the `TileWindow::new()` call on the Slint main thread via
-    /// `invoke_from_event_loop` and registers the resulting window
-    /// in the tile registry. Returns the assigned label — the impl
-    /// is expected to generate one synchronously (e.g. based on a
-    /// shared atomic counter) since `spawn_tile_full` is sync from
-    /// the caller's perspective.
-    ///
-    /// # Errors
-    /// Returns Err with a human-readable diagnostic when the spawn
-    /// can't be scheduled (Slint event-loop terminated etc.).
+    fn schedule_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        if !scope.is_current() {
+            return Err("meeting has ended".into());
+        }
+        self.schedule_spawn_tile(spec, monitor, stealth, kind)
+    }
+
+    /// Return the label when accepted into the queue. The window may not
+    /// exist yet. A disconnected queue returns an error.
     fn schedule_spawn_tile(
         &self,
         spec: TileSpec,
@@ -81,17 +48,6 @@ pub struct SlintEvents {
 }
 
 impl SlintEvents {
-    /// Construct from any `Arc<dyn SlintUiBridge>` impl. Typical
-    /// usage from `overlay_host.rs`:
-    ///
-    /// ```ignore
-    /// let bridge = Arc::new(OverlayBarBridge {
-    ///     overlay_weak: overlay.as_weak(),
-    ///     tiles: tiles.clone(),
-    ///     tile_seq: Arc::new(AtomicU64::new(0)),
-    /// });
-    /// let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents { bridge });
-    /// ```
     #[must_use]
     pub fn new(bridge: Arc<dyn SlintUiBridge>) -> Self {
         Self { bridge }
@@ -105,6 +61,18 @@ impl RuntimeEvents for SlintEvents {
 
     fn tile_request_open(&self, label: &str) -> bool {
         self.bridge.tile_request_open(label)
+    }
+
+    fn spawn_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        self.bridge
+            .schedule_session_tile(spec, monitor, stealth, kind, scope)
     }
 
     fn spawn_tile_full(
@@ -130,12 +98,14 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
 
+    type RecordedSpawn = (TileSpec, TileKind, MonitorHint, bool);
+
     /// Recording bridge for unit tests — captures every forwarded
     /// event + spawn call without touching Slint.
     #[derive(Default)]
     struct RecordingBridge {
         events: Mutex<Vec<(String, serde_json::Value)>>,
-        spawns: Mutex<Vec<(TileSpec, TileKind)>>,
+        spawns: Mutex<Vec<RecordedSpawn>>,
         next_label: std::sync::atomic::AtomicU64,
     }
 
@@ -150,8 +120,8 @@ mod tests {
         fn schedule_spawn_tile(
             &self,
             spec: TileSpec,
-            _monitor: MonitorHint,
-            _stealth: bool,
+            monitor: MonitorHint,
+            stealth: bool,
             kind: TileKind,
         ) -> Result<String, String> {
             let n = self
@@ -161,7 +131,7 @@ mod tests {
                 Ok(g) => g,
                 Err(p) => p.into_inner(),
             };
-            g.push((spec, kind));
+            g.push((spec, kind, monitor, stealth));
             Ok(format!("slint-tile-{n}"))
         }
     }
@@ -175,9 +145,7 @@ mod tests {
         }
     }
 
-    fn lock_spawns(
-        bridge: &RecordingBridge,
-    ) -> std::sync::MutexGuard<'_, Vec<(TileSpec, TileKind)>> {
+    fn lock_spawns(bridge: &RecordingBridge) -> std::sync::MutexGuard<'_, Vec<RecordedSpawn>> {
         match bridge.spawns.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
@@ -187,15 +155,18 @@ mod tests {
     #[test]
     fn emit_forwards_channel_and_payload_to_bridge() {
         let bridge = Arc::new(RecordingBridge::default());
-        let events = SlintEvents::new(bridge.clone());
+        let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge.clone()));
+
         events.emit(
             "transcript:line",
             serde_json::json!({"text": "hello", "source": "mic"}),
         );
         events.emit("cost:update", serde_json::json!({"session_usd": 0.0012}));
 
+        events.emit("session:stopped", serde_json::Value::Null);
         let evs = lock_evs(&bridge);
-        assert_eq!(evs.len(), 2);
+        assert_eq!(evs.len(), 3);
+        assert_eq!(evs[2], ("session:stopped".into(), serde_json::Value::Null));
         assert_eq!(evs[0].0, "transcript:line");
         assert_eq!(
             evs[0].1,
@@ -207,7 +178,7 @@ mod tests {
     #[test]
     fn spawn_tile_full_returns_label_and_records_spec() {
         let bridge = Arc::new(RecordingBridge::default());
-        let events = SlintEvents::new(bridge.clone());
+        let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge.clone()));
         let label1 = match events.spawn_tile_full(
             TileSpec {
                 question: "q1".into(),
@@ -248,15 +219,9 @@ mod tests {
         assert_eq!(spawns[0].1, TileKind::Ai);
         assert_eq!(spawns[0].0.highlights, vec!["k8s".to_string()]);
         assert_eq!(spawns[1].1, TileKind::Kb);
-    }
-
-    #[test]
-    fn slint_events_is_a_runtime_events_trait_object() {
-        // Type-check: confirms the trait impl signature matches
-        // RuntimeEvents — caught if anyone changes the trait shape.
-        let bridge = Arc::new(RecordingBridge::default());
-        let events: Arc<dyn RuntimeEvents> = Arc::new(SlintEvents::new(bridge));
-        // If this compiles + runs, the impl is correctly object-safe.
-        events.emit("test", serde_json::Value::Null);
+        assert_eq!(spawns[0].2, MonitorHint::Auto);
+        assert!(!spawns[0].3);
+        assert_eq!(spawns[1].2, MonitorHint::Named("\\\\.\\DISPLAY2".into()));
+        assert!(spawns[1].3);
     }
 }

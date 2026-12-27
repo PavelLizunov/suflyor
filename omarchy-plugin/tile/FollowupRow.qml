@@ -24,16 +24,44 @@ RowLayout {
     onAccepted: root.view.submit()
   }
   Rectangle {
+    id: voiceButton
+    property int heldKey: 0
     Layout.preferredWidth: Commons.Style.space(36)
     Layout.preferredHeight: Commons.Style.space(32)
     color: voice.containsMouse ? Commons.Style.hoverFill : "transparent"
     radius: Commons.Style.cornerRadius
     border.width: 1
-    border.color: root.locked ? Commons.Color.urgent : root.recording ? Commons.Color.accent : Commons.Style.normalBorderColor
-    enabled: !root.view.p("followup-busy", false) || root.recording
+    border.color: root.locked ? Commons.Color.urgent : root.recording || activeFocus ? Commons.Color.accent : Commons.Style.normalBorderColor
+    // The host sends busy before recording. Keep focus between these two updates.
+    enabled: !root.view.p("followup-busy", false) || voice.startPending || root.recording
     opacity: enabled ? 1 : 0.45
+    activeFocusOnTab: enabled
     Accessible.role: Accessible.Button
-    Accessible.name: root.view.service.tr("Continue the dialog…", [])
+    Accessible.name: root.view.service.tr(root.recording ? "Send voice follow-up" : "Record voice follow-up", [])
+    Accessible.checkable: true
+    Accessible.checked: root.recording
+    Accessible.onPressAction: if (enabled && !heldKey && !voice.pressed && !voice.startPending) voice.begin(0, true)
+
+    function releaseKey() {
+      if (!heldKey) return
+      heldKey = 0
+      voice.release()
+    }
+    Keys.onPressed: function(event) {
+      if (event.key !== Qt.Key_Space && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+      event.accepted = true
+      if (event.isAutoRepeat || heldKey || voice.pressed || voice.startPending) return
+      heldKey = event.key
+      voice.begin(0, false)
+    }
+    Keys.onReleased: function(event) {
+      if (event.key !== heldKey) return
+      event.accepted = true
+      if (!event.isAutoRepeat) releaseKey()
+    }
+    onActiveFocusChanged: if (!activeFocus) releaseKey()
+    onVisibleChanged: if (!visible) releaseKey()
+    onEnabledChanged: if (!enabled) releaseKey()
     Icons.ProjectIcon {
       anchors.centerIn: parent
       name: root.locked ? "stop" : root.recording ? "arrow-up" : "mic"
@@ -62,6 +90,13 @@ RowLayout {
         }
       }
       onPressed: function(mouse) {
+        if (voiceButton.heldKey) {
+          mouse.accepted = false
+          return
+        }
+        begin(mouse.y, false)
+      }
+      function begin(y, lock) {
         if (startPending) {
           swallow = true
           return
@@ -71,10 +106,10 @@ RowLayout {
           swallow = true
           root.view.call("followup-voice-toggled")
         } else {
-          pressY = mouse.y
+          pressY = y
           swallow = false
           stopOnStart = false
-          lockOnStart = false
+          lockOnStart = lock
           startPending = true
           root.view.call("followup-voice-toggled", [], function(value, error) {
             voice.startPending = false

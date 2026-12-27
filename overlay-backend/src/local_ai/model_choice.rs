@@ -248,9 +248,8 @@ impl LocalContextPreset {
     pub fn context_tokens(self, profile: HardwareModelProfile, _prep: bool) -> u32 {
         let safe_live = profile.context_tokens(false);
         match self {
-            Self::Auto => 16_384.min(safe_live),
+            Self::Auto | Self::K16 => 16_384.min(safe_live),
             Self::K8 => 8_192.min(safe_live),
-            Self::K16 => 16_384.min(safe_live),
             Self::K32 => 32_768.min(safe_live),
             Self::K64 => 65_536.min(safe_live),
             Self::K96 => 98_304.min(safe_live),
@@ -380,9 +379,7 @@ pub fn estimated_total_vram_mib(
         ManagedModel::Fallback12B => 9_728,
         ManagedModel::Primary26B => 12_238,
     };
-    auto_mib
-        .saturating_add_signed(context.estimated_vram_delta_mib(profile))
-        .max(1)
+    auto_mib.saturating_add_signed(context.estimated_vram_delta_mib(profile))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

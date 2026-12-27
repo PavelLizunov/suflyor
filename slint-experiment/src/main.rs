@@ -130,16 +130,15 @@ fn build_visible_events(state: &PilotState) -> Vec<ReplayEvent> {
             let kind = ev
                 .get("kind")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string();
+                .unwrap_or("");
             let time = fmt_clock(ev.get("unix_ms").and_then(serde_json::Value::as_u64));
             let (label, body) = render_event(ev);
             ReplayEvent {
-                kind: kind.clone().into(),
+                kind: kind.into(),
                 time: time.into(),
                 label: label.into(),
                 body: body.into(),
-                accent: accent_for_kind(&kind),
+                accent: accent_for_kind(kind),
             }
         })
         .collect()

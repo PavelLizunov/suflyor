@@ -11,8 +11,8 @@ ColumnLayout {
   required property var view
   readonly property bool hasResult: view.p("has-diarization", false)
   readonly property bool busy: view.p("diarizing", false)
-  // Renaming rebuilds the wire array on each keystroke. Keep editors alive
-  // while speaker identities are unchanged so typing does not lose focus.
+  // Opening the speaker list refreshes the array. Keep editors alive when
+  // the same speaker IDs return. Renaming updates the transcript separately.
   readonly property string speakerKeys: JSON.stringify(view.p("speakers", []).map(function(speaker) { return speaker.id }))
   spacing: Commons.Style.spacing.sm
   RowLayout {

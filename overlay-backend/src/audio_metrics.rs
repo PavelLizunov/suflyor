@@ -51,19 +51,16 @@ pub struct AudioMetricsSnapshot {
     pub system: StreamSnapshot,
 }
 
-#[derive(Debug, Default)]
-struct StreamState(StreamSnapshot);
-
 /// Owner of the independent mic and system counters. Every method takes
 /// `&self`, so it can sit behind an `Arc` shared by workers and snapshots.
 #[derive(Debug, Default)]
 pub struct AudioMetrics {
-    mic: Mutex<StreamState>,
-    system: Mutex<StreamState>,
+    mic: Mutex<StreamSnapshot>,
+    system: Mutex<StreamSnapshot>,
 }
 
 impl AudioMetrics {
-    fn state(&self, stream: Stream) -> &Mutex<StreamState> {
+    fn state(&self, stream: Stream) -> &Mutex<StreamSnapshot> {
         match stream {
             Stream::Mic => &self.mic,
             Stream::System => &self.system,
@@ -75,7 +72,7 @@ impl AudioMetrics {
             .state(stream)
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        update(&mut guard.0);
+        update(&mut guard);
     }
 
     /// Count one chunk emitted downstream and remember its session timestamp.
@@ -111,8 +108,8 @@ impl AudioMetrics {
     /// locks are acquired sequentially, so values may advance between the
     /// two acquisitions; each per-stream copy is exact at its read time.
     pub fn snapshot(&self) -> AudioMetricsSnapshot {
-        let mic = self.mic.lock().unwrap_or_else(PoisonError::into_inner).0;
-        let system = self.system.lock().unwrap_or_else(PoisonError::into_inner).0;
+        let mic = *self.mic.lock().unwrap_or_else(PoisonError::into_inner);
+        let system = *self.system.lock().unwrap_or_else(PoisonError::into_inner);
         AudioMetricsSnapshot { mic, system }
     }
 }
@@ -138,10 +135,12 @@ mod tests {
             m.with_state(stream, |s| {
                 s.emitted_chunks = u64::MAX;
                 s.queue_drops = u64::MAX;
-                s.ring_overflow_frames = u64::MAX;
+                s.ring_overflow_frames = u64::MAX - 8;
             });
             m.record_emitted_chunk(stream, 1200);
             m.record_queue_drop(stream);
+            m.record_ring_overflow(stream, 7);
+            m.with_state(stream, |s| assert_eq!(s.ring_overflow_frames, u64::MAX - 1));
             m.record_ring_overflow(stream, 7);
             let snap = m.snapshot();
             let s = match stream {

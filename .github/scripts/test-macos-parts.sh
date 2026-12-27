@@ -14,6 +14,14 @@ echo "metallib $*" >> "$TRACE"
 echo "$TRACE"
 STUB
 chmod +x "$tmp/suflyor-mlx/Scripts/build-metallib.sh"
+# Exercise the app packager's actual command substitution in a checkout
+# with spaces. The stub also returns an output path containing spaces.
+mkdir -p "$tmp/checkout with spaces"
+cp -R "$tmp/suflyor-mlx" "$tmp/checkout with spaces/"
+metallib=$(grep '^mlx_metallib=' "$root/slint-experiment/scripts/build-macos-app.sh")
+env -i PATH=/usr/bin:/bin mlx_root="$tmp/checkout with spaces/suflyor-mlx" TRACE="$tmp/Metal output" \
+  bash -ec "$metallib"'; [[ "$mlx_metallib" == "$TRACE" ]]'
+grep -Fxq 'metallib release' "$tmp/Metal output"
 uname() { echo arm64; }
 pgrep() { [[ ${BUSY:-} == "$2" ]]; }
 memory_pressure() { echo "System-wide memory free percentage: ${FREE:-80}%"; }

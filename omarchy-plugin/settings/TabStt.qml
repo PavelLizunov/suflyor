@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import qs.Commons
 import "controls" as C
 
-// SettingsWindow tab 12, Linux: GigaAM uses CPU; Whisper is a configured server.
+// SettingsWindow tab 12, Linux: GigaAM runs locally. Whisper uses a configured server.
 Column {
   id: root
   property var win: null
@@ -162,7 +162,7 @@ Column {
       C.SettingsCaption {
         text: root.service ? root.service.tr(root.selectedModel !== 0
           ? "GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8."
-          : "GigaAM uses the native ONNX Runtime CPU backend on Linux.", []) : ""
+          : "On Linux, GigaAM v3 can use an NVIDIA GPU when CUDA acceleration is available and enabled. Otherwise it runs on the CPU.", []) : ""
       }
     }
     C.WrapBlock {

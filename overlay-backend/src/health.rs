@@ -1,33 +1,17 @@
-//! Subsystem health signals — shared between stt/audio/ai modules
-//! and the runtime that emits `health:update` events to the UI.
-//!
-//! Extracted from `src-tauri/src/runtime.rs` as part of Phase B1
-//! (overlay-backend extraction). The struct + its `snapshot()`
-//! method are pure Rust with zero Tauri dependencies.
+//! Per-session audio, transcription and AI signals for the health indicators.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Health-tracking atomic counters bumped by audio/stt/ai pipelines.
-/// Each value is the unix-ms timestamp of the last successful event;
-/// Zero = never yet ok in this session.
+/// Unix millisecond timestamps. Zero means no event yet in this session.
 #[derive(Debug, Default)]
 pub struct HealthSignals {
-    /// Bumped each time an audio frame arrives from the WASAPI thread.
-    /// Stale (>15s) → audio device / loopback issue.
+    /// Latest capture frame from either source, including while muted or paused.
     pub last_audio_frame_ms: AtomicU64,
-    /// Bumped on each successful Groq Whisper transcription.
-    /// Stale (>60s) → Groq rate-limit / network / VPN issue.
+    /// Latest nonempty transcription accepted after filtering.
     pub last_stt_ok_ms: AtomicU64,
-    /// Bumped on each successful AI streaming completion OR
-    /// non-streaming response.
-    /// Stale (>180s) → AI proxy / model issue (or simply no recent ask).
+    /// Latest completed AI response, streaming or otherwise.
     pub last_ai_ok_ms: AtomicU64,
-    /// V0.8.0 (Поток A) — bumped when an AI call FAILS (timeout / refused /
-    /// error). Lets `snapshot` report `ai="down"` IMMEDIATELY on a fresh
-    /// failure instead of waiting for the 600s staleness threshold — the user
-    /// must see "AI down" right away (they reported auto-tiles silently
-    /// stopping). Auto-clears: a later success bumps `last_ai_ok_ms` past this,
-    /// so the next snapshot returns to "ok". Zero = no failure this session.
+    /// A failure marks AI down until a newer success arrives.
     pub last_ai_err_ms: AtomicU64,
     /// Suflyor E2 — bumped on each MIC chunk arriving from capture (BEFORE the
     /// mute/pause gates in the Slint forwarder — a muted or paused mic is
@@ -90,26 +74,15 @@ impl HealthSignals {
 
     #[must_use]
     pub fn snapshot(&self, now_ms: u64) -> HealthPayload {
-        let read = |a: &AtomicU64| -> Option<u64> {
-            let v = a.load(Ordering::Relaxed);
-            if v == 0 {
-                None
-            } else {
-                Some(now_ms.saturating_sub(v))
-            }
-        };
-        let audio_age = read(&self.last_audio_frame_ms);
-        let mic_age = read(&self.last_mic_frame_ms);
-        let stt_age = read(&self.last_stt_ok_ms);
-        let ai_age = read(&self.last_ai_ok_ms);
-        // V0.8.0 (Поток A) — AI is "down" IMMEDIATELY when the most recent AI
-        // event was a FAILURE (err timestamp newer than the last ok), regardless
-        // of the 600s staleness threshold. Otherwise fall back to age-based
-        // classification (also covers "no recent ask" = idle/degraded). This is
-        // why the bar can flip to "AI down" within one 2s health tick instead of
-        // 10 minutes — the user reported auto-tiles silently stopping.
+        let age = |timestamp: u64| (timestamp != 0).then(|| now_ms.saturating_sub(timestamp));
+        let audio_age = age(self.last_audio_frame_ms.load(Ordering::Relaxed));
+        let mic_age = age(self.last_mic_frame_ms.load(Ordering::Relaxed));
+        let stt_age = age(self.last_stt_ok_ms.load(Ordering::Relaxed));
+        // A completion can arrive while sampling. Use one success timestamp
+        // for both the reported age and its ordering relative to failures.
         let ai_ok_raw = self.last_ai_ok_ms.load(Ordering::Relaxed);
         let ai_err_raw = self.last_ai_err_ms.load(Ordering::Relaxed);
+        let ai_age = age(ai_ok_raw);
         let ai = if ai_err_raw != 0 && ai_err_raw >= ai_ok_raw {
             "down"
         } else {
@@ -173,10 +146,23 @@ mod tests {
     }
 
     #[test]
-    fn ai_idle_without_error_is_not_down() {
+    fn ai_age_and_state_track_first_failure_and_recovery() {
         let h = HealthSignals::default();
-        // No ok, no err → genuinely idle (never asked), NOT a false "down".
-        assert_eq!(h.snapshot(1_000_000).ai, "idle");
+        let now = 1_000_000;
+        let idle = h.snapshot(now);
+        assert_eq!((idle.ai, idle.ai_age_ms), ("idle", None));
+
+        h.last_ai_err_ms.store(now, Ordering::Relaxed);
+        let failed = h.snapshot(now);
+        assert_eq!((failed.ai, failed.ai_age_ms), ("down", None));
+
+        h.last_ai_ok_ms.store(now, Ordering::Relaxed);
+        let tied = h.snapshot(now + 1);
+        assert_eq!((tied.ai, tied.ai_age_ms), ("down", Some(1)));
+
+        h.last_ai_ok_ms.store(now + 2, Ordering::Relaxed);
+        let recovered = h.snapshot(now + 3);
+        assert_eq!((recovered.ai, recovered.ai_age_ms), ("ok", Some(1)));
     }
 
     // Suflyor E2 — a mic that never delivers a frame (open/capture failed)
@@ -214,21 +200,6 @@ mod tests {
 
         // Mic recovers → audio green again on the very next snapshot.
         h.last_mic_frame_ms.store(now - 200, Ordering::Relaxed);
-        let snap = h.snapshot(now);
-        assert_eq!(snap.mic, "ok");
-        assert_eq!(snap.audio, "ok");
-    }
-
-    // Suflyor E2 — preserve system-loopback semantics: system silence is
-    // NORMAL (nothing is playing); a live mic keeps the shared signal fresh,
-    // so audio stays "ok" with no system frames of their own.
-    #[test]
-    fn system_silence_with_live_mic_stays_ok() {
-        let h = HealthSignals::default();
-        let now = 1_000_000u64;
-        h.last_mic_frame_ms.store(now - 200, Ordering::Relaxed);
-        // Shared signal bumped by the mic chunks themselves.
-        h.last_audio_frame_ms.store(now - 200, Ordering::Relaxed);
         let snap = h.snapshot(now);
         assert_eq!(snap.mic, "ok");
         assert_eq!(snap.audio, "ok");

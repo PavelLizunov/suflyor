@@ -3,7 +3,7 @@ import Quickshell
 import Quickshell.Wayland
 import qs.Commons
 
-// The shell surface of one suflyord TileWindow: a layer above windows in the
+// The shell surface of one suflyord TileWindow: a layer in the
 // `suflyor-tile` namespace, which the stealth layer rule hides from screen share.
 // Position and size follow the tile's geometry; dragging writes it back.
 PanelWindow {
@@ -112,7 +112,11 @@ PanelWindow {
   }
 
   WlrLayershell.namespace: "suflyor-tile"
-  WlrLayershell.layer: WlrLayer.Overlay
+  // The daemon retains SettingsWindow while it is hidden and includes it
+  // in reconnect snapshots. New tiles inherit the same switch as open ones.
+  readonly property var settingsWin: service ? service.client.first("SettingsWindow") : null
+  readonly property bool alwaysOnTop: !settingsWin || settingsWin.prop("always-on-top-toggle", true)
+  WlrLayershell.layer: alwaysOnTop ? WlrLayer.Overlay : WlrLayer.Bottom
   // Follow-up questions are typed into the tile; focus only when clicked.
   WlrLayershell.keyboardFocus: WlrKeyboardFocus.OnDemand
   exclusionMode: ExclusionMode.Ignore
@@ -120,8 +124,14 @@ PanelWindow {
   anchors { top: true; left: true }
   readonly property int originX: surface.screen ? surface.screen.x : 0
   readonly property int originY: surface.screen ? surface.screen.y : 0
-  margins.left: placed ? g.x - originX : Style.space(80) + fallbackOffset
-  margins.top: placed ? g.y - originY : Style.space(80) + fallbackOffset
+  // When a monitor disappears the host still has its global coordinates.
+  // Keep the tile reachable on the fallback screen until the user moves it.
+  function tileMargin(offset, screenSize, tileSize) {
+    if (placedScreen) return offset
+    return Math.max(0, Math.min(offset, screenSize - tileSize))
+  }
+  margins.left: placed ? tileMargin(g.x - originX, screen ? screen.width : 0, tileWidth) : Style.space(80) + fallbackOffset
+  margins.top: placed ? tileMargin(g.y - originY, screen ? screen.height : 0, tileHeight) : Style.space(80) + fallbackOffset
   implicitWidth: tileWidth
   implicitHeight: tileHeight
 

@@ -209,6 +209,11 @@ async fn complete_with_usage_unlocked(
                 return Ok(result);
             }
             Err(e) => {
+                // A provider-declared failure is not a transport failure.
+                // Retrying can bill for another answer to the same question.
+                if e.is::<provider::InvalidCompletion>() {
+                    return Err(e);
+                }
                 // Always handle explicit RateLimit (HTTP 429) before P100 error
                 // classification so 429 never falls into the transport/None branch
                 // and wrongly marks P100 unavailable.
@@ -254,7 +259,7 @@ async fn complete_with_usage_unlocked(
                     log::warn!("AI complete final attempt {} failed: {msg}", attempt);
                     return Err(e);
                 }
-                let delay_ms = 1000u64 * (1u64 << (attempt - 1)); // 1s, 2s, 4s
+                let delay_ms = 1000u64 * (1u64 << (attempt - 1)); // 1s, then 2s
                 log::warn!(
                     "AI complete attempt {}/{} failed: {msg} — retrying in {}ms",
                     attempt,
@@ -354,7 +359,7 @@ pub(crate) async fn complete_once(
         anyhow::bail!("HTTP {status}");
     }
     let v: Value = resp.json().await.context("parse json")?;
-    let (text, usage) = provider::parse_completion(protocol, &v, t0.elapsed().as_secs_f64());
+    let (text, usage) = provider::parse_completion(protocol, &v, t0.elapsed().as_secs_f64())?;
     record_tps(usage.tok_per_sec);
     Ok((text, usage))
 }

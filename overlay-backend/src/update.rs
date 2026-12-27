@@ -3,9 +3,8 @@
 //! Flow (driven by the Settings → Updates tab):
 //!   1. `check_latest(current)` → GET `/releases/latest`, parse the tag +
 //!      the installer asset URL, and report whether it's newer.
-//!   2. `download_installer(url)` → stream the asset to `%TEMP%`, but ONLY
-//!      from a github.com / githubusercontent.com host (defence against a
-//!      tampered API response pointing elsewhere).
+//!   2. `download_installer(url)` checks the source URL, reads the Windows
+//!      installer into memory and verifies its SHA-256 before writing to `%TEMP%`.
 //!   3. `run_installer(path)` → launch the NSIS installer; the caller then
 //!      quits the app so the installer can overwrite the running binary.
 //!
@@ -231,7 +230,7 @@ pub async fn download_installer(url: &str) -> Result<PathBuf> {
     }
     // Reject anything that isn't a Windows PE binary (an HTML error page or a
     // truncated blob that slipped past the size floor).
-    if bytes.len() < 2 || &bytes[..2] != b"MZ" {
+    if !bytes.starts_with(b"MZ") {
         bail!("downloaded installer is not a Windows executable (bad header)");
     }
     // Verify SHA-256 against GitHub's API digest. Policy (audit P1.6): FAIL-CLOSED
@@ -244,13 +243,7 @@ pub async fn download_installer(url: &str) -> Result<PathBuf> {
     // blip reads as "retry" rather than "this release is unverifiable".
     match expected_sha256_for(&client, url).await {
         Ok(Some(expected)) => {
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let got: String = hasher
-                .finalize()
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect();
+            let got = crate::download::hex(&Sha256::digest(&bytes));
             if got != expected {
                 bail!(
                     "installer SHA-256 mismatch — refusing to run (expected {expected}, got {got})"

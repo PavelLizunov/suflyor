@@ -134,12 +134,12 @@ Item {
         }
         Tile.ActionButton {
           iconText: "\uf104"
-          label: root.service ? root.service.tr("Search in transcript", []) : ""
+          label: root.service ? root.service.tr("Previous match", []) : ""
           onClicked: root.call("search-jump", [-1])
         }
         Tile.ActionButton {
           iconText: "\uf105"
-          label: root.service ? root.service.tr("Search in transcript", []) : ""
+          label: root.service ? root.service.tr("Next match", []) : ""
           onClicked: root.call("search-jump", [1])
         }
       }

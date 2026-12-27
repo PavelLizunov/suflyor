@@ -36,7 +36,7 @@ if ($CheckOnly) {
 }
 
 foreach ($process in $running) {
-    Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
+    Stop-Process -InputObject $process -Force -ErrorAction SilentlyContinue
 }
 
 $deadline = [DateTime]::UtcNow.AddSeconds(5)

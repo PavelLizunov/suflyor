@@ -122,6 +122,15 @@ pub(crate) fn register_tile_term_stream(tile_id: i32, handle: tokio::task::Abort
     });
 }
 
+pub(super) fn tile_term_task_is_current(tile_id: i32, task: tokio::task::Id) -> bool {
+    TILE_TERM_STREAMS.with(|streams| {
+        streams
+            .borrow()
+            .get(&tile_id)
+            .is_some_and(|handle| handle.id() == task)
+    })
+}
+
 /// Abort + forget any in-flight term-definition lookup for `tile_id`.
 pub(crate) fn abort_tile_term_stream(tile_id: i32) {
     if tile_id < 0 {
@@ -216,9 +225,7 @@ pub(crate) fn evict_live_tiles_for_capacity(
         let dropped = tiles.borrow_mut().remove(0);
         evict_one_tile(dropped);
         evicted = true;
-        eprintln!(
-            "[overlay-host] live tile cap hit (>= {MAX_LIVE_TILES}) — dropping oldest"
-        );
+        eprintln!("[overlay-host] live tile cap hit (>= {MAX_LIVE_TILES}) — dropping oldest");
     }
     if evicted {
         super::refresh_open_tiles(overlay, tiles);
@@ -429,6 +436,8 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
     // effect on the first painted frame.
     tile.set_body_opacity(global_tile_opacity());
 
+    // A retry belongs to the same tile, even if another tile opens in between.
+    let placement_slot = std::cell::OnceCell::new();
     let attempt = std::rc::Rc::new(move |t: &TileWindow| {
         // A close/drop before delayed native setup must stay hidden.
         if !t.window().is_visible() {
@@ -491,7 +500,7 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             let usable_h = mon.height().saturating_sub(top_margin + 20);
             let rows = ((usable_h + gap_y) / (real_h + gap_y)).max(1) as usize;
             let cols: usize = 2;
-            let total_slots = (rows * cols).max(1);
+            let total_slots = rows * cols;
 
             // Phase E6 v9 — cascade-offset on wrap. Previously
             // `slot = COUNTER % total_slots` made the 5th+ tile land
@@ -501,7 +510,9 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             // every wrapped tile by (cascade_dx, cascade_dy) per
             // cycle — visually a stagger like macOS cascade-windows.
             // Hard clamps still prevent off-screen.
-            let raw_seq = TILE_SLOT_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let raw_seq = *placement_slot.get_or_init(|| {
+                TILE_SLOT_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            });
             let slot = raw_seq % total_slots;
             let cascade_dx: i32 = 32;
             let cascade_dy: i32 = 24;
@@ -559,15 +570,14 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             // Move-only — preserve Slint's natural size so HiDPI
             // rendering stays correct (text fills the dark fill area
             // instead of overflowing).
-            place_tile(t, hwnd, x_clamped, y_clamped);
+            place_tile(t, hwnd, x_clamped, y_clamped)
         } else {
             // No monitor from pick_monitor (degenerate — no primary display).
             // A stealth-parked tile would otherwise stay off the virtual desktop
             // (permanently invisible), so bring it back to a safe on-screen spot.
-            place_tile(t, hwnd, 100, 100);
             eprintln!("[overlay-host] tile placement: no monitor from pick_monitor — fallback to (100, 100)");
+            place_tile(t, hwnd, 100, 100)
         }
-        true
     });
     let fallback = std::rc::Rc::new(|t: &TileWindow| {
         if t.window().is_visible() {
@@ -619,19 +629,44 @@ pub(crate) fn wire_answer_close(
 /// go in one compositor request: each separate `hyprctl` round trip kept a new
 /// tile centred for seconds on a busy compositor. I1 still holds there — a
 /// failed exclusion is logged, never silently swallowed.
-fn place_tile(t: &TileWindow, hwnd: slint_replay::win32::HWND, x: i32, y: i32) {
+fn place_tile(t: &TileWindow, hwnd: slint_replay::win32::HWND, x: i32, y: i32) -> bool {
     #[cfg(target_os = "linux")]
     {
         let stealth = global_stealth();
-        if let Err(e) = slint_replay::native::window::arrange(hwnd.0, x, y, stealth) {
-            diag!("[overlay-host] tile placement failed: {e}");
-        } else if slint_replay::native::window::exclusion(hwnd.0).ok() != Some(stealth) {
-            diag!("[overlay-host] tile stealth apply failed (tile stays capturable): readback mismatch");
-        }
+        wayland_tile_placed(
+            slint_replay::native::window::arrange(hwnd.0, x, y, stealth),
+            || {
+                grab_hwnd(t.window())
+                    .and_then(|fresh| move_window_pos_only(fresh, x, y))
+                    .is_ok()
+            },
+            || slint_replay::native::window::exclusion(hwnd.0).ok() == Some(stealth),
+        )
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = move_window_pos_only(hwnd, x, y);
-    set_platform_window_position(t.window(), x, y);
+    {
+        let _ = move_window_pos_only(hwnd, x, y);
+        set_platform_window_position(t.window(), x, y);
+        true
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn wayland_tile_placed(
+    arranged: Result<(), Box<dyn std::error::Error>>,
+    move_only: impl FnOnce() -> bool,
+    exclusion_matches: impl FnOnce() -> bool,
+) -> bool {
+    if let Err(error) = arranged {
+        diag!("[overlay-host] tile arrangement failed: {error}");
+        return move_only();
+    }
+    if !exclusion_matches() {
+        diag!(
+            "[overlay-host] tile stealth apply failed (tile stays capturable): readback mismatch"
+        );
+    }
+    true
 }
 
 // Tests live at the END of the module (clippy::items_after_test_module, denied
@@ -641,6 +676,27 @@ fn place_tile(t: &TileWindow, hwnd: slint_replay::win32::HWND, x: i32, y: i32) {
 mod cascade_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn wayland_retries_only_when_both_placement_attempts_fail() {
+        for moved in [false, true] {
+            assert_eq!(
+                wayland_tile_placed(
+                    Err("compositor unavailable".into()),
+                    || moved,
+                    || panic!("no readback after a failed arrangement"),
+                ),
+                moved
+            );
+        }
+        for verified in [false, true] {
+            assert!(wayland_tile_placed(
+                Ok(()),
+                || panic!("successful placement must not move twice"),
+                || verified,
+            ));
+        }
+    }
 
     #[cfg(not(feature = "remote-ui"))]
     #[test]
@@ -721,6 +777,9 @@ mod cascade_tests {
         // Superseding a term lookup on the same tile cancels the previous one.
         let term_a2 = tokio::spawn(std::future::pending::<()>());
         register_tile_term_stream(first, term_a2.abort_handle());
+        assert!(!tile_term_task_is_current(first, term_a.id()));
+        let second_term_id = term_a2.id();
+        assert!(tile_term_task_is_current(first, second_term_id));
         assert!(term_a.await.unwrap_err().is_cancelled());
 
         // Closing the tile aborts its active term task without touching other tiles.
@@ -732,6 +791,10 @@ mod cascade_tests {
         let late = tokio::spawn(std::future::pending::<()>());
         register_tile_term_stream(first, late.abort_handle());
         assert!(late.await.unwrap_err().is_cancelled());
+
+        open_tile_request(first);
+        assert!(!tile_term_task_is_current(first, second_term_id));
+        assert!(tile_term_task_is_current(second, term_b.id()));
 
         // Close-all cancels remaining term tasks too.
         abort_all_tile_streams();

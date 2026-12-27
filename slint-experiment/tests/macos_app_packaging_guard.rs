@@ -107,7 +107,7 @@ fn script_builds_and_ad_hoc_signs_the_app() {
         "swift build --package-path \"$mlx_root\" -c release --disable-automatic-resolution",
         "--disable-automatic-resolution --jobs 2",
         "mlx_root=\"$crate_root/../suflyor-mlx\"",
-        "mlx_metallib=\"$($mlx_root/Scripts/build-metallib.sh release)\"",
+        r#"mlx_metallib="$("$mlx_root/Scripts/build-metallib.sh" release)""#,
         "if [[ ! -f \"$mlx_root/Package.resolved\" ]]",
         "--manifest-path \"$crate_root/Cargo.toml\"",
         "sidecar_binary=\"$target_dir/release/suflyor-tts\"",

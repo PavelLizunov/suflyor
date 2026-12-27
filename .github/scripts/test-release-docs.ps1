@@ -33,13 +33,21 @@ try {
     }
     Write-Output 'PASS: changed README continues.'
 
-    $outside = Join-Path $temp 'outside'
-    $null = New-Item -ItemType Directory $outside
-    Move-Item .git (Join-Path $temp 'git-metadata')
-    Push-Location $outside
-    try { $output = & $pwsh -NoProfile -File $runner 2>&1 | Out-String; $code = $LASTEXITCODE }
-    finally { Pop-Location }
-    if ($code -eq 0 -or $output -match 'CHANGE_REQUIRED') { throw 'Git failure did not fail closed.' }
+    # TEMP can be inside another checkout. Force Git to use a missing repository.
+    $savedGitDir = $env:GIT_DIR
+    try {
+        $env:GIT_DIR = Join-Path $temp 'missing-repository'
+        # Windows PowerShell 5.1 treats the expected Git stderr as a terminating error under Stop.
+        $ErrorActionPreference = 'Continue'
+        $output = & $pwsh -NoProfile -File $runner 2>&1 | Out-String
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = 'Stop'
+        $env:GIT_DIR = $savedGitDir
+    }
+    if ($code -eq 0 -or $output -notmatch 'Failed to compare README release facts' -or $output -match 'CHANGE_REQUIRED') {
+        throw "Git failure did not stop at the comparison: $output"
+    }
     Write-Output 'PASS: Git failure stops with an error.'
 } finally {
     Pop-Location

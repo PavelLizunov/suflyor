@@ -14,6 +14,10 @@ impl Playback {
         anyhow::bail!(UNSUPPORTED)
     }
 
+    pub fn failed(&self) -> bool {
+        true
+    }
+
     pub fn feed(&self, _samples: Vec<f32>) {}
 
     pub fn end_of_stream(&self) {}

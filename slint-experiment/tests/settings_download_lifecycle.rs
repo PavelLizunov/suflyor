@@ -59,11 +59,11 @@ fn tile_close_does_not_depend_on_a_destroyed_native_surface() {
     for (relative, helper) in [
         ("src/bin/overlay_host_windows.rs", "wire_answer_close("),
         ("src/bin/overlay_host/tile_ask.rs", "wire_answer_close("),
-        ("src/bin/overlay_host/tile_ptt.rs", "wire_answer_close("),
+        ("src/bin/overlay_host/tile_ptt.rs", "present_answer_tile("),
         ("src/bin/overlay_host/read_aloud.rs", "wire_tile_close("),
         (
             "src/bin/overlay_host/vision_capture.rs",
-            "wire_answer_close(",
+            "present_answer_tile(",
         ),
         (
             "src/bin/overlay_host/aux_windows/archive.rs",
@@ -94,15 +94,28 @@ fn tile_close_does_not_depend_on_a_destroyed_native_surface() {
 #[test]
 fn closing_a_vision_tile_aborts_its_registered_request() {
     let source = include_str!("../src/bin/overlay_host/vision_capture.rs");
-    assert!(source.contains("tile.set_tile_id(tile_id)"));
-    assert_eq!(
-        source
-            .matches("super::register_tile_stream(tile_id, task.abort_handle())")
-            .count(),
-        2
-    );
-    assert!(source.contains("!super::tile_request_open(tile_id)"));
     let controller = include_str!("../src/bin/overlay_host/tile_controller.rs");
+    let dialog = include_str!("../src/bin/overlay_host/tile_ask.rs");
+    let present = dialog
+        .split_once("fn present_answer_tile(")
+        .unwrap()
+        .1
+        .split_once("fn fire_f9_ask(")
+        .unwrap()
+        .0;
+    assert!(present.contains("wire_tile_drag(tile)"));
+    assert!(present.contains("wire_answer_close(tile, bridge, tiles)"));
+    let (ocr, vision) = source
+        .split_once("let weak_ocr = tile.as_weak()")
+        .unwrap()
+        .1
+        .split_once("let stream = TileStream::new(")
+        .unwrap();
+    assert!(ocr.contains("super::register_tile_stream(tile_id, task.abort_handle())"));
+    assert!(ocr.contains("!super::tile_task_is_current(tile_id, task_id)"));
+    assert!(vision.contains("stream.start(rt_handle, false,"));
+    assert!(controller.contains("super::register_tile_stream(target.tile_id, task.abort_handle())"));
+    assert!(controller.contains("super::tile_task_is_current(self.tile_id, id)"));
     let cancel = controller
         .split_once("fn cancel_tile_request(")
         .unwrap()
@@ -112,7 +125,7 @@ fn closing_a_vision_tile_aborts_its_registered_request() {
         .0;
     assert!(cancel.contains("super::abort_tile_stream(id)"));
     assert!(cancel.contains("super::stop_if_speaking(tile)"));
-    assert!(controller.contains("impl Drop for PttStreamSink"));
+    assert!(controller.contains("impl Drop for TileStream"));
     assert!(controller.contains("if self.in_flight.swap(false, Ordering::SeqCst)"));
     assert!(controller.contains("self.finish_in_flight();"));
 }

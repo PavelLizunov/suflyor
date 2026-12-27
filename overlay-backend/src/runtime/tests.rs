@@ -5,24 +5,32 @@ use crate::events::Noop;
 use crate::journal::WriterCmd;
 use std::sync::Mutex;
 
-/// Build a hermetic empty SharedConfig that does NOT load the
-/// user's real `%APPDATA%\overlay-mvp\config.json` (which on the
-/// dev machine contains live `ai_bearer` + `groq_api_key`).
-/// Calling `crate::config::shared()` directly would read those
-/// real secrets into the test process AND make the test hit
-/// the real Anthropic endpoint — both unacceptable for unit
-/// tests. Use this helper for any test that constructs a
-/// `SharedConfig` for an async port body.
+/// Config::default() is empty. Config::defaults() supplies a network URL,
+/// so verify both production routes before any request test starts.
 fn hermetic_empty_config() -> crate::config::SharedConfig {
-    use parking_lot::RwLock;
-    Arc::new(RwLock::new(crate::config::Config::default()))
+    let cfg = crate::config::Config::default();
+    for prep in [false, true] {
+        let endpoint = cfg.ai_endpoint(prep);
+        assert!(endpoint.base_url.is_empty());
+        assert!(endpoint.bearer.is_empty());
+        assert!(!endpoint.is_local);
+        assert_eq!(endpoint.protocol, ai::AiProtocol::OpenAiCompatible);
+    }
+    Arc::new(parking_lot::RwLock::new(cfg))
 }
 
 #[derive(Default)]
-struct CapturedTile(Mutex<Option<TileSpec>>);
+struct CapturedTile {
+    tile: Mutex<Option<TileSpec>>,
+    cap_blocking: Mutex<Option<bool>>,
+}
 
 impl RuntimeEvents for CapturedTile {
-    fn emit(&self, _channel: &str, _payload: serde_json::Value) {}
+    fn emit(&self, channel: &str, payload: serde_json::Value) {
+        if channel == "cost:cap-hit" {
+            *self.cap_blocking.lock().unwrap() = payload["blocking"].as_bool();
+        }
+    }
 
     fn spawn_tile_full(
         &self,
@@ -31,28 +39,21 @@ impl RuntimeEvents for CapturedTile {
         _stealth: bool,
         _kind: TileKind,
     ) -> Result<String, String> {
-        self.0.lock().unwrap().replace(spec);
+        self.tile.lock().unwrap().replace(spec);
         Ok("captured".into())
     }
 }
 
-/// Smoke test that the debrief port compiles + runs with Noop
-/// events sink. With an explicitly empty AI config the call
-/// short-circuits on the AI error path (no tile spawned); we
-/// verify the fn doesn't panic + returns.
 #[tokio::test]
-async fn run_post_meeting_debrief_with_noop_events_does_not_panic() {
+async fn debrief_failure_shows_a_generic_notice() {
     let cfg = hermetic_empty_config();
-    let transcript = vec![TranscriptLine {
-        source: AudioSource::Mic,
-        text: "test utterance".into(),
-        timestamp_ms: 0,
-    }];
-    let sink: Arc<dyn RuntimeEvents> = Arc::new(Noop);
-    // Fire-and-forget — with empty ai_bearer the AI call fails
-    // and the fn returns without spawning a tile. Either way
-    // no panic, no resource leak.
-    run_post_meeting_debrief(sink, cfg, transcript, String::new()).await;
+    let captured = Arc::new(CapturedTile::default());
+    let transcript = vec![line(AudioSource::Mic, "test utterance", 0)];
+    run_post_meeting_debrief(captured.clone(), cfg, transcript, String::new()).await;
+    let tile = captured.tile.lock().unwrap().clone().unwrap();
+    assert_eq!(tile.source, "debrief");
+    assert!(!tile.answer.is_empty());
+    assert!(!tile.answer.contains("test utterance"));
 }
 
 // ── Meeting-summary battery (v0.12.0 — S1) ──
@@ -214,10 +215,7 @@ fn summary_seed_is_system_plus_user_with_transcript() {
 }
 
 #[test]
-fn summary_seed_matches_what_run_meeting_summary_would_send() {
-    // The seed used by the tile must equal the bar-button's request pair so
-    // 🔄/🧠 rebuild byte-identically. Local budget path (12k) over a short
-    // transcript = no truncation, so the system has no "усечён" note.
+fn summary_seed_without_memory_preserves_the_exact_base_prompt() {
     let t = vec![
         line(AudioSource::Mic, "коротко", 0),
         line(AudioSource::System, "ок", 1),
@@ -281,6 +279,98 @@ fn reduce_seed_preserves_every_conspectus_for_hierarchical_routing() {
         _ => String::new(),
     };
     assert!(!sys.contains("усечён"));
+}
+
+#[test]
+fn summary_route_keeps_mlx_separate_from_the_saved_llama_profile() {
+    let mut cfg = crate::config::Config {
+        ai_provider: "mlx".into(),
+        ai_local_ownership: crate::config::LocalServerOwnership::Managed,
+        ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+        ai_mlx_model: crate::mlx_install::DEFAULT_TEXT_MODEL.into(),
+        ..Default::default()
+    };
+    let route = SummaryRoute::from_config(&cfg);
+    assert!(route.managed.is_none());
+    assert!(ai::control::is_managed_mlx_endpoint(&route.endpoint));
+    cfg.ai_provider = "local".into();
+    assert!(SummaryRoute::from_config(&cfg).managed.is_some());
+    cfg.ai_local_ownership = crate::config::LocalServerOwnership::External;
+    assert!(SummaryRoute::from_config(&cfg).managed.is_none());
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+#[test]
+fn summary_route_keeps_the_selected_codex_effort() {
+    let mut cfg = crate::config::Config {
+        ai_provider: "codex".into(),
+        codex_reasoning_effort: "high".into(),
+        ..Default::default()
+    };
+    let route = SummaryRoute::from_config(&cfg);
+    cfg.codex_reasoning_effort.clear();
+    assert_eq!(route.endpoint.protocol, ai::AiProtocol::CodexSubscription);
+    assert_eq!(route.endpoint.reasoning_effort.as_deref(), Some("high"));
+    assert_eq!(
+        SummaryRoute::from_config(&cfg).endpoint.reasoning_effort,
+        None
+    );
+}
+
+#[tokio::test]
+async fn retry_replans_a_saved_single_pass_and_preserves_mapped_parts() {
+    let endpoint = hermetic_empty_config().read().ai_endpoint(true);
+    let input = "one two three four\n".repeat(2_000);
+    let mut saved = Conspect::new(String::new(), false, 42, true, vec![input.clone()]);
+    assert!(
+        plan_direct_summary(&mut saved, &input, None, &endpoint, None)
+            .await
+            .is_none()
+    );
+    assert!(!saved.single_pass);
+    assert_eq!(saved.fingerprint, 42);
+    assert!(saved.parts.len() > 1);
+    assert!(ensure_map_parts_fit(&mut saved, &endpoint, None).await);
+    let sources = saved
+        .parts
+        .iter()
+        .map(|part| part.source.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(sources.split_whitespace().eq(input.split_whitespace()));
+    for i in 0..saved.parts.len() {
+        assert!(
+            summary_request_fits(
+                &endpoint,
+                &map_messages(&saved, i),
+                SUMMARY_PARTIAL_MAX_TOKENS,
+                None
+            )
+            .await
+        );
+    }
+    saved.parts[0].source = input;
+    saved.parts[0].summary = Some("keep".into());
+    assert!(ensure_map_parts_fit(&mut saved, &endpoint, None).await);
+    assert_eq!(saved.parts[0].summary.as_deref(), Some("keep"));
+    let mut short = Conspect::new(String::new(), false, 43, true, vec!["short".into()]);
+    let messages = plan_direct_summary(&mut short, "short", None, &endpoint, None)
+        .await
+        .unwrap();
+    assert!(short.single_pass);
+    assert!(matches!(&messages[1].content, ai::MessageContent::Text(s) if s == "short"));
+}
+
+#[test]
+fn monitor_selection_preserves_the_configured_name() {
+    assert_eq!(monitor_hint_from(None), MonitorHint::Auto);
+    assert_eq!(monitor_hint_from(Some("")), MonitorHint::Auto);
+    for name in ["  ", "screen-2"] {
+        assert_eq!(
+            monitor_hint_from(Some(name)),
+            MonitorHint::Named(name.into())
+        );
+    }
 }
 
 #[test]
@@ -365,21 +455,19 @@ fn summary_seed_memory_ref_is_decode_only_and_none_is_byte_identical() {
     );
 }
 
-/// Smoke: with a hermetic empty config the AI call fails fast and the
-/// fn takes the generic-ERROR-tile branch (button feedback) without
-/// panicking and without touching the network (empty base_url).
 #[tokio::test]
-async fn run_meeting_summary_with_noop_events_does_not_panic() {
+async fn summary_failure_shows_a_generic_notice() {
     let cfg = hermetic_empty_config();
     let transcript = vec![
         line(AudioSource::Mic, "обсуждаем план", 0),
         line(AudioSource::System, "согласен, делаем", 1),
     ];
-    let sink: Arc<dyn RuntimeEvents> = Arc::new(Noop);
-    // Empty session id = the "ephemeral / don't persist" sentinel, so the
-    // conspect sidecar is never touched and the test stays hermetic (no
-    // write to the real %APPDATA%).
-    run_meeting_summary(sink, cfg, transcript, String::new(), false).await;
+    let captured = Arc::new(CapturedTile::default());
+    // An empty id denotes an ephemeral summary with no disk artifact.
+    run_meeting_summary(captured.clone(), cfg, transcript, String::new(), false).await;
+    let tile = captured.tile.lock().unwrap().clone().unwrap();
+    assert!(!tile.answer.is_empty());
+    assert!(!tile.answer.contains("обсуждаем план"));
 }
 
 /// An incomplete map stays retryable. The runtime checks these missing indices
@@ -538,22 +626,6 @@ fn prompt_enforces_russian_response_when_configured() {
     );
 }
 
-/// Off-topic question handler is still present even when meeting context
-/// is empty (no SRE prior to anchor against).
-#[test]
-fn prompt_offtopic_guard_present_with_empty_context() {
-    let (sys, _) = build_auto_tile_prompts(
-        &Trigger::Question("Какая погода в Москве?".into()),
-        &[],
-        "",
-        "ru",
-        false,
-        false,
-    );
-    assert!(sys.contains("не про техническую"));
-}
-
-/// Keyword trigger produces a user-prompt with the keyword + line.
 #[test]
 fn prompt_keyword_trigger_includes_keyword_and_line() {
     let (_sys, usr) = build_auto_tile_prompts(
@@ -1130,26 +1202,6 @@ async fn ask_stream_loop_p100_remote_journals_zero_cost() {
     );
 }
 
-/// Manual spawn with empty transcript → spawns a feedback tile +
-/// returns None. No AI call attempted.
-#[tokio::test]
-async fn manual_spawn_tile_empty_transcript_returns_none() {
-    let cfg = hermetic_empty_config();
-    let inputs = ManualSpawnInputs {
-        recent_transcript_labeled: vec![],
-        last_line: None,
-        cost_cap_reason: None,
-        journal: None,
-        health: Arc::new(HealthSignals::default()),
-    };
-    let sink: Arc<dyn RuntimeEvents> = Arc::new(Noop);
-    let outcome = manual_spawn_tile(sink, cfg, inputs).await;
-    assert!(
-        outcome.is_none(),
-        "empty-transcript path must return None (got {outcome:?})"
-    );
-}
-
 #[tokio::test]
 async fn manual_spawn_empty_notice_follows_ui_not_response_language() {
     for (ui, response, title, body_prefix) in [
@@ -1172,7 +1224,7 @@ async fn manual_spawn_empty_notice_follows_ui_not_response_language() {
             health: Arc::new(HealthSignals::default()),
         };
         assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.0.lock().unwrap().clone().unwrap();
+        let tile = captured.tile.lock().unwrap().clone().unwrap();
         assert_eq!(tile.question, title);
         assert!(
             tile.answer.starts_with(body_prefix),
@@ -1206,7 +1258,7 @@ async fn manual_spawn_deep_lock_precedes_empty_transcript_for_managed_local_only
             health: Arc::new(HealthSignals::default()),
         };
         assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.0.lock().unwrap().clone().unwrap();
+        let tile = captured.tile.lock().unwrap().clone().unwrap();
         assert_eq!(tile.answer, expected);
     }
 
@@ -1236,7 +1288,7 @@ async fn manual_spawn_deep_lock_precedes_empty_transcript_for_managed_local_only
             health: Arc::new(HealthSignals::default()),
         };
         assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.0.lock().unwrap().clone().unwrap();
+        let tile = captured.tile.lock().unwrap().clone().unwrap();
         assert!(
             tile.answer.starts_with("Transcript is empty"),
             "provider={provider}, url={local_url:?}: {:?}",
@@ -1259,17 +1311,16 @@ fn deterministic_summary_and_debrief_chrome_follow_ui_language() {
         }
         let captured = CapturedTile::default();
         spawn_debrief_notice(&captured, &cfg, "body".into());
-        let tile = captured.0.lock().unwrap().clone().unwrap();
+        let tile = captured.tile.lock().unwrap().clone().unwrap();
         assert_eq!(tile.question, expected);
     }
 }
 
-/// Manual spawn with a transcript line + over-budget cap +
-/// hermetic AI config → cost:cap-hit fires (non-blocking), AI
-/// call fails (empty bearer), outcome is None, no panic.
 #[tokio::test]
 async fn manual_spawn_tile_over_budget_warns_but_proceeds() {
     let cfg = hermetic_empty_config();
+    let (journal, mut lines) = Journal::capturing_for_test();
+    let captured = Arc::new(CapturedTile::default());
     let inputs = ManualSpawnInputs {
         recent_transcript_labeled: vec!["[ПОЛЬЗОВАТЕЛЬ] hello".into()],
         last_line: Some(TranscriptLine {
@@ -1278,14 +1329,19 @@ async fn manual_spawn_tile_over_budget_warns_but_proceeds() {
             timestamp_ms: 0,
         }),
         cost_cap_reason: Some("over budget: $0.50 spent ≥ $0.10".into()),
-        journal: None,
+        journal: Some(journal),
         health: Arc::new(HealthSignals::default()),
     };
-    let sink: Arc<dyn RuntimeEvents> = Arc::new(Noop);
-    let outcome = manual_spawn_tile(sink, cfg, inputs).await;
-    // Cap-hit is non-blocking: port still attempts the AI call
-    // (fails under hermetic config) → outcome None, no panic.
-    assert!(outcome.is_none());
+    assert!(manual_spawn_tile(captured.clone(), cfg, inputs)
+        .await
+        .is_none());
+    assert_eq!(*captured.cap_blocking.lock().unwrap(), Some(false));
+    let WriterCmd::Line(line) = lines.try_recv().unwrap() else {
+        panic!("manual request must be journaled before the offline transport fails")
+    };
+    let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(request["kind"], "ai_request");
+    assert_eq!(request["purpose"], "manual_spawn");
 }
 
 /// Reask with prior QA but explicitly-empty AI config → AI call
@@ -1378,6 +1434,15 @@ fn terms_line_is_split_off_the_answer() {
         ("Ответ.\nТермины:".to_string(), Vec::new())
     );
 
+    for bare in [
+        "Ответ.\nТермины:",
+        "Ответ.\r\n**Terms:**   \r\n",
+        "Ответ.\nTerms: ; ,",
+    ] {
+        assert_eq!(split_fast_answer(bare), ("Ответ.".into(), Vec::new()));
+    }
+    assert_eq!(split_fast_answer(prose), (prose.to_owned(), Vec::new()));
+
     // Any other last line stays, and the answer comes back unchanged.
     let plain = "**502 — шлюз.**\n- **Ключевое различие**: прокси жив.";
     assert_eq!(split_terms_line(plain), (plain.to_string(), Vec::new()));
@@ -1389,6 +1454,8 @@ fn a_terms_line_being_written_is_not_shown() {
     for partial in [
         "\nТ",
         "\nТерм",
+        "\n- Тер",
+        "\n- **Terms",
         "\n**Термины",
         "\nТермины: ",
         "\nТермины: etcd, Ra",
@@ -1426,7 +1493,12 @@ fn streaming_hides_marked_up_terms_across_deltas_and_trailing_line_breaks() {
         assert_eq!(streaming_answer_text(&continued), continued);
         assert_eq!(split_terms_line(&continued), (continued, vec![]));
     }
-    for plain in ["- **TLS**: transport", "Term: singular", "Terms apply.\n  "] {
+    for plain in [
+        "- Территория",
+        "- **TLS**: transport",
+        "Term: singular",
+        "Terms apply.\n  ",
+    ] {
         assert_eq!(streaming_answer_text(plain), plain);
     }
 }

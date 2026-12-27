@@ -1,11 +1,11 @@
-//! Hermes bridge — a LOOPBACK-ONLY, token-authenticated, read-mostly HTTP API
+//! Hermes bridge — a token-authenticated, read-mostly HTTP API
 //! so the owner's local Hermes agent can consult suflyor artifacts (ТЗ
 //! 2026-07-09, `docs/goal-hermes-integration-2026-07-09.md`).
 //!
 //! SECURITY MODEL (this deliberately relaxes the "no IPC surface" invariant —
 //! the ADR is the goal doc):
 //! - OFF by default (`hermes_bridge_enabled=false`); started only from Settings.
-//! - Binds STRICTLY to `127.0.0.1` — never a LAN interface.
+//! - Defaults to loopback. Settings can explicitly select another interface.
 //! - Every request must carry `Authorization: Bearer <hermes_bridge_token>`;
 //!   an empty configured token refuses to start the server at all.
 //! - READS expose text only (transcripts / summaries / approved memory /
@@ -213,18 +213,15 @@ fn handle_request(mut req: tiny_http::Request, cfg: &SharedConfig, token: &str) 
             let (path, query) = split_query(&url);
             let body_json: serde_json::Value =
                 serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
-            match open_default_store() {
-                Ok(mut store) => dispatch(
-                    &method,
-                    path,
-                    &query,
-                    &body_json,
-                    &mut store,
-                    cfg,
-                    crate::config::save,
-                ),
-                Err(_) => (500, serde_json::json!({"error": "store unavailable"})),
-            }
+            dispatch(
+                &method,
+                path,
+                &query,
+                &body_json,
+                open_default_store,
+                cfg,
+                crate::config::save,
+            )
         }
     };
     let mut response = tiny_http::Response::from_string(body.to_string()).with_status_code(status);
@@ -236,8 +233,8 @@ fn handle_request(mut req: tiny_http::Request, cfg: &SharedConfig, token: &str) 
     let _ = req.respond(response);
 }
 
-/// `"/path?a=1&b=2"` → (`"/path"`, `[("a","1"),("b","2")]`). No percent-decoding
-/// — our params are numbers and simple queries; SQLite FTS handles raw text.
+/// Keep the path and parameter names as sent. Decode percent escapes and
+/// plus signs only in query values.
 fn split_query(url: &str) -> (&str, Vec<(String, String)>) {
     match url.split_once('?') {
         None => (url, Vec::new()),
@@ -299,25 +296,32 @@ fn qget<'a>(query: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 /// The injected writer runs only for a validated profile change.
-fn dispatch(
+fn dispatch<S: std::borrow::BorrowMut<Store>>(
     method: &str,
     path: &str,
     query: &[(String, String)],
     body: &serde_json::Value,
-    store: &mut Store,
+    open_store: impl FnOnce() -> anyhow::Result<S>,
     cfg: &SharedConfig,
     persist: impl FnOnce(&crate::config::Config) -> anyhow::Result<()>,
 ) -> (u16, serde_json::Value) {
-    match (method, path) {
-        ("GET", "/health") => (
+    // Health describes the authenticated bridge and its version. Opening
+    // the archive may migrate the database and is unnecessary for a ping.
+    if (method, path) == ("GET", "/health") {
+        return (
             200,
             serde_json::json!({
                 "ok": true,
                 "app": "suflyor",
                 "version": env!("CARGO_PKG_VERSION"),
             }),
-        ),
-
+        );
+    }
+    let Ok(mut handle) = open_store() else {
+        return (500, serde_json::json!({"error": "store unavailable"}));
+    };
+    let store = handle.borrow_mut();
+    match (method, path) {
         ("GET", "/sessions") => {
             let limit = qget(query, "limit")
                 .and_then(|v| v.parse::<usize>().ok())
@@ -576,10 +580,18 @@ mod tests {
     ) -> (u16, serde_json::Value, bool) {
         let (path, query) = split_query(url);
         let mut saved = false;
-        let (status, response) = dispatch(method, path, &query, &body, store, cfg, |_| {
-            saved = true;
-            Ok(())
-        });
+        let (status, response) = dispatch(
+            method,
+            path,
+            &query,
+            &body,
+            || Ok(store),
+            cfg,
+            |_| {
+                saved = true;
+                Ok(())
+            },
+        );
         (status, response, saved)
     }
 
@@ -610,6 +622,24 @@ mod tests {
             c.hermes_bridge_token.clear();
             let cfg = Arc::new(RwLock::new(c));
             assert_eq!(start(cfg).err(), Some(expected.to_string()));
+        }
+    }
+
+    #[test]
+    fn bridge_health_does_not_need_a_catalog() {
+        let (_, cfg) = scratch();
+        let unavailable = || -> anyhow::Result<Store> { anyhow::bail!("unavailable") };
+        for (route, expected) in [("/health", 200), ("/sessions", 500)] {
+            let (status, _) = dispatch(
+                "GET",
+                route,
+                &[],
+                &serde_json::Value::Null,
+                unavailable,
+                &cfg,
+                |_| Ok(()),
+            );
+            assert_eq!(status, expected);
         }
     }
 
@@ -714,11 +744,18 @@ mod tests {
             c.save_active_context("old");
         }
         let body = serde_json::json!({"name": "Meeting", "context": "new"});
-        let (status, response) =
-            dispatch("POST", "/profiles", &[], &body, &mut store, &cfg, |next| {
+        let (status, response) = dispatch(
+            "POST",
+            "/profiles",
+            &[],
+            &body,
+            || Ok(&mut store),
+            &cfg,
+            |next| {
                 assert_eq!(next.meeting_context, "new");
                 anyhow::bail!("private error detail")
-            });
+            },
+        );
         assert_eq!(status, 500);
         assert!(!response.to_string().contains("private"));
         let c = cfg.read();

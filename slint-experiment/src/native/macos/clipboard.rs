@@ -56,3 +56,55 @@ pub fn copy_modifiers_released() -> bool {
 pub fn send_command_c() -> bool {
     unsafe { suflyor_macos_send_command_c() == 1 }
 }
+
+extern "C" {
+    fn suflyor_macos_clipboard_snapshot(count: *mut isize, pid: *mut i32) -> *mut std::ffi::c_void;
+    fn suflyor_macos_clipboard_count() -> isize;
+    fn suflyor_macos_clipboard_restore(
+        snapshot: *mut std::ffi::c_void,
+        expected: isize,
+        pid: i32,
+    ) -> bool;
+    fn suflyor_macos_clipboard_release(snapshot: *mut std::ffi::c_void);
+}
+
+/// Owned by the main-thread copy callback, including its early-return paths.
+pub struct SelectionClipboard {
+    items: std::ptr::NonNull<std::ffi::c_void>,
+    sequence: isize,
+    target: i32,
+}
+
+impl SelectionClipboard {
+    pub fn capture() -> Option<Self> {
+        let mut sequence = 0;
+        let mut target = 0;
+        let items = std::ptr::NonNull::new(unsafe {
+            suflyor_macos_clipboard_snapshot(&mut sequence, &mut target)
+        })?;
+        Some(Self {
+            items,
+            sequence,
+            target,
+        })
+    }
+
+    pub fn finish(self) -> Result<Option<String>, &'static str> {
+        let current = unsafe { suflyor_macos_clipboard_count() };
+        if self.sequence == current {
+            return Ok(None);
+        }
+        let text = read_text();
+        if unsafe { suflyor_macos_clipboard_restore(self.items.as_ptr(), current, self.target) } {
+            Ok(text)
+        } else {
+            Err("clipboard changed or unavailable")
+        }
+    }
+}
+
+impl Drop for SelectionClipboard {
+    fn drop(&mut self) {
+        unsafe { suflyor_macos_clipboard_release(self.items.as_ptr()) };
+    }
+}

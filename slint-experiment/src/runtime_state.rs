@@ -20,7 +20,7 @@
 //!   `slint::invoke_from_event_loop(...)` because Slint property
 //!   setters must run on the main thread.
 
-use overlay_backend::audio::{CaptureHandle, TranscriptLine};
+use overlay_backend::audio::{AudioSource, CaptureHandle, TranscriptLine};
 use overlay_backend::health::HealthSignals;
 use overlay_backend::journal::Journal;
 use std::collections::{HashMap, VecDeque};
@@ -110,10 +110,11 @@ pub struct SlintRuntime {
     /// on session stop so it doesn't fire against stale state.
     pub health_task: Option<tokio::task::JoinHandle<()>>,
 
-    /// True when the user has muted the mic chip — transcript
-    /// forwarder drops mic-source lines silently while this is set.
-    /// System audio remains unaffected. Toggled by the mic chip.
+    /// User choices survive a session restart and changes of audio device.
     pub mic_muted: bool,
+    pub system_muted: bool,
+    /// Stop takes effect before the background task can finish opening a device.
+    pub capture_stopping: bool,
 
     /// v0.22.0 — true while the session is PAUSED. The audio forwarder + the
     /// transcript forwarder drop their input while set, so nothing is recorded
@@ -142,8 +143,7 @@ pub struct SlintRuntime {
     /// first name. The re-gen throttle measures its interval from here.
     pub session_name_at_ms: u128,
 
-    /// v0.22.0 — `full_transcript` length when the name was last (re)generated;
-    /// the re-gen gate requires meaningful growth past this.
+    /// Number of lines from the last naming attempt still in the buffer.
     pub session_name_at_len: usize,
 
     /// v0.22.0 — true while a namer task (first-shot or re-gen) is in flight, so
@@ -193,6 +193,27 @@ pub struct SlintRuntime {
 }
 
 impl SlintRuntime {
+    pub(crate) fn accepts_audio(&self, source: AudioSource) -> bool {
+        !self.paused
+            && !self.capture_stopping
+            && match source {
+                AudioSource::Mic => !self.mic_muted,
+                AudioSource::System => !self.system_muted,
+            }
+    }
+
+    pub(crate) fn abort_session_tasks(&mut self) {
+        for handle in [
+            &mut self.transcript_task,
+            &mut self.ai_task,
+            &mut self.health_task,
+        ] {
+            if let Some(task) = handle.take() {
+                task.abort();
+            }
+        }
+    }
+
     pub fn active_semantic(
         &self,
     ) -> Option<&overlay_backend::semantic_engine::live::LiveSemanticSession> {
@@ -210,10 +231,23 @@ impl SlintRuntime {
         }
     }
 
+    /// Manual asks can run outside recording. Stop and the next successful
+    /// Start both invalidate the captured generation.
+    pub fn accepts_request(&self, generation: u64) -> bool {
+        self.session_gen == generation && !self.capture_stopping
+    }
+
     pub fn session_request_scope(&mut self) -> tokio::sync::watch::Receiver<()> {
         self.session_requests
             .get_or_insert_with(|| tokio::sync::watch::channel(()).0)
             .subscribe()
+    }
+
+    /// Cancel at the UI boundary, before the background stop can wait
+    /// for capture startup, device cleanup or a journal flush.
+    pub fn begin_stop(&mut self) {
+        self.capture_stopping = true;
+        self.cancel_session_requests();
     }
 
     pub fn cancel_session_requests(&mut self) {
@@ -276,6 +310,7 @@ pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
     rt.full_transcript.push_back(line.clone());
     while rt.full_transcript.len() > FULL_TRANSCRIPT_MAX_LINES {
         rt.full_transcript.pop_front();
+        rt.session_name_at_len = rt.session_name_at_len.saturating_sub(1);
         rt.full_transcript_truncated = true;
     }
     rt.transcript.push_back(line);
@@ -291,7 +326,7 @@ pub fn cost_cap_reason(cap_usd: f64, current_microcents: u64) -> Option<String> 
     if cap_usd <= 0.0 {
         return None;
     }
-    let current_usd = (current_microcents as f64) / 100_000_000.0;
+    let current_usd = overlay_backend::ai::microcents_to_usd(current_microcents);
     if current_usd >= cap_usd {
         Some(format!(
             "over budget: ${current_usd:.4} spent >= ${cap_usd:.2} (Settings -> Max cost per session)"
@@ -382,6 +417,9 @@ mod tests {
         let rt = shared_runtime();
         let mut s = lock(&rt);
         for i in 0..(FULL_TRANSCRIPT_MAX_LINES + 5) {
+            if i == FULL_TRANSCRIPT_MAX_LINES {
+                s.session_name_at_len = s.full_transcript.len();
+            }
             push_transcript_line(
                 &mut s,
                 TranscriptLine {
@@ -392,6 +430,7 @@ mod tests {
             );
         }
         assert_eq!(s.full_transcript.len(), FULL_TRANSCRIPT_MAX_LINES);
+        assert_eq!(s.full_transcript.len() - s.session_name_at_len, 5);
         assert!(s.full_transcript_truncated);
         // Oldest dropped — coverage shifted to the recent majority.
         let first = &s.full_transcript.front().expect("non-empty").text;

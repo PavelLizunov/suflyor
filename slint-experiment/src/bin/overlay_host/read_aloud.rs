@@ -51,14 +51,21 @@ impl SelectionRead {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub(super) fn restore_text_clipboard(saved: &Option<String>) {
-    // ponytail: SA1 preserves only UTF-8 text; snapshot every pasteboard item
-    // and format if non-text clipboard parity becomes a product requirement.
-    match saved {
-        Some(text) => slint_replay::win32::clipboard_write_text(text),
-        None => slint_replay::win32::clipboard_clear(),
-    }
+pub(super) fn selection_notice(events: &Arc<dyn RuntimeEvents>, title: &str, message: &str) {
+    use overlay_backend::events::{MonitorHint, TileKind, TileSpec};
+    let _ = events.spawn_tile_full(
+        TileSpec {
+            question: title.into(),
+            answer: message.into(),
+            source: "read_aloud_error".into(),
+            is_translation: false,
+            highlights: vec![],
+            summary_session: None,
+        },
+        MonitorHint::Auto,
+        false,
+        TileKind::Error,
+    );
 }
 
 /// Spawn a conversational tile that DISPLAYS `text` and immediately reads it
@@ -274,10 +281,7 @@ pub(super) fn fill_ocr_tile(
         };
         tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(empty))));
         tile.set_source_label(SharedString::from(source));
-        // Nothing to read or copy — don't present no-op 🔊/📋 controls (the
-        // conversation is never seeded on this path, so they'd be dead anyway).
-        super::tile_copy::disable_speak(&tile);
-        tile.set_can_copy(false);
+        super::disable_dialog(&tile);
         return;
     }
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(trimmed))));
@@ -316,10 +320,7 @@ pub(super) fn fill_ocr_error_tile(
     } else {
         "Text recognition failed."
     });
-    tile.set_followup_busy(false);
-    tile.set_can_regenerate(false);
-    super::tile_copy::disable_speak(&tile);
-    tile.set_can_copy(false);
+    super::disable_dialog(&tile);
     tile.set_source_label(SharedString::from(ocr_source_label()));
     tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(message))));
 }
@@ -352,6 +353,26 @@ mod selection_tests {
 
     #[cfg(not(feature = "remote-ui"))]
     #[test]
+    fn failed_ocr_retires_all_actions_that_need_a_conversation() {
+        use slint::ComponentHandle;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new().unwrap();
+        tile.set_convo_id(41);
+        tile.set_followup_busy(true);
+        tile.set_can_speak(true);
+        tile.set_can_copy(true);
+        tile.set_can_regenerate(true);
+        fill_ocr_error_tile(tile.as_weak(), false, None);
+        assert_eq!(tile.get_convo_id(), -1);
+        assert!(!tile.get_followup_busy());
+        assert!(!tile.get_can_speak());
+        assert!(!tile.get_can_copy());
+        assert!(!tile.get_can_regenerate());
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
     fn rapid_repeats_keep_the_input_selection_focus_and_original_clipboard(
     ) -> Result<(), slint::PlatformError> {
         use i_slint_core::{platform::Clipboard::DefaultClipboard, window::WindowInner};
@@ -378,7 +399,6 @@ mod selection_tests {
 
         let request = SelectionRead::begin().unwrap();
         let saved = platform.clipboard_text(DefaultClipboard).unwrap();
-        platform.set_clipboard_text("", DefaultClipboard);
         copy_slint_selection(window);
         let read_back = Rc::new(RefCell::new(Vec::new()));
         let results = read_back.clone();

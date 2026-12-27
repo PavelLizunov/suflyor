@@ -8,7 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 
-enum Scenario { Ready, Disconnected, Reassigned, RefuseFormat, RefuseDevice, RefuseIOProc };
+enum Scenario { Ready, Disconnected, Reassigned, RefuseFormat, RefuseDevice, RefuseIOProc, ShortPlane };
 static enum Scenario scenario;
 static unsigned queries, taps, aggregates, procs, starts, stops, added, removed;
 static void *format_context, *default_context;
@@ -32,8 +32,9 @@ static OSStatus read_property(const AudioObjectPropertyAddress *addr, void *data
     *(AudioStreamBasicDescription *)data =
         (AudioStreamBasicDescription){.mSampleRate = 48000,
                                       .mFormatID = kAudioFormatLinearPCM,
-                                      .mFormatFlags = kLinearPCMFormatFlagIsFloat,
-                                      .mBytesPerFrame = 8,
+                                      .mFormatFlags = kLinearPCMFormatFlagIsFloat |
+                                          (scenario == ShortPlane ? kLinearPCMFormatFlagIsNonInterleaved : 0),
+                                      .mBytesPerFrame = scenario == ShortPlane ? 4 : 8,
                                       .mChannelsPerFrame = 2,
                                       .mBitsPerChannel = 32};
     return noErr;
@@ -97,7 +98,18 @@ static int exercise(enum Scenario test, const char *uid, int expected, unsigned 
     float input[] = {0.25f, 0.75f, -1.0f, 0.5f};
     AudioBufferList frames = {.mNumberBuffers = 1, .mBuffers = {{2, sizeof(input), input}}};
     AudioTimeStamp time = {0};
-    callback(&time, &frames, &time, &frames, &time);
+    if (test == ShortPlane) {
+      float left[] = {0.25f, -0.5f};
+      // The last sentinel is outside the advertised byte count.
+      float right[] = {0.75f, 1.0f};
+      struct {
+        UInt32 mNumberBuffers;
+        AudioBuffer mBuffers[2];
+      } planes = {2, {{1, sizeof(left), left}, {1, sizeof(float), right}}};
+      callback(&time, (const AudioBufferList *)&planes, &time, &frames, &time);
+    } else {
+      callback(&time, &frames, &time, &frames, &time);
+    }
     float samples[2];
     assert(system_capture_read(controller, samples, 2) == 2);
     assert(samples[0] == 0.5f && samples[1] == -0.25f);
@@ -115,14 +127,21 @@ static int exercise(enum Scenario test, const char *uid, int expected, unsigned 
 
 int main(void) {
   @autoreleasepool {
-    if (exercise(Ready, NULL, SYS_START_OK, 2) || exercise(Ready, "fixture", SYS_START_OK, 1) ||
+    float ring[] = {1, 2, 3, 4}, readback[4];
+    _Atomic uint64_t head = 7, tail = 3;
+    assert(capture_ring_read(ring, 4, &head, &tail, readback, 3) == 3);
+    assert(readback[0] == 4 && readback[1] == 1 && readback[2] == 2);
+    assert(capture_ring_read(ring, 4, &head, &tail, readback, 4) == 1);
+    assert(readback[0] == 3 && atomic_load(&tail) == 7);
+    if (exercise(ShortPlane, NULL, SYS_START_OK, 2) ||
+        exercise(Ready, NULL, SYS_START_OK, 2) || exercise(Ready, "fixture", SYS_START_OK, 1) ||
         exercise(RefuseIOProc, NULL, SYS_START_IO_PROC, 0) ||
         exercise(RefuseDevice, NULL, SYS_START_DEVICE, 0) ||
         exercise(RefuseFormat, NULL, SYS_START_DEVICE, 1) ||
         exercise(Disconnected, "fixture", SYS_START_OUTPUT_UNAVAILABLE, 1) ||
         exercise(Reassigned, "fixture", SYS_START_OUTPUT_UNAVAILABLE, 1))
       return 1;
-    puts("Seven CoreAudio lifecycle cases passed");
+    puts("Eight CoreAudio lifecycle cases passed");
   }
   return 0;
 }

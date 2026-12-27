@@ -74,14 +74,33 @@ pub(crate) fn mark_setup_completed() {
 }
 
 pub struct AppBootstrap {
-    pub is_relaunch: bool,
-    pub _singleton: Option<slint_replay::native::lifecycle::SingletonGuard>,
+    pub singleton: slint_replay::native::lifecycle::SingletonGuard,
     pub tokio_rt: tokio::runtime::Runtime,
     pub first_run: bool,
 }
 
 pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
     let data_migration = overlay_backend::paths::migrate_data_root();
+    let is_relaunch = std::env::args().any(|a| a == "--relaunch");
+    let wait_ms = if is_relaunch { 8_000 } else { 0 };
+    let singleton = match slint_replay::native::lifecycle::acquire_singleton(wait_ms) {
+        Ok(Some(g)) => g,
+        Err(_) => {
+            return Err(slint::PlatformError::Other(
+                "Could not acquire the application lock. Check access to the data directory."
+                    .into(),
+            ));
+        }
+        Ok(None) => {
+            eprintln!("[overlay-host] another instance is already running");
+            #[cfg(target_os = "linux")]
+            let _ = slint_replay::native::desktop::send_command("show");
+            return Ok(None);
+        }
+    };
+
+    // Only the owner may rotate the log. A second launch must leave the
+    // running process writing to the same file diagnostics will export.
     slint_replay::logging::init();
     match &data_migration {
         DataMigration::Migrated => {
@@ -92,23 +111,9 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         }
         _ => {}
     }
-
-    let is_relaunch = std::env::args().any(|a| a == "--relaunch");
-    let wait_ms = if is_relaunch { 8_000 } else { 0 };
-    let singleton = match slint_replay::native::lifecycle::acquire_singleton(wait_ms) {
-        Ok(g) => {
-            if is_relaunch {
-                log::info!("[overlay-host] relaunch: parent exited, singleton acquired");
-            }
-            Some(g)
-        }
-        Err(e) => {
-            log::warn!("[overlay-host] another instance is already running ({e}); exiting.");
-            #[cfg(target_os = "linux")]
-            let _ = slint_replay::native::desktop::send_command("show");
-            return Ok(None);
-        }
-    };
+    if is_relaunch {
+        log::info!("[overlay-host] relaunch: parent exited, singleton acquired");
+    }
 
     match overlay_backend::recorder::recordings_dir()
         .and_then(|root| overlay_backend::recorder::repair_unfinalized_in(&root, Duration::ZERO))
@@ -125,7 +130,7 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
     {
         Ok(rt) => rt,
         Err(e) => {
-            log::error!("[overlay-host] tokio runtime init failed: {e}. AI calls disabled.");
+            log::error!("[overlay-host] tokio runtime init failed: {e}. Exiting.");
             return Err(slint::PlatformError::Other(format!("tokio init: {e}")));
         }
     };
@@ -151,8 +156,7 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
     }
 
     Ok(Some(AppBootstrap {
-        is_relaunch,
-        _singleton: singleton,
+        singleton,
         tokio_rt,
         first_run,
     }))

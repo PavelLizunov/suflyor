@@ -92,12 +92,13 @@ fn socket_path() -> Result<PathBuf, Error> {
 }
 
 pub fn send_command(value: &str) -> Result<(), Error> {
-    if value.len() > 80
+    if value.is_empty()
+        || value.len() > 80
         || !value
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-')
     {
-        return Err("invalid Suflyor command".into());
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid Suflyor command").into());
     }
     let socket = UnixDatagram::unbound()?;
     socket.set_write_timeout(Some(std::time::Duration::from_millis(200)))?;
@@ -122,6 +123,18 @@ pub fn send_command(value: &str) -> Result<(), Error> {
             }
         })?;
     Ok(())
+}
+
+pub fn command_error(error: &(dyn std::error::Error + 'static)) -> String {
+    match error.downcast_ref::<io::Error>().map(io::Error::kind) {
+        Some(io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => {
+            "Suflyor is not running".into()
+        }
+        Some(io::ErrorKind::TimedOut | io::ErrorKind::InvalidInput) => error.to_string(),
+        _ => {
+            "Could not send the Suflyor command. Check the desktop session and permissions.".into()
+        }
+    }
 }
 
 struct CommandSocket {
@@ -189,8 +202,7 @@ pub fn close() {
         if let Ok(existing) = query("binds") {
             if let Some(bindings) = existing.as_array() {
                 let script = unbind_script(bindings, &owner);
-                // One request for every binding: a slow compositor reply per
-                // binding used to push the service stop past its time limit.
+                // Batch all owned unbinds in one eval to bound service stop time.
                 if !script.is_empty() {
                     let _ = hypr(&["eval", &script]);
                 }
@@ -431,9 +443,24 @@ fn binding_parts(keys: &str) -> (u64, &str) {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-    use super::{all_edges_installed, next_message, take_config_reload, unbind_script};
-    use std::io::Write;
+    use super::{
+        all_edges_installed, command_error, next_message, send_command, take_config_reload,
+        unbind_script,
+    };
+    use std::io::{self, Write};
     use std::os::unix::net::{UnixDatagram, UnixStream};
+
+    #[test]
+    fn invalid_arguments_and_transport_errors_are_not_an_absent_host() {
+        for bad in ["", "two words", &"x".repeat(81)] {
+            let error = send_command(bad).unwrap_err();
+            assert_eq!(command_error(&*error), "invalid Suflyor command");
+        }
+        let missing = io::Error::from(io::ErrorKind::NotFound);
+        assert_eq!(command_error(&missing), "Suflyor is not running");
+        let denied = io::Error::from(io::ErrorKind::PermissionDenied);
+        assert!(command_error(&denied).contains("permissions"));
+    }
 
     #[test]
     fn reload_precedes_a_delayed_datagram_already_in_the_command_queue() {

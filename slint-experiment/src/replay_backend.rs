@@ -1,22 +1,8 @@
-//! Pure-Rust data layer for the Replay viewer pilot.
-//!
-//! Day 2 of Phase 0 — this module replicates `list_sessions` and
-//! `load_session` from `src-tauri/src/lib.rs` without pulling in any
-//! Tauri code. The sessions dir resolves through the canonical
-//! `overlay_backend::journal::sessions_dir`. The migration plan asks for a
-//! shared `replay_backend` module callable from both the Tauri command
-//! handlers AND the Slint pilot; pulling overlay_mvp_lib into the
-//! pilot crate would drag Tauri + WebView2 along, which defeats the
-//! pilot's goal of standing up Slint independently.
-//!
-//! Phase 1 (post-pilot) is expected to extract this into a tiny shared
-//! crate (e.g. `crates/journal-core/`) that both src-tauri AND the new
-//! `src-rs/` UI controller depend on. For now, the duplication is
-//! contained to ~80 lines and the canonical implementation in src-tauri
-//! stays the source of truth — if its signature drifts, this module
-//! follows.
+//! JSONL data layer for the Replay viewer. The backend resolves the session
+//! directory. The viewer checks each path and limits reads of growing journals.
 
 use anyhow::{Context, Result};
+use std::io::Read;
 use std::path::Path;
 
 /// One row in the session combobox.
@@ -83,7 +69,8 @@ pub fn load_session(path: &Path) -> Result<Vec<serde_json::Value>> {
         anyhow::bail!("path is outside sessions dir");
     }
 
-    let meta = std::fs::metadata(&canonical).context("stat session file")?;
+    let file = std::fs::File::open(&canonical).context("open session file")?;
+    let meta = file.metadata().context("stat session file")?;
     if meta.len() > MAX_BYTES {
         anyhow::bail!(
             "session file too large ({} bytes, max {MAX_BYTES})",
@@ -91,7 +78,7 @@ pub fn load_session(path: &Path) -> Result<Vec<serde_json::Value>> {
         );
     }
 
-    let content = std::fs::read_to_string(&canonical).context("read session file")?;
+    let content = read_session_text(file, MAX_BYTES)?;
     let mut events = Vec::new();
     for line in content.lines() {
         let trimmed = line.trim();
@@ -106,12 +93,18 @@ pub fn load_session(path: &Path) -> Result<Vec<serde_json::Value>> {
     Ok(events)
 }
 
-// ===== Presentation helpers =====
-//
-// Mirrors the per-kind formatting from src/Replay.tsx ReplayRow().
-// Kept here (data layer) rather than main.rs so future iterations
-// can share via a presentation crate; today both sides would just
-// import these from `replay_backend`.
+// A running host can append between the metadata check and EOF.
+fn read_session_text(reader: impl Read, limit: u64) -> Result<String> {
+    let mut bytes = Vec::new();
+    reader
+        .take(limit + 1)
+        .read_to_end(&mut bytes)
+        .context("read session file")?;
+    if bytes.len() as u64 > limit {
+        anyhow::bail!("session file too large (max {limit} bytes)");
+    }
+    String::from_utf8(bytes).context("read session file")
+}
 
 /// Strip whitespace + collapse runs of spaces + truncate to N chars
 /// with an ellipsis. Mirrors React's `preview()`.
@@ -154,10 +147,6 @@ fn ev_u64(ev: &serde_json::Value, key: &str) -> Option<u64> {
     ev.get(key).and_then(serde_json::Value::as_u64)
 }
 
-fn ev_f64(ev: &serde_json::Value, key: &str) -> Option<f64> {
-    ev.get(key).and_then(serde_json::Value::as_f64)
-}
-
 fn ev_bool(ev: &serde_json::Value, key: &str) -> bool {
     ev.get(key)
         .and_then(serde_json::Value::as_bool)
@@ -171,7 +160,9 @@ fn event_cost_usd(ev: &serde_json::Value) -> f64 {
     if let Some(micro) = ev_u64(ev, "cost_microcents") {
         return overlay_backend::ai::microcents_to_usd(micro);
     }
-    ev_f64(ev, "cost_usd").unwrap_or(0.0)
+    ev.get("cost_usd")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(0.0)
 }
 
 /// Per-kind row label + body for the timeline. Mirrors the giant
@@ -227,7 +218,7 @@ pub fn render_event(ev: &serde_json::Value) -> (String, String) {
                 "SUMMARY".to_string(),
                 format!(
                     "{dur_min:.1} min · {lines} lines (mic {mic} · sys {sys}) · detector: {trig}/{} · {tail} · ${cost:.4}",
-                    trig + skip
+                    u128::from(trig) + u128::from(skip)
                 ),
             )
         }
@@ -369,4 +360,43 @@ pub fn total_cost_usd(events: &[serde_json::Value]) -> (f64, u64) {
         }
     }
     (sum, count)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn growing_session_stops_after_one_excess_byte() {
+        let mut input = std::io::Cursor::new("яркий".as_bytes());
+        assert_eq!(read_session_text(&mut input, 10).unwrap(), "яркий");
+        input.set_position(0);
+        assert!(read_session_text(&mut input, 4)
+            .unwrap_err()
+            .to_string()
+            .contains("too large"));
+        assert_eq!(input.position(), 5);
+        assert!(read_session_text(&[0xff][..], 4).is_err());
+    }
+
+    #[test]
+    fn imported_summary_adds_full_width_detector_counts() {
+        let (_, body) = render_event(&json!({
+            "kind": "session_summary", "detector_triggered": u64::MAX, "detector_skipped": 1
+        }));
+        assert!(body.contains("detector: 18446744073709551615/18446744073709551616"));
+    }
+
+    #[test]
+    fn event_cost_prefers_integer_units_then_falls_back_to_legacy_numbers() {
+        assert_eq!(
+            event_cost_usd(&json!({"cost_microcents": 25_000_000, "cost_usd": 1.0})),
+            0.25
+        );
+        assert_eq!(event_cost_usd(&json!({"cost_usd": 1.5})), 1.5);
+        assert_eq!(event_cost_usd(&json!({"cost_usd": "1.5"})), 0.0);
+        assert_eq!(event_cost_usd(&json!({})), 0.0);
+    }
 }

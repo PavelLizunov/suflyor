@@ -1,9 +1,9 @@
 <!DOCTYPE html>
 <!--
   RETEST CHECKLIST TEMPLATE — the "golden rule" fillable tester report.
-  Copy to docs/retest-v<VERSION>-fixes.html per release; the retest-gate hook
-  (.claude/hooks/git-gate.ps1) BLOCKS `gh release create vX.Y.Z` unless a matching
-  docs/retest-*X.Y.Z*.html exists.
+  Copy to docs/retest-v<VERSION>-fixes.html for each release. Check the complete
+  version, including the RC suffix, in the filename, heading, metadata and
+  VERSION constant against the installed build.
 
   To fill: replace the <h1>/<sub> version, then add one <div class="item"> per
   change inside <div id="items">. Item format:
@@ -17,6 +17,11 @@
 
   Scope items to CHANGED areas only (not a full regression). Flag EN/RU visual
   items and hardware-specific (AMD/iGPU) items with the <span class="lang"> chips.
+  Choose steps that can demonstrate the stated result using disposable data.
+  For saved settings, exit and restart the app. For a removed record, reopen
+  the list and search again. Check repeat deletion separately in a unit test.
+  For request options, inspect the relevant field at a test endpoint. Test a
+  running bridge with no token separately from a stopped bridge.
   The status control + comment box + export/copy are wired automatically.
 -->
 <html lang="ru">

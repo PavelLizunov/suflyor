@@ -89,6 +89,57 @@ struct RuntimeState {
     stdin: Option<std::process::ChildStdin>,
 }
 
+struct DetachedProcess {
+    #[cfg(target_os = "macos")]
+    stdin: Option<std::process::ChildStdin>,
+    #[cfg(target_os = "macos")]
+    child: Option<std::process::Child>,
+}
+
+impl RuntimeState {
+    fn next_generation(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    fn idle_generation(&mut self) -> Option<u64> {
+        reap_exited_child(self);
+        (self.active_requests == 0).then_some(self.generation)
+    }
+
+    // Take the old child and issue its successor's generation under the same
+    // lock. A memory sample cannot reap the old child in between.
+    fn detach(&mut self) -> DetachedProcess {
+        self.next_generation();
+        self.active_requests = 0;
+        self.last_load_ms = None;
+        clear_endpoint(self);
+        DetachedProcess {
+            #[cfg(target_os = "macos")]
+            stdin: self.stdin.take(),
+            #[cfg(target_os = "macos")]
+            child: self.child.take(),
+        }
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    fn publish_ready(
+        &mut self,
+        generation: u64,
+        locked: bool,
+        endpoint: &MlxEndpoint,
+        elapsed_ms: u64,
+    ) -> bool {
+        if self.generation != generation || locked {
+            return false;
+        }
+        self.last_owned_base_url = Some(endpoint.base_url.clone());
+        self.endpoint = Some(endpoint.clone());
+        self.last_load_ms = Some(elapsed_ms);
+        true
+    }
+}
+
 fn state() -> &'static Mutex<RuntimeState> {
     static STATE: OnceLock<Mutex<RuntimeState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(RuntimeState::default()))
@@ -152,9 +203,7 @@ pub fn selected_model() -> Option<String> {
 
 #[must_use]
 pub fn begin_intent() -> u64 {
-    let mut state = state().lock();
-    state.generation = state.generation.wrapping_add(1);
-    state.generation
+    state().lock().next_generation()
 }
 
 pub fn start(model: &str) -> Result<MlxEndpoint> {
@@ -180,38 +229,33 @@ pub fn stop() {
 }
 
 fn stop_locked() {
-    #[cfg(target_os = "macos")]
-    let owned = {
-        let mut state = state().lock();
-        state.generation = state.generation.wrapping_add(1);
-        state.active_requests = 0;
-        state.last_load_ms = None;
-        clear_endpoint(&mut state);
-        (state.stdin.take(), state.child.take())
-    };
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut state = state().lock();
-        state.generation = state.generation.wrapping_add(1);
-        state.active_requests = 0;
-        state.last_load_ms = None;
-        clear_endpoint(&mut state);
-    }
+    let owned = state().lock().detach();
     #[cfg(target_os = "macos")]
     stop_child(owned);
+    #[cfg(not(target_os = "macos"))]
+    let _ = owned;
 }
 
-/// Stop the owned sidecar only when no request is using it. Settings uses
-/// this when leaving MLX so a provider change never tears down an answer.
+/// Capture the idle generation without waiting for model startup. A new
+/// model or an in-flight answer prevents a delayed Settings stop.
+#[must_use]
+pub fn idle_generation() -> Option<u64> {
+    state().lock().idle_generation()
+}
+
+/// Stop the owned sidecar only when no request is using it.
 #[must_use]
 pub fn stop_if_idle() -> bool {
+    stop_if_idle_when(|_| true)
+}
+
+/// Blocking. Recheck the caller's decision after any in-progress startup.
+/// The predicate must not call the MLX lifecycle operations.
+#[must_use]
+pub fn stop_if_idle_when(still_unused: impl FnOnce(u64) -> bool) -> bool {
     let _lifecycle = lifecycle().lock();
-    {
-        let mut state = state().lock();
-        reap_exited_child(&mut state);
-        if state.active_requests != 0 {
-            return false;
-        }
+    if !idle_generation().is_some_and(still_unused) {
+        return false;
     }
     stop_locked();
     true
@@ -257,12 +301,8 @@ fn reap_exited_child(state: &mut RuntimeState) {
         .as_mut()
         .is_some_and(|child| child.try_wait().is_ok_and(|status| status.is_some()));
     if exited {
-        state.generation = state.generation.wrapping_add(1);
-        state.active_requests = 0;
-        state.last_load_ms = None;
-        clear_endpoint(state);
-        let _stdin = state.stdin.take();
-        let _child = state.child.take();
+        // try_wait already collected this process.
+        let _exited = state.detach();
     }
 }
 
@@ -410,15 +450,13 @@ fn start_macos(model: &str) -> Result<MlxEndpoint> {
         }
     }
     let load_started = Instant::now();
-    state().lock().last_load_ms = None;
     let catalog = crate::mlx_install::catalog_model(model).context("unsupported MLX model")?;
     let snapshot =
         crate::mlx_install::installed_snapshot(model).context("MLX model is not installed")?;
-    let generation = begin_intent();
-    let old_child = {
+    let (generation, old_child) = {
         let mut state = state().lock();
-        clear_endpoint(&mut state);
-        (state.stdin.take(), state.child.take())
+        let old_child = state.detach();
+        (state.generation, old_child)
     };
     stop_child(old_child);
     let executable = std::env::current_exe()
@@ -519,16 +557,18 @@ fn start_macos(model: &str) -> Result<MlxEndpoint> {
         bail!("MLX sidecar readiness check failed");
     }
     let mut state = state().lock();
-    if state.generation != generation || crate::deep_lock::deep_lock_active() {
+    if !state.publish_ready(
+        generation,
+        crate::deep_lock::deep_lock_active(),
+        &endpoint,
+        load_started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+    ) {
         drop(state);
         drop(stdin);
         let _ = child.kill();
         let _ = child.wait();
         bail!("MLX start was superseded");
     }
-    state.last_owned_base_url = Some(endpoint.base_url.clone());
-    state.endpoint = Some(endpoint.clone());
-    state.last_load_ms = Some(load_started.elapsed().as_millis().min(u64::MAX as u128) as u64);
     state.stdin = Some(stdin);
     state.child = Some(child);
     Ok(endpoint)
@@ -576,15 +616,10 @@ fn probe(endpoint: &MlxEndpoint, path: &str, expected_model: Option<&str>) -> Re
 }
 
 #[cfg(target_os = "macos")]
-fn stop_child(
-    owned: (
-        Option<std::process::ChildStdin>,
-        Option<std::process::Child>,
-    ),
-) {
+fn stop_child(owned: DetachedProcess) {
     use std::time::{Duration, Instant};
-    drop(owned.0);
-    let Some(mut child) = owned.1 else {
+    drop(owned.stdin);
+    let Some(mut child) = owned.child else {
         return;
     };
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -626,14 +661,36 @@ mod tests {
 
     #[test]
     fn generation_fence_rejects_stale_intents() {
-        let mut state = state().lock();
-        state.generation = state.generation.wrapping_add(1);
-        let first = state.generation;
-        assert_eq!(state.generation, first);
-        state.generation = state.generation.wrapping_add(1);
-        let second = state.generation;
-        assert_ne!(first, second);
-        assert_eq!(state.generation, second);
+        let old = MlxEndpoint {
+            base_url: "old".into(),
+            bearer: "fixture".into(),
+            model: "A".into(),
+        };
+        let new = MlxEndpoint {
+            base_url: "new".into(),
+            model: "B".into(),
+            ..old.clone()
+        };
+        let mut runtime = RuntimeState {
+            endpoint: Some(old.clone()),
+            last_load_ms: Some(99),
+            ..RuntimeState::default()
+        };
+        let previous = runtime.generation;
+        let _retired = runtime.detach();
+        let generation = runtime.generation;
+        reap_exited_child(&mut runtime);
+        assert_eq!(runtime.last_owned_base_url.as_deref(), Some("old"));
+        assert!(!runtime.publish_ready(previous, false, &old, 42));
+        assert!(!runtime.publish_ready(generation, true, &new, 42));
+        assert_eq!(runtime.endpoint, None);
+        assert_eq!(runtime.last_load_ms, None);
+        assert!(runtime.publish_ready(generation, false, &new, 25));
+        assert!(!runtime.publish_ready(previous, false, &old, 42));
+        assert_eq!(runtime.endpoint, Some(new));
+        assert_eq!(runtime.last_load_ms, Some(25));
+        runtime.next_generation();
+        assert!(!runtime.publish_ready(generation, false, &old, 42));
     }
 
     #[test]
@@ -684,6 +741,7 @@ mod tests {
             active_requests: 2,
             ..RuntimeState::default()
         };
+        assert_eq!(state.idle_generation(), None);
         release_request(&mut state, 6);
         assert_eq!(state.active_requests, 2);
         release_request(&mut state, 7);
@@ -691,6 +749,20 @@ mod tests {
         release_request(&mut state, 7);
         release_request(&mut state, 7);
         assert_eq!(state.active_requests, 0);
+        assert_eq!(state.idle_generation(), Some(7));
+    }
+
+    #[test]
+    fn idle_probe_does_not_wait_for_lifecycle_lock() {
+        let lifecycle = lifecycle().lock();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = std::thread::spawn(move || {
+            let _ = tx.send(idle_generation());
+        });
+        let result = rx.recv_timeout(std::time::Duration::from_secs(3));
+        drop(lifecycle);
+        probe.join().unwrap();
+        assert!(result.is_ok());
     }
 
     #[test]

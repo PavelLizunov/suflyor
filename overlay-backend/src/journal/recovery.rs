@@ -95,12 +95,8 @@ pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
     let mut line_buf = Vec::with_capacity(4096);
 
     let mut started_unix_ms: Option<u64> = None;
-    let mut has_start = false;
-    let mut has_stop = false;
-    let mut has_summary = false;
-    let mut summary: Option<String> = None;
     let mut last_lines: std::collections::VecDeque<String> = std::collections::VecDeque::new();
-    let mut pending_question: Option<String> = None;
+    let mut pending = super::PendingAi::default();
     let mut last_qa: Option<(String, String)> = None;
 
     while let Ok(Some(within_cap)) =
@@ -125,24 +121,11 @@ pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
             .unwrap_or("");
         match kind {
             "session_start" => {
-                has_start = true;
                 if started_unix_ms.is_none() {
                     started_unix_ms = v.get("unix_ms").and_then(json_u64);
                 }
             }
-            "session_stop" => has_stop = true,
-            "session_summary" => {
-                has_summary = true;
-                if let Some(s) = v
-                    .get("summary")
-                    .or_else(|| v.get("text"))
-                    .and_then(serde_json::Value::as_str)
-                {
-                    if !s.trim().is_empty() {
-                        summary = Some(s.trim().to_string());
-                    }
-                }
-            }
+            "session_stop" | "session_summary" => return None,
             "transcript_line" => {
                 let text = v
                     .get("text")
@@ -165,26 +148,29 @@ pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
                 }
             }
             "ai_request" => {
-                if let Some(q) = v.get("user_prompt").and_then(serde_json::Value::as_str) {
-                    if !q.trim().is_empty() {
-                        pending_question = Some(q.trim().to_string());
-                    }
+                let q = v
+                    .get("user_prompt")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                pending.request(&v, q.trim().to_owned());
+                // Cancelled requests may never receive a response. Bound the
+                // prompts retained while streaming even a very large journal.
+                if pending.entries.len() > RECOVERY_LAST_LINES {
+                    pending.entries.pop_first();
                 }
             }
             "ai_response" => {
-                if let Some(ans) = v.get("text").and_then(serde_json::Value::as_str) {
-                    if !ans.trim().is_empty() {
-                        let q = pending_question.take().unwrap_or_default();
+                if let (Some(q), Some(ans)) = (
+                    pending.response(&v),
+                    v.get("text").and_then(serde_json::Value::as_str),
+                ) {
+                    if !q.is_empty() && !ans.trim().is_empty() {
                         last_qa = Some((q, ans.trim().to_string()));
                     }
                 }
             }
             _ => {}
         }
-    }
-
-    if !has_start || has_stop || has_summary {
-        return None;
     }
 
     let started = started_unix_ms?;
@@ -205,7 +191,7 @@ pub(crate) fn parse_unfinished(path: &Path) -> Option<UnfinishedSession> {
         started_unix_ms: started,
         last_lines: last_lines.into_iter().collect(),
         last_qa,
-        summary,
+        summary: None,
     })
 }
 

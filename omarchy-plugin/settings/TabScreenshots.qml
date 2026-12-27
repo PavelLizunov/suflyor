@@ -27,7 +27,8 @@ Column {
   readonly property bool strataBusy: win ? win.prop("strata-busy", false) : false
   readonly property bool builtinBusy: win ? (win.prop("local-ai-installing", false)
     || win.prop("quality-downloading", false) || win.prop("model-switching", false)
-    || win.prop("vision12b-downloading", false) || win.prop("engine-updating", false)) : false
+    || win.prop("vision12b-downloading", false) || win.prop("engine-updating", false)
+    || win.prop("model-speed-running", false)) : false
   readonly property bool authBusy: win ? win.prop("codex-auth-busy", false) : false
   readonly property bool modelsBusy: win ? win.prop("codex-models-busy", false) : false
   readonly property string loginUrl: win ? win.prop("codex-login-url", "") : ""
@@ -194,11 +195,11 @@ Column {
     }
     C.SettingsCaption {
       visible: root.provider === 4
-      text: root.service ? root.service.tr("Screenshots use the OpenAI API connection and model set in AI providers. The answer and screenshot models stay independent.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both.", []) : ""
     }
     C.SettingsCaption {
       visible: root.provider === 5
-      text: root.service ? root.service.tr("Screenshots use the Anthropic API connection and model set in AI providers. The answer and screenshot models stay independent.", []) : ""
+      text: root.service ? root.service.tr("Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both.", []) : ""
     }
     C.WrapBlock {
       visible: root.provider === 6

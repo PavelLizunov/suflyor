@@ -18,7 +18,6 @@ Item {
     const flickable = scroll.contentItem as Flickable
     if (flickable) flickable.contentY = 0
   }
-  readonly property bool macos: false
   readonly property int pageInset: Commons.Style.space(20)
   readonly property int scrollGutter: Commons.Style.space(14)
   readonly property bool builtinBusy: win ? win.prop("local-ai-installing", false)

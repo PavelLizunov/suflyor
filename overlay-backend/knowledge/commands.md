@@ -62,7 +62,7 @@ Parser: split on `\n## `.
 - `helm install NAME chart -n NAMESPACE` — deploy
 - `helm install NAME chart -f values.yaml --set key=val`
 - `helm upgrade NAME chart -f values.yaml`
-- `helm upgrade --install NAME chart` — atomic create-or-update
+- `helm upgrade --install NAME chart` — upgrade an existing release or install a new one. In Helm 3, add `--atomic` to roll back a failed upgrade or remove a failed installation.
 - `helm list -A` — all releases
 - `helm history NAME` — past revisions
 - `helm rollback NAME 3` — revert to revision
@@ -858,7 +858,7 @@ Parser: split on `\n## `.
 - `crictl logs CONTAINER`
 - `crictl exec -it CONTAINER bash`
 - `crictl images`
-- `crictl rmi unused` — remove unused
+- `crictl rmi --prune` — remove unused images
 
 ## podman
 - `podman run --rm -it alpine sh`
@@ -913,7 +913,7 @@ Parser: split on `\n## `.
 - `chronyc burst 4/4` — quick re-sync
 
 ## kubectl-advanced
-- `kubectl get pod -o jsonpath='{.status.phase}'`
+- `kubectl get pods -o jsonpath='{.items[*].status.phase}'` — list Pod phases
 - `kubectl get pods -o jsonpath='{range .items[*]}{.metadata.name}{"\t"}{.status.phase}{"\n"}{end}'`
 - `kubectl get pods --field-selector=status.phase!=Running`
 - `kubectl scale deployment/X --replicas=5`

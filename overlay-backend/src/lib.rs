@@ -1,21 +1,14 @@
-//! Tauri-free backend crate. See `Cargo.toml` for the migration
-//! rationale. All 7 modules below were audited (Phase A2 agent run)
-//! to have zero `tauri::*` imports and no Tauri-specific public-fn
-//! parameters. They move verbatim from `src-tauri/src/` to this
-//! crate's `src/`.
+//! Suflyor's UI-independent backend for audio, speech, AI and session storage.
+//! It has no Tauri dependency.
 
 pub mod ai;
 #[cfg(windows)]
 pub mod audio;
-// macOS seam: real microphone capture on the default input through the tiny
-// AVAudioEngine bridge (native/macos/mic_capture.m). System audio stays
-// unsupported there — logged once as degraded, never faked.
+// macOS uses AVAudioEngine for the microphone and Core Audio for system sound.
 #[cfg(target_os = "macos")]
 #[path = "audio_macos.rs"]
 pub mod audio;
-// Remaining non-Windows seam: same public `overlay_backend::audio` surface,
-// but capture / device enumeration / recording entry points fail with
-// explicit unsupported errors (no OS calls, no fake success).
+// Linux captures both sources over PipeWire's PulseAudio interface.
 #[cfg(target_os = "linux")]
 #[path = "audio_linux.rs"]
 pub mod audio;
@@ -23,6 +16,7 @@ pub mod audio;
 #[path = "audio_unavailable.rs"]
 pub mod audio;
 pub mod audio_metrics;
+mod audio_pcm;
 #[cfg(any(windows, target_os = "macos"))]
 mod audio_probe;
 // WASAPI route-change watcher; only the Windows audio.rs consumes it.

@@ -36,11 +36,6 @@ pub fn select_conversation_lines(
 /// Auto-tile trigger discriminant. Question = sentence ends with '?'
 /// (or other question markers). Keyword = a configured tech term
 /// landed in the transcript and we want to surface relevant facts.
-///
-/// Moved from `src-tauri/src/runtime.rs` 2026-05-27 as part of
-/// Phase B2 port #2 — `build_auto_tile_prompts` consumes it and is
-/// called by 7 sites across runtime.rs + lib.rs. Re-exported from
-/// src-tauri for zero callsite churn.
 #[derive(Debug)]
 pub enum Trigger {
     /// User question detected in the transcript — pass through verbatim
@@ -332,9 +327,36 @@ fn short_question(text: &str) -> bool {
     let Some(body) = text.trim().strip_suffix('?') else {
         return false;
     };
-    let lower = body.trim().to_lowercase();
+    let lower = strip_filler_prefix(&body.trim().to_lowercase());
+    // Short product names and acronyms such as S3, IP, Go or C++ can be
+    // the only complement of an explicit question. Keep the echo filter.
+    if let Some((question, term)) = lower.split_once(char::is_whitespace) {
+        let term = term.trim();
+        if matches!(
+            question,
+            "где"
+                | "как"
+                | "зачем"
+                | "почему"
+                | "что"
+                | "какой"
+                | "когда"
+                | "where"
+                | "why"
+                | "how"
+                | "what"
+                | "when"
+                | "which"
+        ) && ((term.len() == 2
+            && term.bytes().all(|c| c.is_ascii_alphanumeric())
+            && term.bytes().any(|c| c.is_ascii_alphabetic()))
+            || matches!(term, "c++" | "c#"))
+        {
+            return true;
+        }
+    }
     matches!(
-        strip_filler_prefix(&lower).as_str(),
+        lower.as_str(),
         "почему"
             | "зачем"
             | "как"
@@ -501,22 +523,26 @@ const SENTENCE_LEADING: &[&str] = &[
     "какая ",
     "какое ",
     "какие ",
-    "какая из ",
-    "какой из ",
-    "какое из ",
-    "какие из ",
     "каково ",
     "сколько ",
     "чем ",
     "расскажи",
+    "расскажите",
     "опиши",
+    "опишите",
     "поясни",
+    "поясните",
     "объясни",
+    "объясните",
     "поделись",
+    "поделитесь",
     "приведи пример",
+    "приведи примеры",
     "приведите пример",
+    "приведите примеры",
     "допустим",
     "представь",
+    "представьте",
     "представим",
     "если у тебя",
     "если у вас",
@@ -588,9 +614,13 @@ fn is_question_clause(c_trimmed: &str) -> bool {
     }
     let lower = c_trimmed.to_lowercase();
     let stripped = strip_filler_prefix(&lower);
-    let starts_leading = SENTENCE_LEADING
-        .iter()
-        .any(|prefix| stripped.starts_with(prefix));
+    let starts_leading = SENTENCE_LEADING.iter().any(|&prefix| {
+        stripped.strip_prefix(prefix).is_some_and(|suffix| {
+            // Some entries already contain a trailing space or comma. A bare
+            // request verb must also end on a word boundary (объясни ≠ объяснили).
+            prefix.ends_with([' ', ',']) || !suffix.starts_with(char::is_alphanumeric)
+        })
+    });
 
     if starts_leading || short_question(c_trimmed) {
         return true;
@@ -629,9 +659,6 @@ pub fn extract_question_candidate(text: &str) -> Option<String> {
     let clauses = split_clauses(trimmed);
     for clause in clauses.into_iter().rev() {
         let c_trimmed = clause.trim();
-        if c_trimmed.is_empty() {
-            continue;
-        }
         if is_question_clause(c_trimmed) {
             return Some(c_trimmed.to_string());
         }
@@ -642,13 +669,12 @@ pub fn extract_question_candidate(text: &str) -> Option<String> {
 
 /// Auto-tile trigger detector. Returns `Some(Trigger)` if the
 /// transcript line looks like a question OR contains a configured
-/// keyword. Moved from src-tauri Phase E4 so both binaries share
-/// detection rules.
+/// keyword. The ordinary and per-utterance modes share the speech filter.
 ///
 /// Pattern recognition:
 /// 1. Question extraction via candidate clause detection.
 /// 2. Keyword match against `keyword_list` (whitespace-split,
-///    case-insensitive, whole-word via alphanumeric tokenization).
+///    case-insensitive, whole words including literal internal punctuation).
 #[must_use]
 pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
     let trimmed = text.trim();
@@ -677,7 +703,16 @@ pub fn detect_trigger(text: &str, keyword_list: &str) -> Option<Trigger> {
         // capitalized Russian keyword could never match; to_lowercase covers
         // ASCII + Unicode.
         let kw_lower = kw.to_lowercase();
-        if tokens.contains(kw_lower.as_str()) {
+        let matched = if kw_lower.chars().all(char::is_alphanumeric) {
+            tokens.contains(kw_lower.as_str())
+        } else {
+            kw_lower.chars().any(char::is_alphanumeric)
+                && lower.match_indices(kw_lower.as_str()).any(|(i, word)| {
+                    !lower[..i].ends_with(char::is_alphanumeric)
+                        && !lower[i + word.len()..].starts_with(char::is_alphanumeric)
+                })
+        };
+        if matched {
             return Some(Trigger::Keyword(kw.to_string(), trimmed.to_string()));
         }
     }
@@ -729,6 +764,59 @@ mod tests {
             "!!!",
             "Когда-то мы уже встречались",
             "Сравнивали эти базы",
+        ] {
+            assert!(detect_trigger(text, "").is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn keywords_keep_internal_punctuation_and_word_boundaries() {
+        let defaults = crate::config::Config::defaults().trigger_keywords;
+        let line = "Перенесли задачи в APP-SERVICE вчера.";
+        assert!(
+            matches!(detect_trigger(line, &defaults), Some(Trigger::Keyword(k, full))
+            if k == "app-service" && full == line)
+        );
+        for line in [
+            "Вчера использовали preapp-service.",
+            "Вчера использовали app-service2.",
+            "Вчера использовали app service.",
+        ] {
+            assert!(detect_trigger(line, "app-service").is_none(), "{line}");
+        }
+        assert!(
+            matches!(detect_trigger("Выбрали C++ сегодня.", "C++"), Some(Trigger::Keyword(k, _)) if k == "C++")
+        );
+        assert!(matches!(
+            detect_trigger("Выбрали (база-данных) сегодня.", "БАЗА-ДАННЫХ"),
+            Some(Trigger::Keyword(..))
+        ));
+    }
+
+    #[test]
+    fn short_technical_questions_and_requests_exclude_statements_and_noise() {
+        for text in [
+            "Где S3?",
+            "А где IP?",
+            "Зачем C++?",
+            "Why Go?",
+            "Объясни причину задержки",
+            "Объясните, откуда задержка",
+        ] {
+            assert!(looks_like_real_speech(text), "{text}");
+            assert!(
+                matches!(detect_trigger(text, "s3"), Some(Trigger::Question(q)) if q == text),
+                "{text}"
+            );
+        }
+        for text in [
+            "S3?",
+            "S3 S3?",
+            "Где ??",
+            "угу угу?",
+            "Объяснили причину задержки.",
+            "Пояснили сразу всем.",
+            "Представьтесь перед разговором.",
         ] {
             assert!(detect_trigger(text, "").is_none(), "{text}");
         }

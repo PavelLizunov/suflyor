@@ -258,11 +258,14 @@ async fn inspect_completion(
     if !status.is_success() {
         return Err(CompatibleHttpStatus(status.as_u16()).into());
     }
+    let value: Value = resp
+        .json()
+        .await
+        .map_err(|_| anyhow!("Invalid AI completion"))?;
+    let (text, _) = provider::parse_completion(endpoint.protocol, &value, 0.0)?;
     if !require_answer {
         return Ok(format!("HTTP {}", status.as_u16()));
     }
-    let value: Value = resp.json().await.context("parse completion")?;
-    let (text, _) = provider::parse_completion(endpoint.protocol, &value, 0.0);
     crate::local_ai::meaningful_reply_text(&text).ok_or_else(|| anyhow!("no visible answer"))
 }
 

@@ -11,11 +11,11 @@
 //! - Runs on a detached tokio task as background work in the shared AI queue,
 //!   so a live F9 answer is admitted first — the namer can never starve the
 //!   user's real question.
-//! - Fires exactly once per session (the `session_name_requested` latch); every
-//!   later call is a cheap no-op under one lock.
+//! - Attempts the initial title once, then refreshes an existing title after
+//!   enough new lines, elapsed time and a pause in speech.
 //! - The result is dropped if the session changed while the model was thinking
 //!   (generation guard), so a slow title can't land on the NEXT session.
-//! - On any error (local down, empty reply) the session simply stays unnamed.
+//! - A failed refresh leaves the previous title in place.
 
 use crate::runtime_state::{lock, SharedSlintRuntime};
 use overlay_backend::ai::{self, ChatMessage, MessageContent};
@@ -158,7 +158,7 @@ pub fn maybe_spawn_namer(rt: &SharedSlintRuntime, cfg: &SharedConfig, now_ms: u1
                 match result {
                     Some(name) => {
                         eprintln!(
-                            "[session-namer] {}: {name}",
+                            "[session-namer] {}",
                             if regen { "re-named" } else { "auto-named" }
                         );
                         s.session_name = Some(name.clone());

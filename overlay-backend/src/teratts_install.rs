@@ -3,7 +3,7 @@
 //! The model is ~370 MiB of ONNX graphs + voice styles and is NEVER packaged
 //! in the NSIS installer — it downloads on demand from the immutable upstream
 //! URL (`huggingface.co/TeraSpace/TeraTTSv2/resolve/<revision>/<path>`) into
-//! `%APPDATA%\suflyor\tts\teratts-v2-<revision>`.
+//! the active speech model directory, including a configured model disk.
 //!
 //! The manifest is the SAME JSON the `suflyor-teratts` sidecar compiles in
 //! (`suflyor-teratts/manifest/teratts-v2.json`), so installer and runtime can
@@ -14,8 +14,9 @@
 //! Flow (mirrors `tts_install`/`diar_install`): stage into
 //! `<release>.staging` (resumable — a file that already verifies is skipped),
 //! poll `cancel` between files, write the `manifest.json` publish marker, then
-//! ONE `fs::rename` publishes the whole directory. Any failure or cancel wipes
-//! the staging dir, so a half-written model can never masquerade as installed.
+//! one rename publishes the whole directory. Cleanup is best effort on
+//! cancellation and download errors. A failed directory or marker write
+//! can leave staged files that will be reverified on the next attempt.
 //!
 //! Self-heal: on Windows `fs::rename` cannot replace an existing directory,
 //! so a broken release (missing marker, corrupt/short files, junk left by an
@@ -95,24 +96,31 @@ pub fn manifest_from_json(raw: &str) -> Result<Manifest> {
     Ok(manifest)
 }
 
-/// `%APPDATA%\suflyor\tts\teratts-v2-<revision>` — the immutable release dir.
+/// Immutable versioned directory under the active speech model root.
 #[must_use]
 pub fn release_dir() -> Option<PathBuf> {
     let manifest = manifest().ok()?;
-    crate::paths::speech_model_dir("tts")
-        .map(|dir| dir.join(format!("teratts-v2-{}", manifest.revision)))
+    crate::tts_install::tts_dir().map(|dir| dir.join(format!("teratts-v2-{}", manifest.revision)))
 }
 
 /// Installed-state shown in Settings (before/without running the sidecar).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TeraInstalled {
-    /// No release dir or marker.
+    /// No release directory.
     Missing,
     /// Release dir exists but is incomplete (interrupted publish is
     /// impossible — the marker is written last — so this means manual damage).
     Broken,
-    /// Marker + every manifest file at its pinned size.
+    /// Marker, expected file sizes, verified small assets and no known load failure.
     Ready,
+}
+
+// A load failure must offer repair even for an ONNX graph of the right size.
+// Recheck the large graphs only on the installer worker, never in Settings.
+static RECHECK_AFTER_LOAD_FAILURE: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn request_recheck() {
+    RECHECK_AFTER_LOAD_FAILURE.store(true, Ordering::Release);
 }
 
 #[must_use]
@@ -120,6 +128,13 @@ pub fn installed_state() -> TeraInstalled {
     let (Some(manifest), Some(dir)) = (manifest().ok(), release_dir()) else {
         return TeraInstalled::Missing;
     };
+    if RECHECK_AFTER_LOAD_FAILURE.load(Ordering::Acquire) && dir.exists() {
+        return TeraInstalled::Broken;
+    }
+    installed_state_in(&manifest, &dir)
+}
+
+fn installed_state_in(manifest: &Manifest, dir: &Path) -> TeraInstalled {
     if !dir.join(MARKER).is_file() {
         return if dir.exists() {
             TeraInstalled::Broken
@@ -127,19 +142,22 @@ pub fn installed_state() -> TeraInstalled {
             TeraInstalled::Missing
         };
     }
-    match check_dir(&manifest, &dir) {
+    match check_dir(manifest, dir) {
         Ok(()) => TeraInstalled::Ready,
         Err(_) => TeraInstalled::Broken,
     }
 }
 
-/// Every manifest entry exists at its pinned size (cheap; hashes were checked
-/// at install time).
+/// Check metadata for large graphs and verify small assets, including the
+/// Unicode index. The pinned small assets together are under one MiB.
 pub fn check_dir(manifest: &Manifest, dir: &Path) -> Result<()> {
     for entry in &manifest.files {
         let path = dir.join(&entry.path);
         let meta =
             std::fs::metadata(&path).map_err(|_| anyhow::anyhow!("missing {}", entry.path))?;
+        if !meta.is_file() {
+            bail!("{}: not a file", entry.path);
+        }
         if meta.len() != entry.size {
             bail!(
                 "{}: size {} != pinned {}",
@@ -147,6 +165,9 @@ pub fn check_dir(manifest: &Manifest, dir: &Path) -> Result<()> {
                 meta.len(),
                 entry.size
             );
+        }
+        if entry.size <= 512 * 1024 {
+            verify_file(entry, &path)?;
         }
     }
     Ok(())
@@ -175,12 +196,19 @@ pub enum TeraProgress {
 /// or failed install leaves no partial release dir.
 pub fn install(cancel: &AtomicBool, on: &dyn Fn(TeraProgress)) -> Result<()> {
     let manifest = manifest()?;
-    let root = crate::paths::data_root()
-        .map(|d| d.join("tts"))
-        .context("APPDATA not set — no tts dir")?;
-    install_with(&manifest, &root, cancel, on, &|url, dest| {
-        crate::download::curl_download(url, dest).with_context(|| format!("download {url}"))
-    })
+    let root = crate::tts_install::tts_dir().context("speech model directory unavailable")?;
+    install_with(
+        &manifest,
+        &root,
+        cancel,
+        &|progress| {
+            if progress == TeraProgress::Installed {
+                RECHECK_AFTER_LOAD_FAILURE.store(false, Ordering::Release);
+            }
+            on(progress);
+        },
+        &|url, dest| crate::download::curl_download(url, dest).context("download Tera asset"),
+    )
 }
 
 /// Testable core of [`install`]: the downloader is injected so hermetic tests
@@ -193,9 +221,27 @@ pub fn install_with(
     download: &dyn Fn(&str, &Path) -> Result<()>,
 ) -> Result<()> {
     let release = tts_root.join(format!("teratts-v2-{}", manifest.revision));
-    if release.join(MARKER).is_file() && check_dir(manifest, &release).is_ok() {
-        on(TeraProgress::Installed);
-        return Ok(());
+    let verify = |entry: &ManifestFile, path: &Path| {
+        on(TeraProgress::Verifying {
+            file: entry.path.clone(),
+        });
+        verify_file(entry, path)
+    };
+    if release.join(MARKER).is_file() {
+        let mut valid = true;
+        for entry in &manifest.files {
+            if cancel.load(Ordering::Acquire) {
+                bail!("отменено");
+            }
+            if verify(entry, &release.join(&entry.path)).is_err() {
+                valid = false;
+                break;
+            }
+        }
+        if valid {
+            on(TeraProgress::Installed);
+            return Ok(());
+        }
     }
     std::fs::create_dir_all(tts_root).with_context(|| format!("create {}", tts_root.display()))?;
 
@@ -210,7 +256,7 @@ pub fn install_with(
             bail!("отменено");
         }
         let staged = staging.join(&entry.path);
-        if staged.is_file() && verify_file(entry, &staged).is_ok() {
+        if staged.is_file() && verify(entry, &staged).is_ok() {
             continue;
         }
         on(TeraProgress::Downloading {
@@ -224,11 +270,8 @@ pub fn install_with(
         }
         let url = manifest.url_for(entry);
         let partial = staging.join(format!("{}.part", entry.path));
-        if let Some(parent) = partial.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let result = download(&url, &partial)
-            .and_then(|()| verify_file(entry, &partial))
+            .and_then(|()| verify(entry, &partial))
             .and_then(|()| {
                 std::fs::rename(&partial, &staged).with_context(|| format!("stage {}", entry.path))
             });
@@ -237,9 +280,6 @@ pub fn install_with(
             wipe_staging(&staging);
             return Err(e);
         }
-        on(TeraProgress::Verifying {
-            file: entry.path.clone(),
-        });
     }
 
     if cancel.load(Ordering::Acquire) {
@@ -396,7 +436,7 @@ pub fn verify_file(entry: &ManifestFile, path: &Path) -> Result<()> {
     if let Some(expected) = &entry.sha256 {
         use sha2::Digest as _;
         let mut hasher = sha2::Sha256::new();
-        let mut buf = vec![0u8; 1024 * 1024];
+        let mut buf = vec![0u8; entry.size.clamp(1, 1024 * 1024) as usize];
         loop {
             let n = file
                 .read(&mut buf)
@@ -416,7 +456,7 @@ pub fn verify_file(entry: &ManifestFile, path: &Path) -> Result<()> {
         use sha1::Digest as _;
         let mut hasher = sha1::Sha1::new();
         hasher.update(format!("blob {}\0", entry.size).as_bytes());
-        let mut buf = vec![0u8; 1024 * 1024];
+        let mut buf = vec![0u8; entry.size.clamp(1, 1024 * 1024) as usize];
         loop {
             let n = file
                 .read(&mut buf)
@@ -616,14 +656,21 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         let downloader = |_url: &str, dest: &Path| -> Result<()> {
-            std::fs::write(dest, b"WRONG")?;
+            std::fs::write(dest, b"abd")?;
             Ok(())
         };
-        let err = install_with(&manifest, root.path(), &cancel, &|_| {}, &downloader).unwrap_err();
-        let chain = format!("{err:#}");
+        let events = std::cell::RefCell::new(Vec::new());
+        let err = install_with(
+            &manifest,
+            root.path(),
+            &cancel,
+            &|event| events.borrow_mut().push(event),
+            &downloader,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("SHA-256 mismatch"));
         assert!(
-            chain.contains("SHA-256 mismatch") || chain.contains("size"),
-            "{chain}"
+            matches!(events.borrow().last(), Some(TeraProgress::Verifying { file }) if file == "models/a.onnx")
         );
         assert!(!root
             .path()
@@ -703,20 +750,49 @@ mod tests {
 
     #[test]
     fn installed_state_tracks_marker_and_files() {
-        assert_eq!(installed_state_for_missing_dir(), TeraInstalled::Missing);
+        let root = tempfile::tempdir().unwrap();
+        let manifest = tiny_manifest();
+        let release = release_path(root.path(), &manifest);
+        let state = || installed_state_in(&manifest, &release);
+        assert_eq!(state(), TeraInstalled::Missing);
+        std::fs::create_dir(&release).unwrap();
+        assert_eq!(state(), TeraInstalled::Broken);
+        write_test_files(&release);
+        assert_eq!(state(), TeraInstalled::Broken);
+        std::fs::write(release.join(MARKER), "{}").unwrap();
+        assert_eq!(state(), TeraInstalled::Ready);
+        std::fs::remove_file(release.join("models/a.onnx")).unwrap();
+        assert_eq!(state(), TeraInstalled::Broken);
     }
 
-    /// `installed_state` reads the real APPDATA; keep the unit assertion on
-    /// the pure pieces instead: a dir without a marker is Broken when it
-    /// exists, Missing when it does not.
-    fn installed_state_for_missing_dir() -> TeraInstalled {
-        let dir = tempfile::tempdir().unwrap();
+    #[test]
+    fn same_size_damage_enables_repair_and_reinstall_checks_digests() {
+        let root = tempfile::tempdir().unwrap();
         let manifest = tiny_manifest();
-        if dir.path().join(MARKER).is_file() {
-            return TeraInstalled::Broken;
+        let release = release_path(root.path(), &manifest);
+        write_test_files(&release);
+        std::fs::write(release.join(MARKER), "{}").unwrap();
+        for relative in ["models/a.onnx", "index.json"] {
+            let asset = release.join(relative);
+            std::fs::write(&asset, b"abd").unwrap();
+            assert_eq!(
+                installed_state_in(&manifest, &release),
+                TeraInstalled::Broken
+            );
+            install_with(
+                &manifest,
+                root.path(),
+                &AtomicBool::new(false),
+                &|_| {},
+                &ok_downloader,
+            )
+            .unwrap();
+            assert_eq!(std::fs::read(asset).unwrap(), b"abc");
+            assert_eq!(
+                installed_state_in(&manifest, &release),
+                TeraInstalled::Ready
+            );
         }
-        let _ = check_dir(&manifest, dir.path());
-        TeraInstalled::Missing
     }
 
     // ===== Self-heal (broken release quarantine) =====
@@ -801,8 +877,6 @@ mod tests {
         quarantine_broken_release(root.path(), &release, &manifest.revision).unwrap();
         let quarantined = quarantine_dirs(root.path());
         assert_eq!(quarantined.len(), 2, "{quarantined:?}");
-        let unique: std::collections::BTreeSet<_> = quarantined.iter().collect();
-        assert_eq!(unique.len(), 2, "quarantine names must not collide");
 
         // A release path outside the managed root must never be touched.
         let outside_root = tempfile::tempdir().unwrap();

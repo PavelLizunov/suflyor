@@ -30,22 +30,22 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 static INSTALL_BUSY: AtomicBool = AtomicBool::new(false);
 
-struct InstallGuard;
+pub(crate) struct InstallGuard<'a>(&'a AtomicBool);
 
-impl Drop for InstallGuard {
+impl Drop for InstallGuard<'_> {
     fn drop(&mut self) {
-        INSTALL_BUSY.store(false, Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
-fn try_acquire_install() -> Result<InstallGuard> {
-    if INSTALL_BUSY
+pub(crate) fn try_acquire_install(busy: &AtomicBool) -> Result<InstallGuard<'_>> {
+    if busy
         .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
         .is_err()
     {
         bail!("установка моделей уже выполняется");
     }
-    Ok(InstallGuard)
+    Ok(InstallGuard(busy))
 }
 
 /// A downloadable diarization model.
@@ -195,7 +195,7 @@ fn sentinel_valid(root: &Path) -> bool {
 pub fn install_models(cancel: &AtomicBool, on: &dyn Fn(DiarProgress)) -> Result<()> {
     // Both Settings and the transcript can start this operation. Serialize at
     // the filesystem boundary so they cannot race on shared staging files.
-    let _guard = try_acquire_install()?;
+    let _guard = try_acquire_install(&INSTALL_BUSY)?;
     let root = diar_dir().context("APPDATA not set — no diar dir")?;
     install_models_in(&root, cancel, on)
 }
@@ -276,8 +276,8 @@ fn install_one(m: &DiarModel, root: &Path, on: &dyn Fn(DiarProgress)) -> Result<
     curl_download(m.url, &tmp).with_context(|| format!("download {}", m.label))?;
 
     on(DiarProgress::Verifying(m.label.to_string()));
-    // A failed verify leaves the `.download` temp, which clean_stale sweeps on the
-    // next run (it is never read by the readiness check).
+    // A digest mismatch triggers immediate deletion. If a read or removal
+    // fails, clean_stale retries cleanup on the next run.
     verify_sha256(&tmp, m.sha256, m.label)?;
 
     if m.archive {
@@ -425,9 +425,9 @@ mod tests {
                 m.label
             );
         }
-        // Diarization needs BOTH: exactly one archive (seg) + one raw onnx (emb).
-        assert_eq!(DIAR_MODELS.iter().filter(|m| m.archive).count(), 1);
-        assert_eq!(DIAR_MODELS.iter().filter(|m| !m.archive).count(), 1);
+        assert_eq!(DIAR_MODELS.len(), 2);
+        assert!(DIAR_MODELS[0].archive);
+        assert!(!DIAR_MODELS[1].archive);
         // The public path getters index [0]=seg, [1]=emb — pin that layout.
         assert!(DIAR_MODELS[0].marker.ends_with("/model.onnx"));
         assert_eq!(DIAR_MODELS[1].marker, DIAR_MODELS[1].filename);
@@ -476,6 +476,8 @@ mod tests {
         )
         .unwrap();
         force_emb_marker(tmp.path());
+        write_sentinel(tmp.path()).unwrap();
+        assert!(sentinel_valid(tmp.path()));
         assert!(!models_installed_in(tmp.path()));
         // clean_stale wipes the staging shell; the live tree is untouched.
         clean_stale(tmp.path());
@@ -578,10 +580,12 @@ mod tests {
 
     #[test]
     fn install_guard_allows_only_one_writer() {
-        let first = try_acquire_install().unwrap();
-        assert!(try_acquire_install().is_err());
+        let first = try_acquire_install(&INSTALL_BUSY).unwrap();
+        assert!(try_acquire_install(&INSTALL_BUSY).is_err());
+        let other = AtomicBool::new(false);
+        let _other_guard = try_acquire_install(&other).unwrap();
         drop(first);
-        assert!(try_acquire_install().is_ok());
+        assert!(try_acquire_install(&INSTALL_BUSY).is_ok());
     }
 
     #[test]

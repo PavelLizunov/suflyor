@@ -48,26 +48,9 @@ fn usage() -> &'static str {
     "usage: stt_macos_lifecycle_probe <cpu|coreml> <model-dir> <wav> <expected-substring>"
 }
 
-#[cfg(target_os = "macos")]
-fn read_pcm(path: &str) -> Result<Vec<i16>> {
-    let mut reader = hound::WavReader::open(path).context("open probe WAV")?;
-    let spec = reader.spec();
-    if spec.channels != 1
-        || spec.sample_rate != 16_000
-        || spec.bits_per_sample != 16
-        || spec.sample_format != hound::SampleFormat::Int
-    {
-        bail!("probe WAV must be 16 kHz mono signed 16-bit PCM");
-    }
-    let samples = reader
-        .samples::<i16>()
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .context("decode probe WAV")?;
-    if samples.is_empty() {
-        bail!("probe WAV is empty");
-    }
-    Ok(samples)
-}
+#[cfg(any(target_os = "macos", test))]
+#[path = "support/stt_wav.rs"]
+mod stt_wav;
 
 #[cfg(target_os = "macos")]
 async fn phase(name: &str) -> Result<()> {
@@ -168,7 +151,7 @@ async fn main() -> Result<()> {
         _ => bail!(usage()),
     };
 
-    let pcm = read_pcm(&wav)?;
+    let pcm = stt_wav::read_pcm(&wav)?;
     let backend = SttBackendCfg::Gigaam { model_dir };
     overlay_backend::stt::configure_gigaam_accelerator(use_coreml);
     overlay_backend::stt::reset_gigaam_cache();

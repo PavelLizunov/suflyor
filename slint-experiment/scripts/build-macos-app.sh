@@ -68,7 +68,7 @@ swift build --package-path "$mlx_root" -c release --disable-automatic-resolution
 mlx_bin_dir="$(swift build --package-path "$mlx_root" -c release \
   --disable-automatic-resolution --jobs 2 --show-bin-path)"
 mlx_binary="$mlx_bin_dir/suflyor-mlx"
-mlx_metallib="$($mlx_root/Scripts/build-metallib.sh release)"
+mlx_metallib="$("$mlx_root/Scripts/build-metallib.sh" release)"
 
 for executable in "$binary" "$sidecar_binary" "$tera_binary" "$mlx_binary"; do
   if [[ ! -x "$executable" ]]; then

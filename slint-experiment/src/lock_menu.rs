@@ -1,4 +1,4 @@
-//! Per-open focus state for the native lock-mode drop-down.
+//! Per-open focus state for the lock-mode and notification-area menus.
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 enum Phase {
@@ -158,9 +158,14 @@ mod tests {
         let mut state = FocusState::default();
         let first = state.begin_open();
         let second = state.begin_open();
+        assert!(!state.is_current_open(first));
+        assert!(state.is_current_open(second));
         assert!(!state.mark_revealed(first));
         assert!(state.mark_revealed(second));
         assert!(!state.arm(first));
         assert!(state.arm(second));
+        state.close();
+        assert!(!state.is_current_open(second));
+        assert!(!state.arm(second));
     }
 }

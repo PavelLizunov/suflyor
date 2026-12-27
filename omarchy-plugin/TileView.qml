@@ -65,42 +65,6 @@ Item {
                      : Math.max(0.65, Math.min(0.8, Commons.Color.accent.hslLightness)), 1)
   }
 
-  // Polling sends mark-only edits too; only those must keep the editor/anchor.
-  // An identical payload can still be an explicit model replacement (e.g. a
-  // repeated answer), and must run Slint's `changed blocks` stale-state guard.
-  readonly property var blocks: p("blocks", [])
-  property var previousBlocks: null
-  property string previousBlockContent: ""
-  property string previousBlockPayload: ""
-  property bool initialized: false
-  // set() advances the window revision. Defer writes until the blocks binding
-  // has settled, otherwise resetting an editor feeds back into that binding.
-  onBlocksChanged: Qt.callLater(root.resetBlockState)
-  function resetBlockState() {
-    var nextBlocks = root.blocks
-    if (nextBlocks === previousBlocks) return
-    previousBlocks = nextBlocks
-    var content = JSON.stringify(nextBlocks.map(function(block) {
-      return { kind: block.kind, text: block.text, display: block["display-text"], lang: block.lang }
-    }))
-    var payload = JSON.stringify(nextBlocks)
-    var markOnly = content === previousBlockContent && payload !== previousBlockPayload
-    previousBlockContent = content
-    previousBlockPayload = payload
-    if (!initialized || markOnly) return
-    root.set("copied-block-index", -1)
-    root.set("marked-count", 0)
-    root.set("mark-anchor", -1)
-    root.set("capture-block-index", -1)
-    root.set("capture-text", "")
-    root.set("capture-pending", false)
-    root.set("select-mode", false)
-  }
-  Component.onCompleted: {
-    root.resetBlockState()
-    initialized = true
-  }
-
   implicitWidth: Commons.Style.space(460)
   implicitHeight: Commons.Style.space(360)
   Accessible.name: root.service ? root.service.tr("tile", []) : ""

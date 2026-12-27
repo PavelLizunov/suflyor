@@ -6,7 +6,7 @@ use crate::audio::{AudioSource, TranscriptLine};
 /// with headroom for the system prompt + response.
 pub(super) const SUMMARY_INPUT_BUDGET_CLOUD_CHARS: usize = 24_000;
 /// Conservative map slice for local llama.cpp. Direct routing uses the exact
-/// tokenizer count and the active 32k/64k/96k prep context instead.
+/// tokenizer count and the active preparation context instead.
 pub(super) const SUMMARY_INPUT_BUDGET_LOCAL_CHARS: usize = 12_000;
 /// Response cap — five structured sections for a long meeting need more
 /// room than the debrief's 3 bullets.
@@ -17,35 +17,6 @@ pub(super) const SUMMARY_MIN_LINES: usize = 2;
 /// needs less room than the final five-section summary.
 pub(super) const SUMMARY_PARTIAL_MAX_TOKENS: u32 = 700;
 pub(super) const SUMMARY_CONTEXT_RESERVE_TOKENS: u64 = 256;
-
-pub(super) fn managed_summary_context(
-    is_local: bool,
-    base_url: &str,
-    local_recipe: Option<&str>,
-    ownership: crate::config::LocalServerOwnership,
-    prefer_quality: bool,
-    context_config: &str,
-) -> Option<u32> {
-    if ownership == crate::config::LocalServerOwnership::External {
-        return None;
-    }
-    let is_external = local_recipe
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .is_some_and(
-            |recipe_id| match crate::local_ai::catalog::active_catalog_engine_for_recipe(recipe_id)
-            {
-                Some(crate::local_ai::catalog::EngineId::LlamaCpp) => false,
-                Some(_) => true,
-                None => recipe_id.starts_with("maya-") || recipe_id.starts_with("plinth-"),
-            },
-        );
-    (is_local && !is_external && crate::local_ai::is_managed_llama_endpoint(base_url)).then(|| {
-        let profile = crate::local_ai::current_server_profile(prefer_quality);
-        crate::local_ai::LocalContextPreset::from_config(context_config)
-            .context_tokens(profile, true)
-    })
-}
 
 pub(super) fn prompt_fits_context(
     prompt_tokens: u64,

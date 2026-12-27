@@ -1,14 +1,9 @@
 //! Shared application state for the multi-window overlay-host.
 //!
 //! Single `Arc<Mutex<AppState>>` shared across overlay, tile, settings,
-//! and replay windows (per migration plan Phase 1). Each window's
+//! and replay windows. Each window's
 //! callbacks borrow the mutex briefly to mutate, then notify Slint
 //! windows via setters from the UI thread.
-//!
-//! For Day 2 (skeleton) this struct only carries a few counters to
-//! prove the cross-window state-sharing pipeline. Phases 2-5 will
-//! add: tile registry, current session, user config, language,
-//! palette state, etc.
 
 use std::sync::{Arc, Mutex};
 
@@ -23,10 +18,7 @@ pub struct AppState {
     /// True when the overlay should be hidden from screen capture.
     /// Wired to settings stealth toggle (WDA_EXCLUDEFROMCAPTURE).
     pub stealth: bool,
-    /// True while the mic chip is in active mode. Drives the 3-second
-    /// WASAPI probe via `audio::record_mic_blocking` in overlay_host.rs.
-    /// Phase B2 continuous-capture wiring will keep this flag with the
-    /// same semantics (active = capture pipeline running).
+    /// The bar's microphone chip is active while microphone input is unmuted.
     pub mic_active: bool,
     /// True while the sys chip is in active mode. Drives the 3-second
     /// WASAPI loopback probe via `audio::record_sys_blocking`.
@@ -42,14 +34,9 @@ pub struct AppState {
     pub session_secs: u64,
     /// Cumulative session cost in USD.
     pub cost_usd: f64,
-    /// True while a record_mic_blocking probe is running. Set on
-    /// click-ON, cleared in the post-result invoke_from_event_loop
-    /// closure. Re-entry guard so rapid double-click doesn't spawn
-    /// concurrent WASAPI captures fighting for the same device.
-    /// Caught by review-agent 2026-05-27.
+    /// Legacy microphone probe flag retained for source compatibility.
     pub mic_probe_in_flight: bool,
-    /// Same as mic_probe_in_flight but for the sys chip's loopback
-    /// probe (record_sys_blocking).
+    /// Prevent overlapping loopback probes from the system audio chip.
     pub sys_probe_in_flight: bool,
     /// Live local-AI server child processes (llama-server, whisper-server)
     /// launched by the in-app installer. Tracked so they can be killed on
@@ -500,14 +487,12 @@ mod tests {
         assert_eq!(r4.preview, "");
     }
 
-    /// Table-driven check that classify_ai_error never leaks the raw
-    /// URL / IP / token from a reqwest error string. Each entry is
-    /// (error-substring, expected-category, must-NOT-appear-in-output).
+    /// Each raw error, even with a URL or token, must yield the exact safe category.
     #[test]
     fn classify_ai_error_table() {
         let cases: &[(&str, &str)] = &[
             (
-                "error sending request for url (http://192.168.0.142:18902/v1/chat/completions): operation timed out",
+                "error sending request for url (http://192.0.2.1:18902/v1/chat/completions): operation timed out",
                 "AI bridge timed out",
             ),
             (
@@ -520,7 +505,11 @@ mod tests {
                 "AI bridge unreachable (connection refused)",
             ),
             (
-                "HTTP 401 Unauthorized from http://192.168.0.142:18902",
+                "HTTP 401 Unauthorized from http://192.0.2.1:18902",
+                "AI bridge rejected request (auth failure)",
+            ),
+            (
+                "HTTP 403 from https://example.invalid with Authorization: Bearer test-only",
                 "AI bridge rejected request (auth failure)",
             ),
             (
@@ -565,12 +554,6 @@ mod tests {
             assert_eq!(
                 got, *expected_category,
                 "classify_ai_error({input:?}) returned {got:?}, expected {expected_category:?}"
-            );
-            // Privacy invariant: output must never contain the raw URL,
-            // IP, port, or bearer-token-like substring from the input.
-            assert!(
-                !got.contains("192.168.") && !got.contains("http://") && !got.contains("https://"),
-                "classify output {got:?} leaks URL/IP from input {input:?}"
             );
         }
     }

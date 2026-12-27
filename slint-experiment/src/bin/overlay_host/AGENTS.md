@@ -17,14 +17,16 @@ The host orchestration layer lives under `slint-experiment/src/bin/overlay_host/
 | **Window Lifecycle & Stealth** | `window_lifecycle.rs` | `WindowRegistry`, global stealth (`STEALTH_ON`, `STEALTH_EFFECTIVE`), theme schemes (`COLOR_SCHEME`), tile opacity (`TILE_BODY_OPACITY_BITS`), off-screen window parking (`present_window_stealth_aware`). |
 | **Hotkeys & Input** | `hotkeys.rs` | Live shortcut registry and diagnostics. Editing, validation, and Hyprland dispatch live under `hotkeys/`. |
 | | `kbd_shortcuts.rs` | Per-window Winit keyboard shortcut filter (`kbd_shortcuts::install`) handling Ctrl+C/V/X/A/Z/Y for editable Slint fields. |
-| **Tile Engine** | `tile_controller.rs` | `OverlayBarBridge` (`RuntimeEvents` sink, conversation map, `handle_ai_event`), `install_streaming_tile`, wrong-tile race guard (`GenGatedEvents`), `PttStreamSink`. |
+| **Tile Engine** | `tile_controller.rs` | `OverlayBarBridge` queues manual and automatic tiles. `TileStream` delivers answers through a `TileTarget` tied to the task, meeting and window. |
 | | `tile_window.rs` | Tile presentation, HWND positioning (`pick_monitor`), HiDPI, layered transparency (`WS_EX_LAYERED`), stealth affinity, window drag/maximize, `TILE_DISPLAY_SEQ`. |
-| | `tile_ask.rs` | Main ask trigger entrypoints (`fire_f3_reask`, `fire_f6_manual_spawn`, `fire_f9_ask`, `fire_ptt_ask`). Prompt assembly and AI stream initiation. |
+| | `tile_ask.rs` | Main ask trigger entrypoints (`fire_f3_reask`, `fire_f6_manual_spawn`, `fire_f9_ask`). Prompt assembly and AI stream initiation. |
 | | `tile_routes.rs` | Routing enums (`AskRoute`: Text, Vision, Cloud; `LiveRoute`, `live_route()` provider selector). |
-| | `tile_ptt.rs` | Push-to-talk ask stream handling, 30-second watchdog, PTT tile error notifications. |
-| | `tile_followup.rs` | Tile follow-up actions (`fire_followup_ask`, `fire_regenerate`, `wire_escalate`, `wire_voice_followup`, `VFU_TX` drain channel). |
+| | `tile_ptt.rs` | Bind the press to its meeting in `PttSession`, then transcribe and submit it through `fire_ptt_ask`. |
+| | `voice_input.rs` | Share device cleanup, the 30-second recording limit and dictation across voice inputs. |
+| | `tile_followup.rs` | `wire_answer_dialog`, `wire_voice_followup`, retry and escalation of a stored turn through `start_tile_followup`. |
 | | `tile_cost.rs` | Budget/cost cap calculation (`warn_if_over_cost_cap`), labeled transcript selection (`select_recent_labeled`). |
-| | `tile_copy.rs` | Markdown block clipboard copy formatting, transcript formatting, unit tests. |
+| | `tile_copy.rs` | Build the visible conversation for clipboard, selection and memory. |
+| | `tile_terms.rs` | Keep definitions scoped to the original meeting, question, language and term path. |
 | **Settings System** | `settings_controller.rs` | Primary settings window controller (`open_settings`), profile management, setting tab wiring, `populate_token_status()` (resets transient properties). |
 | | `settings_ai.rs` | Cloud AI & local server settings (`wire_ai_settings`), model dropdown fetch (`fetch_models`), `ModelTarget`. |
 | | `settings_stt.rs` | Speech-to-Text provider settings (`wire_stt_settings`), GigaAM GPU toggle, Whisper configuration, connection tests. |
@@ -113,30 +115,10 @@ Slint requires all window instantiation, widget property updates, and event call
 
 The tile system handles prompt dispatch, AI response streaming, conversation sequence tracking, tile positioning, and markdown rendering.
 
-```
-Hotkey / UI Trigger
-       │
-       ▼
-  tile_ask / tile_routes ────► Resolves Provider (Cloud/Local) & Prompt Context
-       │
-       ▼
-  tile_controller ───────────► Spawns Tile Window & Registers OverlayBarBridge
-       │
-       ▼
-  Async Tokio Task ───────────► Streams AI Events to handle_ai_event()
-       │
-       ▼
-  tile_window ────────────────► Renders Animated Markdown & Handles HWND Drag/Maximize
-```
-
-- **`tile_controller.rs`:** Owns `OverlayBarBridge` (implements `SlintUiBridge` and `RuntimeEvents`), `install_streaming_tile`, wrong-tile race prevention via `GenGatedEvents` generation IDs, and `PttStreamSink`.
-- **`tile_window.rs`:** Tile presentation, HWND positioning (`pick_monitor`), HiDPI scaling, layered transparency (`WS_EX_LAYERED`), stealth affinity, drag/maximize handlers, and sequence tracking (`TILE_DISPLAY_SEQ`).
-- **`tile_ask.rs`:** Entrypoints for initiating ask workflows (`fire_f3_reask`, `fire_f6_manual_spawn`, `fire_f9_ask`, `fire_ptt_ask`).
-- **`tile_routes.rs`:** `AskRoute` enum (Text, Vision, Cloud) and `LiveRoute` resolution.
-- **`tile_ptt.rs`:** Handles Push-to-Talk streams and 30-second watchdog timers.
-- **`tile_followup.rs`:** Handles follow-up prompts, re-framing (`fire_followup_ask`, `fire_regenerate`), and voice follow-up channels (`VFU_TX`).
-- **`tile_cost.rs`:** Enforces budget/token caps (`warn_if_over_cost_cap`) and selects recent labeled transcript blocks.
-- **`tile_copy.rs`:** Formats markdown text for clipboard export.
+- F3 and F6 wait for a complete reply. `ManualEvents` keeps the meeting subscription and the queue generation from the original request.
+- Automatic hints keep their original format and subscription through streaming, completion and cache hits. The UI timer reuses an existing placeholder only while the label is still open.
+- F9, screenshots, push-to-talk and follow-ups use `TileStream`. A follow-up retains the conversation and the visible prefix of the previous answer. A one-time cloud request leaves the default route unchanged.
+- Check the meeting under the runtime lock before selecting transcript context or recording costs. Clear a pending window on cancellation even when the last answer is already queued.
 
 ---
 
@@ -172,8 +154,8 @@ Settings domain controllers expose `wire_<domain>_settings()` functions called d
    Winit window HWND creation is asynchronous. Grabbing an HWND before realization returns null/invalid handles. Unconditional off-screen parking (`-32000, -32000`) ensures decorations and stealth affinity apply before the window's first visible frame.
 2. **Screen-Share Stealth Leakage (`WDA_EXCLUDEFROMCAPTURE`):**
    New windows created while stealth is active must explicitly query `global_stealth()` and set display affinity. Skipping this in any window opener causes overlay contents to leak into screen recordings.
-3. **Generation Race Guard (`GenGatedEvents`):**
-   When a user rapidly re-asks or cancels a prompt, stale stream chunks from an earlier AI task could arrive after a new tile is created. `GenGatedEvents` validates sequence numbers to drop mismatched AI response chunks.
+3. **Late replies and restored windows**
+   Stop invalidates pending meeting work immediately. Closing a tile retires its task. Restoring it creates a new window identity. Recheck those identities on the UI thread before applying queued results.
 4. **Sidecar Process Isolation Boundary:**
    `suflyor-tts` and `suflyor-teratts` sidecars MUST run in separate processes from `overlay-host` to prevent dual ONNX Runtime crashes within a single process.
 

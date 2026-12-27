@@ -137,6 +137,19 @@ pub(super) fn open_existing(path: &Path) -> rusqlite::Result<Connection> {
     Connection::open_with_flags(path, flags)
 }
 
+/// Share the same timeout and referential integrity settings across disk
+/// connections. A targeted clear must leave the journal mode untouched until
+/// its snapshot has succeeded, even for a legacy rollback-journal catalog.
+pub(super) fn configure(conn: &Connection, enable_wal: bool) -> Result<()> {
+    conn.execute_batch("PRAGMA busy_timeout = 2000; PRAGMA foreign_keys = ON;")
+        .context("set catalog pragmas")?;
+    if enable_wal {
+        conn.execute_batch("PRAGMA journal_mode = WAL;")
+            .context("enable catalog WAL")?;
+    }
+    Ok(())
+}
+
 pub(super) fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);

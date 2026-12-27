@@ -228,8 +228,9 @@ mod tests {
         assert_eq!(perf.effective_tps, Some(5.0));
     }
 
-    #[test]
-    fn newer_request_suppresses_older_or_failed_telemetry() {
+    #[tokio::test]
+    async fn newer_request_suppresses_older_or_failed_telemetry() {
+        let _guard = super::super::tests::STREAM_TEST_LOCK.lock().await;
         clear_request_perf();
         let older = begin_request();
         let newer = begin_request();

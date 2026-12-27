@@ -25,8 +25,12 @@ function Assert-LastExit([string]$Operation) {
 
 function Git-IsAncestor([string]$Commit) {
     if ($Commit -notmatch '^[0-9a-f]{40}$') { return $false }
-    & git.exe merge-base --is-ancestor $Commit origin/master 2>$null
-    return $LASTEXITCODE -eq 0
+    & git.exe merge-base --is-ancestor $Commit $masterRef 2>$null
+    if ($LASTEXITCODE -le 1 -or $Apply) { return $LASTEXITCODE -eq 0 }
+    # A preview may see commits absent locally. Check the advertised snapshot
+    # without fetching into this checkout. Unprovable ancestry means keep.
+    $ancestor = & gh.exe api "repos/$repo/compare/$Commit...$masterRef" --jq '.merge_base_commit.sha' 2>$null
+    return $LASTEXITCODE -eq 0 -and $ancestor -ceq $Commit
 }
 
 function Read-Worktrees {
@@ -41,7 +45,6 @@ function Read-Worktrees {
         if ($line -match '^worktree (.+)$') { $current.path = $Matches[1] }
         elseif ($line -match '^HEAD ([0-9a-f]{40})$') { $current.head = $Matches[1] }
         elseif ($line -match '^branch refs/heads/(.+)$') { $current.branch = $Matches[1] }
-        elseif ($line -eq 'detached') { $current.detached = $true }
         elseif ($line -match '^locked(?: |$)') { $current.locked = $true }
     }
     Assert-LastExit 'listing worktrees'
@@ -79,8 +82,24 @@ if ($ReleasePrefix) {
 if ($Apply -and (Get-Process cargo, rustc -ErrorAction SilentlyContinue)) {
     throw 'Build in progress. Retry cleanup after it finishes.'
 }
-& git.exe fetch origin --prune
-if ($LASTEXITCODE -ne 0) { throw 'git fetch failed' }
+$masterRef = 'origin/master'
+if ($Apply) {
+    & git.exe fetch origin --prune
+    Assert-LastExit 'git fetch'
+}
+else {
+    # Preview must leave tracking branches and FETCH_HEAD intact.
+    $advertised = @(& git.exe ls-remote --heads origin)
+    Assert-LastExit 'reading remote branches'
+    $masterRef = $null
+    $remoteRefs = @(foreach ($line in $advertised) {
+        if ($line -cmatch '^([0-9a-f]{40})\s+refs/heads/(.+)$') {
+            if ($Matches[2] -ceq 'master') { $masterRef = $Matches[1] }
+            "refs/remotes/origin/$($Matches[2])|$($Matches[1])"
+        }
+    })
+    if (-not $masterRef) { throw 'origin did not advertise master' }
+}
 
 $deleteBranchOnMerge = (& gh.exe api "repos/$repo" --jq '.delete_branch_on_merge').Trim()
 Assert-LastExit 'GitHub repository settings lookup'
@@ -101,12 +120,14 @@ Assert-LastExit 'listing open pull requests'
 if ($openPrs.Count -ge 1000) { throw 'Open PR list may be incomplete' }
 $inUse = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($pr in $openPrs) {
-    if (Git-IsAncestor $pr.headRefOid) {
+    if ($pr.baseRefName -ceq 'master' -and (Git-IsAncestor $pr.headRefOid)) {
         Say 'CLOSE redundant PR' "#$($pr.number) $($pr.headRefName)"
         if ($Apply) {
-            $currentHead = (& gh.exe pr view $pr.number --repo $repo --json headRefOid --jq '.headRefOid').Trim()
-            Assert-LastExit 'rechecking redundant PR head'
-            if ($currentHead -cne $pr.headRefOid) { throw 'PR changed during cleanup' }
+            $current = & gh.exe pr view $pr.number --repo $repo --json headRefOid,baseRefName | ConvertFrom-Json
+            Assert-LastExit 'rechecking redundant PR head and base'
+            if ($current.headRefOid -cne $pr.headRefOid -or $current.baseRefName -cne 'master') {
+                throw 'PR changed during cleanup'
+            }
             & gh.exe pr close $pr.number --repo $repo
             Assert-LastExit "closing PR #$($pr.number)"
         }
@@ -114,7 +135,7 @@ foreach ($pr in $openPrs) {
     }
     [void]$inUse.Add([string]$pr.baseRefName)
     if ($pr.isCrossRepository -eq $false) { [void]$inUse.Add([string]$pr.headRefName) }
-    Say 'KEEP open PR (not contained in master; cleanup never auto-merges)' "#$($pr.number) $($pr.headRefName)"
+    Say 'KEEP open PR (different base or unmerged head)' "#$($pr.number) $($pr.headRefName)"
 }
 
 if ($Apply) {
@@ -139,8 +160,10 @@ foreach ($pr in $allPrs) {
 # Delete legacy remote branches only with proof: exact ancestry in master or an
 # exact head SHA recorded on a merged PR. GitHub's delete_branch_on_merge repo
 # setting handles new PR branches automatically.
-$remoteRefs = @(& git.exe for-each-ref --format='%(refname)|%(objectname)' refs/remotes/origin/)
-Assert-LastExit 'listing remote branches'
+if ($Apply) {
+    $remoteRefs = @(& git.exe for-each-ref --format='%(refname)|%(objectname)' refs/remotes/origin/)
+    Assert-LastExit 'listing remote branches'
+}
 foreach ($line in $remoteRefs) {
     if ($line -notmatch '^refs/remotes/origin/(.+)\|([0-9a-f]{40})$') { continue }
     $branch = $Matches[1]
@@ -183,7 +206,7 @@ foreach ($wt in $worktrees) {
         Say 'PRUNE missing worktree registration' $path
         continue
     }
-    $dirty = @(& git.exe -C $path status --porcelain=v1 --untracked-files=all)
+    $dirty = @(& git.exe --no-optional-locks -C $path status --porcelain=v1 --untracked-files=all)
     Assert-LastExit 'checking inactive worktree'
     $safe = Git-IsAncestor $wt.head
     if ($safe -and $dirty.Count -eq 0) {

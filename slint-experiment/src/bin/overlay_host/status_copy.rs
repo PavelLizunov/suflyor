@@ -21,20 +21,12 @@ fn short_model_name(full: &str) -> String {
 /// Build the bar's "active stack" label: which STT engine and which AI model
 /// are live, e.g. `STT: Groq · AI: Gemma 12B`. (#E10.2)
 pub(super) fn active_stack_label(c: &overlay_backend::config::Config) -> String {
-    let (stt, _stt_local): (String, bool) = match c.stt_provider.as_str() {
-        // Show the platform accelerator so the bar reflects accelerated vs CPU.
-        "gigaam" => (gigaam_stack_name(c), true),
-        "whisper" => ("Whisper".to_string(), true),
-        "subscription" => (
-            if c.ui_is_ru() {
-                "Подписка"
-            } else {
-                "Subscription"
-            }
-            .into(),
-            false,
-        ),
-        _ => ("Groq".to_string(), false),
+    let stt = match c.stt_provider.as_str() {
+        "gigaam" => gigaam_stack_name(c),
+        "whisper" => "Whisper".to_owned(),
+        "subscription" if c.ui_is_ru() => "Подписка".to_owned(),
+        "subscription" => "Subscription".to_owned(),
+        _ => "Groq".to_owned(),
     };
     let ai_local = matches!(c.ai_provider.as_str(), "local" | "mlx");
     let p100_live_model = (c.ai_provider == config::P100_PROVIDER)
@@ -143,17 +135,38 @@ pub(super) fn gigaam_stack_name(c: &config::Config) -> String {
     match GigaamV4Precision::installed_precision(path) {
         Some(GigaamV4Precision::Int8) => "GigaAM v4 INT8 CPU".into(),
         Some(GigaamV4Precision::Int4) => "GigaAM v4 INT4 CPU".into(),
-        None => format!("GigaAM {}", gigaam_accelerator_name(c.stt_gigaam_gpu)),
+        None => gigaam_accelerator_name(overlay_backend::stt::gigaam_accelerator()).to_owned(),
     }
 }
 
-fn gigaam_accelerator_name(enabled: bool) -> &'static str {
-    if !enabled || cfg!(target_os = "linux") {
-        "CPU"
-    } else if cfg!(target_os = "macos") {
-        "Core ML"
-    } else {
-        "GPU(DirectML)"
+fn gigaam_accelerator_name(
+    accelerator: Option<overlay_backend::stt::GigaamAccelerator>,
+) -> &'static str {
+    use overlay_backend::stt::GigaamAccelerator::*;
+    match accelerator {
+        Some(Cpu) => "GigaAM CPU",
+        Some(DirectMl) => "GigaAM DirectML",
+        Some(CoreMl) => "GigaAM Core ML",
+        Some(Cuda) => "GigaAM CUDA",
+        None => "GigaAM",
+    }
+}
+
+/// A background model load may switch to CPU after the bar was first shown.
+/// Only rebuild the label when the provider changes, avoiding file checks on
+/// each telemetry tick.
+pub(super) fn refresh_speech_accelerator(o: &OverlayBarWindow, cfg: &config::SharedConfig) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<overlay_backend::stt::GigaamAccelerator>>
+            = const { std::cell::Cell::new(None) };
+    }
+    let selected = overlay_backend::stt::gigaam_accelerator();
+    if LAST.with(|seen| seen.replace(selected)) == selected {
+        return;
+    }
+    let c = cfg.read();
+    if c.stt_provider == "gigaam" {
+        o.set_active_stack(active_stack_label(&c).into());
     }
 }
 
@@ -352,16 +365,13 @@ mod tile_heading_tests {
     }
 
     #[test]
-    fn gigaam_accelerator_matches_the_native_platform() {
-        assert_eq!(gigaam_accelerator_name(false), "CPU");
-        let enabled = if cfg!(target_os = "linux") {
-            "CPU"
-        } else if cfg!(target_os = "macos") {
-            "Core ML"
-        } else {
-            "GPU(DirectML)"
-        };
-        assert_eq!(gigaam_accelerator_name(true), enabled);
+    fn gigaam_label_tracks_the_runtime_choice_including_cpu_fallback() {
+        use overlay_backend::stt::GigaamAccelerator::*;
+        assert_eq!(gigaam_accelerator_name(None), "GigaAM");
+        assert_eq!(gigaam_accelerator_name(Some(DirectMl)), "GigaAM DirectML");
+        assert_eq!(gigaam_accelerator_name(Some(CoreMl)), "GigaAM Core ML");
+        assert_eq!(gigaam_accelerator_name(Some(Cuda)), "GigaAM CUDA");
+        assert_eq!(gigaam_accelerator_name(Some(Cpu)), "GigaAM CPU");
     }
 
     #[test]
@@ -487,13 +497,6 @@ pub(super) enum GigaamAction {
 /// Result of the STT check for the local GigaAM model: what happened and the
 /// next step the STT tab offers. Other failures read as connection failures.
 pub(super) fn gigaam_check_failed(ru: bool, chain: &str, action: GigaamAction) -> String {
-    let accelerator = if cfg!(target_os = "macos") {
-        "Apple Core ML"
-    } else if cfg!(target_os = "linux") {
-        "ONNX Runtime"
-    } else {
-        "GPU (DirectML)"
-    };
     let (button_ru, button_en) = match action {
         GigaamAction::CheckFiles => ("«Проверить файлы»", "Check files"),
         _ => ("«Загрузить / Продолжить»", "Download / Resume"),
@@ -505,11 +508,22 @@ pub(super) fn gigaam_check_failed(ru: bool, chain: &str, action: GigaamAction) -
             format!("This folder has no GigaAM model. Press {button_en} above or point to the folder with model.int8.onnx.")
         }
     } else if chain.contains(overlay_backend::stt::GIGAAM_LOAD_FAILED) {
+        // Linux and v4 have no acceleration switch, and v3 already retries
+        // on CPU. Point only to actions available for the chosen folder.
         match (action, ru) {
-            (GigaamAction::OwnFolder, true) => format!("Модель есть, но не запустилась. Выключите {accelerator} и проверьте снова; не помогло — укажите папку с рабочей моделью."),
-            (GigaamAction::OwnFolder, false) => format!("The model is there but did not start. Turn off {accelerator} and check again; if that fails, point to a folder with a working model."),
-            (_, true) => format!("Модель есть, но не запустилась. Выключите {accelerator} и проверьте снова; не помогло — нажмите {button_ru} выше."),
-            (_, false) => format!("The model is there but did not start. Turn off {accelerator} and check again; if that fails, press {button_en} above."),
+            (GigaamAction::OwnFolder, true) => {
+                "Модель не запустилась. Проверьте файлы или укажите папку с рабочей моделью.".into()
+            }
+            (GigaamAction::OwnFolder, false) => {
+                "The model did not start. Check its files or choose a folder with a working model."
+                    .into()
+            }
+            (_, true) => {
+                format!("Модель не запустилась. Нажмите {button_ru} выше и повторите проверку.")
+            }
+            (_, false) => {
+                format!("The model did not start. Press {button_en} above and try again.")
+            }
         }
     } else {
         connection_failed(ru, chain)
@@ -559,6 +573,7 @@ mod connection_text_tests {
         assert!(missing.contains("«Загрузить / Продолжить»"), "{missing}");
         let broken = gigaam_check_failed(false, GIGAAM_LOAD_FAILED, GigaamAction::CheckFiles);
         assert!(broken.contains("Check files"), "{broken}");
+        assert!(!broken.contains("ONNX Runtime") && !broken.contains("Turn off"));
         let partial = gigaam_check_failed(true, GIGAAM_LOAD_FAILED, GigaamAction::Download);
         assert!(partial.contains("«Загрузить / Продолжить»"), "{partial}");
         let own = gigaam_check_failed(true, GIGAAM_LOAD_FAILED, GigaamAction::OwnFolder);

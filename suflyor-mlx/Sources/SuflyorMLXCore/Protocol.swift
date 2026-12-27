@@ -1,4 +1,5 @@
 import CoreImage
+import Darwin
 import Foundation
 import MLXLMCommon
 
@@ -44,6 +45,29 @@ public struct StartupConfiguration: Sendable {
         let bearer: String
         let model: SupportedModel
         let snapshot: String
+    }
+
+    // The JSON limit excludes the LF. Reserve one final byte so an
+    // exactly full line can still terminate without accepting extra JSON.
+    package static func readStartupLine(from descriptor: Int32) throws -> Data {
+        var line = Data()
+        line.reserveCapacity(512)
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while line.count <= maxWireBytes {
+            let maxChunk = min(buffer.count, maxWireBytes + 1 - line.count)
+            let bytesRead = Darwin.read(descriptor, &buffer, maxChunk)
+            if bytesRead < 0 && errno == EINTR { continue }
+            guard bytesRead > 0 else {
+                throw SidecarError.invalidStartup
+            }
+            let chunk = Data(buffer[0..<bytesRead])
+            if let newlineIndex = chunk.firstIndex(of: 0x0A) {
+                line.append(chunk[chunk.startIndex..<newlineIndex])
+                return line
+            }
+            line.append(chunk)
+        }
+        throw SidecarError.invalidStartup
     }
 
     public init(data: Data) throws {

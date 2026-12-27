@@ -43,7 +43,26 @@ fn tile_conversation_fixes_stay_wired() {
     let host = fs::read_to_string(root.join("src/bin/overlay_host_windows.rs"))
         .expect("read overlay_host_windows.rs");
 
-    assert!(tile.contains("if root.select-mode && !root.capture-pending : TextEdit"));
+    let selection = tile
+        .split_once("if root.select-mode && !root.capture-pending : WholeAnswerSelection {")
+        .expect("whole-answer selection leaves space for the capture editor")
+        .1
+        .split_once("\n            }")
+        .unwrap()
+        .0;
+    assert!(selection.contains("text: root.select-text;"));
+    assert!(selection.contains("root.capture-selection(-1, a, c);"));
+    let scroller = tile
+        .split_once("component WholeAnswerSelection inherits ScrollView {")
+        .expect("scrollable whole-answer selection")
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(scroller.contains("answer := SelectableText"));
+    assert!(scroller.contains("page-height: root.visible-height;"));
+    assert!(scroller.contains("cursor-moved(y) =>"));
+    assert!(scroller.contains("root.capture(anchor, cursor);"));
     assert!(tile.contains("block.kind == 5 && block.lang == \"user\""));
     assert!(overlay.contains("callback restore-tile-clicked();"));
     let dialog = include_str!("../src/bin/overlay_host/tile_followup.rs");

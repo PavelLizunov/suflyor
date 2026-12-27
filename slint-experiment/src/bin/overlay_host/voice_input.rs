@@ -88,7 +88,10 @@ impl Dictation {
         ))
     }
 
-    pub(super) async fn transcribe(self, captured: impl FnOnce()) -> Result<String, String> {
+    pub(super) async fn transcribe(
+        self,
+        captured: impl FnOnce(tokio::sync::oneshot::Sender<()>),
+    ) -> Result<String, String> {
         let Self {
             mic,
             device,
@@ -107,13 +110,23 @@ impl Dictation {
         if pcm.len() < 4800 {
             return Ok(String::new());
         }
-        captured();
+        // A close or an undo can be queued while the device is shutting down.
+        // Only the UI thread can confirm the original request still exists.
+        let (permit, approved) = tokio::sync::oneshot::channel();
+        captured(permit);
+        if approved.await.is_err() {
+            return Ok(String::new());
+        }
         stt::transcribe_once(&backend, &pcm, language.as_deref(), prompt.as_deref())
             .await
-            .map_err(|e| match e.downcast_ref::<overlay_backend::RateLimit>() {
-                Some(limit) => slint_replay::app_state::speech_rate_limit_text(*limit, ru),
-                None if ru => "Не удалось распознать речь. Проверьте настройки STT.".into(),
-                None => "Could not transcribe. Check the STT settings.".into(),
-            })
+            .map_err(|e| transcription_error(&e, ru))
+    }
+}
+
+pub(super) fn transcription_error(error: &anyhow::Error, ru: bool) -> String {
+    match error.downcast_ref::<overlay_backend::RateLimit>() {
+        Some(limit) => slint_replay::app_state::speech_rate_limit_text(*limit, ru),
+        None if ru => "Не удалось распознать речь. Проверьте настройки STT.".into(),
+        None => "Could not transcribe. Check the STT settings.".into(),
     }
 }

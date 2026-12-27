@@ -112,7 +112,11 @@ fn spell_int_en(n: u64) -> String {
     if n == 0 {
         return "zero".into();
     }
-    let scales: [(u64, &str); 3] = [
+    // All groups, including the highest group of u64::MAX, fit in 0..1000.
+    let scales: [(u64, &str); 6] = [
+        (1_000_000_000_000_000_000, "quintillion"),
+        (1_000_000_000_000_000, "quadrillion"),
+        (1_000_000_000_000, "trillion"),
         (1_000_000_000, "billion"),
         (1_000_000, "million"),
         (1_000, "thousand"),
@@ -217,7 +221,22 @@ struct RuScale {
     feminine: bool,
 }
 
-const RU_SCALES: [RuScale; 3] = [
+const RU_SCALES: [RuScale; 6] = [
+    RuScale {
+        value: 1_000_000_000_000_000_000,
+        forms: ["квинтиллион", "квинтиллиона", "квинтиллионов"],
+        feminine: false,
+    },
+    RuScale {
+        value: 1_000_000_000_000_000,
+        forms: ["квадриллион", "квадриллиона", "квадриллионов"],
+        feminine: false,
+    },
+    RuScale {
+        value: 1_000_000_000_000,
+        forms: ["триллион", "триллиона", "триллионов"],
+        feminine: false,
+    },
     RuScale {
         value: 1_000_000_000,
         forms: ["миллиард", "миллиарда", "миллиардов"],
@@ -269,7 +288,7 @@ fn spell_below_1000_ru(n: u64, feminine: bool) -> String {
     words.join(" ")
 }
 
-fn spell_int_ru(n: u64) -> String {
+fn spell_int_ru(n: u64, feminine: bool) -> String {
     if n == 0 {
         return "ноль".into();
     }
@@ -287,7 +306,7 @@ fn spell_int_ru(n: u64) -> String {
         }
     }
     if rest > 0 {
-        parts.push(spell_below_1000_ru(rest, false));
+        parts.push(spell_below_1000_ru(rest, feminine));
     }
     parts.join(" ")
 }
@@ -295,10 +314,10 @@ fn spell_int_ru(n: u64) -> String {
 /// Denominator names for decimal fractions by digit count: (1, 5+).
 fn frac_denominator_ru(digits: usize, one: bool) -> Option<&'static str> {
     let table: [(&str, &str); 4] = [
-        ("одна десятая", "десятых"),
-        ("одна сотая", "сотых"),
-        ("одна тысячная", "тысячных"),
-        ("одна десятитысячная", "десятитысячных"),
+        ("десятая", "десятых"),
+        ("сотая", "сотых"),
+        ("тысячная", "тысячных"),
+        ("десятитысячная", "десятитысячных"),
     ];
     let (one_form, many_form) = table.get(digits - 1)?;
     if one {
@@ -310,30 +329,25 @@ fn frac_denominator_ru(digits: usize, one: bool) -> Option<&'static str> {
 
 fn spell_decimal_ru(int_value: u64, frac: Option<&str>) -> Option<String> {
     let Some(frac) = frac else {
-        return Some(spell_int_ru(int_value));
+        return Some(spell_int_ru(int_value, false));
     };
     // Mirror float semantics: trailing zeros do not change the value.
     let frac = frac.trim_end_matches('0');
     if frac.is_empty() {
-        return Some(spell_int_ru(int_value));
+        return Some(spell_int_ru(int_value, false));
     }
     let digits = frac.len();
-    let frac_value: u64 = frac.parse().ok()?;
     let int_words = format!(
         "{} {}",
-        spell_below_1000_ru(int_value, true),
+        spell_int_ru(int_value, true),
         whole_form_ru(int_value)
     );
     if digits <= 4 {
-        let one = frac_value % 10 == 1 && frac_value % 100 != 11;
-        let denominator = frac_denominator_ru(digits, one)?;
-        if one {
-            // "одна десятая" already carries the numeral.
-            return Some(format!("{int_words} и {denominator}"));
-        }
+        let frac_value: u64 = frac.parse().ok()?;
+        let denominator = frac_denominator_ru(digits, plural_index(frac_value) == 0)?;
         return Some(format!(
             "{int_words} и {} {denominator}",
-            spell_below_1000_ru(frac_value, true)
+            spell_int_ru(frac_value, true)
         ));
     }
     // Longer fractions than the named table: spell digits one by one. This
@@ -410,6 +424,35 @@ mod tests {
             "три целые и четырнадцать сотых"
         );
         assert_eq!(num2words("5.0", "ru").unwrap(), "пять");
+    }
+
+    #[test]
+    fn all_integer_groups_and_fractional_numerators_stay_in_range() {
+        assert_eq!(num2words("1000000000000", "ru").unwrap(), "один триллион");
+        assert_eq!(num2words("2000000000000", "en").unwrap(), "two trillion");
+        assert!(num2words(&u64::MAX.to_string(), "ru")
+            .unwrap()
+            .starts_with("восемнадцать квинтиллионов"));
+        assert!(num2words(&u64::MAX.to_string(), "en")
+            .unwrap()
+            .starts_with("eighteen quintillion"));
+        assert_eq!(
+            num2words("1000,5", "ru").unwrap(),
+            "одна тысяча целых и пять десятых"
+        );
+        assert_eq!(
+            num2words("0,1234", "ru").unwrap(),
+            "ноль целых и одна тысяча двести тридцать четыре десятитысячных"
+        );
+        assert_eq!(
+            num2words("2,21", "ru").unwrap(),
+            "две целые и двадцать одна сотая"
+        );
+        assert_eq!(num2words("2,01", "ru").unwrap(), "две целые и одна сотая");
+        assert_eq!(
+            num2words("2,11", "ru").unwrap(),
+            "две целые и одиннадцать сотых"
+        );
     }
 
     #[test]

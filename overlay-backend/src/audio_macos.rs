@@ -12,29 +12,27 @@
 //! realtime tap only downmixes into the ring and updates C11 atomics — no
 //! Rust callback, allocation, lock, I/O, or logging in the tap. One named
 //! Rust worker thread per source drains its ring every ~20 ms, accumulates
-//! ~200 ms at the native rate, average-decimates to 16 kHz mono i16 (same
-//! small algorithm as the Windows path, duplicated locally), and
+//! ~200 ms at the native rate, converts to 16 kHz mono i16 using the
+//! shared PCM converter, and
 //! `try_send`s `AudioChunk` into the shared Tokio channel (capacity 128,
 //! non-blocking — mirroring the Windows drop-don't-park policy).
 //!
-//! The MICROPHONE permission is only ever
-//! requested by `request_microphone_permission`, after an explicit user
-//! action; mic start still fails clearly when TCC status is not determined,
-//! denied, or restricted — but a failed mic start only logs its safe
-//! message, and capture continues with the system source alone. The SYSTEM
-//! audio TCC flow may be entered by `start_capture`, but only on the
-//! `audio-sys` worker thread — never on the caller/UI thread. Capture
-//! returns an immediate error only when the mic native start failed AND
-//! the system WORKER THREAD could not be spawned; the asynchronous native
-//! `system_capture_start` can still fail later — that failure is logged
-//! and may leave the session with no active audio source.
+//! Only an explicit request asks for microphone permission. A session can
+//! continue with the system source alone after a microphone startup failure.
+//! Core Audio can block on first-use system consent. Session capture starts
+//! the tap on its audio-sys worker. Blocking probes and push-to-talk open
+//! their own controllers on the calling background thread.
 
 use crate::audio_metrics::{AudioMetrics, AudioMetricsSnapshot, Stream};
+pub use crate::audio_pcm::rms_dbfs;
+use crate::audio_pcm::{resample_and_quantise, CaptureLimit};
+pub use crate::audio_pcm::{
+    AudioChunk, AudioSource, DeviceList, TranscriptLine, TARGET_SAMPLE_RATE,
+};
 pub use crate::audio_probe::OutputProbe;
 use crate::audio_probe::{classify_output_probe, probe_clip, PROBE_RATE};
 use crate::config::{MACOS_MIC_FALLBACK_PREFIX, MACOS_MIC_UID_PREFIX};
 use anyhow::{anyhow, Result};
-use serde::Serialize;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -42,9 +40,6 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
-
-/// Target format for downstream STT (identical to the Windows implementation).
-pub const TARGET_SAMPLE_RATE: u32 = 16_000;
 
 /// Tap buffer size requested from AVAudioEngine (frames).
 const NATIVE_BUFFER_FRAMES: u32 = 1024;
@@ -78,39 +73,6 @@ const SYSTEM_WORKER_PENDING: u8 = 0; // inside system_capture_start (may block i
 const SYSTEM_WORKER_RUNNING: u8 = 1; // start returned; draining or tearing down
 const SYSTEM_WORKER_FINISHED: u8 = 2; // worker returned; native tap already gone
 const SYSTEM_WORKER_WAITING_FOR_OUTPUT: u8 = 3;
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
-pub enum AudioSource {
-    /// What the other party says — private Core Audio process tap mirroring
-    /// all system output on macOS; WASAPI loopback on Windows.
-    System,
-    /// What you say — the selected or default input device.
-    Mic,
-}
-
-/// One line in the rolling session transcript (shared type — identical to the
-/// Windows implementation).
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct TranscriptLine {
-    pub source: AudioSource,
-    pub text: String,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct AudioChunk {
-    pub source: AudioSource,
-    /// 16 kHz mono i16 PCM samples.
-    pub pcm_i16: Vec<i16>,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DeviceList {
-    pub outputs: Vec<String>,
-    pub inputs: Vec<String>,
-}
 
 // --- Native bridge (mic_capture.m) -----------------------------------------
 
@@ -161,10 +123,9 @@ unsafe fn free_and_convert_c_string(ptr: *mut c_char) -> Option<String> {
 
 // --- Native bridge (system_capture.m) — private Core Audio process tap -----
 //
-// `system_capture_start` runs ONLY on the `audio-sys` worker thread and is
-// never awaited by `start_capture`: first-run TCC consent can block or
-// restart the audio stack (see `CaptureHandle::drop` for the matching
-// detach rule).
+// Continuous capture starts on the audio-sys worker without waiting for
+// first-run TCC consent. Blocking probes and push-to-talk must run on a
+// background thread as well (see `CaptureHandle::drop` for teardown).
 
 #[repr(C)]
 struct SystemCaptureController {
@@ -461,22 +422,26 @@ pub fn list_system_capture_outputs() -> Result<Vec<(String, String)>> {
     Ok(devices)
 }
 
-/// Enumerate default render + capture endpoint names on macOS.
+/// The two default device names can be unavailable independently.
 pub fn list_devices() -> Result<DeviceList> {
-    let mut inputs = Vec::new();
-    let mut outputs = Vec::new();
+    let input = unsafe { free_and_convert_c_string(mic_capture_copy_default_input_name()) };
+    let output = unsafe { free_and_convert_c_string(mic_capture_copy_default_output_name()) };
+    Ok(default_devices(input, output))
+}
 
-    let in_ptr = unsafe { mic_capture_copy_default_input_name() };
-    if let Some(name) = unsafe { free_and_convert_c_string(in_ptr) } {
-        inputs.push(name);
+fn default_devices(input: Option<String>, output: Option<String>) -> DeviceList {
+    DeviceList {
+        inputs: input.into_iter().collect(),
+        outputs: output.into_iter().collect(),
     }
+}
 
-    let out_ptr = unsafe { mic_capture_copy_default_output_name() };
-    if let Some(name) = unsafe { free_and_convert_c_string(out_ptr) } {
-        outputs.push(name);
-    }
-
-    Ok(DeviceList { outputs, inputs })
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemCaptureState {
+    Pending,
+    Running,
+    Failed,
+    WaitingForOutput,
 }
 
 /// Handle returned to caller — dropping it sets the shared stop flag and
@@ -495,14 +460,6 @@ pub fn list_devices() -> Result<DeviceList> {
 /// thread and any partial native state live until OS process cleanup — so
 /// in that pending case the handle drop does NOT guarantee all native
 /// resources are gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SystemCaptureState {
-    Pending,
-    Running,
-    Failed,
-    WaitingForOutput,
-}
-
 pub struct CaptureHandle {
     stop: Arc<AtomicBool>,
     mic_worker: Option<thread::JoinHandle<()>>,
@@ -564,20 +521,13 @@ impl Drop for CaptureHandle {
     }
 }
 
-/// Start capture on both sources, each independent of the other.
+/// Start both sources. Failure to spawn the microphone worker is returned
+/// immediately. If that worker cannot stay active, failure to spawn the
+/// system worker is also returned. Hardware changes can keep a microphone
+/// worker armed even when its first attempt failed.
 ///
-/// The microphone keeps its synchronous start attempt. Permission failure is
-/// terminal for that worker; changing hardware keeps the worker armed.
-/// The system worker starts asynchronously and is never awaited:
-/// `system_capture_start` executes only on the `audio-sys` thread, because
-/// first-run macOS TCC consent can block or restart the audio stack. The
-/// asynchronous native start can still fail later; that failure is logged
-/// and may leave the session with no active audio source. `start_capture`
-/// returns an immediate error only when the mic native start failed AND
-/// the system worker thread could not be spawned; it never synchronously
-/// knows whether the asynchronous system start succeeds.
-///
-/// The system tap mirrors all system output independently of the microphone.
+/// The session never waits for the native system tap. Its audio-sys thread
+/// handles first-use consent and reports failures asynchronously.
 pub fn start_capture(
     mic_device: Option<String>,
     sys_device: Option<String>,
@@ -712,144 +662,138 @@ pub fn record_source_until_stop(
     sys_device: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<i16>> {
-    record_source_with_route(source, mic_device, sys_device, stop).map(|(samples, _)| samples)
+    record_source_with_route(source, mic_device, sys_device, CaptureLimit::Manual(&stop))
+        .map(|(samples, _)| samples)
+}
+
+/// Owned by the blocking caller. Exactly one successful native start is
+/// paired with a synchronous stop on every exit, including route errors.
+enum RecordingController {
+    Mic(*mut MicController),
+    System(*mut SystemCaptureController),
+}
+
+impl Drop for RecordingController {
+    fn drop(&mut self) {
+        match self {
+            Self::Mic(ptr) => unsafe { mic_capture_stop(*ptr) },
+            Self::System(ptr) => unsafe { system_capture_stop(*ptr) },
+        }
+    }
 }
 
 fn record_source_with_route(
     source: AudioSource,
     mic_device: Option<String>,
     sys_device: Option<String>,
-    stop: Arc<AtomicBool>,
+    limit: CaptureLimit<'_>,
 ) -> Result<(Vec<i16>, bool)> {
-    if stop.load(Ordering::Acquire) {
+    if limit.next_poll(Duration::ZERO, DRAIN_INTERVAL).is_none() {
         return Ok((Vec::new(), false));
     }
-    let mut using_fallback = false;
-    let mut guard_route = false;
-    let (mic_ctrl, sys_ctrl, native_rate) = match source {
+    let (controller, native_rate, guard_route, using_fallback) = match source {
         AudioSource::Mic => {
             let mut route = MicRoute::new(mic_device.as_deref())?;
-            guard_route = route.preferred.is_some();
+            let guard_route = route.preferred.is_some();
             let (ctrl, rate) = route.open().map_err(start_error_message)?;
-            using_fallback = route.using_fallback;
-            (Some(ctrl), None, rate)
+            (
+                RecordingController::Mic(ctrl),
+                rate,
+                guard_route,
+                route.using_fallback,
+            )
         }
         AudioSource::System => {
             let (ctrl, rate) = SystemRoute::new(sys_device.as_deref())
                 .and_then(|route| route.start())
                 .map_err(|error| anyhow!(system_start_error_message(error)))?;
-            (None, Some(ctrl), rate)
+            (
+                RecordingController::System(ctrl),
+                rate,
+                sys_device.is_some(),
+                false,
+            )
         }
     };
-
-    let rate = if native_rate > 0.0 {
-        native_rate
-    } else {
-        48000.0
+    // Opening the native tap may have waited for permission. That time
+    // does not consume the fixed recording window.
+    let started = Instant::now();
+    let ring_capacity = match &controller {
+        RecordingController::Mic(ctrl) => unsafe { mic_capture_ring_capacity(*ctrl) },
+        RecordingController::System(ctrl) => unsafe { system_capture_ring_capacity(*ctrl) },
     };
-    let ring_capacity = if let Some(ctrl) = mic_ctrl {
-        (unsafe { mic_capture_ring_capacity(ctrl) }) as usize
-    } else if let Some(ctrl) = sys_ctrl {
-        (unsafe { system_capture_ring_capacity(ctrl) }) as usize
-    } else {
-        4096
-    };
+    let mut scratch = vec![0.0_f32; ring_capacity.max(NATIVE_BUFFER_FRAMES) as usize];
+    let mut accum = Vec::new();
+    let mut last_verified = started;
 
-    let mut scratch = vec![0.0_f32; ring_capacity.max(NATIVE_BUFFER_FRAMES as usize)];
-    let mut accum: Vec<f32> = Vec::new();
-    let mut last_verified = Instant::now();
-
-    while !stop.load(Ordering::Acquire) {
-        thread::sleep(DRAIN_INTERVAL);
-        let n = if let Some(ctrl) = mic_ctrl {
-            let count =
-                unsafe { mic_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) };
-            if guard_route {
-                let verify = last_verified.elapsed() >= MIC_VERIFY_INTERVAL;
-                if unsafe { mic_capture_take_route_change(ctrl, verify) } {
-                    unsafe { mic_capture_stop(ctrl) };
-                    return Err(MicRouteError::Interrupted.into());
+    while let Some(wait) = limit.next_poll(started.elapsed(), DRAIN_INTERVAL) {
+        thread::sleep(wait);
+        let n = match &controller {
+            RecordingController::Mic(ctrl) => {
+                let count =
+                    unsafe { mic_capture_read(*ctrl, scratch.as_mut_ptr(), scratch.len() as u32) };
+                if guard_route {
+                    let verify = last_verified.elapsed() >= MIC_VERIFY_INTERVAL;
+                    if unsafe { mic_capture_take_route_change(*ctrl, verify) } {
+                        return Err(MicRouteError::Interrupted.into());
+                    }
+                    if verify {
+                        last_verified = Instant::now();
+                    }
                 }
-                if verify {
-                    last_verified = Instant::now();
-                }
+                count
             }
-            count as usize
-        } else if let Some(ctrl) = sys_ctrl {
-            let count =
-                unsafe { system_capture_read(ctrl, scratch.as_mut_ptr(), scratch.len() as u32) };
-            if sys_device.is_some() && system_route_changed(ctrl, &mut last_verified) {
-                unsafe { system_capture_stop(ctrl) };
+            RecordingController::System(ctrl) => {
+                let count = unsafe {
+                    system_capture_read(*ctrl, scratch.as_mut_ptr(), scratch.len() as u32)
+                };
+                if guard_route && system_route_changed(*ctrl, &mut last_verified) {
+                    return Err(anyhow!(
+                        "selected system audio output changed during recording"
+                    ));
+                }
+                count
+            }
+        };
+        accum.extend_from_slice(&scratch[..n as usize]);
+    }
+
+    if guard_route {
+        match &controller {
+            RecordingController::Mic(ctrl)
+                if unsafe { mic_capture_take_route_change(*ctrl, true) } =>
+            {
+                return Err(MicRouteError::Interrupted.into());
+            }
+            RecordingController::System(ctrl)
+                if unsafe { system_capture_take_route_change(*ctrl, true) != 0 } =>
+            {
                 return Err(anyhow!(
                     "selected system audio output changed during recording"
                 ));
             }
-            count as usize
-        } else {
-            0
-        };
-        if n > 0 {
-            accum.extend_from_slice(&scratch[..n]);
+            _ => {}
         }
     }
-
-    if let Some(ctrl) = mic_ctrl {
-        let interrupted = guard_route && unsafe { mic_capture_take_route_change(ctrl, true) };
-        unsafe { mic_capture_stop(ctrl) };
-        if interrupted {
-            return Err(MicRouteError::Interrupted.into());
-        }
-    }
-    if let Some(ctrl) = sys_ctrl {
-        let interrupted =
-            sys_device.is_some() && unsafe { system_capture_take_route_change(ctrl, true) != 0 };
-        unsafe { system_capture_stop(ctrl) };
-        if interrupted {
-            return Err(anyhow!(
-                "selected system audio output changed during recording"
-            ));
-        }
-    }
-
-    if accum.is_empty() {
-        return Ok((Vec::new(), using_fallback));
-    }
-
+    drop(controller);
+    let rate = if native_rate.is_finite() && native_rate > 0.0 {
+        native_rate
+    } else {
+        48_000.0
+    };
     let ratio = rate / f64::from(TARGET_SAMPLE_RATE);
     Ok((resample_and_quantise(&accum, ratio), using_fallback))
 }
 
-/// Record the system (loopback) audio for a fixed duration.
+/// Passively sample system audio. Active diagnostics use verify_system_output.
 pub fn record_sys_blocking(duration_ms: u64, sys_device: Option<String>) -> Result<Vec<i16>> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_clone = stop.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(duration_ms));
-        stop_clone.store(true, Ordering::Release);
-    });
-    record_source_until_stop(AudioSource::System, None, sys_device, stop)
-}
-
-/// RMS energy of 16-bit PCM samples in dBFS (0 = full-scale, −∞ = silence).
-/// Pure math — identical to the Windows implementation.
-#[must_use]
-pub fn rms_dbfs(samples: &[i16]) -> f64 {
-    if samples.is_empty() {
-        return f64::NEG_INFINITY;
-    }
-    let sum_sq: f64 = samples
-        .iter()
-        .map(|s| {
-            let v = f64::from(*s) / 32768.0;
-            v * v
-        })
-        .sum();
-    let rms = (sum_sq / samples.len() as f64).sqrt();
-    if rms <= 0.0 {
-        f64::NEG_INFINITY
-    } else {
-        20.0 * rms.log10()
-    }
+    record_source_with_route(
+        AudioSource::System,
+        None,
+        sys_device,
+        CaptureLimit::Timed(Duration::from_millis(duration_ms)),
+    )
+    .map(|(samples, _)| samples)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -977,13 +921,12 @@ pub fn record_mic_blocking_with_route(
     duration_ms: u64,
     mic_device: Option<String>,
 ) -> Result<(Vec<i16>, bool)> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_clone = stop.clone();
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(duration_ms));
-        stop_clone.store(true, Ordering::Release);
-    });
-    record_source_with_route(AudioSource::Mic, mic_device, None, stop)
+    record_source_with_route(
+        AudioSource::Mic,
+        mic_device,
+        None,
+        CaptureLimit::Timed(Duration::from_millis(duration_ms)),
+    )
 }
 
 // --- Worker -----------------------------------------------------------------
@@ -1048,6 +991,47 @@ fn reopen_system(
             Err(_) => RetryResult::Retry,
         }
     })
+}
+
+/// Never block the native ring's consumer on a busy STT queue. A closed
+/// queue asks each worker to leave its loop and tear down its own capture.
+fn emit_chunk(
+    tx: &mpsc::Sender<AudioChunk>,
+    source: AudioSource,
+    metrics: &AudioMetrics,
+    session_start: Instant,
+    accum: &mut Vec<f32>,
+    ratio: f64,
+    dropped_chunks: &mut u64,
+) -> bool {
+    let pcm_i16 = resample_and_quantise(accum, ratio);
+    accum.clear();
+    if pcm_i16.is_empty() {
+        return true;
+    }
+    let stream = match source {
+        AudioSource::Mic => Stream::Mic,
+        AudioSource::System => Stream::System,
+    };
+    let timestamp_ms = session_start.elapsed().as_millis() as u64;
+    let chunk = AudioChunk {
+        source,
+        pcm_i16,
+        timestamp_ms,
+    };
+    match tx.try_send(chunk) {
+        Ok(()) => metrics.record_emitted_chunk(stream, timestamp_ms),
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            *dropped_chunks = dropped_chunks.saturating_add(1);
+            metrics.record_queue_drop(stream);
+            if *dropped_chunks % 25 == 1 {
+                log::warn!("[{source:?}] STT feed stalled — dropped ~{}s of audio ({dropped_chunks} chunks)",
+                           *dropped_chunks / 5);
+            }
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => return false,
+    }
+    true
 }
 
 fn capture_worker(
@@ -1152,57 +1136,30 @@ fn capture_worker(
             metrics.observe_pending_samples(Stream::Mic, accum.len() as u64);
         }
 
-        // Emit when we've buffered ~200 ms of native audio.
-        if accum.len() >= chunk_target {
-            let pcm_i16 = resample_and_quantise(&accum, ratio);
-            accum.clear();
-            if pcm_i16.is_empty() {
-                continue;
-            }
-            let timestamp_ms = session_start.elapsed().as_millis() as u64;
-            let chunk = AudioChunk {
-                source: AudioSource::Mic,
-                pcm_i16,
-                timestamp_ms,
-            };
-            // Non-blocking send, mirroring the Windows policy: on a full
-            // queue DROP the chunk and count it instead of parking the
-            // capture worker (which would back-pressure the native ring).
-            match tx.try_send(chunk) {
-                Ok(()) => {
-                    metrics.record_emitted_chunk(Stream::Mic, timestamp_ms);
-                }
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    dropped_chunks += 1;
-                    metrics.record_queue_drop(Stream::Mic);
-                    // ~ every 5 s of dropped audio, so the stall is observable.
-                    if dropped_chunks % 25 == 1 {
-                        log::warn!(
-                            "[Mic] STT feed stalled — dropped ~{}s of audio ({dropped_chunks} chunks)",
-                            dropped_chunks / 5
-                        );
-                    }
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    log::info!("[Mic] receiver dropped, exiting");
-                    break;
-                }
-            }
+        if accum.len() >= chunk_target
+            && !emit_chunk(
+                &tx,
+                AudioSource::Mic,
+                &metrics,
+                session_start,
+                &mut accum,
+                ratio,
+                &mut dropped_chunks,
+            )
+        {
+            break;
         }
     }
 
-    // Synchronous teardown: removes the tap, stops the engine and destroys
-    // the controller + ring. CaptureHandle::drop joins this thread, so the
+    // Synchronous teardown: stop the engine, remove the tap and free the
+    // controller and ring. CaptureHandle::drop joins this thread, so the
     // native resources are gone before the handle finishes dropping.
     unsafe { mic_capture_stop(controller) };
     log::info!("[Mic] macOS capture worker exit");
 }
 
-/// System-audio worker — private process tap. Deliberately a small copy of
-/// `capture_worker` (two short drain loops beat a shared-callback
-/// abstraction). `system_capture_start` runs ONLY here; first-run TCC can
-/// block inside it, which is why `CaptureHandle` never joins while `state`
-/// is still PENDING.
+/// The session's own system-audio tap starts here. First-use consent can
+/// block, so CaptureHandle does not join this worker while it is pending.
 fn system_capture_worker(
     tx: mpsc::Sender<AudioChunk>,
     stop: Arc<AtomicBool>,
@@ -1303,42 +1260,18 @@ fn system_capture_worker(
             metrics.observe_pending_samples(Stream::System, accum.len() as u64);
         }
 
-        // Emit when we've buffered ~200 ms of native audio.
-        if accum.len() >= chunk_target {
-            let pcm_i16 = resample_and_quantise(&accum, ratio);
-            accum.clear();
-            if pcm_i16.is_empty() {
-                continue;
-            }
-            let timestamp_ms = session_start.elapsed().as_millis() as u64;
-            let chunk = AudioChunk {
-                source: AudioSource::System,
-                pcm_i16,
-                timestamp_ms,
-            };
-            // Non-blocking send, mirroring the Windows policy: on a full
-            // queue DROP the chunk and count it instead of parking the
-            // capture worker (which would back-pressure the native ring).
-            match tx.try_send(chunk) {
-                Ok(()) => {
-                    metrics.record_emitted_chunk(Stream::System, timestamp_ms);
-                }
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    dropped_chunks += 1;
-                    metrics.record_queue_drop(Stream::System);
-                    // ~ every 5 s of dropped audio, so the stall is observable.
-                    if dropped_chunks % 25 == 1 {
-                        log::warn!(
-                            "[Sys] STT feed stalled — dropped ~{}s of audio ({dropped_chunks} chunks)",
-                            dropped_chunks / 5
-                        );
-                    }
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => {
-                    log::info!("[Sys] receiver dropped, exiting");
-                    break;
-                }
-            }
+        if accum.len() >= chunk_target
+            && !emit_chunk(
+                &tx,
+                AudioSource::System,
+                &metrics,
+                session_start,
+                &mut accum,
+                ratio,
+                &mut dropped_chunks,
+            )
+        {
+            break;
         }
     }
 
@@ -1347,41 +1280,6 @@ fn system_capture_worker(
     unsafe { system_capture_stop(controller) };
     state.store(SYSTEM_WORKER_FINISHED, Ordering::Release);
     log::info!("[Sys] macOS capture worker exit");
-}
-
-/// Average-decimate `input` (f32, native rate, mono) → i16 at 16 kHz.
-/// Duplicated from the Windows implementation — small and self-contained.
-fn resample_and_quantise(input: &[f32], ratio: f64) -> Vec<i16> {
-    if input.is_empty() || ratio <= 0.0 {
-        return Vec::new();
-    }
-    let out_len = (input.len() as f64 / ratio).floor() as usize;
-    let mut out = Vec::with_capacity(out_len);
-
-    if (ratio - 3.0).abs() < 1e-6 {
-        const INV_3: f32 = 1.0 / 3.0;
-        let full_chunks = input.len() / 3;
-        for i in 0..full_chunks {
-            let idx = i * 3;
-            let sum = input[idx] + input[idx + 1] + input[idx + 2];
-            let mean = sum * INV_3;
-            let clamped = mean.clamp(-1.0, 1.0);
-            out.push((clamped * i16::MAX as f32) as i16);
-        }
-        return out;
-    }
-
-    for i in 0..out_len {
-        let start = (i as f64 * ratio).floor() as usize;
-        let end = (((i + 1) as f64 * ratio).floor() as usize).min(input.len());
-        if start >= end {
-            continue;
-        }
-        let mean: f32 = input[start..end].iter().copied().sum::<f32>() / (end - start) as f32;
-        let clamped = mean.clamp(-1.0, 1.0);
-        out.push((clamped * i16::MAX as f32) as i16);
-    }
-    out
 }
 
 #[cfg(test)]
@@ -1393,7 +1291,45 @@ mod tests {
     fn list_devices_returns_default_device_names_and_handles_missing_safely() {
         let null_res = unsafe { free_and_convert_c_string(std::ptr::null_mut()) };
         assert!(null_res.is_none());
+        let devices = default_devices(Some("Mic".into()), Some("Speakers".into()));
+        assert_eq!(devices.inputs, ["Mic"]);
+        assert_eq!(devices.outputs, ["Speakers"]);
+        let without_mic = default_devices(None, Some("Speakers".into()));
+        assert!(without_mic.inputs.is_empty());
+        assert_eq!(without_mic.outputs, ["Speakers"]);
         assert!(list_devices().is_ok());
+    }
+
+    #[test]
+    fn both_capture_sources_account_for_full_and_closed_queues() {
+        for source in [AudioSource::Mic, AudioSource::System] {
+            let (tx, mut rx) = mpsc::channel(1);
+            let metrics = AudioMetrics::default();
+            let mut dropped = 0;
+            let start = Instant::now();
+            let mut feed = || {
+                let mut pcm = vec![0.5; 3];
+                let keep = emit_chunk(&tx, source, &metrics, start, &mut pcm, 3.0, &mut dropped);
+                assert!(pcm.is_empty());
+                keep
+            };
+            assert!(feed());
+            assert!(feed());
+            let chunk = rx.try_recv().unwrap();
+            assert_eq!(chunk.source, source);
+            assert_eq!(chunk.pcm_i16, [16_383]);
+            drop(rx);
+            assert!(!feed());
+            assert_eq!(dropped, 1);
+            let snap = metrics.snapshot();
+            let (active, other) = match source {
+                AudioSource::Mic => (snap.mic, snap.system),
+                AudioSource::System => (snap.system, snap.mic),
+            };
+            assert_eq!(active.emitted_chunks, 1);
+            assert_eq!(active.queue_drops, 1);
+            assert_eq!(other, crate::audio_metrics::StreamSnapshot::default());
+        }
     }
 
     #[test]
@@ -1569,9 +1505,7 @@ mod tests {
     #[test]
     fn system_capture_bridge_symbols_link_without_starting_capture() {
         // Link-only: taking every function pointer proves the system seam is
-        // compiled in. Calling `system_capture_start` is deliberately NOT
-        // done here — it reaches the Core Audio TCC path and is only ever
-        // invoked on the `audio-sys` worker thread.
+        // compiled in without prompting for Core Audio TCC consent.
         let symbols = [
             system_capture_start as *const (),
             system_capture_ring_capacity as *const (),
@@ -1724,88 +1658,6 @@ mod tests {
         assert_eq!(
             MicrophonePermission::from_raw(u32::MAX),
             MicrophonePermission::NotDetermined
-        );
-    }
-
-    #[test]
-    fn rms_dbfs_matches_windows_helper() {
-        assert_eq!(rms_dbfs(&[]), f64::NEG_INFINITY);
-        assert_eq!(rms_dbfs(&[0, 0, 0, 0]), f64::NEG_INFINITY);
-        let full = [i16::MAX, i16::MIN, i16::MAX, i16::MIN];
-        let d = rms_dbfs(&full);
-        assert!(d > -0.5 && d <= 0.0, "full-scale ~0 dBFS, got {d}");
-    }
-
-    #[test]
-    fn decimator_48k_to_16k_is_3_to_1() {
-        let input: Vec<f32> = (0..48).map(|i| (i as f32) / 100.0).collect();
-        let out = resample_and_quantise(&input, 3.0);
-        assert_eq!(out.len(), 16);
-    }
-
-    #[test]
-    fn decimator_handles_empty_and_bad_ratio() {
-        assert!(resample_and_quantise(&[], 3.0).is_empty());
-        assert!(resample_and_quantise(&[0.5; 16], 0.0).is_empty());
-        assert!(resample_and_quantise(&[0.5; 16], -1.0).is_empty());
-    }
-
-    #[test]
-    fn decimator_oversaturation_clamped() {
-        // f32 input > 1.0 must be clamped, not wrap around to negative.
-        let input = vec![2.0_f32, -2.0, 5.5];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out[0], i16::MAX);
-        assert_eq!(out[1], i16::MIN + 1, "−1.0 clamp * i16::MAX = i16::MIN+1");
-        assert_eq!(out[2], i16::MAX);
-    }
-
-    #[test]
-    fn decimator_preserves_average_amplitude() {
-        // Constant DC signal at 0.5 stays near 0.5 after averaging.
-        let input = vec![0.5f32; 4800]; // 100 ms at 48k
-        let out = resample_and_quantise(&input, 3.0);
-        let target_i16 = (0.5 * i16::MAX as f32) as i16;
-        for &s in &out {
-            assert!(
-                (i32::from(s) - i32::from(target_i16)).abs() <= 1,
-                "DC must survive decimation: got {s} expected {target_i16}"
-            );
-        }
-    }
-
-    /// INTEGRATION: a 1 kHz sine at 48 kHz, decimated 3:1, keeps its peak
-    /// autocorrelation at ~16 samples (= 1 kHz at 16 kHz) — frequency
-    /// content survives, not just length.
-    #[test]
-    fn decimator_preserves_1khz_sine_frequency() {
-        let sample_rate = 48_000.0;
-        let target_rate = 16_000.0;
-        let freq = 1000.0;
-        let n_samples = 9600; // 200 ms
-        let input: Vec<f32> = (0..n_samples)
-            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate).sin())
-            .collect();
-
-        let out = resample_and_quantise(&input, (sample_rate / target_rate) as f64);
-        assert_eq!(out.len(), 3200, "200 ms at 16 kHz = 3200 samples");
-
-        let signal: Vec<f32> = out.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-        let mut best_lag = 0usize;
-        let mut best_corr = f32::MIN;
-        for lag in 8..=32 {
-            let mut corr = 0.0;
-            for i in 0..(signal.len() - lag) {
-                corr += signal[i] * signal[i + lag];
-            }
-            if corr > best_corr {
-                best_corr = corr;
-                best_lag = lag;
-            }
-        }
-        assert!(
-            (16i32 - best_lag as i32).abs() <= 1,
-            "expected period ≈16 samples (1 kHz at 16 kHz), got lag={best_lag}"
         );
     }
 }

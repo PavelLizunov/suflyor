@@ -5,8 +5,8 @@ use super::run_capture;
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 use super::GIB;
 
-/// Confirmed hardware matrix supplied by the owner. Values outside the matrix
-/// remain unknown; they are never rounded into a stronger profile.
+/// Owner-confirmed profiles use nominal GiB. Discovery first normalizes
+/// readings within 1 GiB of a supported tier. Other combinations stay unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HardwareModelProfile {
     Unknown,
@@ -200,15 +200,24 @@ pub(super) fn has_real_vulkan_device() -> bool {
     if !out.status.success() {
         return false;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let lower = text.to_lowercase();
-    let is_software = lower.contains("llvmpipe") || lower.contains("lavapipe");
-    let has_device = text.contains("GPU0")
-        || text.contains("PHYSICAL_DEVICE_TYPE_DISCRETE_GPU")
-        || text.contains("PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU")
-        || text.contains("deviceName")
-        || text.contains("deviceType");
-    has_device && !is_software
+    vulkan_has_hardware(&String::from_utf8_lossy(&out.stdout))
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn vulkan_has_hardware(summary: &str) -> bool {
+    summary.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else {
+            return false;
+        };
+        key.trim() == "deviceType"
+            && matches!(
+                value
+                    .trim()
+                    .trim_start_matches("VK_PHYSICAL_DEVICE_TYPE_")
+                    .trim_start_matches("PHYSICAL_DEVICE_TYPE_"),
+                "DISCRETE_GPU" | "INTEGRATED_GPU"
+            )
+    })
 }
 
 /// True if the Vulkan loader (`vulkan-1.dll`) is present in System32 — required for
@@ -244,7 +253,11 @@ pub(super) fn detect_non_nvidia_gpu() -> bool {
 
 #[allow(dead_code)]
 pub(super) fn detect_nvidia_vram_gib() -> Option<u64> {
-    detect_nvidia_memory_mib().map(|(_, total)| (total + 512) / 1024)
+    detect_nvidia_memory_mib().map(|(_, total)| vram_mib_to_gib(total))
+}
+
+pub(super) fn vram_mib_to_gib(total: u64) -> u64 {
+    total.saturating_add(512) / 1024
 }
 
 pub(super) fn detect_nvidia_memory_mib() -> Option<(u64, u64)> {
@@ -330,25 +343,16 @@ pub(super) fn detected_hardware_model_profile(force_cpu: bool) -> HardwareModelP
     #[cfg(target_os = "macos")]
     {
         let ram = detect_system_ram_gib().unwrap_or(16);
-        hardware_profile_from_discovery(false, Some(ram), Some(ram))
+        hardware_profile_from_discovery(Some(ram), Some(ram))
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let raw_vram = detect_nvidia_vram_gib();
         let raw_ram = detect_system_ram_gib();
         log::info!(
             "local-ai hardware discovery: raw_vram_gib={raw_vram:?} raw_ram_gib={raw_ram:?}"
         );
-        hardware_profile_from_discovery(force_cpu, raw_vram, raw_ram)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let raw_vram = detect_nvidia_vram_gib();
-        let raw_ram = detect_system_ram_gib();
-        log::info!(
-            "local-ai hardware discovery: raw_vram_gib={raw_vram:?} raw_ram_gib={raw_ram:?}"
-        );
-        hardware_profile_from_discovery(force_cpu, raw_vram, raw_ram)
+        hardware_profile_from_discovery(raw_vram, raw_ram)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     HardwareModelProfile::Unknown
@@ -388,13 +392,9 @@ pub(super) fn profile_for_model(
 /// Raw readings pass through ±1 GiB normalization before the minimum-RAM
 /// matrix lookup, absorbing iGPU memory reservations and firmware underreport.
 pub(super) fn hardware_profile_from_discovery(
-    force_cpu: bool,
     nvidia_vram_gib: Option<u64>,
     ram_gib: Option<u64>,
 ) -> HardwareModelProfile {
-    if force_cpu {
-        return HardwareModelProfile::Unknown;
-    }
     let vram = nvidia_vram_gib.map(normalize_vram_gib);
     let ram = ram_gib.map(normalize_ram_gib);
     if vram != nvidia_vram_gib || ram != ram_gib {

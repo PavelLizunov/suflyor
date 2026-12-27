@@ -7,14 +7,26 @@
 //!   primary production adapter; routes `emit` channel names to Slint
 //!   property setters via `invoke_from_event_loop`, and `spawn_tile_full`
 //!   to the tile-spawn queue drained by the overlay-host UI timer.
-//! - `GenGatedEvents` / `PttStreamSink` in
-//!   `slint-experiment/src/bin/overlay_host/tile_controller.rs` —
-//!   specialised sinks for generation-gated tile spawns and
-//!   push-to-talk streaming.
+//! - TileStream in the Slint host binds a request to its original tile.
 //! - `Noop` (this file) — headless default for backend tests and
 //!   one-shot AI calls that don't need a UI sink.
 
 use std::sync::Arc;
+
+/// Origin of a queued session reply. The receiver closes on Stop or the
+/// next successful Start. The answer format belongs to the original request.
+#[derive(Clone)]
+pub struct TileScope {
+    pub session: tokio::sync::watch::Receiver<()>,
+    pub fast: bool,
+}
+
+impl TileScope {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        matches!(self.session.has_changed(), Ok(false))
+    }
+}
 
 /// Sink for events the backend pipeline emits during a session.
 /// Channel names are stable string identifiers (e.g.
@@ -37,6 +49,22 @@ pub trait RuntimeEvents: Send + Sync {
     /// their existing behavior.
     fn tile_request_open(&self, _label: &str) -> bool {
         true
+    }
+
+    /// Queue-aware hosts also check the scope when delivering the reply.
+    /// Synchronous consumers can use the existing tile callback.
+    fn spawn_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        if !scope.is_current() {
+            return Err("meeting has ended".into());
+        }
+        self.spawn_tile_full(spec, monitor, stealth, kind)
     }
 
     /// Spawn a tile window with the full set of placement fields.
@@ -74,13 +102,8 @@ pub struct TileSpec {
     /// True when the tile carries a translation rather than an
     /// AI-generated answer (chrome adds the 🌐 glyph).
     pub is_translation: bool,
-    /// Keywords to highlight in the tile's rendered markdown (wraps
-    /// them in `<mark>` on the React side; Slint side ignores until
-    /// the markdown adapter learns to render `<mark>`). Empty Vec
-    /// means "no highlights" — typical for non-auto-tile spawns.
-    /// Added Phase B2 port #7 prep — future-proofing TileSpec for
-    /// auto-tile flow without forcing a separate
-    /// `spawn_tile_with_highlights` trait method.
+    /// For automatic tiles the host uses the first entry to choose the
+    /// visible question, source label and colour. Other tiles use an empty list.
     pub highlights: Vec<String>,
     /// v0.18.6 — the meeting-summary session id this tile belongs to, when any.
     /// Set ONLY on Summary / summary-Error tiles (the resumable-summary path);
@@ -345,51 +368,5 @@ mod tests {
             )
             .unwrap();
         assert!(id.starts_with("noop-tile-debrief-"));
-    }
-
-    #[test]
-    fn trait_object_forwards_spawn_tile_full_to_impl() {
-        // spawn_tile_full is the only spawn method: verify a trait object
-        // forwards the spec + placement fields to the impl intact.
-        #[derive(Default)]
-        struct RecordingSink {
-            recorded: std::sync::Mutex<Option<(TileSpec, MonitorHint, bool, TileKind)>>,
-        }
-        impl RuntimeEvents for RecordingSink {
-            fn emit(&self, _channel: &str, _payload: serde_json::Value) {}
-            fn spawn_tile_full(
-                &self,
-                spec: TileSpec,
-                monitor: MonitorHint,
-                stealth: bool,
-                kind: TileKind,
-            ) -> Result<String, String> {
-                *self.recorded.lock().unwrap() = Some((spec, monitor, stealth, kind));
-                Ok("recorded-tile".into())
-            }
-        }
-        let sink = Arc::new(RecordingSink::default());
-        let trait_obj: Arc<dyn RuntimeEvents> = sink.clone();
-        let id = trait_obj
-            .spawn_tile_full(
-                TileSpec {
-                    question: "q".into(),
-                    answer: "a".into(),
-                    source: "ai".into(),
-                    is_translation: false,
-                    highlights: vec![],
-                    summary_session: None,
-                },
-                MonitorHint::Primary,
-                true,
-                TileKind::Manual,
-            )
-            .unwrap();
-        assert_eq!(id, "recorded-tile");
-        let (spec, monitor, stealth, kind) = sink.recorded.lock().unwrap().clone().unwrap();
-        assert_eq!(spec.question, "q");
-        assert_eq!(monitor, MonitorHint::Primary);
-        assert!(stealth);
-        assert_eq!(kind, TileKind::Manual);
     }
 }

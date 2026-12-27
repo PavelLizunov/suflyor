@@ -219,14 +219,13 @@ function Send-Hotkey {
 # ---- Launch (unless attaching to a running instance) ------------------------
 
 $proc = $null
-$launchedHere = $false
+try {
 if (-not $SkipLaunch) {
     if (-not (Test-Path $Exe)) {
         throw "release binary not found: $Exe`n  build it first: cargo build --release --bin overlay-host (from slint-experiment/)"
     }
     Write-Host "launching $Exe ..."
     $proc = Start-Process -FilePath $Exe -PassThru
-    $launchedHere = $true
     Write-Host "  pid $($proc.Id); waiting ${BootWaitSec}s for the bar to pin..."
     # Poll for the bar instead of a flat sleep — bail early once a window shows.
     $deadline = (Get-Date).AddSeconds($BootWaitSec)
@@ -236,11 +235,12 @@ if (-not $SkipLaunch) {
     } while ($wins.Count -eq 0 -and (Get-Date) -lt $deadline)
 }
 
-# Collect the live PID set (covers the -SkipLaunch case where we didn't spawn).
-$pids = (Get-Process overlay-host -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
-if (-not $pids) {
-    if ($launchedHere -and $proc) { try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {} }
-    throw "no overlay-host process found to capture."
+if ($SkipLaunch) {
+    $pids = (Get-Process overlay-host -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)
+    if (-not $pids) { throw "no overlay-host process found to capture." }
+} else {
+    if ($proc.HasExited) { throw "The launched overlay-host exited before capture." }
+    $pids = @($proc.Id)
 }
 [uint32[]]$pidArr = @($pids)
 Write-Host "target pids: $($pidArr -join ', ')"
@@ -320,15 +320,11 @@ $manifest | Out-File -FilePath $manifestPath -Encoding utf8
 Write-Host "`nmanifest -> $manifestPath"
 Write-Host "captured $captured window shot(s) into $OutDir"
 
-if ($launchedHere -and $proc) {
-    Write-Host "stopping the instance we launched (pid $($proc.Id))..."
-    try { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue } catch {}
-    # Sweep any sibling overlay-host the launch may have left (rare).
-    Get-Process overlay-host -ErrorAction SilentlyContinue |
-        Where-Object { $_.StartTime -ge $proc.StartTime } |
-        ForEach-Object { try { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } catch {} }
-} else {
-    Write-Host "left the (attached) instance running — you started it, you stop it."
+} finally {
+    if ($proc -and -not $proc.HasExited) {
+        Write-Host "stopping the instance we launched (pid $($proc.Id))..."
+        Stop-Process -InputObject $proc -Force -ErrorAction SilentlyContinue
+    }
 }
 
 Write-Host "`nDONE. Automated: bar + hotkey surfaces, current theme/DPI/monitor."

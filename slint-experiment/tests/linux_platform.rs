@@ -7,7 +7,6 @@ fn unavailable_native_features_do_not_fabricate_success() {
     assert!(slint_replay::win32::stealth_supported());
     assert!(slint_replay::win32::set_stealth(slint_replay::win32::HWND(0), true).is_err());
     // Real monitor/capture adapters are exercised only in the live Wayland checks.
-    // This headless guard keeps the unimplemented exclusion boundary explicit.
 }
 
 #[test]
@@ -65,18 +64,63 @@ fn compositor_reload_restores_bindings_and_refreshes_diagnostics() {
 }
 
 #[test]
+fn stop_invalidates_manual_requests_before_the_generation_changes() {
+    let mut state = slint_replay::runtime_state::SlintRuntime::default();
+    let generation = state.session_gen;
+    let first = state.session_request_scope();
+    let second = state.session_request_scope();
+    assert!(state.accepts_request(generation));
+    assert!(!state.accepts_request(generation + 1));
+    assert!(!first.has_changed().unwrap());
+    assert!(!second.has_changed().unwrap());
+
+    state.begin_stop();
+    assert_eq!(state.session_gen, generation);
+    assert!(!state.accepts_request(generation));
+    assert!(first.has_changed().is_err());
+    assert!(second.has_changed().is_err());
+}
+
+#[test]
 fn manual_requests_share_session_boundary_cancellation_without_superseding_each_other() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    let asks = std::fs::read_to_string(root.join("src/bin/overlay_host/tile_ask.rs")).unwrap();
-    let followups =
-        std::fs::read_to_string(root.join("src/bin/overlay_host/tile_followup.rs")).unwrap();
-    let ptt = std::fs::read_to_string(root.join("src/bin/overlay_host/tile_ptt.rs")).unwrap();
-    let session = std::fs::read_to_string(root.join("src/slint_session.rs")).unwrap();
-    assert_eq!(asks.matches("until_session_changes(").count(), 3);
-    assert!(followups.contains("until_session_changes(session_scope, request)"));
-    assert!(ptt.contains("until_session_changes(scope, request)"));
-    assert_eq!(session.matches("s.cancel_session_requests();").count(), 2);
-    assert_eq!(asks.matches("if s.session_gen != session_gen").count(), 2);
+    fn body<'a>(source: &'a str, signature: &str, end: &str) -> &'a str {
+        source
+            .split_once(signature)
+            .and_then(|(_, rest)| rest.split_once(end))
+            .unwrap_or_else(|| panic!("missing function {signature}"))
+            .0
+    }
+    let asks = include_str!("../src/bin/overlay_host/tile_ask.rs");
+    let followups = include_str!("../src/bin/overlay_host/tile_followup.rs");
+    let ptt = include_str!("../src/bin/overlay_host/tile_ptt.rs");
+    let session = include_str!("../src/slint_session.rs");
+    let stream = include_str!("../src/bin/overlay_host/tile_controller.rs");
+    let manual = body(asks, "fn run_manual(", "\n}");
+    assert!(manual.contains("handle.spawn(until_session_changes(scope, request))"));
+    let (_, guarded) = manual
+        .split_once("if !state.accepts_request(generation)")
+        .unwrap();
+    for write in ["state.session_cost_microcents =", "state.last_answer ="] {
+        assert!(guarded.contains(write), "unguarded {write}");
+    }
+    assert!(
+        body(asks, "fn fire_f9_ask_inner(", "\n}").contains("stream.start(rt_handle, replace_f9,")
+    );
+    let start = body(stream, "fn start<", "\n    }");
+    assert!(start.contains("let valid = state.accepts_request(target.session_gen)"));
+    assert!(start.contains("until_session_changes(scope, request)"));
+    let (_, replace) = start.split_once("if valid && replace_f9").unwrap();
+    assert!(replace.contains("state.ai_task.replace(task)"));
+    assert!(replace.contains("old.abort()"));
+    assert!(body(followups, "fn start_tile_followup(", "\n}")
+        .contains("stream.start(rt_handle, false,"));
+    assert!(body(ptt, "fn fire_ptt_ask(", "\n}").contains("stream.start(rt_handle, false,"));
+    for lifecycle in ["fn prepare_session_start", "fn stop_session_with_events"] {
+        assert!(
+            body(session, lifecycle, "\n}").contains("cancel_session_requests()"),
+            "{lifecycle}"
+        );
+    }
 }
 
 #[test]

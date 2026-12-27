@@ -406,6 +406,22 @@ pub async fn retranscribe_and_summarize(
     ru: bool,
     on_progress: &impl Fn(Progress),
 ) -> Result<usize> {
+    retranscribe_and_summarize_with_force(events, cfg, session_id, ru, false, on_progress).await
+}
+
+/// Only an explicitly confirmed archive rebuild bypasses an unchanged
+/// transcript's saved result. Ordinary requests retain cache/resume behavior.
+///
+/// # Errors
+/// Propagates transcription failures before starting or saving a new summary.
+pub async fn retranscribe_and_summarize_with_force(
+    events: Arc<dyn RuntimeEvents>,
+    cfg: SharedConfig,
+    session_id: &str,
+    ru: bool,
+    force: bool,
+    on_progress: &impl Fn(Progress),
+) -> Result<usize> {
     let transcript = transcribe_session(&cfg, session_id, ru, on_progress).await?;
     let n = transcript.len();
     on_progress(Progress::Step(
@@ -418,7 +434,7 @@ pub async fn retranscribe_and_summarize(
     ));
     // Pass the archive session id so the conspect persists under it — a failed
     // reduce can then be retried from the saved parts without re-running STT.
-    crate::runtime::run_meeting_summary(events, cfg, transcript, session_id.to_string(), false)
+    crate::runtime::run_meeting_summary(events, cfg, transcript, session_id.to_string(), force)
         .await;
     Ok(n)
 }
@@ -462,19 +478,7 @@ mod tests {
         writer.write(&[2000; 320])?;
         writer.finish()?;
         let system = dir.join("system.wav");
-        let mut writer = hound::WavWriter::create(
-            &system,
-            hound::WavSpec {
-                channels: 1,
-                sample_rate: recorder::SAMPLE_RATE,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            },
-        )?;
-        for _ in 0..40 {
-            writer.write_sample(1234i16)?;
-        }
-        writer.finalize()?;
+        crate::session_audio::write_test_wav(&system, [1234; 40], recorder::SAMPLE_RATE);
         assert_eq!(prepare_tracks(dir)?.1.len(), 2);
         std::fs::OpenOptions::new()
             .write(true)
@@ -515,17 +519,11 @@ mod tests {
     fn load_wav_round_trips_recorder_format() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("mic.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: recorder::SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        for s in [100i16, -100, 200, -200, 32767, -32768] {
-            w.write_sample(s).unwrap();
-        }
-        w.finalize().unwrap();
+        crate::session_audio::write_test_wav(
+            &path,
+            [100, -100, 200, -200, 32767, -32768],
+            recorder::SAMPLE_RATE,
+        );
         let pcm = load_wav_pcm(&path).unwrap();
         assert_eq!(pcm, vec![100, -100, 200, -200, 32767, -32768]);
     }
@@ -573,17 +571,7 @@ mod tests {
         // 5 samples, windows of 2 → [2, 2, 1, 0] and the content round-trips.
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("mic.wav");
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: recorder::SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut w = hound::WavWriter::create(&path, spec).unwrap();
-        for s in [1i16, 2, 3, 4, 5] {
-            w.write_sample(s).unwrap();
-        }
-        w.finalize().unwrap();
+        crate::session_audio::write_test_wav(&path, [1, 2, 3, 4, 5], recorder::SAMPLE_RATE);
         let reader = hound::WavReader::open(&path).unwrap();
         let mut samples = reader.into_samples::<i16>();
         assert_eq!(read_next_chunk(&mut samples, 2).unwrap(), vec![1, 2]);

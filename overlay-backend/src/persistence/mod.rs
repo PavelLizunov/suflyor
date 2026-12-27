@@ -1,25 +1,11 @@
-//! Session catalog persistence — a REBUILDABLE SQLite index over the append-only
-//! JSONL journals ("Phase 2 — SQLite catalog" of
-//! `docs/personal-memory-and-session-store-architecture.md`).
+//! SQLite stores a searchable session archive and personal memory.
+//! Re-indexing restores transcript lines and AI turns only from surviving
+//! JSONL journals. The catalog retains older sessions when their journals
+//! expire. Recovery of those sessions, personal facts, suggestion decisions
+//! and speaker labels requires a database backup.
 //!
-//! Two layers, by design:
-//! - JSONL ([`crate::journal`]) stays the primary append-only event log — cheap,
-//!   crash-proof, human-readable, the source of truth.
-//! - SQLite ([`Store`]) is a queryable PROJECTION for the session archive +
-//!   search, so the live audio / AI pipeline never depends on its speed. It is
-//!   rebuilt by re-indexing the journals — but NOTE (fs-audit #2): the indexer
-//!   is additive (it never deletes session rows on its own), so once a journal
-//!   is pruned from disk under journal retention, its catalog row becomes the
-//!   LAST surviving copy of that session's transcript + AI turns. The catalog
-//!   therefore deliberately preserves archive history PAST the raw-journal
-//!   retention; manually deleting `catalog.sqlite` and rebuilding would drop
-//!   those pruned-journal sessions (their journals are already gone). This is a
-//!   feature, not drift — the ~few-MB catalog is the long-term searchable
-//!   history while the bulky raw journals/audio rotate out.
-//!
-//! Callers see only owned row types ([`Session`] / [`Utterance`] / [`AiTurn`])
-//! and [`Store`] — no `rusqlite` types or raw SQL leak out. The JSONL→SQLite
-//! indexer + FTS search land in follow-up commits.
+//! The indexer and FTS search use [`Store`] and owned records. Callers never
+//! need a SQLite handle or raw SQL.
 
 mod catalog_files;
 mod indexer;
@@ -43,7 +29,7 @@ use std::path::PathBuf;
 /// stays in lock-step with the writer's `journal::sessions_dir`.
 #[must_use]
 pub fn sessions_dir() -> Option<PathBuf> {
-    crate::paths::data_root().map(|r| r.join("sessions"))
+    crate::journal::sessions_dir().ok()
 }
 
 /// One-call startup entry point: open the default catalog and idempotently index
@@ -65,15 +51,18 @@ pub fn reindex_default(skip_active: Option<&str>) -> Result<IndexStats> {
     Ok(stats)
 }
 
-/// Open the default on-disk catalog (the same `catalog.sqlite` the startup
-/// indexer writes) for the UI READ paths — the session-archive list + FTS
-/// search. Opening runs the migrations + WAL setup, so the caller holds the
-/// returned [`Store`] for one browse session (reusing it across list / search /
-/// detail queries) instead of reopening per query. `Err` if the OS config dir
-/// can't be resolved or the open fails — the caller surfaces an "archive
-/// unavailable" state rather than crashing. The archive is read-only: it never
-/// writes, so it can race the indexer harmlessly under WAL.
+/// Open the default catalog for reads and edits. This can create the file,
+/// enable WAL, take a snapshot and migrate the schema. The archive reuses a
+/// handle across list, search and detail queries and explicit user actions.
+#[cfg(not(test))]
 pub fn open_default_store() -> Result<Store> {
     let db = Store::default_path().context("resolve catalog path")?;
     Store::open(&db)
+}
+
+/// Unit tests of prompts and tools must never load a developer's memory.
+/// Persistence tests open their own named temporary database across calls.
+#[cfg(test)]
+pub fn open_default_store() -> Result<Store> {
+    Store::open_in_memory()
 }

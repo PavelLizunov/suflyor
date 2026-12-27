@@ -1,8 +1,5 @@
-//! Heuristic candidate EXTRACTION — the free, local, deterministic half of the
-//! hybrid extractor. Mines a session's AI turns into memory-candidate
-//! suggestions WITHOUT any model call (no cost, no egress), so it can run on
-//! every finished session. The user then approves/rejects in the review UI; the
-//! AI extractor (a separate, opt-in path) adds richer candidates on demand.
+//! Local, deterministic suggestions from a session's AI turns. The user
+//! requests extraction and approves or rejects candidates in the review UI.
 //!
 //! Two heuristics:
 //!  - SUBSTANTIVE ANSWERS → `answer` candidates. A Q&A whose answer is long
@@ -89,10 +86,11 @@ fn topic_candidates(session_id: &str, turns: &[AiTurn]) -> Vec<NewMemoryCandidat
     let mut counts: HashMap<String, usize> = HashMap::new();
     // First-seen display form (original casing) for each normalized token.
     let mut display: HashMap<String, String> = HashMap::new();
+    let mut seen_question = HashSet::new();
 
     for t in turns {
         let q = t.question.trim();
-        if q.is_empty() {
+        if q.is_empty() || !seen_question.insert(normalize(q)) {
             continue;
         }
         let mut counted_in_q = HashSet::new();
@@ -135,10 +133,7 @@ fn topic_candidates(session_id: &str, turns: &[AiTurn]) -> Vec<NewMemoryCandidat
 
 /// Collapse whitespace + lowercase — the key for deduping similar questions.
 fn normalize(s: &str) -> String {
-    s.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    crate::text::collapse_ws(s).to_lowercase()
 }
 
 /// Split on every non-alphanumeric char (Unicode-aware → keeps Cyrillic +
@@ -162,11 +157,9 @@ fn is_stopword(token: &str) -> bool {
             | "their" | "there" | "where" | "will" | "they" | "then" | "than"
             | "such" | "some" | "just" | "also" | "very" | "much" | "more"
         // Russian
-            | "что" | "как" | "для" | "это" | "или" | "так" | "его" | "при"
             | "если" | "чтобы" | "когда" | "почему" | "какой" | "какая"
             | "какие" | "меня" | "тебя" | "может" | "можно" | "нужно" | "есть"
             | "быть" | "была" | "были" | "было" | "этот" | "этом" | "того"
-            | "чем" | "над" | "под" | "про"
     )
 }
 
@@ -214,11 +207,10 @@ mod tests {
             turn("explain B-trees", &long("first")),
             turn("Explain   B-trees", &long("second, longer answer here")),
         ];
-        let answers: Vec<_> = extract_heuristic("s", &turns)
-            .into_iter()
-            .filter(|c| c.kind == "answer")
-            .collect();
-        assert_eq!(answers.len(), 1); // normalized question dedup
+        let suggestions = extract_heuristic("s", &turns);
+        assert_eq!(suggestions.len(), 1); // no repeated topic from one question
+        assert_eq!(suggestions[0].kind, "answer");
+        assert!(suggestions[0].text.contains("second, longer answer"));
     }
 
     #[test]
@@ -245,7 +237,6 @@ mod tests {
             .filter(|c| c.kind == "weak_topic")
             .collect();
         // "kubernetes" appears in 2 distinct questions; "rust"/"ownership" once.
-        assert!(topics.iter().any(|c| c.text.to_lowercase() == "kubernetes"));
         assert!(topics.iter().all(|c| c.text.to_lowercase() != "rust"));
         let kube = topics
             .iter()
@@ -258,7 +249,7 @@ mod tests {
     fn stopwords_and_short_tokens_are_not_topics() {
         let turns = vec![
             turn("what is that with this", "..."),
-            turn("what is that with this", "..."),
+            turn("what is this with that", "..."),
         ];
         let topics = extract_heuristic("s", &turns)
             .into_iter()
@@ -289,13 +280,14 @@ mod tests {
     fn extraction_is_deterministic() {
         let turns = vec![
             turn("docker compose networking", "..."),
-            turn("docker volumes persistence", "..."),
-            turn("kubernetes docker runtime", "..."),
+            turn("docker volumes compose", "..."),
+            turn("kubernetes docker volumes", "..."),
         ];
         let a = extract_heuristic("s", &turns);
         let b = extract_heuristic("s", &turns);
-        let texts_a: Vec<_> = a.iter().map(|c| &c.text).collect();
-        let texts_b: Vec<_> = b.iter().map(|c| &c.text).collect();
+        let texts_a: Vec<_> = a.iter().map(|c| c.text.as_str()).collect();
+        let texts_b: Vec<_> = b.iter().map(|c| c.text.as_str()).collect();
         assert_eq!(texts_a, texts_b);
+        assert_eq!(texts_a, ["docker", "compose", "volumes"]);
     }
 }

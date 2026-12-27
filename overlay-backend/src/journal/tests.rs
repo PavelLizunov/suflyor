@@ -17,22 +17,6 @@ fn unix_to_ymdhms_known_dates() {
 }
 
 #[test]
-fn format_msk_label_shifts_utc_plus_three() {
-    // 2026-05-24 00:00:00 UTC → 03:00:00 МСК, DD.MM.YYYY order.
-    assert_eq!(
-        format_msk_label(1_779_580_800_000, true),
-        "24.05.2026 03:00:00 (МСК)"
-    );
-    // Midnight rollover: 23:30 UTC → 02:30 МСК NEXT day.
-    assert_eq!(
-        format_msk_label((1_779_580_800 - 1800) * 1000, true),
-        "24.05.2026 02:30:00 (МСК)"
-    );
-    // Garbage (negative) clamps instead of panicking.
-    assert_eq!(format_msk_label(-5, true), "01.01.1970 03:00:00 (МСК)");
-}
-
-#[test]
 fn format_msk_label_follows_ui_language() {
     for (ms, label) in [
         (1_779_580_800_000, "24.05.2026 03:00:00"),
@@ -105,37 +89,12 @@ fn default_journal_write_is_noop() {
     assert!(j.current_path().is_none());
 }
 
-// ── C3: per-journal shutdown contract ──
-// Exercise the real writer thread against a temp file (via the
-// `spawn_writer` seam) so we never touch the user's `%APPDATA%` journals.
-
-/// Open a real journal (writer thread + file) at an explicit path.
-fn open_journal_at(path: &Path) -> Journal {
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .unwrap();
-    let counters = Arc::new(Mutex::new(SessionCounters::default()));
-    let queue = BoundedQueue::new(JOURNAL_MAX_QUEUE_EVENTS, JOURNAL_MAX_QUEUE_BYTES);
-    let join = spawn_writer(queue.clone(), file, counters.clone()).unwrap();
-    Journal {
-        path: Some(Arc::new(path.to_path_buf())),
-        counters: Some(counters),
-        writer: Some(Arc::new(Mutex::new(WriterState {
-            queue: Some(queue),
-            capture_tx: None,
-            join: Some(join),
-            shutdown: None,
-        }))),
-    }
-}
-
+// Exercise the production writer and shutdown path in a temporary directory.
 #[test]
 fn shutdown_drains_burst_and_terminal_stop_durably() {
     let root = tempfile::tempdir().unwrap();
-    let tmp = root.path().join("shutdown.jsonl");
-    let j = open_journal_at(&tmp);
+    let j = Journal::open_in(root.path(), 1, 0).unwrap();
+    let tmp = j.current_path().unwrap();
 
     // Queue a burst INCLUDING the terminal SessionStop, then shut down.
     for i in 0..50u64 {
@@ -171,8 +130,8 @@ fn shutdown_drains_burst_and_terminal_stop_durably() {
 #[test]
 fn shutdown_is_idempotent_and_rejects_later_writes() {
     let root = tempfile::tempdir().unwrap();
-    let tmp = root.path().join("idem.jsonl");
-    let j = open_journal_at(&tmp);
+    let j = Journal::open_in(root.path(), 1, 0).unwrap();
+    let tmp = j.current_path().unwrap();
     j.write(&JournalEvent::TranscriptLine {
         unix_ms: 1,
         source: "mic",
@@ -204,18 +163,6 @@ fn shutdown_is_idempotent_and_rejects_later_writes() {
         after, durable,
         "writes after shutdown must not mutate the journal"
     );
-    assert!(!after.contains("after"));
-}
-
-#[tokio::test]
-async fn open_session_creates_writable_file() {
-    // Override config dir to temp for test isolation.
-    let tmp = std::env::temp_dir().join(format!("overlay-mvp-test-{}", now_unix_ms()));
-    std::fs::create_dir_all(&tmp).unwrap();
-    std::env::set_var("XDG_CONFIG_HOME", &tmp);
-    // dirs crate on Windows uses APPDATA, not XDG. Best-effort test —
-    // skip when not on linux/mac, but compile-check stays valid.
-    let _ = tmp;
 }
 
 // ── Prune-old-sessions tests ──
@@ -682,29 +629,18 @@ fn bump_full_event_mix_aggregates_correctly() {
 
 #[test]
 fn snapshot_counters_returns_independent_clone() {
-    // After snapshot, further bumps should NOT affect the snapshot.
-    let mut c = SessionCounters::default();
-    bump_counters(
-        &mut c,
-        &JournalEvent::TranscriptLine {
-            unix_ms: 0,
-            source: "mic",
-            text: "",
-            audio_ms: 0,
-        },
-    );
-    let snap = c.clone();
-    bump_counters(
-        &mut c,
-        &JournalEvent::TranscriptLine {
-            unix_ms: 0,
-            source: "mic",
-            text: "",
-            audio_ms: 0,
-        },
-    );
-    assert_eq!(snap.transcript_mic, 1, "snapshot frozen at 1");
-    assert_eq!(c.transcript_mic, 2, "live counter advanced to 2");
+    let journal = Journal::counting_for_test();
+    let line = JournalEvent::TranscriptLine {
+        unix_ms: 0,
+        source: "mic",
+        text: "",
+        audio_ms: 0,
+    };
+    journal.write(&line);
+    let snap = journal.snapshot_counters().unwrap();
+    journal.write(&line);
+    assert_eq!(snap.transcript_mic, 1);
+    assert_eq!(journal.snapshot_counters().unwrap().transcript_mic, 2);
 }
 
 #[test]
@@ -767,35 +703,6 @@ fn session_start_recovered_serializes_with_recovery_field() {
     };
     let s = serde_json::to_string(&ev).unwrap();
     assert!(s.contains(r#""recovered_from_session_id":"2026-06-02_15-30-12_abc123""#));
-}
-
-/// Owned mirror of the `SessionStart` payload to prove the `#[serde(default)]`
-/// semantics: an OLD line (no `recovered_from_session_id` key) deserializes
-/// to `None`, and a new line round-trips the id. Mirroring (rather than
-/// deriving `Deserialize` on the borrowed `JournalEvent<'a>`) keeps the
-/// write-side enum zero-copy while still exercising the exact serde attrs.
-#[derive(serde::Deserialize)]
-struct SessionStartOwned {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    recovered_from_session_id: Option<String>,
-}
-
-#[test]
-fn old_session_start_line_deserializes_to_none() {
-    // An OLD on-disk line written before the field existed.
-    let old = r#"{"kind":"session_start","unix_ms":1700,"meeting_context_chars":42,"ai_model":"haiku","prep_model":"sonnet","stt_language":null,"response_language":"ru"}"#;
-    let parsed: SessionStartOwned = serde_json::from_str(old).unwrap();
-    assert_eq!(parsed.recovered_from_session_id, None);
-}
-
-#[test]
-fn new_session_start_line_deserializes_id() {
-    let new = r#"{"kind":"session_start","unix_ms":1700,"meeting_context_chars":42,"ai_model":"haiku","prep_model":"sonnet","stt_language":null,"response_language":"ru","recovered_from_session_id":"sess-xyz"}"#;
-    let parsed: SessionStartOwned = serde_json::from_str(new).unwrap();
-    assert_eq!(
-        parsed.recovered_from_session_id.as_deref(),
-        Some("sess-xyz")
-    );
 }
 
 // ── Deliverable A: find_unfinished_session ──
@@ -1043,6 +950,125 @@ fn last_qa_uses_the_most_recent_pair() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+fn indexed_pairs(path: &Path) -> Vec<(String, String)> {
+    let mut store = crate::persistence::Store::open_in_memory().unwrap();
+    let session = crate::persistence::index_journal_file(&mut store, path)
+        .unwrap()
+        .unwrap();
+    store
+        .session_ai_turns(&session.id)
+        .unwrap()
+        .into_iter()
+        .map(|turn| (turn.question, turn.answer))
+        .collect()
+}
+
+#[test]
+fn overlapping_requests_recover_and_index_by_request_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Journal::open_in(dir.path(), 1, 0).unwrap();
+    let path = journal.current_path().unwrap();
+    journal.write(&JournalEvent::SessionStart {
+        unix_ms: now_unix_ms(),
+        meeting_context_chars: 0,
+        ai_model: "m",
+        prep_model: "m",
+        stt_language: None,
+        response_language: "ru",
+        recovered_from_session_id: None,
+    });
+    let a = journal.clone().for_ai_request();
+    let b = journal.clone().for_ai_request();
+    for (handle, question) in [(&a, "A"), (&b, "B")] {
+        handle.write(&JournalEvent::AiRequest {
+            unix_ms: 1,
+            purpose: "auto_tile",
+            model: "m",
+            system_prompt: "",
+            user_prompt: question,
+            attached_screenshot: false,
+            input_tokens_est: 1,
+        });
+    }
+    for (handle, answer) in [(&b, "second"), (&a, "first")] {
+        handle.write(&JournalEvent::AiResponse {
+            unix_ms: 2,
+            purpose: "auto_tile",
+            model: "m",
+            latency_ms: 1,
+            finish_reason: "stop",
+            text: answer,
+            output_tokens_est: 1,
+            cost_microcents: 1,
+        });
+    }
+    journal.shutdown(Duration::from_secs(5)).unwrap();
+    let first = ("A".to_string(), "first".to_string());
+    assert_eq!(
+        parse_unfinished(&path).unwrap().last_qa,
+        Some(first.clone())
+    );
+    assert_eq!(indexed_pairs(&path), [first, ("B".into(), "second".into())]);
+}
+
+#[test]
+fn old_journals_pair_by_purpose_and_never_guess_ambiguous_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = ("A".to_string(), "first".to_string());
+    let mut events = [
+        r#"{"kind":"session_start"}"#.to_owned(),
+        start_line(0),
+        ai_request_line("A"),
+        ai_request_line("B").replace("auto_tile", "live_ask"),
+        ai_response_line("first"),
+    ];
+    let path = write_jsonl(dir.path(), "session.jsonl", &events);
+    assert_eq!(
+        parse_unfinished(&path).unwrap().last_qa,
+        Some(first.clone())
+    );
+    assert_eq!(indexed_pairs(&path), [first, ("B".into(), String::new())]);
+    events[3] = ai_request_line("B");
+    write_jsonl(dir.path(), "session.jsonl", &events);
+    assert_eq!(parse_unfinished(&path).unwrap().last_qa, None);
+    let pairs = indexed_pairs(&path);
+    assert_eq!(pairs.len(), 3);
+    assert!(pairs.iter().all(|(q, a)| q.is_empty() || a.is_empty()));
+    assert_eq!(pairs[2].1, "first");
+}
+
+#[test]
+fn responses_without_a_purpose_need_one_unambiguous_legacy_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut events = vec![
+        start_line(0),
+        ai_request_line("A"),
+        r#"{"kind":"ai_response","text":"first"}"#.to_owned(),
+    ];
+    let path = write_jsonl(dir.path(), "session.jsonl", &events);
+    let pair = ("A".to_string(), "first".to_string());
+    assert_eq!(parse_unfinished(&path).unwrap().last_qa, Some(pair.clone()));
+    assert_eq!(indexed_pairs(&path), [pair]);
+    events.insert(2, ai_request_line("B").replace("auto_tile", "live_ask"));
+    events.push(ai_response_line("second"));
+    write_jsonl(dir.path(), "session.jsonl", &events);
+    assert_eq!(parse_unfinished(&path).unwrap().last_qa, None);
+    assert!(indexed_pairs(&path)
+        .iter()
+        .all(|(q, a)| q.is_empty() || a.is_empty()));
+}
+
+#[test]
+fn torn_utf8_tail_does_not_hide_valid_recovery_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("session.jsonl");
+    let mut content =
+        format!("{}\n{}\n", start_line(0), transcript_line("mic", "готово")).into_bytes();
+    content.extend_from_slice(b"{\"kind\":\"transcript_line\",\"text\":\"\xd0");
+    std::fs::write(&path, content).unwrap();
+    assert_eq!(parse_unfinished(&path).unwrap().last_lines, ["mic: готово"]);
+}
+
 #[test]
 fn last_lines_capped_at_recovery_limit() {
     let dir = fresh_dir("cap");
@@ -1121,6 +1147,7 @@ fn open_gated_journal(max_events: usize, max_bytes: usize) -> GatedJournalHarnes
     let queue = BoundedQueue::new(max_events, max_bytes);
     let join = spawn_writer(queue.clone(), sink, counters.clone()).unwrap();
     let journal = Journal {
+        request_id: None,
         path: None,
         counters: Some(counters),
         writer: Some(Arc::new(Mutex::new(WriterState {

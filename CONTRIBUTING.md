@@ -6,8 +6,8 @@ Single-user pet project, but if you fork or want to send a PR — here's the lay
 
 **Prerequisites:**
 - Windows 10/11 for the Windows product (WASAPI + Win32 native APIs). The macOS port builds on Apple Silicon; see the macOS block below.
-- Rust + cargo via rustup, **MSVC toolchain** (not GNU): `rustup default stable-msvc`
-- Visual Studio Build Tools 2022 with the C++ workload (for the MSVC linker)
+- Rust and Cargo via rustup. On Windows use `rustup default stable-msvc` and
+  Visual Studio Build Tools 2022 with the C++ workload.
 
 **One-time:**
 ```bash
@@ -24,13 +24,26 @@ cargo run --bin overlay-host          # builds + launches the overlay
 
 `.slint` UI files are compiled at build time (via `build.rs` + `slint-build`); editing them triggers a rebuild on the next `cargo run`.
 
-**Build release + Windows installer:**
+**Build the Windows installer**
+
+Install NSIS 3 with `winget install --id NSIS.NSIS -e` or `scoop install nsis`.
+The packaging script looks for `makensis.exe` in the NSIS folder under either
+Program Files directory or in the current user’s Scoop installation.
+Run the script from the repository root.
 ```powershell
 scripts\build-slint-release.ps1 -Installer
 # → slint-experiment\target\release\bundle\suflyor-slint-setup.exe (NSIS)
 ```
 
-**Build the macOS package** (Apple Silicon, macOS 14.2+, Xcode command-line tools, Rust):
+**Build the macOS package**
+
+Use Apple Silicon, macOS 14.2 or later, Rust and Swift 6.1 or later. The bundled
+MLX helper also needs the Metal toolchain. With Xcode installed and selected,
+run `xcodebuild -downloadComponent MetalToolchain` if it is missing. Check
+`swift --version`, `xcrun -f metal` and `xcrun -f metallib`. A Command Line
+Tools installation also works when macOS has already mounted the signed Metal
+toolchain detected by `suflyor-mlx/Scripts/build-metallib.sh`.
+Run these commands from the repository root.
 ```bash
 ./slint-experiment/scripts/build-macos-dmg.sh
 # → slint-experiment/target/bundle/Suflyor-<version>-macos-arm64.dmg

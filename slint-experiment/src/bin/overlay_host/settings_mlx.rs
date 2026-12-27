@@ -1,5 +1,6 @@
-// macOS-only Settings wiring for the two pinned, on-demand MLX models.
+// macOS Settings for pinned, on-demand MLX models.
 
+use super::super::settings_ai::{refresh_mlx_activity, MlxRole as Role};
 use super::{ComponentHandle, SettingsWindow, SharedString};
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
@@ -9,29 +10,22 @@ use std::sync::{
 static TEXT_SLOT_GEN: AtomicU64 = AtomicU64::new(1);
 static VISION_SLOT_GEN: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Role {
-    Text(i32),
-    Vision(i32),
-}
-
 impl Role {
-    fn model(self) -> &'static str {
-        match self {
-            Self::Text(0) => overlay_backend::mlx_install::DEFAULT_TEXT_MODEL,
-            Self::Text(_) => overlay_backend::mlx_install::GEMMA4_MODEL,
-            Self::Vision(0) => overlay_backend::mlx_install::DEFAULT_VISION_MODEL,
-            Self::Vision(_) => overlay_backend::mlx_install::GEMMA4_MODEL,
-        }
+    fn total_size(self) -> u64 {
+        use overlay_backend::mlx_install::{catalog_for_role, ModelRole};
+        let role = match self {
+            Self::Text(_) => ModelRole::Text,
+            Self::Vision(_) => ModelRole::Vision,
+        };
+        catalog_for_role(role)
+            .into_iter()
+            .find(|entry| entry.id == self.model())
+            .and_then(|entry| entry.total_size())
+            .unwrap_or_default()
     }
 
-    fn total_size(self) -> u64 {
-        match self {
-            Self::Text(0) => 4_851_993_338,
-            Self::Text(_) => 10_177_611_148,
-            Self::Vision(0) => 1_749_079_691,
-            Self::Vision(_) => 10_177_611_148,
-        }
+    fn accepts_update(self, selected: Role, generation: u64) -> bool {
+        self.current_gen() == generation && self == selected
     }
 
     fn slot_gen(self) -> &'static AtomicU64 {
@@ -42,7 +36,9 @@ impl Role {
     }
 
     fn bump_gen(self) -> u64 {
-        self.slot_gen().fetch_add(1, Ordering::AcqRel) + 1
+        self.slot_gen()
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
     }
 
     fn current_gen(self) -> u64 {
@@ -66,7 +62,7 @@ fn selected_role(window: &SettingsWindow, role: Role) -> Role {
 }
 
 fn is_current_selection(window: &SettingsWindow, role: Role, generation: u64) -> bool {
-    role.current_gen() == generation && selected_role(window, role) == role
+    role.accepts_update(selected_role(window, role), generation)
 }
 
 /// Apply the selected MLX model to `config` without clobbering the user's
@@ -102,30 +98,20 @@ pub(super) fn sync_model_indices(win: &SettingsWindow, cfg: &overlay_backend::co
     if !win.get_mlx_vision_busy() {
         win.set_mlx_vision_model_index(model_index_for_id(&cfg.vision_mlx_model));
     }
+    refresh_mlx_activity(win, cfg);
 }
 
 fn update_state(window: &SettingsWindow, role: Role, installed: bool, failed: bool) {
-    let active = overlay_backend::mlx_runtime::selected_model().as_deref() == Some(role.model());
     match role {
         Role::Text(_) => {
             window.set_mlx_text_installed(installed);
-            window.set_mlx_text_active(active);
             window.set_mlx_text_failed(failed);
         }
         Role::Vision(_) => {
             window.set_mlx_vision_installed(installed);
-            window.set_mlx_vision_active(active);
             window.set_mlx_vision_failed(failed);
         }
     }
-}
-
-fn update_active_state(window: &SettingsWindow) {
-    let selected = overlay_backend::mlx_runtime::selected_model();
-    let text_role = Role::Text(window.get_mlx_text_model_index());
-    let vision_role = Role::Vision(window.get_mlx_vision_model_index());
-    window.set_mlx_text_active(selected.as_deref() == Some(text_role.model()));
-    window.set_mlx_vision_active(selected.as_deref() == Some(vision_role.model()));
 }
 
 fn set_busy(window: &SettingsWindow, role: Role, busy: bool) {
@@ -165,6 +151,7 @@ fn install(role: Role, weak: slint::Weak<SettingsWindow>, cancel: Arc<AtomicBool
             Role::Vision(_) => window.set_mlx_vision_checking(false),
         }
         set_busy(&window, role, true);
+        set_progress(&window, role, 0, role.total_size());
         update_state(&window, role, false, false);
     }
     std::thread::spawn(move || {
@@ -180,7 +167,7 @@ fn install(role: Role, weak: slint::Weak<SettingsWindow>, cancel: Arc<AtomicBool
                     }
                 });
             });
-        let cancelled = cancel.load(Ordering::Acquire);
+        let cancelled = result.is_err() && cancel.load(Ordering::Acquire);
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(window) = weak.upgrade() {
                 set_busy(&window, role, false);
@@ -210,14 +197,34 @@ fn enable(
 ) {
     let generation = role.bump_gen();
     if let Some(window) = weak.upgrade() {
+        clear_connection_status(&window, role);
         set_busy(&window, role, true);
         update_state(&window, role, true, false);
     }
+    let requested_route = {
+        let config = cfg.read();
+        let (provider, model) = role.route(&config);
+        (provider.to_owned(), model.to_owned())
+    };
     std::thread::spawn(move || {
-        let result = super::super::activate_mlx_model(role.model())
+        let activation = super::super::activate_mlx_model(role.model());
+        let installed = activation.is_ok()
+            || (role.current_gen() == generation
+                && overlay_backend::mlx_install::verify_installation(role.model()));
+        let result = activation
             .map_err(|()| anyhow::anyhow!("MLX activation failed"))
             .and_then(|()| {
                 let mut config = cfg.write();
+                if role.current_gen() != generation
+                    || role.route(&config)
+                        != (requested_route.0.as_str(), requested_route.1.as_str())
+                {
+                    drop(config);
+                    if let Some(idle) = overlay_backend::mlx_runtime::idle_generation() {
+                        super::super::stop_unused_mlx(cfg.clone(), idle);
+                    }
+                    anyhow::bail!("MLX activation superseded");
+                }
                 let previous = (
                     config.ai_provider.clone(),
                     config.ai_mlx_model.clone(),
@@ -234,8 +241,7 @@ fn enable(
                     let _ = overlay_backend::mlx_runtime::stop_if_idle();
                     return Err(error);
                 }
-                let same_available =
-                    super::super::settings_vision::same_choice_available(&config);
+                let same_available = super::super::settings_vision::same_choice_available(&config);
                 let vision_idx = super::super::settings_vision::vision_provider_index_from_id(
                     &config.vision_provider,
                 );
@@ -245,7 +251,7 @@ fn enable(
             if let Some(window) = weak.upgrade() {
                 set_busy(&window, role, false);
                 if is_current_selection(&window, role, generation) {
-                    update_state(&window, role, true, result.is_err());
+                    update_state(&window, role, installed, result.is_err());
                 } else {
                     let current = selected_role(&window, role);
                     match current {
@@ -254,15 +260,23 @@ fn enable(
                     }
                     refresh(current, weak.clone());
                 }
-                update_active_state(&window);
+                refresh_mlx_activity(&window, &cfg.read());
                 if let Ok((same_available, vision_idx)) = result {
+                    if !is_current_selection(&window, role, generation)
+                        || !role.enabled(&cfg.read())
+                    {
+                        return;
+                    }
+                    clear_connection_status(&window, role);
                     match role {
                         Role::Text(_) => {
                             window.set_ai_provider_index(4);
                             window.set_openai_provider_active(false);
                             window.set_anthropic_provider_active(false);
                             window.set_vision_same_available(same_available);
-                            window.set_vision_provider_index(vision_idx);
+                            if window.get_vision_provider_index() == 1 && vision_idx == 0 {
+                                window.set_vision_provider_index(vision_idx);
+                            }
                         }
                         Role::Vision(_) => window.set_vision_provider_index(6),
                     }
@@ -270,6 +284,35 @@ fn enable(
             }
         });
     });
+}
+
+fn clear_connection_status(window: &SettingsWindow, role: Role) {
+    match role {
+        Role::Text(_) => {
+            super::super::settings_ai::invalidate_direct_test();
+            window.set_ai_bridge_test_result(SharedString::default());
+            super::super::settings_ai::clear_mlx_text_check(window);
+        }
+        Role::Vision(_) => window.set_vision_test_result(SharedString::default()),
+    }
+}
+
+fn selection_changed(window: &SettingsWindow, role: Role, cfg: &overlay_backend::config::Config) {
+    clear_connection_status(window, role);
+    refresh_mlx_activity(window, cfg);
+    set_progress(window, role, 0, role.total_size());
+    update_state(window, role, false, false);
+    match role {
+        Role::Text(_) => {
+            window.set_mlx_text_cancelled(false);
+            window.set_mlx_text_checking(true);
+        }
+        Role::Vision(_) => {
+            window.set_mlx_vision_cancelled(false);
+            window.set_mlx_vision_checking(true);
+        }
+    }
+    refresh(role, window.as_weak());
 }
 
 fn refresh(role: Role, weak: slint::Weak<SettingsWindow>) {
@@ -320,12 +363,10 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     });
 
     let weak = win.as_weak();
+    let cfg_text = cfg.clone();
     win.on_mlx_text_model_changed(move |idx| {
         if let Some(window) = weak.upgrade() {
-            let role = Role::Text(idx);
-            window.set_mlx_text_total(SharedString::from(format_mebibytes(role.total_size())));
-            window.set_mlx_text_checking(true);
-            refresh(role, weak.clone());
+            selection_changed(&window, Role::Text(idx), &cfg_text.read());
         }
     });
 
@@ -349,12 +390,10 @@ pub(super) fn wire(win: &SettingsWindow, cfg: &overlay_backend::config::SharedCo
     });
 
     let weak = win.as_weak();
+    let cfg_vision = cfg.clone();
     win.on_mlx_vision_model_changed(move |idx| {
         if let Some(window) = weak.upgrade() {
-            let role = Role::Vision(idx);
-            window.set_mlx_vision_total(SharedString::from(format_mebibytes(role.total_size())));
-            window.set_mlx_vision_checking(true);
-            refresh(role, weak.clone());
+            selection_changed(&window, Role::Vision(idx), &cfg_vision.read());
         }
     });
 }
@@ -365,7 +404,6 @@ pub(super) fn populate(win: &SettingsWindow) {
 
     if !win.get_mlx_text_busy() {
         win.set_mlx_text_installed(false);
-        win.set_mlx_text_active(false);
         win.set_mlx_text_failed(false);
         win.set_mlx_text_cancelled(false);
         win.set_mlx_text_progress(0.0);
@@ -374,7 +412,6 @@ pub(super) fn populate(win: &SettingsWindow) {
     }
     if !win.get_mlx_vision_busy() {
         win.set_mlx_vision_installed(false);
-        win.set_mlx_vision_active(false);
         win.set_mlx_vision_failed(false);
         win.set_mlx_vision_cancelled(false);
         win.set_mlx_vision_progress(0.0);
@@ -404,6 +441,10 @@ mod tests {
         assert_eq!(format_mebibytes(0), "0");
         assert_eq!(format_mebibytes(4_851_993_338), "4627");
         assert_eq!(format_mebibytes(1_749_079_691), "1668");
+        assert_eq!(Role::Text(0).total_size(), 4_851_993_338);
+        assert_eq!(Role::Vision(0).total_size(), 1_749_079_691);
+        assert_eq!(Role::Text(1).total_size(), 10_177_611_148);
+        assert_eq!(Role::Vision(1).total_size(), Role::Text(1).total_size());
     }
 
     #[test]
@@ -424,8 +465,78 @@ mod tests {
     }
 
     #[test]
+    fn resident_gemma_needs_separate_opt_in_for_each_route_in_both_orders() {
+        use overlay_backend::mlx_install::GEMMA4_MODEL;
+
+        let text = Role::Text(1);
+        let vision = Role::Vision(1);
+        for (first, second) in [(text, vision), (vision, text)] {
+            // A previously remembered model ID is not a saved MLX provider.
+            let mut cfg = overlay_backend::config::Config {
+                ai_provider: "cloud".into(),
+                ai_mlx_model: GEMMA4_MODEL.into(),
+                vision_provider: "off".into(),
+                vision_mlx_model: GEMMA4_MODEL.into(),
+                ..Default::default()
+            };
+            let resident = Some(GEMMA4_MODEL);
+            apply_mlx_enable_config(&mut cfg, first);
+            assert!(first.active(&cfg, resident));
+            assert!(!second.enabled(&cfg));
+            assert!(!second.active(&cfg, resident));
+            if second == vision {
+                assert!(cfg.vision_endpoint().is_none());
+            } else {
+                assert_eq!(cfg.ai_provider, "cloud");
+            }
+            apply_mlx_enable_config(&mut cfg, second);
+            assert_eq!(cfg.vision_endpoint().unwrap().model, GEMMA4_MODEL);
+            for role in [text, vision] {
+                assert!(role.enabled(&cfg));
+                assert!(role.active(&cfg, resident));
+                assert!(!role.active(&cfg, None));
+            }
+            assert!(!Role::Text(0).active(&cfg, resident));
+            assert!(!Role::Vision(0).active(&cfg, resident));
+        }
+    }
+
+    #[test]
+    fn role_activity_tracks_the_saved_model_and_the_single_resident_process() {
+        let text = Role::Text(1);
+        let vision = Role::Vision(0);
+        let mut cfg = overlay_backend::config::Config {
+            vision_provider: "same".into(),
+            ..Default::default()
+        };
+        apply_mlx_enable_config(&mut cfg, text);
+        assert!(!Role::Vision(1).active(&cfg, Some(text.model())));
+        apply_mlx_enable_config(&mut cfg, vision);
+        // Selecting a different card entry must not test or enable the old model.
+        assert!(!Role::Vision(1).enabled(&cfg));
+        assert!(!Role::Vision(1).active(&cfg, Some(text.model())));
+        assert!(!Role::Vision(-1).enabled(&cfg));
+        for (resident, text_active, vision_active) in [
+            (Some(text.model()), true, false),
+            (Some(vision.model()), false, true),
+            (None, false, false),
+        ] {
+            assert_eq!(text.active(&cfg, resident), text_active);
+            assert_eq!(vision.active(&cfg, resident), vision_active);
+        }
+    }
+
+    #[test]
     fn enabling_gemma_for_text_preserves_independent_vision_provider() {
-        for initial_vision in ["off", "cloud", "openai", "anthropic", "mlx", "local", "same"] {
+        for initial_vision in [
+            "off",
+            "cloud",
+            "openai",
+            "anthropic",
+            "mlx",
+            "local",
+            "same",
+        ] {
             let mut cfg = overlay_backend::config::Config {
                 vision_provider: initial_vision.into(),
                 ..Default::default()
@@ -472,7 +583,11 @@ mod tests {
     #[test]
     fn role_generation_rejects_stale_async_updates() {
         let gen1 = Role::Text(0).bump_gen();
+        assert!(Role::Text(0).accepts_update(Role::Text(0), gen1));
+        assert!(!Role::Text(0).accepts_update(Role::Text(1), gen1));
         let gen2 = Role::Text(1).bump_gen();
+        assert!(!Role::Text(0).accepts_update(Role::Text(0), gen1));
+        assert!(Role::Text(1).accepts_update(Role::Text(1), gen2));
         assert_ne!(gen1, gen2);
         assert_eq!(Role::Text(0).current_gen(), gen2);
         let vgen1 = Role::Vision(0).bump_gen();

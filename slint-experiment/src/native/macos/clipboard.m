@@ -81,3 +81,61 @@ int32_t suflyor_macos_send_command_c(void) {
     }
     return ready;
 }
+
+// Keep detached copies. An NSPasteboardItem obtained directly from the board
+// becomes invalid when the source application replaces the selection.
+static NSArray<NSPasteboardItem *> *captureItems(NSPasteboard *board) {
+    NSArray<NSPasteboardItem *> *source = board.pasteboardItems;
+    if (source == nil && board.types.count != 0) {
+        return nil;
+    }
+    NSMutableArray *copies = [NSMutableArray array];
+    NSUInteger remaining = 64 * 1024 * 1024;
+    for (NSPasteboardItem *item in source) {
+        NSPasteboardItem *copy = [[NSPasteboardItem alloc] init];
+        if (item.types.count == 0) {
+            return nil;
+        }
+        for (NSPasteboardType type in item.types) {
+            NSData *data = [item dataForType:type];
+            if (data == nil || data.length > remaining || ![copy setData:data forType:type]) {
+                return nil;
+            }
+            remaining -= data.length;
+        }
+        [copies addObject:copy];
+    }
+    return copies;
+}
+
+static bool restoreItems(NSPasteboard *board, NSArray *items, NSInteger expected) {
+    if (board.changeCount != expected) {
+        return false;
+    }
+    [board clearContents];
+    return items.count == 0 || [board writeObjects:items];
+}
+
+void *suflyor_macos_clipboard_snapshot(intptr_t *count, int32_t *pid) {
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    *count = board.changeCount;
+    *pid = NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier;
+    NSArray *items = captureItems(board);
+    if (board.changeCount != *count || *pid <= 0) {
+        return NULL;
+    }
+    return (__bridge_retained void *)items;
+}
+
+intptr_t suflyor_macos_clipboard_count(void) {
+    return NSPasteboard.generalPasteboard.changeCount;
+}
+
+bool suflyor_macos_clipboard_restore(void *snapshot, intptr_t expected, int32_t pid) {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == pid &&
+           restoreItems(NSPasteboard.generalPasteboard, (__bridge NSArray *)snapshot, expected);
+}
+
+void suflyor_macos_clipboard_release(void *snapshot) {
+    (void)CFBridgingRelease(snapshot);
+}

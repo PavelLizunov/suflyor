@@ -1,31 +1,18 @@
-//! Auxiliary on-demand overlay windows split out of the `overlay_host.rs`
-//! composition root (P2 of `docs/overlay-host-gaps-and-next-checks.md`): the
-//! "✏ Написать" text-ask window (`open_text_ask`), the 🆘 Help window
-//! (`open_help`), and the F4 KB palette (`open_palette`) plus the palette's pure
-//! helpers (`results_index`, `kb_to_palette_results`, `PaletteResultExt`). These
-//! were the last large blocks of host-side window wiring still inlined in the
-//! binary's file; `overlay_host.rs` now reaches them through the
-//! `use aux_windows::*;` re-export, so the call sites (F1 / F4 / ✏ dispatch +
-//! the 🆘 chip in `main`) resolve unchanged.
-//!
-//! SECURITY (unchanged by this mechanical move): every window is parked
-//! off-screen + WDA-stealthed via `present_window_stealth_aware` before its
-//! first on-screen frame, and skipped from the taskbar / Alt-Tab, so it never
-//! leaks onto a screen-share while open. The palette renders only KB text — no
-//! bearer / base_url / transcript ever reaches its scope.
+//! Open Help, the knowledge palette, Text Ask, Archive and Transcript on demand.
+//! Capture exclusion depends on platform and mode. Native decoration runs when
+//! a window handle is available. The palette's results contain only KB entries.
 //!
 //! NOTE (§7): the parent crate-root symbols are imported explicitly below;
 //! `diag!` is reached by textual macro scope (defined before the `mod` decl).
 
 use super::{
     apply_scheme_palette, apply_scheme_text_ask, apply_tile_hwnd_with_monitor, clamp_scheme,
-    drag_begin, drag_update, fire_f9_ask, focus_window, global_scheme, grab_hwnd, kb, markdown,
+    drag_begin, drag_update, fire_f9_ask, focus_window, global_scheme, grab_hwnd, kb,
     present_tile_window, present_window_stealth_aware, present_window_stealth_aware_at,
-    push_live_tile, ui, wire_tile_drag, Arc, ArchiveRow, ArchiveWindow, AskRoute,
-    ComponentHandle, HelpWindow, MarkdownBlock, ModelRc, OverlayBarBridge, OverlayBarWindow,
-    PaletteResult, PaletteWindow, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString,
-    SpeakerRow, TextAskWindow, TileWindow, TileWindows, TranscriptLine, TranscriptWindow, VecModel,
-    TILE_DISPLAY_SEQ,
+    push_live_tile, ui, wire_tile_drag, Arc, ArchiveRow, ArchiveWindow, AskRoute, ComponentHandle,
+    HelpWindow, ModelRc, OverlayBarBridge, OverlayBarWindow, PaletteResult, PaletteWindow, Rc,
+    RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, SpeakerRow, TextAskWindow,
+    TileWindow, TileWindows, TranscriptLine, TranscriptWindow, VecModel, TILE_DISPLAY_SEQ,
 };
 use super::{tile_copy, transcript_player};
 use overlay_backend::persistence::{
@@ -34,6 +21,40 @@ use overlay_backend::persistence::{
 use slint::Model;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+
+// These generated window types expose matching callbacks without a shared trait.
+macro_rules! wire_aux_drag {
+    ($win:ident) => {{
+        let weak = $win.as_weak();
+        $win.on_drag_start_requested(move || {
+            if let Some(w) = weak.upgrade() {
+                #[cfg(target_os = "macos")]
+                let _ = slint_replay::native::window::begin_drag(w.window());
+                if let Ok(hwnd) = grab_hwnd(w.window()) {
+                    drag_begin(hwnd);
+                }
+            }
+        });
+        let weak = $win.as_weak();
+        $win.on_drag_moved(move || {
+            if let Some(w) = weak.upgrade() {
+                if let Ok(hwnd) = grab_hwnd(w.window()) {
+                    drag_update(hwnd);
+                }
+            }
+        });
+    }};
+}
+
+fn decorate_and_focus(hwnd: slint_replay::win32::HWND) {
+    let _ = slint_replay::win32::set_skip_taskbar(hwnd, true);
+    slint_replay::win32::set_round_corners(hwnd);
+    focus_window(hwnd);
+}
+
+fn model_row_at<T: Clone + 'static>(model: &ModelRc<T>, index: i32) -> Option<T> {
+    model.row_data(usize::try_from(index).ok()?)
+}
 
 #[path = "aux_windows/archive.rs"]
 mod archive;
@@ -44,6 +65,8 @@ mod text_ask;
 #[path = "aux_windows/transcript.rs"]
 mod transcript;
 
+#[cfg(all(test, feature = "remote-ui"))]
+pub(crate) use archive::check_remote_archive;
 pub(super) use archive::open_archive;
 use archive::{session_title, spawn_content_tile};
 pub(super) use help_palette::{open_help, open_palette};

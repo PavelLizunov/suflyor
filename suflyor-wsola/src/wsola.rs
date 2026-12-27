@@ -166,7 +166,7 @@ impl Wsola {
         }
     }
 
-    /// Reserves internal overlap-add storage for RT no-growth processing.
+    /// Reserves the internal overlap-add output buffer.
     ///
     /// This should be called during non-RT setup with worst-case `(input_len, ratio)`.
     pub fn reserve_output_capacity(&mut self, input_len: usize, max_ratio: f64) {
@@ -197,10 +197,9 @@ impl Wsola {
         self.process_into_internal(input, output, false, true)
     }
 
-    /// RT-focused variant that never grows internal buffers.
-    ///
-    /// Caller must pre-reserve internal capacity via
-    /// [`Wsola::reserve_output_capacity`].
+    /// Does not grow the caller's output or the internal overlap-add output.
+    /// Reserve the latter with Wsola::reserve_output_capacity first. Search
+    /// scratch storage and FFT planning may still allocate.
     pub fn process_into_no_grow(
         &mut self,
         input: &[f32],
@@ -233,11 +232,6 @@ impl Wsola {
         }
 
         let advance_input = self.segment_size - self.overlap_size;
-        if advance_input == 0 {
-            return Err(WsolaError::InvalidState(
-                "WSOLA analysis advance must be > 0",
-            ));
-        }
         let advance_output_f = advance_input as f64 * self.stretch_ratio;
 
         if advance_output_f < 1.0 {
@@ -324,12 +318,22 @@ impl Wsola {
                 work.resize(needed, 0.0);
             }
 
-            // Search for best matching position around nominal position
-            let (best_pos, fractional_offset) =
-                self.find_best_position(input, &work, nominal_pos, output_pos);
-
-            // Overlap-add with cross-fade (using sub-sample offset for precision)
-            self.overlap_add(input, &mut work, best_pos, output_pos, fractional_offset);
+            // The fractional advance is rounded at each output position.
+            // Only match and fade against samples the previous segment wrote.
+            let existing = actual_output_len.saturating_sub(output_pos);
+            let (best_pos, fractional_offset) = if existing == 0 {
+                (nominal_pos, 0.0)
+            } else {
+                self.find_best_position(input, &work, nominal_pos, output_pos)
+            };
+            self.overlap_add(
+                input,
+                &mut work,
+                best_pos,
+                output_pos,
+                fractional_offset,
+                existing,
+            );
             actual_output_len = (output_pos + self.segment_size).max(actual_output_len);
 
             input_pos += advance_input as f64;
@@ -443,7 +447,6 @@ impl Wsola {
             let corr = normalized_cross_correlation_with_reference_stats(
                 ref_slice,
                 ref_sum,
-                ref_sum2,
                 ref_var,
                 &input[pos..pos + overlap_len],
             );
@@ -603,6 +606,7 @@ impl Wsola {
         input_pos: usize,
         output_pos: usize,
         fractional_offset: f64,
+        existing: usize,
     ) {
         let segment_end = (input_pos + self.segment_size).min(input.len());
         let segment_len = segment_end - input_pos;
@@ -627,27 +631,11 @@ impl Wsola {
         let overlap_len = self.overlap_size.min(len);
         let use_interp = fractional_offset.abs() > 1e-10;
 
-        // For expansion (ratio > 1.0), the output advance exceeds the segment's
-        // non-overlap region, so the tail of the crossfade zone overlaps with
-        // zero-filled output (the previous segment didn't reach this far).
-        // Crossfading new content with zeros would create an amplitude dip.
-        // Only crossfade where real previous content exists; write full-amplitude
-        // new content in the gap region.
-        let valid_overlap = if self.stretch_ratio > 1.0 {
-            let advance_input = self.segment_size - self.overlap_size;
-            let advance_output = (advance_input as f64 * self.stretch_ratio).round() as usize;
-            if advance_output < self.segment_size {
-                (self.segment_size - advance_output).min(overlap_len)
-            } else {
-                overlap_len
-            }
-        } else {
-            overlap_len
-        };
+        let valid_overlap = existing.min(overlap_len);
 
         // Crossfade region: raised-cosine fade where previous content exists.
         // For expansion, valid_overlap < overlap_size, so we rescale the
-        // crossfade to span the full 0Ã¢â€ â€™1 range within valid_overlap samples.
+        // crossfade to span the full 0 to 1 range within valid_overlap samples.
         // Without rescaling, the crossfade only reaches ~50% at the gap
         // boundary, creating a hard amplitude jump that produces comb-filtering
         // artifacts on broadband (noise-like) percussive content.
@@ -951,7 +939,6 @@ fn sum_cross_terms(x: &[f32], y: &[f32]) -> (f64, f64, f64) {
 fn normalized_cross_correlation_with_reference_stats(
     reference: &[f32],
     ref_sum: f64,
-    ref_sum2: f64,
     ref_var: f64,
     candidate: &[f32],
 ) -> f64 {
@@ -970,8 +957,6 @@ fn normalized_cross_correlation_with_reference_stats(
         return 0.0;
     }
 
-    // Keep the explicit use of ref_sum2 to avoid recalculation in callers.
-    let _ = ref_sum2;
     numerator / (ref_var * var_b).sqrt()
 }
 

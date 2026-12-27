@@ -239,15 +239,7 @@ fn web_client() -> reqwest::Client {
         .clone()
 }
 
-async fn web_search(query: &str) -> anyhow::Result<String> {
-    let url = reqwest::Url::parse_with_params(
-        "https://lite.duckduckgo.com/lite/",
-        &[("q", cap_chars(query, 200))],
-    )?;
-    let mut resp = web_client().get(url).send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("HTTP {}", resp.status().as_u16());
-    }
+async fn read_page_prefix(mut resp: reqwest::Response) -> anyhow::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     while let Some(chunk) = resp.chunk().await? {
         let remaining = PAGE_BYTES.saturating_sub(bytes.len());
@@ -256,6 +248,19 @@ async fn web_search(query: &str) -> anyhow::Result<String> {
             break;
         }
     }
+    Ok(bytes)
+}
+
+async fn web_search(query: &str) -> anyhow::Result<String> {
+    let url = reqwest::Url::parse_with_params(
+        "https://lite.duckduckgo.com/lite/",
+        &[("q", cap_chars(query, 200))],
+    )?;
+    let resp = web_client().get(url).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {}", resp.status().as_u16());
+    }
+    let bytes = read_page_prefix(resp).await?;
     let html = String::from_utf8_lossy(&bytes);
     let hits = parse_ddg_lite(&html);
     if hits.is_empty() {
@@ -285,23 +290,26 @@ pub(crate) struct SearchHit {
 pub(crate) fn parse_ddg_lite(html: &str) -> Vec<SearchHit> {
     let mut hits = Vec::new();
     let mut rest = html;
-    while let Some(pos) = rest.find("class='result-link'") {
-        let tag_start = rest[..pos].rfind("<a ").unwrap_or(pos);
-        let tag = &rest[tag_start..pos];
-        let after = &rest[pos..];
-        let Some(gt) = after.find('>') else { break };
-        let Some(end) = after.find("</a>") else { break };
-        let title = clean_text(&after[gt + 1..end]);
+    while let Some((start, open)) = element_with_class(rest, "<a ", "result-link") {
+        let tag = &rest[start..open];
+        let Some((raw_title, after)) = rest[open..].split_once("</a>") else {
+            break;
+        };
+        let title = html_to_text(raw_title);
         let href = attr(tag, "href").unwrap_or_default();
-        rest = &after[end..];
-        let next_link = rest.find("class='result-link'").unwrap_or(rest.len());
-        let snippet = rest[..next_link]
-            .find("class='result-snippet'")
-            .and_then(|s| {
-                let cell = &rest[s..next_link];
-                let open = cell.find('>')?;
-                let close = cell.find("</td>").unwrap_or(cell.len());
-                Some(clean_text(&cell[open + 1..close]))
+        rest = after;
+        let next_link = element_with_class(rest, "<a ", "result-link")
+            .map(|(pos, _)| pos)
+            .unwrap_or(rest.len());
+        let row = &rest[..next_link];
+        let snippet = element_with_class(row, "<td ", "result-snippet")
+            .map(|(_, cell)| {
+                let content = &row[cell..];
+                html_to_text(
+                    content
+                        .split_once("</td>")
+                        .map_or(content, |(text, _)| text),
+                )
             })
             .unwrap_or_default();
         if href.contains("duckduckgo.com/y.js") {
@@ -323,10 +331,28 @@ pub(crate) fn parse_ddg_lite(html: &str) -> Vec<SearchHit> {
     hits
 }
 
+fn element_with_class(html: &str, tag: &str, class: &str) -> Option<(usize, usize)> {
+    let mut cursor = 0;
+    while let Some(pos) = html[cursor..].find(tag) {
+        let start = cursor + pos;
+        let end = tag_end(html, start);
+        if attr(&html[start..end], "class")
+            .is_some_and(|classes| classes.split_whitespace().any(|value| value == class))
+        {
+            return Some((start, end));
+        }
+        cursor = end;
+    }
+    None
+}
+
 fn attr(tag: &str, name: &str) -> Option<String> {
     for quote in ['"', '\''] {
         let key = format!("{name}={quote}");
-        if let Some(s) = tag.find(&key) {
+        if let Some((s, _)) = tag
+            .match_indices(&key)
+            .find(|(s, _)| tag[..*s].ends_with(char::is_whitespace))
+        {
             let v = &tag[s + key.len()..];
             let e = v.find(quote)?;
             return Some(decode_entities(&v[..e]));
@@ -363,7 +389,7 @@ async fn open_url(raw: &str) -> anyhow::Result<String> {
         anyhow::bail!("only public http and https pages can be opened");
     }
     // Names are checked by the client's resolver (`PublicOnlyResolver`).
-    let mut resp = web_client().get(url).send().await?;
+    let resp = web_client().get(url).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("HTTP {}", resp.status().as_u16());
     }
@@ -377,14 +403,7 @@ async fn open_url(raw: &str) -> anyhow::Result<String> {
     if !(is_html || kind.starts_with("text/") || kind.contains("json") || kind.contains("xml")) {
         anyhow::bail!("not a text page ({kind})");
     }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = resp.chunk().await? {
-        bytes.extend_from_slice(&chunk);
-        if bytes.len() >= PAGE_BYTES {
-            bytes.truncate(PAGE_BYTES);
-            break;
-        }
-    }
+    let bytes = read_page_prefix(resp).await?;
     let body = String::from_utf8_lossy(&bytes);
     let text = if is_html {
         html_to_text(&body)
@@ -525,10 +544,6 @@ pub(crate) fn html_to_text(html: &str) -> String {
     collapse_ws(&decode_entities(&out))
 }
 
-fn clean_text(fragment: &str) -> String {
-    html_to_text(fragment)
-}
-
 /// Spaces collapse to one; line breaks survive as single newlines.
 fn collapse_ws(s: &str) -> String {
     s.lines()
@@ -599,22 +614,12 @@ pub(crate) fn today_utc() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let (y, m, d) = civil_from_days((secs / 86_400) as i64);
-    format!("{y:04}-{m:02}-{d:02}")
+    utc_date(secs)
 }
 
-/// Days since 1970-01-01 to a proleptic Gregorian date (H. Hinnant).
-fn civil_from_days(z: i64) -> (i64, u32, u32) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
+fn utc_date(secs: u64) -> String {
+    let (y, m, d, ..) = crate::journal::time::unix_to_ymdhms(secs);
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[cfg(test)]
@@ -649,6 +654,20 @@ mod tests {
         );
         assert_eq!(hits[1].url, "https://docs.rs/tokio/");
         assert_eq!(hits[1].snippet, "");
+    }
+
+    #[test]
+    fn lite_links_can_put_class_before_href() {
+        let html = r#"<a class="result-link" title="a > b" data-href="ignored" href='https://example.org/'>A</a>
+            <td class="result-snippet">B &amp; C</td>"#;
+        assert_eq!(
+            parse_ddg_lite(html),
+            [SearchHit {
+                title: "A".into(),
+                url: "https://example.org/".into(),
+                snippet: "B & C".into(),
+            }]
+        );
     }
 
     #[test]
@@ -727,8 +746,8 @@ mod tests {
 
     #[test]
     fn dates_and_caps() {
-        assert_eq!(civil_from_days(0), (1970, 1, 1));
-        assert_eq!(civil_from_days(20_741), (2026, 10, 15));
+        assert_eq!(utc_date(0), "1970-01-01");
+        assert_eq!(utc_date(20_741 * 86_400), "2026-10-15");
         assert_eq!(cap_chars("абвгд", 3), "абв…");
         assert_eq!(
             decode_entities("a &#x41; &#66; &bogus; &"),

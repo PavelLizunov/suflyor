@@ -79,6 +79,23 @@ pub struct Conspect {
     pub final_summary: Option<String>,
 }
 
+// Keep the last finished result in the existing top-level format, including
+// *its* source transcript. A failed or interrupted rebuild is a separate
+// resumable draft in the same atomic file. Older readers ignore the extra key.
+#[derive(Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    published: Conspect,
+    retry: Option<Conspect>,
+}
+
+#[derive(Serialize)]
+struct Rebuilding<'a> {
+    #[serde(flatten)]
+    published: &'a Conspect,
+    retry: &'a Conspect,
+}
+
 impl Conspect {
     /// Build a fresh conspect with all part SOURCES recorded up front (summaries
     /// `None`), so even a crash before the first part completes leaves a
@@ -170,10 +187,8 @@ fn safe_stem(session_id: &str) -> Option<String> {
     Some(s.to_owned())
 }
 
-/// Persist the conspect atomically (tmp + rename, NTFS-atomic like config save),
-/// then prune the directory to [`KEEP_NEWEST`]. Returns whether it was written;
-/// a failure is logged (never panics) and degrades to the in-memory-only
-/// behaviour rather than blocking the summary.
+/// Persist the conspect atomically, then prune the directory to [`KEEP_NEWEST`].
+/// Returns false if storage fails. A caller can still display its in-memory result.
 pub fn save(c: &Conspect) -> bool {
     match conspects_dir() {
         Some(dir) => save_in(&dir, c).is_ok(),
@@ -190,14 +205,32 @@ fn save_in(dir: &Path, c: &Conspect) -> anyhow::Result<()> {
         safe_stem(&c.session_id).ok_or_else(|| anyhow::anyhow!("unsafe conspect session id"))?;
     // SECURITY: Enforce owner-only permissions (0o700) on sidecar directory on POSIX/Unix.
     crate::paths::ensure_private_dir(dir)?;
-    let path = dir.join(format!("{stem}.json"));
-    let tmp = dir.join(format!("{stem}.json.tmp"));
-    let bytes = serde_json::to_vec_pretty(c)?;
-    // SECURITY: Enforce owner-only permissions (0o600) on temporary sidecar file on POSIX/Unix.
-    crate::paths::write_private(&tmp, &bytes)?;
-    // Atomic replace — same proven pattern as config::save (MoveFileEx replace).
-    std::fs::rename(&tmp, &path)?;
-    prune_in(dir, KEEP_NEWEST, "json");
+    let previous = if let Some(summary) = c.final_summary.as_deref() {
+        anyhow::ensure!(clean_summary(summary).is_some(), "empty meeting summary");
+        None
+    } else {
+        stored_in(dir, &stem)?
+            .map(|s| s.published)
+            .filter(|s| s.final_summary.is_some())
+    };
+    let bytes = match previous {
+        Some(published) => serde_json::to_vec_pretty(&Rebuilding {
+            published: &published,
+            retry: c,
+        })?,
+        None => serde_json::to_vec_pretty(c)?,
+    };
+    save_sidecar(dir, &stem, "json", &bytes)
+}
+
+fn save_sidecar(dir: &Path, stem: &str, ext: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let path = dir.join(format!("{stem}.{ext}"));
+    // Keep a per-session temporary name so hard deletion can also remove
+    // an interrupted write from an earlier process.
+    let tmp = dir.join(format!("{stem}.{ext}.tmp"));
+    crate::paths::write_private(&tmp, bytes)?;
+    std::fs::rename(tmp, &path)?;
+    prune_in(dir, KEEP_NEWEST, ext, &path);
     Ok(())
 }
 
@@ -211,23 +244,56 @@ pub fn load(session_id: &str) -> Option<Conspect> {
 
 /// Pure load (test seam).
 fn load_in(dir: &Path, session_id: &str) -> Option<Conspect> {
-    let stem = safe_stem(session_id)?;
-    let path = dir.join(format!("{stem}.json"));
-    let bytes = std::fs::read(&path).ok()?;
-    match serde_json::from_slice::<Conspect>(&bytes) {
-        Ok(mut c) => {
-            // Clean LaTeX/math markup from summaries saved before the sanitizer
-            // existed, so old recaps also render real symbols on display (Баг1).
-            if let Some(fs) = c.final_summary.as_deref() {
-                c.final_summary = Some(sanitize_summary(fs));
+    stored_in(dir, &safe_stem(session_id)?)
+        .ok()
+        .flatten()
+        .map(|s| s.published)
+}
+
+pub(crate) fn load_for_retry(session_id: &str) -> Option<Conspect> {
+    retry_in(&conspects_dir()?, session_id)
+}
+
+fn retry_in(dir: &Path, session_id: &str) -> Option<Conspect> {
+    let stored = stored_in(dir, &safe_stem(session_id)?).ok()??;
+    Some(stored.retry.unwrap_or(stored.published))
+}
+
+fn read_stored(path: &Path, id: &str) -> anyhow::Result<Option<Stored>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let mut stored: Stored = serde_json::from_slice(&bytes)?;
+    for c in std::iter::once(&mut stored.published).chain(stored.retry.iter_mut()) {
+        anyhow::ensure!(c.session_id == id, "summary session mismatch");
+        c.final_summary = c.final_summary.as_deref().and_then(clean_summary);
+    }
+    Ok(Some(stored))
+}
+
+fn stored_in(dir: &Path, stem: &str) -> anyhow::Result<Option<Stored>> {
+    let live = read_stored(&dir.join(format!("{stem}.json")), stem);
+    if matches!(&live, Ok(Some(s)) if s.published.final_summary.is_some()) {
+        return live;
+    }
+    // Previous builds moved the good copy aside before saving a draft.
+    // Recover that pair even after a crash between the two operations.
+    if let Some(mut old) = read_stored(&dir.join(format!("{stem}.json.bak")), stem)? {
+        if old.published.final_summary.is_some() {
+            if let Ok(Some(draft)) = live {
+                old.retry = Some(draft.published);
             }
-            Some(c)
-        }
-        Err(e) => {
-            log::warn!("conspect {stem}: parse failed ({e}); ignoring");
-            None
+            return Ok(Some(old));
         }
     }
+    live
+}
+
+pub(crate) fn clean_summary(text: &str) -> Option<String> {
+    let cleaned = sanitize_summary(text);
+    (!cleaned.trim().is_empty()).then_some(cleaned)
 }
 
 /// Strip LaTeX / math-mode markup an LLM sometimes emits into a summary
@@ -324,37 +390,44 @@ pub fn exists(session_id: &str) -> bool {
 /// Pure existence check (test seam).
 fn exists_in(dir: &Path, session_id: &str) -> bool {
     match safe_stem(session_id) {
-        Some(stem) => dir.join(format!("{stem}.json")).exists(),
+        Some(stem) => {
+            dir.join(format!("{stem}.json")).exists()
+                || dir.join(format!("{stem}.json.bak")).exists()
+        }
         None => false,
     }
 }
 
 /// Session ids that have a conspect sidecar on disk — a CHEAP single dir listing
-/// (the `*.json` stems), so the archive can gate per-row "has a summary" without a
+/// (including backups left by earlier builds), so the archive can check without a
 /// stat per row. The caller still `load`s to get the final text, which may be
 /// absent (built but reduce never finished) → the viewer shows an empty-state.
 #[must_use]
 pub fn session_ids() -> std::collections::HashSet<String> {
     conspects_dir()
-        .and_then(|dir| std::fs::read_dir(dir).ok())
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.extension().is_some_and(|x| x == "json") {
-                        p.file_stem().map(|s| s.to_string_lossy().into_owned())
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
+        .map(|dir| session_ids_in(&dir, &[".json", ".json.bak"]))
         .unwrap_or_default()
 }
 
-// ===== Post-meeting debrief sidecar (D) — coaching text, re-viewable in the
-// archive next to the summary. Same dir / safe_stem / atomic pattern as the
-// conspect above, but ONE plain-text string per session (no map-reduce). =====
+fn session_ids_in(dir: &Path, suffixes: &[&str]) -> std::collections::HashSet<String> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Default::default();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let file = entry.file_name();
+            let file = file.to_string_lossy();
+            suffixes
+                .iter()
+                .find_map(|suffix| file.strip_suffix(*suffix))
+                .and_then(safe_stem)
+        })
+        .collect()
+}
+
+// Debriefs use their own directory and one plain-text file per session.
+// They share name validation and atomic writes with the summary store.
 
 /// The debriefs directory under the resolved data root, if resolvable.
 fn debriefs_dir() -> Option<PathBuf> {
@@ -371,15 +444,7 @@ fn save_debrief_in(dir: &Path, session_id: &str, text: &str) -> anyhow::Result<(
     let stem = safe_stem(session_id).ok_or_else(|| anyhow::anyhow!("unsafe debrief session id"))?;
     // SECURITY: Enforce owner-only permissions (0o700) on sidecar directory on POSIX/Unix.
     crate::paths::ensure_private_dir(dir)?;
-    let path = dir.join(format!("{stem}.txt"));
-    let tmp = dir.join(format!("{stem}.txt.tmp"));
-    // SECURITY: Enforce owner-only permissions (0o600) on temporary sidecar file on POSIX/Unix.
-    crate::paths::write_private(&tmp, text.as_bytes())?;
-    std::fs::rename(&tmp, &path)?;
-    // Bound the dir to the newest N, same policy as the conspect store (a debrief
-    // is written once per session, so mtime == creation order).
-    prune_in(dir, KEEP_NEWEST, "txt");
-    Ok(())
+    save_sidecar(dir, &stem, "txt", text.as_bytes())
 }
 
 /// Load a session's saved debrief text, or `None` if absent / unreadable.
@@ -398,24 +463,31 @@ fn load_debrief_in(dir: &Path, session_id: &str) -> Option<String> {
 #[must_use]
 pub fn debrief_session_ids() -> std::collections::HashSet<String> {
     debriefs_dir()
-        .and_then(|dir| std::fs::read_dir(dir).ok())
-        .map(|rd| {
-            rd.flatten()
-                .filter_map(|e| {
-                    let p = e.path();
-                    if p.extension().is_some_and(|x| x == "txt") {
-                        p.file_stem().map(|s| s.to_string_lossy().into_owned())
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        })
+        .map(|dir| session_ids_in(&dir, &[".txt"]))
         .unwrap_or_default()
 }
 
+/// Hard deletion must preserve the catalog row on *any* cleanup failure.
+/// A missing file, including on a retry, is already in the requested state.
+pub(crate) fn remove_session_in(root: &Path, session_id: &str) -> anyhow::Result<()> {
+    let stem = safe_stem(session_id).ok_or_else(|| anyhow::anyhow!("unsafe session id"))?;
+    for (dir, extensions) in [
+        (DIR, &["json.tmp", "json.bak", "json"][..]),
+        ("debriefs", &["txt.tmp", "txt"][..]),
+    ] {
+        for ext in extensions {
+            match std::fs::remove_file(root.join(dir).join(format!("{stem}.{ext}"))) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Delete a session's saved debrief sidecar (best-effort, safe-stem guarded).
-/// Called when a session is deleted from the archive so no orphan debrief lingers.
+/// Archive deletion uses the checked `remove_session_in` instead.
 pub fn delete_debrief(session_id: &str) -> bool {
     match debriefs_dir() {
         Some(dir) => delete_debrief_in(&dir, session_id),
@@ -451,12 +523,8 @@ fn delete_in(dir: &Path, session_id: &str) -> bool {
     std::fs::remove_file(dir.join(format!("{stem}.json"))).is_ok()
 }
 
-/// B3 — set the current conspect aside before a FORCED rebuild (the archive's
-/// "Пересоздать"/"Сформировать"). A forced run overwrites `<stem>.json` as it maps,
-/// so without this a regenerate that then FAILS would destroy the previous good
-/// recap. Renames `<stem>.json` → `<stem>.json.bak` (the "bak" extension makes it
-/// invisible to `session_ids`/`prune_in`, which match only `.json`). Returns true if
-/// a conspect existed and was moved aside.
+/// Compatibility for callers using the legacy move-aside protocol. New runs
+/// keep the last good summary and the draft together in the atomic JSON file.
 #[must_use]
 pub fn backup(session_id: &str) -> bool {
     conspects_dir().is_some_and(|dir| backup_in(&dir, session_id))
@@ -468,7 +536,8 @@ fn backup_in(dir: &Path, session_id: &str) -> bool {
         return false;
     };
     let path = dir.join(format!("{stem}.json"));
-    path.exists() && std::fs::rename(&path, dir.join(format!("{stem}.json.bak"))).is_ok()
+    let bak = dir.join(format!("{stem}.json.bak"));
+    !bak.exists() && path.exists() && std::fs::rename(&path, bak).is_ok()
 }
 
 /// Restore a [`backup`] after a FAILED forced rebuild: `<stem>.json.bak` →
@@ -502,18 +571,19 @@ fn drop_backup_in(dir: &Path, session_id: &str) {
     }
 }
 
-/// Keep the newest `keep` `*.<ext>` sidecars by mtime (falling back to name
-/// order when mtime is unreadable); delete the rest. Best-effort, never panics.
+/// Keep the just-written file even after a clock rollback. Fill the remaining
+/// slots by mtime, falling back to name when mtime is unreadable.
 /// `ext` is the bare extension (`"json"` conspects, `"txt"` debriefs) — the
 /// `.tmp`/`.bak` companions have a different final extension and are left alone.
-fn prune_in(dir: &Path, keep: usize, ext: &str) {
+fn prune_in(dir: &Path, keep: usize, ext: &str, current: &Path) {
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
+    let keep = keep.saturating_sub(1);
     let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == ext))
+        .filter(|p| p != current && p.extension().is_some_and(|x| x == ext))
         .map(|p| {
             let mtime = p
                 .metadata()
@@ -640,7 +710,15 @@ mod tests {
         for i in 0..5 {
             save_debrief_in(dir, &format!("s{i}"), "x").unwrap();
         }
-        prune_in(dir, 2, "txt");
+        let current = dir.join("s0.txt");
+        std::fs::File::options()
+            .write(true)
+            .open(&current)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
+            .unwrap();
+        prune_in(dir, 2, "txt", &current);
+        assert!(session_ids_in(dir, &[".txt"]).contains("s0"));
         let remaining = std::fs::read_dir(dir)
             .unwrap()
             .flatten()
@@ -688,6 +766,79 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_rebuild_keeps_the_good_result_and_its_own_retry_sources() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut published = sample("rebuild");
+        published.final_summary = Some("good".into());
+        save_in(dir, &published).unwrap();
+        let mut next = sample("rebuild");
+        next.parts[0].source = "new transcript".into();
+        for partial in [None, Some("first map result".to_owned())] {
+            next.parts[0].summary = partial;
+            save_in(dir, &next).unwrap();
+            assert_eq!(load_in(dir, "rebuild").unwrap(), published);
+            assert_eq!(retry_in(dir, "rebuild").unwrap(), next);
+            let old_reader: Conspect =
+                serde_json::from_slice(&std::fs::read(dir.join("rebuild.json")).unwrap()).unwrap();
+            assert_eq!(old_reader, published);
+        }
+        for empty in ["  \n", "\\( \\)"] {
+            next.final_summary = Some(empty.into());
+            assert!(save_in(dir, &next).is_err());
+            assert_eq!(load_in(dir, "rebuild").unwrap(), published);
+        }
+        next.final_summary = Some("new".into());
+        save_in(dir, &next).unwrap();
+        assert_eq!(load_in(dir, "rebuild").unwrap(), next);
+        assert_eq!(retry_in(dir, "rebuild").unwrap(), next);
+    }
+
+    #[test]
+    fn second_rebuild_after_old_style_crash_cannot_replace_good_backup_with_draft() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let mut previous = sample("crash");
+        previous.final_summary = Some("previous".into());
+        save_in(dir, &previous).unwrap();
+        assert!(backup_in(dir, "crash"));
+        assert!(exists_in(dir, "crash"));
+        assert!(session_ids_in(dir, &[".json", ".json.bak"]).contains("crash"));
+        assert_eq!(load_in(dir, "crash").unwrap(), previous);
+        let mut draft = sample("crash");
+        std::fs::write(dir.join("crash.json"), serde_json::to_vec(&draft).unwrap()).unwrap();
+        assert!(!backup_in(dir, "crash"));
+        assert_eq!(load_in(dir, "crash").unwrap(), previous);
+        assert_eq!(retry_in(dir, "crash").unwrap(), draft);
+        draft.parts[0].summary = Some("new attempt".into());
+        save_in(dir, &draft).unwrap();
+        assert_eq!(load_in(dir, "crash").unwrap(), previous);
+        assert_eq!(retry_in(dir, "crash").unwrap(), draft);
+        std::fs::create_dir(dir.join("crash.json.tmp")).unwrap();
+        draft.final_summary = Some("cannot commit".into());
+        assert!(save_in(dir, &draft).is_err());
+        assert_eq!(load_in(dir, "crash").unwrap(), previous);
+        std::fs::remove_dir(dir.join("crash.json.tmp")).unwrap();
+        save_in(dir, &draft).unwrap();
+        assert_eq!(load_in(dir, "crash").unwrap(), draft);
+        drop_backup_in(dir, "crash");
+        assert!(!dir.join("crash.json.bak").exists());
+    }
+
+    #[test]
+    fn blank_legacy_summary_is_retryable_instead_of_a_cached_success() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut legacy = sample("legacy");
+        legacy.final_summary = Some("   ".into());
+        std::fs::write(
+            tmp.path().join("legacy.json"),
+            serde_json::to_vec(&legacy).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(load_in(tmp.path(), "legacy").unwrap().final_summary, None);
+    }
+
+    #[test]
     fn usable_summaries_skips_none_and_blank() {
         let mut c = sample("s");
         c.parts[0].summary = Some("real conspectus".into());
@@ -732,7 +883,7 @@ mod tests {
             let c = sample(&format!("s{i}"));
             save_in(tmp.path(), &c).unwrap();
         }
-        prune_in(tmp.path(), 2, "json");
+        prune_in(tmp.path(), 2, "json", &tmp.path().join("s4.json"));
         let remaining = std::fs::read_dir(tmp.path())
             .unwrap()
             .flatten()

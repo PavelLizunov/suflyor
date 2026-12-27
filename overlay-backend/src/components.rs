@@ -47,13 +47,7 @@ pub struct ComponentStatus {
 pub fn status(cfg: &Config) -> Vec<ComponentStatus> {
     let root = crate::local_ai::default_root();
 
-    // Engine (llama.cpp build number).
-    let engine_build = crate::local_ai::installed_engine_build(&root);
-    let engine = ComponentStatus {
-        kind: ComponentKind::Engine,
-        installed: engine_build.is_some(),
-        detail: engine_detail(engine_build),
-    };
+    let engine = engine_status(&root);
 
     // Local model: 12B QAT is the current fallback; a complete legacy 4B is
     // still usable during an in-place upgrade until the user installs 12B.
@@ -117,9 +111,21 @@ pub fn status(cfg: &Config) -> Vec<ComponentStatus> {
     vec![engine, local_model, stt, voices, ocr]
 }
 
-/// Pure: engine detail from the optional build number.
-fn engine_detail(build: Option<u32>) -> String {
-    build.map(|b| format!("b{b}")).unwrap_or_default()
+/// The binary determines presence. Older installations can lack a build stamp.
+fn engine_status(root: &std::path::Path) -> ComponentStatus {
+    let installed = crate::local_ai::llama_engine_installed(root);
+    let detail = if installed {
+        crate::local_ai::installed_engine_build(root)
+            .map(|build| format!("b{build}"))
+            .unwrap_or_else(|| "llama.cpp".into())
+    } else {
+        String::new()
+    };
+    ComponentStatus {
+        kind: ComponentKind::Engine,
+        installed,
+        detail,
+    }
 }
 
 /// Pure: local-model detail from the available fallback and optional primary.
@@ -136,9 +142,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn engine_detail_formats_build_or_empty() {
-        assert_eq!(engine_detail(Some(9637)), "b9637");
-        assert_eq!(engine_detail(None), "");
+    fn engine_presence_follows_the_binary_even_when_the_stamp_disagrees() -> std::io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("llama.cpp");
+        std::fs::create_dir(&dir)?;
+        let binary = dir.join("llama-server.exe");
+        std::fs::write(&binary, [])?;
+        let unstamped = engine_status(root.path());
+        assert!(unstamped.installed);
+        assert_eq!(unstamped.detail, "llama.cpp");
+
+        std::fs::write(dir.join(".llama-build"), "b9637")?;
+        let stamped = engine_status(root.path());
+        assert!(stamped.installed);
+        assert_eq!(stamped.detail, "b9637");
+
+        std::fs::remove_file(binary)?;
+        let stale = engine_status(root.path());
+        assert!(!stale.installed);
+        assert!(stale.detail.is_empty());
+        Ok(())
     }
 
     #[test]

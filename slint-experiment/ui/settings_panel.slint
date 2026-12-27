@@ -1,29 +1,15 @@
 // Settings window — custom dark tab bar + content area (the std TabWidget
 // clashes with our theme, and we want per-tab control of content rendering).
-// The sidebar groups tabs into SESSION / AI / APP; `active-tab` indexes the
-// content pane. Indices have gaps (5 + 8) where the Stats + Snippets panes
-// were removed:
-//
-//   0  Stealth          (APP)     capture-affinity toggle
-//   1  Coaching         (SESSION) post-meeting debrief toggle
-//   2  Hotkeys          (APP)     editable global shortcuts
-//   3  Interface        (APP)     language switcher → gettext
-//   4  Updates          (APP)     in-app updater
-//   6  Audio            (APP)     device dropdowns + level meter + test
-//   7  Auto-tiles       (AI)      detector toggle + trigger-keyword editor
-//   9  Knowledge base   (AI)      search + entry preview
-//  10  Profile+context  (SESSION) multi-profile picker + context editor
-//  11  AI bridge        (AI)      cloud/local selector + probe + cost cap
-//  12  STT              (AI)      provider selector + GigaAM GPU + Whisper
+// Tab IDs are stable and have gaps. See tab-name-for() for the current list.
 
 import { Button, LineEdit, ScrollView, SpinBox, ComboBox, Slider, TextEdit, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Platform } from "platform.slint";
 import { Metrics } from "metrics.slint";
 import { ShortcutKey, ShortcutText } from "shortcuts.slint";
-import { CloseButton } from "controls.slint";
+import { BrandHeaderMark, CloseButton } from "controls.slint";
 import {
-    IconSlot, BrandHeaderMark, DarkCheck, SettingsCard,
+    IconSlot, DarkCheck, SettingsCard,
     SettingsComboBox, SettingsLineEdit, SettingsSlider,
     NavGroupHeader, NavItem,
     WrapBlock, LocalModelRow, SettingsRow, SettingsDangerButton,
@@ -31,6 +17,37 @@ import {
 export { DarkCheck }
 
 export enum ProfileTask { idle, recording, transcribing, structuring }
+
+component ReasoningPicker inherits WrapBlock {
+    in-out property <int> current-index;
+    callback picked(int);
+    Text {
+        text: @tr("Reasoning effort:");
+        font-size: Metrics.font-label;
+        color: Theme.text-secondary;
+    }
+    SettingsComboBox {
+        // Same order as settings_ai::REASONING_LEVELS.
+        model: [
+            @tr("Model default"),
+            @tr("Off — answer at once"),
+            @tr("Minimal"),
+            @tr("Low"),
+            @tr("Medium"),
+            @tr("High"),
+        ];
+        current-index <=> root.current-index;
+        selected => {
+            root.picked(self.current-index);
+        }
+    }
+    Text {
+        text: @tr("Sent with every request. «Off — answer at once» makes thinking models such as Gemini answer without reasoning first; a server that does not know the setting may reject requests — choose «Model default» then.");
+        font-size: Metrics.font-caption;
+        color: Theme.text-muted;
+        wrap: word-wrap;
+    }
+}
 
 // Selecting a row writes ComboBox.current-index and breaks a one-way
 // binding. A two-way binding would overwrite the committed profile before
@@ -1713,7 +1730,7 @@ export component SettingsWindow inherits Window {
                                 ? (root.tera-install-phase != 0 ? 164px : root.tera-installing ? 145px : 107px)
                                 : (root.tera-install-phase != 0 ? 128px : 108px);
                         Text {
-                            text: @tr("Experimental neural voice TeraTTS v2 (RU and EN). Downloads about 370 MB on demand. Until it is installed, reading uses Piper; speaker detection always uses Piper.");
+                            text: @tr("Experimental TeraTTS v2 voices for Russian and English. Downloads about 370 MB on demand. Piper reads aloud until installation finishes. Speaker detection is configured separately.");
                             font-size: Metrics.font-label;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -3262,9 +3279,9 @@ export component SettingsWindow inherits Window {
                             Text {
                                 text: root.mlx-text-checking ? @tr("Checking installation…")
                                     : root.mlx-text-busy ? @tr("Downloading and verifying…")
+                                    : root.mlx-text-failed ? @tr("Download or activation failed. Retry when ready.")
                                     : root.mlx-text-active ? @tr("Active")
                                     : root.mlx-text-installed ? @tr("Installed")
-                                    : root.mlx-text-failed ? @tr("Download or activation failed. Retry when ready.")
                                     : root.mlx-text-cancelled ? @tr("Download cancelled. Resume keeps verified files.")
                                     : @tr("Not installed");
                                 font-size: Metrics.font-label;
@@ -3302,7 +3319,7 @@ export component SettingsWindow inherits Window {
                                 }
                                 Button {
                                     text: @tr("Enable for text");
-                                    enabled: root.mlx-text-installed && !root.mlx-text-checking && !root.mlx-text-busy && !root.mlx-text-active;
+                                    enabled: root.mlx-text-installed && !root.mlx-text-checking && !root.mlx-text-busy && (!root.mlx-text-active || root.mlx-text-failed);
                                     clicked => { root.mlx-text-enable(); }
                                 }
                             }
@@ -3394,31 +3411,9 @@ export component SettingsWindow inherits Window {
                         }
                         if (Platform.is-macos && root.ai-provider-index == 0) || (!Platform.is-macos && root.model-source-page == 2 && root.cloud-service-index == 0 && root.ai-provider-index == 0 && root.model-advanced-open) : WrapBlock {
                             spacing: Metrics.space-sm;
-                            Text {
-                                text: @tr("Reasoning effort:");
-                                font-size: Metrics.font-label;
-                                color: Theme.text-secondary;
-                            }
-                            SettingsComboBox {
-                                // Same order as settings_ai::REASONING_LEVELS.
-                                model: [
-                                    @tr("Model default"),
-                                    @tr("Off — answer at once"),
-                                    @tr("Minimal"),
-                                    @tr("Low"),
-                                    @tr("Medium"),
-                                    @tr("High"),
-                                ];
+                            ReasoningPicker {
                                 current-index <=> root.ai-reasoning-index;
-                                selected => {
-                                    root.ai-reasoning-changed(self.current-index);
-                                }
-                            }
-                            Text {
-                                text: @tr("Sent with every request. «Off — answer at once» makes thinking models such as Gemini answer without reasoning first; a server that does not know the setting may reject requests — choose «Model default» then.");
-                                font-size: Metrics.font-caption;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
+                                picked(index) => { root.ai-reasoning-changed(index); }
                             }
                             if Platform.is-macos : HorizontalLayout {
                                 spacing: 6px;
@@ -3474,32 +3469,12 @@ export component SettingsWindow inherits Window {
                                 text <=> root.openai-model-input;
                                 edited(t) => { root.openai-draft-dirty = true; root.direct-apply-status = ""; root.ai-bridge-test-result = ""; }
                             }
-                            Text {
-                                text: @tr("Reasoning effort:");
-                                font-size: Metrics.font-label;
-                                color: Theme.text-secondary;
-                            }
-                            SettingsComboBox {
-                                // Same order as settings_ai::REASONING_LEVELS.
-                                model: [
-                                    @tr("Model default"),
-                                    @tr("Off — answer at once"),
-                                    @tr("Minimal"),
-                                    @tr("Low"),
-                                    @tr("Medium"),
-                                    @tr("High"),
-                                ];
+                            ReasoningPicker {
                                 current-index <=> root.openai-reasoning-index;
-                                selected => {
+                                picked(index) => {
                                     root.openai-draft-dirty = true;
-                                    root.openai-reasoning-changed(self.current-index);
+                                    root.openai-reasoning-changed(index);
                                 }
-                            }
-                            Text {
-                                text: @tr("Sent with every request. «Off — answer at once» makes thinking models such as Gemini answer without reasoning first; a server that does not know the setting may reject requests — choose «Model default» then.");
-                                font-size: Metrics.font-caption;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
                             }
                             DarkCheck {
                                 text: @tr("Use for screenshots ({})", root.shortcut-labels[4]);
@@ -4231,7 +4206,6 @@ export component SettingsWindow inherits Window {
                             // list must show what was saved.
                             current-index <=> root.vision-provider-index;
                             selected => {
-                                root.vision-provider-index = self.current-index;
                                 root.vision-provider-changed(self.current-index);
                             }
                         }
@@ -4283,9 +4257,9 @@ export component SettingsWindow inherits Window {
                             Text {
                                 text: root.mlx-vision-checking ? @tr("Checking installation…")
                                     : root.mlx-vision-busy ? @tr("Downloading and verifying…")
+                                    : root.mlx-vision-failed ? @tr("Download or activation failed. Retry when ready.")
                                     : root.mlx-vision-active ? @tr("Active")
                                     : root.mlx-vision-installed ? @tr("Installed")
-                                    : root.mlx-vision-failed ? @tr("Download or activation failed. Retry when ready.")
                                     : root.mlx-vision-cancelled ? @tr("Download cancelled. Resume keeps verified files.")
                                     : @tr("Not installed");
                                 font-size: Metrics.font-label;
@@ -4323,7 +4297,7 @@ export component SettingsWindow inherits Window {
                                 }
                                 Button {
                                     text: @tr("Enable for Vision");
-                                    enabled: root.mlx-vision-installed && !root.mlx-vision-checking && !root.mlx-vision-busy && !root.mlx-vision-active;
+                                    enabled: root.mlx-vision-installed && !root.mlx-vision-checking && !root.mlx-vision-busy && (!root.mlx-vision-active || root.mlx-vision-failed);
                                     clicked => { root.mlx-vision-enable(); }
                                 }
                             }
@@ -4428,13 +4402,13 @@ export component SettingsWindow inherits Window {
                             }
                         }
                         if root.vision-provider-index == 4 : Text {
-                            text: @tr("Screenshots use the OpenAI API connection and model set in AI providers. The answer and screenshot models stay independent.");
+                            text: @tr("Screenshots use the OpenAI API model set in AI providers. If you also use the OpenAI API for answers, changing the model affects both.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-muted;
                             wrap: word-wrap;
                         }
                         if root.vision-provider-index == 5 : Text {
-                            text: @tr("Screenshots use the Anthropic API connection and model set in AI providers. The answer and screenshot models stay independent.");
+                            text: @tr("Screenshots use the Anthropic API model set in AI providers. If you also use the Anthropic API for answers, changing the model affects both.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-muted;
                             wrap: word-wrap;
@@ -4911,7 +4885,7 @@ export component SettingsWindow inherits Window {
                         }
                         if root.stt-provider-index == 1 && (root.stt-gigaam-model-index != 0 || Platform.is-linux) : Text {
                             text: root.stt-gigaam-model-index != 0 ? @tr("GigaAM v4 runs on the CPU. INT4 uses less disk space than INT8.")
-                                : @tr("GigaAM uses the native ONNX Runtime CPU backend on Linux.");
+                                : @tr("On Linux, GigaAM v3 can use an NVIDIA GPU when CUDA acceleration is available and enabled. Otherwise it runs on the CPU.");
                             font-size: Metrics.font-caption;
                             color: Theme.text-secondary;
                             wrap: word-wrap;

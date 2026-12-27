@@ -7,10 +7,10 @@ Three modes:
   # 1. Online via youtube-transcript-api (fails if YouTube blocks your IP)
   python fetch-transcripts.py <video_id_or_url> [<video_id_or_url> ...]
 
-  # 2. Import a locally-downloaded subtitle file (.vtt, .srt, or plain .txt)
+  # 2. Import local .vtt, .srt, timestamped .txt or transcript .json
   python fetch-transcripts.py --from-file <path> --video-id <id>
 
-  # 3. Glob-import all .vtt/.srt files in a directory (file stem = video ID)
+  # 3. Import a directory of these files (file stem = video ID)
   python fetch-transcripts.py --from-dir <dir>
 
 Output: cases/raw/<video_id>/transcript.txt + transcript.json
@@ -20,18 +20,34 @@ import argparse
 import json
 import re
 import sys
+import tempfile
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 
-VIDEO_ID_RE = re.compile(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})")
-# VTT/SRT timestamp matcher: HH:MM:SS.mmm or HH:MM:SS,mmm
-VTT_TS_RE = re.compile(r"^(\d{2}):(\d{2}):(\d{2})[.,](\d{3})\s*-->\s*(\d{2}):(\d{2}):(\d{2})[.,](\d{3})")
+VIDEO_ID_RE = re.compile(r"[A-Za-z0-9_-]{11}")
+TIMESTAMP = r"(?:(\d{2,}):)?(\d{2}):(\d{2})[.,](\d{3})"
+VTT_TS_RE = re.compile(rf"^[ \t]*{TIMESTAMP}[ \t]*-->[ \t]*{TIMESTAMP}", re.MULTILINE)
 
 
 def extract_id(s: str) -> str:
-    """Accept either bare ID or full URL."""
-    m = VIDEO_ID_RE.search(s)
-    return m.group(1) if m else s
+    """Extract a single YouTube ID before contacting the transcript API."""
+    s = s.strip()
+    if VIDEO_ID_RE.fullmatch(s):
+        return s
+    url = urlsplit(s if "://" in s else "https://" + s)
+    path = url.path.strip("/")
+    video_id = ""
+    if url.hostname in ("youtu.be", "www.youtu.be"):
+        video_id = path
+    elif url.hostname in ("youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"):
+        if path == "watch":
+            video_id = parse_qs(url.query).get("v", [""])[0]
+        elif path.startswith(("shorts/", "embed/", "live/")):
+            video_id = path.split("/", 1)[1]
+    if url.scheme not in ("http", "https") or not VIDEO_ID_RE.fullmatch(video_id):
+        raise ValueError("expected an 11-character video ID or a supported YouTube video URL")
+    return video_id
 
 
 def fmt_timestamp(t: float) -> str:
@@ -42,7 +58,7 @@ def fmt_timestamp(t: float) -> str:
 
 
 def parse_ts(h, m, s, ms) -> float:
-    return int(h) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
+    return int(h or 0) * 3600 + int(m) * 60 + int(s) + int(ms) / 1000.0
 
 
 def parse_vtt_or_srt(text: str) -> list[dict]:
@@ -62,11 +78,9 @@ def parse_vtt_or_srt(text: str) -> list[dict]:
         text_lines = []
         i += 1
         while i < len(lines) and lines[i].strip() and not VTT_TS_RE.match(lines[i].strip()):
-            # Skip cue-position metadata and SRT cue numbers
-            t = lines[i].strip()
-            if not (t.isdigit() or t.startswith("NOTE") or t.startswith("STYLE")):
-                # Strip <c> tags and similar VTT markup
-                t = re.sub(r"<[^>]+>", "", t)
+            # Cue numbers and NOTE/STYLE blocks occur outside the cue text.
+            t = re.sub(r"<[^>]+>", "", lines[i]).strip()
+            if t:
                 text_lines.append(t)
             i += 1
         if text_lines:
@@ -75,7 +89,6 @@ def parse_vtt_or_srt(text: str) -> list[dict]:
                 "duration": end - start,
                 "text": " ".join(text_lines),
             })
-        i += 1
     return snippets
 
 
@@ -143,18 +156,18 @@ def parse_plain_youtube_transcript(text: str) -> list[dict]:
 
 def parse_file(path: Path) -> list[dict]:
     """Auto-detect format by extension + content sniff."""
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8-sig")
     suffix = path.suffix.lower()
     if suffix in (".vtt", ".srt"):
         return parse_vtt_or_srt(text)
     if suffix == ".json":
-        # Maybe already in our format
-        try:
-            data = json.loads(text)
-            if isinstance(data, list) and data and "start" in data[0]:
-                return data
-        except json.JSONDecodeError:
-            pass
+        data = json.loads(text)
+        if not isinstance(data, list) or not all(
+            isinstance(item, dict) and {"start", "duration", "text"} <= item.keys()
+            for item in data
+        ):
+            raise ValueError("expected a JSON array of transcript snippets")
+        return data
     # Fallback: plain text from YouTube UI
     if VTT_TS_RE.search(text):
         return parse_vtt_or_srt(text)
@@ -190,88 +203,108 @@ def fetch_online(video_id: str) -> list[dict]:
 
 
 def save(video_id: str, snippets: list[dict], out_root: Path) -> dict:
-    case_dir = out_root / video_id
-    case_dir.mkdir(parents=True, exist_ok=True)
+    if (not video_id or video_id.endswith((".", " ")) or video_id.casefold() == "manifest.json"
+            or re.search(r'[\\/:*?"<>|\x00-\x1f]', video_id)):
+        raise ValueError("video ID must be a single directory name")
+    if not snippets or not any(s["text"].strip() for s in snippets):
+        raise ValueError("no timestamped transcript text found")
 
-    # Human-readable timestamped text
+    duration = int(snippets[-1]["start"] + snippets[-1]["duration"])
     lines = [f"[{fmt_timestamp(s['start'])}] {s['text'].replace(chr(10), ' ').strip()}" for s in snippets]
-    (case_dir / "transcript.txt").write_text("\n".join(lines), encoding="utf-8")
-    # Raw JSON for downstream
-    (case_dir / "transcript.json").write_text(
-        json.dumps(snippets, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    files = {
+        "transcript.txt": "\n".join(lines),
+        "transcript.json": json.dumps(snippets, ensure_ascii=False, indent=2),
+    }
+    case_dir = out_root / video_id
+    if case_dir.is_symlink():
+        raise ValueError("case directory must not be a symbolic link")
+    if case_dir.exists():
+        # A retry of an identical import is safe. Never replace a different case.
+        for name, content in files.items():
+            path = case_dir / name
+            if path.is_symlink() or not path.is_file() or path.read_text(encoding="utf-8") != content:
+                raise FileExistsError(f"case {video_id} already exists; choose another ID")
+    else:
+        out_root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out_root) as staging:
+            for name, content in files.items():
+                (Path(staging) / name).write_text(content, encoding="utf-8")
+            Path(staging).rename(case_dir)
 
-    duration = int(snippets[-1]["start"] + snippets[-1]["duration"]) if snippets else 0
     return {"video_id": video_id, "snippets": len(snippets), "duration_sec": duration}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("urls", nargs="*", help="YouTube URLs or 11-char IDs (online mode)")
-    parser.add_argument("--from-file", help="Local .vtt/.srt/.txt to parse instead of fetching")
-    parser.add_argument("--video-id", help="Required with --from-file: explicit video ID for output dir")
-    parser.add_argument("--from-dir", help="Glob .vtt/.srt/.txt in this directory (stem = ID)")
+    parser.add_argument("--from-file", help="Local subtitle or transcript file")
+    parser.add_argument("--video-id", help="Required with --from-file: a single directory name")
+    parser.add_argument("--from-dir", help="Import .vtt/.srt/.txt/.json files with unique stems, except manifest.json")
     args = parser.parse_args()
 
-    script_dir = Path(__file__).parent.resolve()
-    out_root = script_dir.parent / "cases" / "raw"
-    out_root.mkdir(parents=True, exist_ok=True)
-
-    results = []
-
+    out_root = Path(__file__).resolve().parents[1] / "cases" / "raw"
+    manifest = out_root / "manifest.json"
     if args.from_file:
         if not args.video_id:
             parser.error("--from-file requires --video-id")
-        p = Path(args.from_file)
-        print(f"== {args.video_id} (file: {p.name}) ==", flush=True)
-        try:
-            snippets = parse_file(p)
-            info = save(args.video_id, snippets, out_root)
-            print(f"  saved {info['snippets']} snippets ({info['duration_sec']}s)", flush=True)
-            results.append(info)
-        except Exception as e:
-            print(f"  FAILED: {e}", file=sys.stderr)
-            results.append({"video_id": args.video_id, "error": str(e)})
-
+        sources = [(args.video_id, Path(args.from_file))]
     elif args.from_dir:
-        d = Path(args.from_dir)
-        for p in sorted(d.iterdir()):
-            if p.suffix.lower() not in (".vtt", ".srt", ".txt", ".json"):
+        directory = Path(args.from_dir)
+        if not directory.is_dir():
+            parser.error("--from-dir requires an existing directory")
+        sources = []
+        seen = {}
+        for path in sorted(directory.iterdir()):
+            if not path.is_file() or path.name.casefold() == "manifest.json":
                 continue
-            vid = p.stem
-            print(f"== {vid} (file: {p.name}) ==", flush=True)
-            try:
-                snippets = parse_file(p)
-                info = save(vid, snippets, out_root)
-                print(f"  saved {info['snippets']} snippets ({info['duration_sec']}s)", flush=True)
-                results.append(info)
-            except Exception as e:
-                print(f"  FAILED: {e}", file=sys.stderr)
-                results.append({"video_id": vid, "error": str(e)})
-
+            if path.suffix.lower() not in (".vtt", ".srt", ".txt", ".json"):
+                continue
+            # Detect conflicts before writing either file, including on Windows.
+            key = path.stem.casefold()
+            if key in seen:
+                parser.error(f"{seen[key]} and {path.name} share an ID; use --from-file with distinct IDs")
+            seen[key] = path.name
+            sources.append((path.stem, path))
     else:
         if not args.urls:
             parser.print_help()
             sys.exit(2)
-        for url in args.urls:
-            vid = extract_id(url)
-            print(f"== {vid} (online) ==", flush=True)
-            try:
-                snippets = fetch_online(vid)
-                info = save(vid, snippets, out_root)
-                print(f"  saved {info['snippets']} snippets ({info['duration_sec']}s)", flush=True)
-                results.append(info)
-            except Exception as e:
-                print(f"  FAILED: {type(e).__name__}: {str(e)[:160]}", file=sys.stderr)
-                results.append({"video_id": vid, "error": f"{type(e).__name__}: {e}"})
+        try:
+            sources = [(extract_id(url), None) for url in args.urls]
+        except ValueError as exc:
+            parser.error(str(exc))
 
-    (out_root / "manifest.json").write_text(
-        json.dumps(results, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    ok = sum(1 for r in results if "error" not in r)
-    total = len(results)
-    print(f"\nDone: {ok}/{total} transcripts saved to {out_root}", flush=True)
-    sys.exit(0 if ok == total else 1)
+    index = {}
+    if manifest.exists():
+        try:
+            previous = json.loads(manifest.read_text(encoding="utf-8"))
+            if not isinstance(previous, list):
+                raise ValueError("expected a list")
+            index = {entry["video_id"]: entry for entry in previous}
+        except (OSError, ValueError, KeyError, TypeError):
+            parser.error("cannot read the existing manifest.json; leaving it unchanged")
+
+    ok = 0
+    for vid, path in sources:
+        label = f"file: {path.name}" if path else "online"
+        print(f"== {vid} ({label}) ==", flush=True)
+        try:
+            snippets = parse_file(path) if path else fetch_online(vid)
+            info = save(vid, snippets, out_root)
+        except Exception as exc:
+            print(f"  FAILED: {type(exc).__name__}: {str(exc)[:160]}", file=sys.stderr)
+            continue
+        print(f"  saved {info['snippets']} snippets ({info['duration_sec']}s)", flush=True)
+        index[vid] = info
+        ok += 1
+
+    if ok:
+        with tempfile.TemporaryDirectory(dir=out_root) as staging:
+            updated = Path(staging) / manifest.name
+            updated.write_text(json.dumps(list(index.values()), ensure_ascii=False, indent=2), encoding="utf-8")
+            updated.replace(manifest)
+    print(f"\nDone: {ok}/{len(sources)} transcripts saved to {out_root}", flush=True)
+    sys.exit(0 if ok == len(sources) else 1)
 
 
 if __name__ == "__main__":

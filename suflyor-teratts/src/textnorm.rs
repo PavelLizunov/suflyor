@@ -22,7 +22,7 @@ pub struct ModelText {
 /// Wrap untagged text in a `<lang>…</lang>` span. Already-tagged text is left
 /// alone (validation happens later and reports precise tag errors).
 pub fn ensure_language_tags(text: &str, lang: &str) -> String {
-    if find_tag_tokens(text).is_empty() {
+    if !has_language_tags(text) {
         format!("<{lang}>{text}</{lang}>")
     } else {
         text.to_string()
@@ -35,8 +35,7 @@ pub fn prepare(raw_text: &str, indexer: &UnicodeIndexer) -> Result<ModelText> {
     let text = add_punctuation_spaces(&text);
     let text = add_number_word_spaces(&text);
     let text = skip_unsupported(&text, indexer, true);
-    validate_language_tags(&text)?;
-    let text = expand_tagged_numbers(&text);
+    let text = expand_tagged_numbers(&text)?;
     let text = skip_unsupported(&text, indexer, false);
     let model_text: String = text.nfkd().collect();
     let duration_text = model_text.replace('+', "");
@@ -133,100 +132,63 @@ fn skip_unsupported(text: &str, indexer: &UnicodeIndexer, preserve_digits: bool)
 // Language tags
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct TagToken {
-    closing: bool,
-    lang: [char; 2],
+/// Only exact two-letter ASCII tags participate. A literal less-than
+/// sign, a generic type or an HTML element stays ordinary text.
+fn tag_tokens(text: &str) -> impl Iterator<Item = (usize, usize, bool, &str)> {
+    text.match_indices('<').filter_map(move |(start, _)| {
+        let closing = text.as_bytes().get(start + 1) == Some(&b'/');
+        let name = start + 1 + usize::from(closing);
+        let lang = text.get(name..name + 2)?;
+        (lang.bytes().all(|b| b.is_ascii_lowercase())
+            && text.as_bytes().get(name + 2) == Some(&b'>'))
+        .then_some((start, name + 3, closing, lang))
+    })
 }
 
-fn find_tag_tokens(text: &str) -> Vec<TagToken> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '<' {
-            let mut j = i + 1;
-            let closing = chars.get(j) == Some(&'/');
-            if closing {
-                j += 1;
-            }
-            if j + 2 <= chars.len()
-                && chars[j].is_ascii_lowercase()
-                && chars[j + 1].is_ascii_lowercase()
-                && chars.get(j + 2) == Some(&'>')
-            {
-                tokens.push(TagToken {
-                    closing,
-                    lang: [chars[j], chars[j + 1]],
-                });
-                i = j + 3;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    tokens
+pub(crate) fn has_language_tags(text: &str) -> bool {
+    tag_tokens(text).next().is_some()
 }
 
-/// Require balanced `<ru>…</ru>` / `<en>…</en>` spans, mirroring the exact
-/// refusal rules of the reference `validate_language_tags`.
-pub fn validate_language_tags(text: &str) -> Result<()> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut stack: Vec<[char; 2]> = Vec::new();
-    let mut saw_span = false;
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] != '<' {
-            i += 1;
-            continue;
+/// One nonoverlapping run. The innermost language applies to nested text.
+#[derive(Debug)]
+pub(crate) struct LanguageSpan<'a> {
+    pub lang: Option<&'a str>,
+    pub text: &'a str,
+}
+
+pub(crate) fn validate_language_tags(text: &str) -> Result<Vec<LanguageSpan<'_>>> {
+    let mut stack = Vec::new();
+    let mut spans = Vec::new();
+    let mut cursor = 0;
+    for (start, end, closing, lang) in tag_tokens(text) {
+        if !matches!(lang, "ru" | "en") {
+            return Err(anyhow!("unsupported language tag"));
         }
-        // Parse one tag-shaped token. A literal `<` from copied prose/code
-        // (`a < b`, `Vector<T>`, HTML) is ordinary text, not a malformed
-        // language tag. Only exact two-letter tag-shaped tokens participate in
-        // the language-tag grammar below.
-        let mut j = i + 1;
-        let closing = chars.get(j) == Some(&'/');
+        if start > cursor {
+            spans.push(LanguageSpan {
+                lang: stack.last().copied(),
+                text: &text[cursor..start],
+            });
+        }
         if closing {
-            j += 1;
-        }
-        let valid_shape = j + 2 <= chars.len()
-            && chars[j].is_ascii_lowercase()
-            && chars[j + 1].is_ascii_lowercase()
-            && chars.get(j + 2) == Some(&'>');
-        if !valid_shape {
-            i += 1;
-            continue;
-        }
-        let lang = [chars[j], chars[j + 1]];
-        let lang_str: String = lang.iter().collect();
-        if lang_str != "ru" && lang_str != "en" {
-            return Err(anyhow!(
-                "unsupported language tag <{lang_str}>; use <ru> or <en>"
-            ));
-        }
-        if !closing {
-            stack.push(lang);
-        } else {
-            let Some(top) = stack.pop() else {
-                return Err(anyhow!(
-                    "language tags must be balanced: use <ru>...</ru> or <en>...</en>"
-                ));
-            };
-            if top != lang {
-                return Err(anyhow!(
-                    "language tags must be balanced: use <ru>...</ru> or <en>...</en>"
-                ));
+            if stack.pop() != Some(lang) {
+                return Err(anyhow!("language tags must be balanced"));
             }
-            saw_span = true;
+        } else {
+            stack.push(lang);
         }
-        i = j + 3;
+        cursor = end;
     }
-    if !saw_span || !stack.is_empty() {
-        return Err(anyhow!(
-            "language tags must be balanced: use <ru>...</ru> or <en>...</en>"
-        ));
+    if cursor == 0 || !stack.is_empty() {
+        return Err(anyhow!("language tags must be balanced"));
     }
-    Ok(())
+    if cursor < text.len() {
+        spans.push(LanguageSpan {
+            lang: None,
+            text: &text[cursor..],
+        });
+    }
+    Ok(spans)
 }
 
 // ---------------------------------------------------------------------------
@@ -239,83 +201,32 @@ fn is_wordish(c: char) -> bool {
 
 /// Spell out numeric literals inside each balanced language span, matching the
 /// reference `TAGGED_NUMBER` boundaries.
-fn expand_tagged_numbers(text: &str) -> String {
-    // Fast path: no digits at all.
-    if !text.chars().any(|c| c.is_ascii_digit()) {
-        return text.to_string();
-    }
-    let spans = language_spans(text);
-    if spans.is_empty() {
-        return text.to_string();
-    }
-    let chars: Vec<char> = text.chars().collect();
+fn expand_tagged_numbers(text: &str) -> Result<String> {
     let mut out = String::with_capacity(text.len() + 16);
-    let mut cursor = 0usize;
-    for (lang, content_start, content_end) in spans {
-        out.extend(chars[cursor..content_start].iter());
-        let mut i = content_start;
-        while i < content_end {
-            if let Some((literal, len)) = match_number(&chars, i) {
-                let lang_str: String = lang.iter().collect();
-                match num2words(&literal, &lang_str) {
-                    Some(words) => out.push_str(&words),
-                    None => out.push_str(&literal),
+    for span in validate_language_tags(text)? {
+        let Some(lang) = span.lang else {
+            out.push_str(span.text);
+            continue;
+        };
+        out.push_str(&format!("<{lang}>"));
+        if span.text.bytes().any(|b| b.is_ascii_digit()) {
+            let chars: Vec<char> = span.text.chars().collect();
+            let mut i = 0;
+            while i < chars.len() {
+                if let Some((literal, len)) = match_number(&chars, i) {
+                    out.push_str(&num2words(&literal, lang).unwrap_or(literal));
+                    i += len;
+                } else {
+                    out.push(chars[i]);
+                    i += 1;
                 }
-                i += len;
-            } else {
-                out.push(chars[i]);
-                i += 1;
             }
+        } else {
+            out.push_str(span.text);
         }
-        cursor = content_end;
+        out.push_str(&format!("</{lang}>"));
     }
-    out.extend(chars[cursor..].iter());
-    out
-}
-
-/// Balanced `(lang, content_start, content_end)` char spans. Input is already
-/// validated, so a plain stack walk is exact.
-fn language_spans(text: &str) -> Vec<([char; 2], usize, usize)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut spans: Vec<([char; 2], usize, usize)> = Vec::new();
-    let mut stack: Vec<([char; 2], usize)> = Vec::new();
-    let tokens = tag_token_positions(&chars);
-    for (closing, lang, start, end) in tokens {
-        if !closing {
-            stack.push((lang, end));
-        } else if let Some((open_lang, content_start)) = stack.pop() {
-            if open_lang == lang {
-                spans.push((lang, content_start, start));
-            }
-        }
-    }
-    spans.sort_by_key(|s| s.1);
-    spans
-}
-
-fn tag_token_positions(chars: &[char]) -> Vec<(bool, [char; 2], usize, usize)> {
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '<' {
-            let mut j = i + 1;
-            let closing = chars.get(j) == Some(&'/');
-            if closing {
-                j += 1;
-            }
-            if j + 2 <= chars.len()
-                && chars[j].is_ascii_lowercase()
-                && chars[j + 1].is_ascii_lowercase()
-                && chars.get(j + 2) == Some(&'>')
-            {
-                tokens.push((closing, [chars[j], chars[j + 1]], i, j + 3));
-                i = j + 3;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    tokens
+    Ok(out)
 }
 
 /// Match `(?<![\w.])[-−]?\d+(?:[.,]\d+)?(?![\w.])` at position `i`, including
@@ -428,27 +339,36 @@ mod tests {
     }
 
     #[test]
+    fn nested_languages_have_disjoint_ranges_and_restore_the_parent() {
+        assert_eq!(
+            expand_tagged_numbers("<ru>до <en>2</en> после 3</ru>").unwrap(),
+            "<ru>до </ru><en>two</en><ru> после три</ru>"
+        );
+        assert!(expand_tagged_numbers("<ru><en>2</ru></en>").is_err());
+    }
+
+    #[test]
     fn expands_tagged_numbers_per_language() {
         assert_eq!(
-            expand_tagged_numbers("<ru>У меня 21 яблоко.</ru>"),
+            expand_tagged_numbers("<ru>У меня 21 яблоко.</ru>").unwrap(),
             "<ru>У меня двадцать один яблоко.</ru>"
         );
         assert_eq!(
-            expand_tagged_numbers("<en>I have 42 apples.</en>"),
+            expand_tagged_numbers("<en>I have 42 apples.</en>").unwrap(),
             "<en>I have forty-two apples.</en>"
         );
         assert_eq!(
-            expand_tagged_numbers("<ru>Версия 1.2.3 вышла.</ru>"),
+            expand_tagged_numbers("<ru>Версия 1.2.3 вышла.</ru>").unwrap(),
             "<ru>Версия 1.2.3 вышла.</ru>"
         );
         assert_eq!(
-            expand_tagged_numbers("<ru>Пи равен 3,14</ru>"),
+            expand_tagged_numbers("<ru>Пи равен 3,14</ru>").unwrap(),
             "<ru>Пи равен три целые и четырнадцать сотых</ru>"
         );
         // Sentence-final period defeats the fractional lookahead, so the
         // reference regex backtracks and expands only the integer part.
         assert_eq!(
-            expand_tagged_numbers("<ru>Пи равен 3,14.</ru>"),
+            expand_tagged_numbers("<ru>Пи равен 3,14.</ru>").unwrap(),
             "<ru>Пи равен три,14.</ru>"
         );
     }
@@ -459,7 +379,6 @@ mod tests {
         let mt = prepare("<ru>Ёлка 1.</ru>", &idx).unwrap();
         // NFKD decomposes Ё → Е + combining diaeresis.
         assert!(mt.model_text.contains('\u{0308}'));
-        assert!(!mt.duration_text.contains('+'));
         assert_eq!(mt.duration_text, mt.model_text.replace('+', ""));
     }
 

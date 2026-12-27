@@ -26,17 +26,19 @@ fn try_acquire(path: &Path) -> io::Result<Option<SingletonGuard>> {
 }
 
 /// Acquire the per-user singleton lock, waiting up to `wait_ms` for a relaunch.
-pub fn acquire_singleton(wait_ms: u32) -> Result<SingletonGuard, Box<dyn std::error::Error>> {
+pub fn acquire_singleton(
+    wait_ms: u32,
+) -> Result<Option<SingletonGuard>, Box<dyn std::error::Error>> {
     let root = overlay_backend::paths::data_root().ok_or("config directory is unavailable")?;
     std::fs::create_dir_all(&root)?;
     let path = root.join(SINGLETON_LOCK_NAME);
     let deadline = Instant::now() + Duration::from_millis(u64::from(wait_ms));
     loop {
         if let Some(guard) = try_acquire(&path)? {
-            return Ok(guard);
+            return Ok(Some(guard));
         }
         if Instant::now() >= deadline {
-            return Err("singleton lock busy (another instance is running)".into());
+            return Ok(None);
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -47,6 +49,12 @@ mod tests {
     #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_unusable_lock_path_is_an_error_not_another_instance() {
+        let dir = std::env::temp_dir();
+        assert!(try_acquire(&dir).is_err());
+    }
 
     #[test]
     fn lock_is_exclusive_and_released_on_drop() {

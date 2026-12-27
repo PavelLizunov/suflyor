@@ -124,12 +124,15 @@ fn parse_version(rest: &str) -> Option<(usize, String)> {
         }
         parts.push(&tail[used..used + len]);
         used += len;
-        if !tail[used..].starts_with('.') {
+        if !tail[used..]
+            .strip_prefix('.')
+            .is_some_and(|rest| rest.as_bytes().first().is_some_and(u8::is_ascii_digit))
+        {
             break;
         }
         used += 1;
     }
-    if parts.len() < 2 || tail[..used].ends_with('.') {
+    if parts.len() < 2 {
         return None;
     }
     let spoken = parts
@@ -368,6 +371,8 @@ mod tests {
     #[test]
     fn version() {
         assert_eq!(n("v0.33.0"), "вэ ноль тридцать три ноль");
+        assert_eq!(n("Готова v1.2."), "Готова вэ один два.");
+        assert_eq!(n("v1.2.3..."), "вэ один два три...");
     }
 
     #[test]

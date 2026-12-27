@@ -4,7 +4,7 @@
 //! files — `mic.opus` + `system.opus` — under
 //! `%APPDATA%\suflyor\recordings\<session_id>\`. Keeping the two channels
 //! SEPARATE preserves "who spoke" at the audio level (the user vs the other
-//! side) and is what a future offline re-transcribe / re-summary flow consumes.
+//! side) and lets offline recognition process each speaker separately.
 //!
 //! ## Decoupling from capture + STT (the load-bearing invariant)
 //!
@@ -45,7 +45,7 @@ use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -91,12 +91,9 @@ struct StoredTtsMaskSpan {
 const CAPTURE_START_ALLOWANCE_MS: u64 = 10 * 60 * 1000;
 const MAX_TIMELINE_MS: u64 = 24 * 60 * 60 * 1000;
 
-enum RecMsg {
-    /// `(source, pcm, timestamp_ms)` — `timestamp_ms` is wall-clock ms since the
-    /// channel's capture start (drives the silence-padding, see [`plan_pad`]).
-    Chunk(AudioSource, Vec<i16>, u64, bool),
-    Stop,
-}
+/// Raw audio plus its read-aloud mask flag. Disconnecting the sole sender
+/// drains queued chunks and ends the writer loop.
+type RecMsg = (AudioChunk, bool);
 
 /// A live session recorder. Hold it for the lifetime of a session; drop it
 /// (e.g. when the audio tee ends on session stop) to flush + finish the Opus files.
@@ -199,8 +196,7 @@ impl SessionRecorder {
 
     /// Non-blocking tee. Clones the chunk's PCM and queues it for the writer
     /// thread; on a full queue the chunk is DROPPED and counted (never blocks
-    /// the audio path). A `Disconnected` writer (thread gone) is silently
-    /// ignored — the session continues without recording.
+    /// the audio path). A disconnected writer also counts as a dropped chunk.
     pub fn feed(&self, chunk: &AudioChunk) {
         self.feed_with_tts_mask(chunk, false);
     }
@@ -211,16 +207,8 @@ impl SessionRecorder {
     /// contains no recognized or spoken text.
     pub fn feed_with_tts_mask(&self, chunk: &AudioChunk, tts_suppressed: bool) {
         if let Some(tx) = &self.tx {
-            match tx.try_send(RecMsg::Chunk(
-                chunk.source,
-                chunk.pcm_i16.clone(),
-                chunk.timestamp_ms,
-                tts_suppressed,
-            )) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => {
-                    self.dropped.fetch_add(1, Ordering::Relaxed);
-                }
+            if tx.try_send((chunk.clone(), tts_suppressed)).is_err() {
+                self.dropped.fetch_add(1, Ordering::Relaxed);
             }
         }
     }
@@ -248,15 +236,9 @@ impl SessionRecorder {
         let Some(join) = self.join.take() else {
             return true;
         };
-        // Signal end-of-stream so the writer flushes queued chunks + finishes
-        // the Opus streams, then wait for it (files MUST be complete on disk).
-        // try_send (not blocking send): if the queue is momentarily full during a
-        // disk stall we don't park this (possibly tokio-worker) thread — dropping
-        // `tx` right after disconnects the channel, and the writer finalises on
-        // `recv()` returning Err either way (review v0.13.0 minor).
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.try_send(RecMsg::Stop);
-        }
+        // Close before joining. The receiver drains both channels even when
+        // a disk stall left the queue full.
+        drop(self.tx.take());
         let written = matches!(join.join(), Ok(true));
         let d = self.dropped_chunks();
         if d > 0 {
@@ -272,10 +254,8 @@ impl Drop for SessionRecorder {
     }
 }
 
-/// One output channel's writer state. `failed` is the load-bearing bit: once a
-/// channel hits a write error we must NOT re-`create()` it later — `create`
-/// truncates the file, which would WIPE all audio already recorded this session
-/// (review v0.13.0). A failed channel stays permanently closed.
+/// On a create or write failure the channel stops accepting chunks. The
+/// writer stays owned until the loop exits, and finalization reports failure.
 struct ChannelWriter {
     writer: Option<Writer>,
     failed: bool,
@@ -307,7 +287,7 @@ impl ChannelWriter {
         timestamp_ms: u64,
     ) -> Option<(u64, u64)> {
         if self.failed {
-            return None; // dead channel — never re-create (would truncate prior audio)
+            return None; // Never reopen a failed channel.
         }
         if pcm.is_empty() {
             return None;
@@ -375,53 +355,53 @@ fn plan_pad(written: u64, timestamp_ms: u64, chunk_len: u64) -> u64 {
 }
 
 /// Writer thread body — drains the queue, lazily opening one Opus file per
-/// channel, and finishes both on `Stop` or channel disconnect.
+/// channel, and finishes both after the sole sender disconnects.
 fn writer_loop(rx: &Receiver<RecMsg>, dir: &Path, elapsed: impl Fn() -> Duration) -> bool {
     let mut mic = ChannelWriter::new();
     let mut sys = ChannelWriter::new();
     let mut mask: Option<BufWriter<File>> = None;
     let mut mask_failed = false;
-    while let Ok(msg) = rx.recv() {
-        match msg {
-            RecMsg::Chunk(source, pcm, timestamp_ms, tts_suppressed) => {
-                let (ch, name) = match source {
-                    AudioSource::Mic => (&mut mic, MIC_OPUS),
-                    AudioSource::System => (&mut sys, SYSTEM_OPUS),
-                };
-                let timestamp_ms = checked_timestamp(timestamp_ms, elapsed());
-                let written = ch.write_chunk(dir, name, &pcm, timestamp_ms);
-                if tts_suppressed && !mask_failed {
-                    if let Some((start_sample, end_sample)) = written {
-                        let source = match source {
-                            AudioSource::Mic => "mic",
-                            AudioSource::System => "system",
-                        };
-                        if mask.is_none() {
-                            match crate::paths::create_private(&dir.join(TTS_MASK_FILE)) {
-                                Ok(file) => mask = Some(BufWriter::new(file)),
-                                Err(error) => {
-                                    log::warn!("recorder: cannot create TTS mask: {error}");
-                                    mask_failed = true;
-                                }
-                            }
-                        }
-                        if let Some(file) = mask.as_mut() {
-                            if writeln!(
-                                file,
-                                "{{\"source\":\"{source}\",\"start_sample\":{start_sample},\"end_sample\":{end_sample}}}"
-                            )
-                            .and_then(|()| file.flush())
-                            .is_err()
-                            {
-                                log::warn!("recorder: TTS mask write failed");
-                                mask_failed = true;
-                                mask = None;
-                            }
-                        }
-                    }
+    while let Ok((chunk, tts_suppressed)) = rx.recv() {
+        let AudioChunk {
+            source,
+            pcm_i16: pcm,
+            timestamp_ms,
+        } = chunk;
+        let (ch, name) = match source {
+            AudioSource::Mic => (&mut mic, MIC_OPUS),
+            AudioSource::System => (&mut sys, SYSTEM_OPUS),
+        };
+        let timestamp_ms = checked_timestamp(timestamp_ms, elapsed());
+        let written = ch.write_chunk(dir, name, &pcm, timestamp_ms);
+        if !tts_suppressed || mask_failed {
+            continue;
+        }
+        let Some((start_sample, end_sample)) = written else {
+            continue;
+        };
+        let source = match source {
+            AudioSource::Mic => "mic",
+            AudioSource::System => "system",
+        };
+        if mask.is_none() {
+            match crate::paths::create_private(&dir.join(TTS_MASK_FILE)) {
+                Ok(file) => mask = Some(BufWriter::new(file)),
+                Err(error) => {
+                    log::warn!("recorder: cannot create TTS mask: {error}");
+                    mask_failed = true;
                 }
             }
-            RecMsg::Stop => break,
+        }
+        if let Some(file) = mask.as_mut() {
+            let result = writeln!(
+                file,
+                "{{\"source\":\"{source}\",\"start_sample\":{start_sample},\"end_sample\":{end_sample}}}"
+            );
+            if result.and_then(|()| file.flush()).is_err() {
+                log::warn!("recorder: TTS mask write failed");
+                mask_failed = true;
+                mask = None;
+            }
         }
     }
     let mic_ok = mic.finalize(MIC_OPUS);
@@ -759,11 +739,7 @@ mod tests {
     use super::*;
 
     fn chunk(source: AudioSource, samples: &[i16]) -> AudioChunk {
-        AudioChunk {
-            source,
-            pcm_i16: samples.to_vec(),
-            timestamp_ms: 0,
-        }
+        chunk_ts(source, samples, 0)
     }
 
     fn chunk_ts(source: AudioSource, samples: &[i16], timestamp_ms: u64) -> AudioChunk {
@@ -890,7 +866,7 @@ mod tests {
             (AudioSource::Mic, last, false),
             (AudioSource::System, last, true),
         ] {
-            tx.send(RecMsg::Chunk(source, tone.clone(), timestamp_ms, masked))
+            tx.send((chunk_ts(source, &tone, timestamp_ms), masked))
                 .unwrap();
         }
         drop(tx);
@@ -1096,7 +1072,7 @@ mod tests {
             rec.feed(&chunk(AudioSource::Mic, &tone(640, 6000, 40)));
             rec.feed(&chunk(AudioSource::System, &tone(640, 5000, 40)));
             rec.feed(&chunk(AudioSource::Mic, &tone(320, 8000, 40)));
-            // drop → Stop + join → Opus streams finished
+            // Drop closes the queue and joins the writer after both streams finish.
         }
         assert!(dir.join(MIC_OPUS).exists());
         assert!(dir.join(SYSTEM_OPUS).exists());
@@ -1117,20 +1093,20 @@ mod tests {
 
     #[test]
     fn failed_channel_never_retries_create_so_it_cannot_truncate() {
-        // The load-bearing invariant behind the v0.13.0 write-error fix: once a
-        // channel fails, it must NOT re-`create()` (which truncates + wipes the
-        // audio already written). Force a create failure (parent dir absent) and
-        // verify the channel latches failed + short-circuits the next chunk.
+        // First fail because the parent is absent, then make creation possible.
         let tmp = tempfile::tempdir().unwrap();
         let bad_dir = tmp.path().join("missing_parent");
         let mut ch = ChannelWriter::new();
         ch.write_chunk(&bad_dir, SYSTEM_OPUS, &[1, 2, 3], 0);
         assert!(ch.failed, "a create failure latches the channel failed");
         assert!(ch.writer.is_none());
-        // Second chunk must short-circuit on `failed` (no second create attempt).
+        std::fs::create_dir(&bad_dir).unwrap();
         ch.write_chunk(&bad_dir, SYSTEM_OPUS, &[4, 5, 6], 0);
         assert!(ch.failed);
-        assert!(!bad_dir.exists(), "a failed channel creates nothing");
+        assert!(
+            !bad_dir.join(SYSTEM_OPUS).exists(),
+            "a failed channel creates nothing"
+        );
     }
 
     #[test]
@@ -1179,17 +1155,7 @@ mod tests {
     }
 
     fn test_recording(path: &Path, samples: i16) {
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: SAMPLE_RATE,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for i in 0..samples {
-            writer.write_sample(i).unwrap();
-        }
-        writer.finalize().unwrap();
+        crate::session_audio::write_test_wav(path, 0..samples, SAMPLE_RATE);
     }
 
     #[test]
@@ -1247,17 +1213,7 @@ mod tests {
         std::fs::create_dir_all(&sdir).unwrap();
         let canon = sdir.join("system.wav");
         {
-            let spec = hound::WavSpec {
-                channels: 1,
-                sample_rate: SAMPLE_RATE,
-                bits_per_sample: 16,
-                sample_format: hound::SampleFormat::Int,
-            };
-            let mut w = hound::WavWriter::create(&canon, spec).unwrap();
-            for i in 0..100i16 {
-                w.write_sample(i).unwrap();
-            }
-            w.finalize().unwrap();
+            test_recording(&canon, 100);
             let mut f = File::options().write(true).open(&canon).unwrap();
             f.seek(SeekFrom::Start(40)).unwrap();
             f.write_all(&0u32.to_le_bytes()).unwrap(); // break it
@@ -1429,10 +1385,15 @@ mod tests {
         );
         let sdir = tmp.path().join("s");
         std::fs::create_dir_all(&sdir).unwrap();
-        std::fs::write(sdir.join("notes.txt"), b"hello").unwrap();
-        std::fs::write(sdir.join(SYSTEM_OPUS), b"not a wav").unwrap();
+        let notes = sdir.join("notes.txt");
+        test_recording(&notes, 12);
+        let mut broken = std::fs::read(&notes).unwrap();
+        broken[40..44].fill(0);
+        std::fs::write(&notes, &broken).unwrap();
+        std::fs::write(sdir.join(SYSTEM_OPUS), &broken).unwrap();
         assert_eq!(repair_unfinalized_in(tmp.path(), z).unwrap(), 0);
-        assert_eq!(std::fs::read(sdir.join(SYSTEM_OPUS)).unwrap(), b"not a wav");
+        assert_eq!(std::fs::read(notes).unwrap(), broken);
+        assert_eq!(std::fs::read(sdir.join(SYSTEM_OPUS)).unwrap(), broken);
     }
 
     fn prune_recordings_older_than_at(

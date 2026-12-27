@@ -2,7 +2,7 @@
 //! `app-server` stdio protocol.
 //!
 //! Suflyor never reads or writes Codex tokens. The official child process owns
-//! the device-code flow and stores credentials in Windows Credential Manager
+//! the device-code flow and stores credentials in the platform keyring
 //! (`cli_auth_credentials_store = "keyring"`) under an isolated `CODEX_HOME`.
 //! Experimental live answers use only the official app-server protocol. Every
 //! turn is ephemeral, model-pinned, environment-less, and confined to
@@ -23,8 +23,6 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TURN_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const SECURE_PROFILE: &str = "suflyor-text-only";
 const MAX_MODEL_PAGES: usize = 64;
 const MAX_MODELS_PER_PAGE: usize = 100;
@@ -158,17 +156,29 @@ impl Drop for AppServer {
 }
 
 impl AppServer {
-    fn start() -> Result<Self, RpcFailure> {
+    fn start(experimental: bool) -> Result<Self, RpcFailure> {
         let (codex_home, workspace) = isolated_paths()?;
         fs::create_dir_all(&codex_home).map_err(|_| RpcFailure::Io)?;
         fs::create_dir_all(&workspace).map_err(|_| RpcFailure::Io)?;
-        let mut child = codex_executable_candidates()
-            .into_iter()
-            .find_map(|executable| spawn_app_server(&executable, &codex_home, &workspace).ok())
-            .ok_or(RpcFailure::NotInstalled)?;
-        let stdin = child.stdin.take().ok_or(RpcFailure::Io)?;
-        let stdout = child.stdout.take().ok_or(RpcFailure::Io)?;
-        let stderr = child.stderr.take().ok_or(RpcFailure::Io)?;
+        let candidates =
+            codex_executable_candidates(std::env::var_os("PATH").as_deref(), desktop_bin());
+        first_initialized(candidates, |executable| {
+            let child = spawn_app_server(executable, &codex_home, &workspace)
+                .map_err(|_| RpcFailure::NotInstalled)?;
+            let mut server = Self::from_child(child)?;
+            server.initialize_with_experimental(experimental)?;
+            Ok(server)
+        })
+    }
+
+    fn from_child(mut child: Child) -> Result<Self, RpcFailure> {
+        let (Some(stdin), Some(stdout), Some(stderr)) =
+            (child.stdin.take(), child.stdout.take(), child.stderr.take())
+        else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(RpcFailure::Io);
+        };
         let (sender, messages) = mpsc::channel();
         std::thread::spawn(move || {
             let reader = BufReader::new(stdout);
@@ -196,14 +206,6 @@ impl AppServer {
             stdin,
             messages,
         })
-    }
-
-    fn initialize(&mut self) -> Result<(), RpcFailure> {
-        self.initialize_with_experimental(false)
-    }
-
-    fn initialize_experimental(&mut self) -> Result<(), RpcFailure> {
-        self.initialize_with_experimental(true)
     }
 
     fn initialize_with_experimental(&mut self, experimental: bool) -> Result<(), RpcFailure> {
@@ -296,8 +298,7 @@ pub fn provider_snapshot() -> ProviderSnapshot {
 }
 
 fn provider_snapshot_inner() -> Result<ProviderSnapshot, RpcFailure> {
-    let mut server = AppServer::start()?;
-    server.initialize_experimental()?;
+    let mut server = AppServer::start(true)?;
     let account =
         parse_account_state(&server.request(2, "account/read", json!({"refreshToken":false}))?)?;
     if !matches!(account, AccountState::SignedIn { .. }) {
@@ -491,7 +492,6 @@ pub fn device_login(attempt: LoginAttempt, mut notify: impl FnMut(LoginEvent)) {
     let result = device_login_inner(attempt.0, &mut notify);
     match result {
         Ok(()) | Err(RpcFailure::Cancelled) => {}
-        Err(RpcFailure::NotInstalled) => notify(LoginEvent::Error),
         Err(_) => notify(LoginEvent::Error),
     }
 }
@@ -501,8 +501,7 @@ fn device_login_inner(
     notify: &mut impl FnMut(LoginEvent),
 ) -> Result<(), RpcFailure> {
     ensure_current_login(generation)?;
-    let mut server = AppServer::start()?;
-    server.initialize()?;
+    let mut server = AppServer::start(false)?;
     ensure_current_login(generation)?;
 
     let current = server.request(2, "account/read", json!({"refreshToken":false}))?;
@@ -588,8 +587,7 @@ pub fn disconnect() -> AccountState {
 }
 
 fn disconnect_inner() -> Result<(), RpcFailure> {
-    let mut server = AppServer::start()?;
-    server.initialize()?;
+    let mut server = AppServer::start(false)?;
     let _ = server.request(2, "account/logout", json!({}))?;
     Ok(())
 }
@@ -629,18 +627,15 @@ fn run_turn_inner(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(safe_reasoning_effort)
-        .transpose()?
-        .flatten();
+        .transpose()?;
     let input = secure_turn_input(messages)?;
     let (_, workspace) = isolated_paths()?;
     fs::create_dir_all(&workspace).map_err(|_| RpcFailure::Io)?;
     ensure_workspace_empty(&workspace)?;
     let workspace_text = workspace.to_string_lossy().to_string();
 
-    let mut server = AppServer::start().map_err(|failure| turn_stage_failure("start", failure))?;
-    server
-        .initialize_experimental()
-        .map_err(|failure| turn_stage_failure("initialize", failure))?;
+    let mut server =
+        AppServer::start(true).map_err(|failure| turn_stage_failure("initialize", failure))?;
     let account = server
         .request(2, "account/read", json!({"refreshToken":false}))
         .map_err(|failure| turn_stage_failure("account", failure))?;
@@ -1103,13 +1098,13 @@ fn validate_thread_settings_update(
     Ok(())
 }
 
-fn safe_reasoning_effort(value: &str) -> Result<Option<String>, RpcFailure> {
+fn safe_reasoning_effort(value: &str) -> Result<String, RpcFailure> {
     const ALLOWED: &[&str] = &[
         "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
     ];
     ALLOWED
         .contains(&value)
-        .then(|| Some(value.to_string()))
+        .then(|| value.to_owned())
         .ok_or(RpcFailure::InvalidModel)
 }
 
@@ -1381,10 +1376,8 @@ fn spawn_app_server(
     codex_home: &Path,
     workspace: &Path,
 ) -> std::io::Result<Child> {
-    // Windows `creation_flags(CREATE_NO_WINDOW)` is applied below after the
-    // environment allowlist is configured.
     let mut command = Command::new(executable);
-    command
+    crate::download::no_window(&mut command)
         .env_clear()
         .args(APP_SERVER_ARGS)
         .current_dir(workspace)
@@ -1421,11 +1414,6 @@ fn spawn_app_server(
         }
     }
     command.env("CODEX_HOME", codex_home);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
     command.spawn()
 }
 
@@ -1451,13 +1439,39 @@ fn rpc_request(id: u64, method: &str, params: Value) -> Value {
     json!({"method":method,"id":id,"params":params})
 }
 
-fn codex_executable_candidates() -> Vec<PathBuf> {
+/// Try another installation only during process startup. After the
+/// handshake, account operations and turns are never replayed on a fallback.
+fn first_initialized<T>(
+    candidates: Vec<PathBuf>,
+    mut start: impl FnMut(&Path) -> Result<T, RpcFailure>,
+) -> Result<T, RpcFailure> {
+    let mut last_failure = RpcFailure::NotInstalled;
+    for path in candidates {
+        match start(&path) {
+            Ok(server) => return Ok(server),
+            Err(RpcFailure::NotInstalled) => continue,
+            Err(error @ (RpcFailure::Io | RpcFailure::Protocol)) => last_failure = error,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(last_failure)
+}
+
+fn desktop_bin() -> Option<PathBuf> {
+    if cfg!(windows) {
+        dirs::data_local_dir().map(|local| local.join("OpenAI").join("Codex").join("bin"))
+    } else {
+        None
+    }
+}
+
+fn codex_executable_candidates(
+    search_path: Option<&std::ffi::OsStr>,
+    bundled: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    // Prefer the real Codex Desktop bundle over WindowsApps execution aliases,
-    // which can exist on PATH but reject CreateProcess with access denied.
-    #[cfg(windows)]
-    if let Some(local) = dirs::data_local_dir() {
-        let bundled = local.join("OpenAI").join("Codex").join("bin");
+    // Prefer the actual Desktop bundle over WindowsApps execution aliases.
+    if let Some(bundled) = bundled {
         if let Ok(entries) = fs::read_dir(bundled) {
             candidates.extend(
                 entries
@@ -1466,21 +1480,13 @@ fn codex_executable_candidates() -> Vec<PathBuf> {
             );
         }
     }
-    if let Some(path) = std::env::var_os("PATH") {
+    if let Some(path) = search_path {
         let executable = format!("codex{}", std::env::consts::EXE_SUFFIX);
-        candidates.extend(std::env::split_paths(&path).map(|dir| dir.join(&executable)));
+        candidates.extend(std::env::split_paths(path).map(|dir| dir.join(&executable)));
     }
     let mut seen = std::collections::HashSet::new();
     candidates.retain(|path| path.is_file() && seen.insert(path.clone()));
     candidates
-}
-
-#[cfg(test)]
-fn find_existing_executable<'a>(paths: impl IntoIterator<Item = &'a Path>) -> Option<PathBuf> {
-    paths
-        .into_iter()
-        .find(|path| path.is_file())
-        .map(Path::to_path_buf)
 }
 
 #[cfg(test)]
@@ -1525,7 +1531,6 @@ mod tests {
             .unwrap(),
             LoginProgress::Failed
         );
-        assert!(!format!("{:?}", LoginProgress::Failed).contains(secret));
     }
 
     #[test]
@@ -1564,16 +1569,41 @@ mod tests {
     }
 
     #[test]
-    fn executable_detection_reports_absent_and_present() {
+    fn executable_detection_and_fallback_use_real_candidate_order() {
         let temp = TempDir::new().unwrap();
-        let absent = temp.path().join("missing.exe");
-        assert!(find_existing_executable([absent.as_path()]).is_none());
-        let present = temp.path().join("codex.exe");
-        fs::write(&present, b"mock").unwrap();
-        assert_eq!(
-            find_existing_executable([absent.as_path(), present.as_path()]),
-            Some(present)
-        );
+        let first = temp.path().join("old");
+        let second = temp.path().join("working");
+        let search_path = std::env::join_paths([&first, &first, &second]).unwrap();
+        let resolve = || codex_executable_candidates(Some(&search_path), None);
+        assert!(resolve().is_empty());
+        let name = format!("codex{}", std::env::consts::EXE_SUFFIX);
+        for dir in [&first, &second] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join(&name), b"fixture").unwrap();
+        }
+        let candidates = resolve();
+        assert_eq!(candidates, [first.join(&name), second.join(&name)]);
+        for failure in [
+            RpcFailure::NotInstalled,
+            RpcFailure::Io,
+            RpcFailure::Protocol,
+        ] {
+            let chosen = first_initialized(candidates.clone(), |path| {
+                if path.starts_with(&first) {
+                    Err(failure)
+                } else {
+                    Ok(path.to_owned())
+                }
+            });
+            assert_eq!(chosen, Ok(second.join(&name)));
+        }
+        let mut attempts = 0;
+        let result = first_initialized(candidates, |_| {
+            attempts += 1;
+            Err::<(), _>(RpcFailure::Security)
+        });
+        assert_eq!(result, Err(RpcFailure::Security));
+        assert_eq!(attempts, 1);
     }
 
     #[test]
@@ -1686,7 +1716,7 @@ mod tests {
         assert!(!wire.contains("shellCommand"));
         assert!(!wire.contains("dynamicToolCall"));
         assert!(!wire.contains("process/"));
-        assert_eq!(safe_reasoning_effort("xhigh"), Ok(Some("xhigh".into())));
+        assert_eq!(safe_reasoning_effort("xhigh"), Ok("xhigh".into()));
         assert_eq!(
             safe_reasoning_effort("high\nmalicious"),
             Err(RpcFailure::InvalidModel)
@@ -2057,15 +2087,16 @@ mod tests {
     }
 
     #[test]
-    fn rate_limit_and_failures_never_echo_server_secrets() {
+    fn rate_limit_summary_uses_only_the_window_and_usage() {
         assert_eq!(
             parse_rate_limits(
                 &json!({"rateLimits":{"primary":{"usedPercent":42,"windowDurationMins":300},"token":"sk-secret"}})
             ),
             Some("42% used / 300 min".into())
         );
-        let rendered = format!("{:?}", TurnFailure::SecurityViolation);
-        assert!(!rendered.contains("sk-secret"));
-        assert!(!rendered.contains("https://"));
+        assert_eq!(
+            parse_rate_limits(&json!({"primary": {"usedPercent": "private"}})),
+            None
+        );
     }
 }

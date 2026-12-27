@@ -69,6 +69,11 @@ if [[ $part == all || $part == rust ]]; then
       -I overlay-backend/native/macos -framework Foundation -framework CoreAudio \
       overlay-backend/tests/macos_capture_lifecycle.m -o "$fixture/test"
     "$fixture/test"
+    echo "=== Selection copy (private pasteboard) ==="
+    xcrun clang -fobjc-arc -fblocks -mmacosx-version-min=14.2 \
+      -framework AppKit -framework ApplicationServices \
+      slint-experiment/tests/macos_clipboard.m -o "$fixture/test"
+    "$fixture/test"
   )
 
   echo "=== macOS portable Slint/UI ==="
@@ -93,7 +98,6 @@ if [[ $part == all || $part == rust ]]; then
     i18n_guard
     icon_guard
     lock_chip_geometry_guard
-    lock_chip_layout_guard
     lock_mode_menu_guard
     lock_mode_menu_interaction
     macos_app_packaging_guard

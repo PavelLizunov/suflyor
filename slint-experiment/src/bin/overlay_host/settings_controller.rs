@@ -1,49 +1,9 @@
-// Settings controller: the Settings window + every Settings-tab handler
-// (Phase 7b -- the FINAL phase of the `overlay_host.rs` modularization; see
-// `docs/overlay-host-modularization-plan.md` section 5.8/5.9).
-//
-// This module owns the host-side Settings surface, moved here VERBATIM:
-//
-// - `open_settings` -- the Settings controller, including its remaining inline
-//   closures: the stealth toggle, the colour-scheme switch, the tile-opacity
-//   slider, the Audio (mic) + Profile + Interface + Hotkeys tab handlers, the
-//   full-PROFILE export / import, and the Interface-tab "Run setup wizard"
-//   button (forwards to `open_wizard`). The per-domain tab clusters now live in
-//   sibling modules and `open_settings` only CALLs each one: `wire_ai_settings`
-//   (settings_ai.rs), `wire_stt_settings` (settings_stt.rs), `wire_vision_settings`
-//   (settings_vision.rs), `wire_import_export` (settings_import_export.rs — the
-//   server-only import/export), `wire_updates` (settings_updates.rs), and
-//   `wire_local_ai` (settings_local_ai.rs);
-// - the Settings helpers `msg_refresh_after_import` (also called by the PROFILE
-//   import closure that stays here), `refresh_profiles`, `populate_token_status`
-//   (the latter reaches `ModelTarget` + `fetch_models` — now in `settings_ai.rs`
-//   — through the crate-root glob). `apply_server_preview` moved to
-//   `settings_import_export.rs` with its only caller.
-//
-// What STAYS in `overlay_host.rs` (reached here through the glob below):
-// - `fn main` (the gear-chip handler that calls `open_settings(...)` resolves
-//   via the `use settings_controller::*;` re-export);
-// - the other window openers `open_text_ask` / `open_help` / `open_palette`
-//   (+ `results_index` / `kb_to_palette_results`) and `short_model_name` /
-//   `active_stack_label` (the latter is `pub(crate)` and read by the bar +
-//   `open_settings`'s close handler through `use super::*;`).
-//
-// SECURITY (unchanged by this mechanical move, per section 9):
-// - the Diagnostics "Copy report" closure still calls `build_diag_report`
-//   (diagnostics.rs) -- the report stays REDACTED (no bearer / API key /
-//   transcript / profile / screenshot; LAN bridge IP masked);
-// - the AI / STT / Vision test-result tiles keep their GENERIC messages -- no
-//   `base_url` / LAN IP leaks into a screen-shared Settings window;
-// - `apply_server_preview` (now in settings_import_export.rs) shows key PRESENCE
-//   only and `mask_host`s the URLs.
-//
-// NOTE (section 7): this extraction imports the parent crate-root via
-// `use super::*;` (the moved code reaches the Slint `SettingsWindow` /
-// `OverlayBarWindow` types, the win32 helpers, the `WindowRegistry`,
-// `present_window_stealth_aware` / `apply_scheme_settings` / `clamp_scheme` /
-// `set_global_stealth`, `populate_diagnostics` / `build_diag_report`,
-// `open_wizard`, `try_acquire_mic` / `release_mic`, and `active_stack_label`
-// through it). That is intentional for the move; imports narrow in a later pass.
+//! Reuses one Settings window across opens. This module coordinates the tab
+//! controllers and full profile import. Both exports, server import and the
+//! shared picker lifetime live in settings_import_export.
+//!
+//! Keep diagnostics redacted, test errors generic and preview URLs masked.
+//! Never display secret values in import results or diagnostic reports.
 #[path = "call_profile.rs"]
 mod call_profile;
 #[path = "profile_editor.rs"]
@@ -58,6 +18,7 @@ mod settings_audio;
 mod settings_semantic;
 
 use super::open_wizard;
+use super::settings_import_export::{cancelled_import, commit_import, stale_import, PendingImport};
 #[cfg(any(windows, target_os = "linux"))]
 use super::wire_local_ai;
 #[cfg(any(windows, target_os = "linux"))]
@@ -174,28 +135,16 @@ pub(crate) fn open_settings(
     let mut settings_slot = settings_ref.borrow_mut();
     if let Some(existing) = settings_slot.as_ref() {
         // Refresh token status + profiles — config might have changed since last open.
-        reset_component_install_state(existing);
         populate_token_status(existing, cfg);
         if !existing.window().is_visible() {
             open_model_source(existing, cfg);
         }
         settings_audio::refresh(existing, cfg);
-        {
-            let snap = cfg.read();
-            if !cfg!(target_os = "macos")
-                && (snap.ai_provider == "codex" || snap.vision_provider == "codex")
-                && !existing.get_codex_auth_busy()
-            {
-                refresh_codex_account_status(existing.as_weak(), cfg.clone());
-            }
-        }
+        super::settings_memory::reload_memory(existing);
         populate_diagnostics(existing, cfg);
         {
             let snap = cfg.read();
-            // Keep both a hidden draft and the revision it was edited from.
-            if !profile_editor_in_use(existing) {
-                refresh_profiles(existing, &snap);
-            }
+            refresh_profile_and_storage(existing, &snap);
             populate_component_rows(existing, &snap);
         }
         // Wayland hide recreates the native surface. Reapply its exclusion;
@@ -256,15 +205,6 @@ pub(crate) fn open_settings(
     populate_token_status(&win, cfg);
     settings_semantic::wire(&win, cfg);
     open_model_source(&win, cfg);
-    {
-        let snap = cfg.read();
-        if !cfg!(target_os = "macos")
-            && (snap.ai_provider == "codex" || snap.vision_provider == "codex")
-            && !win.get_codex_auth_busy()
-        {
-            refresh_codex_account_status(win.as_weak(), cfg.clone());
-        }
-    }
     populate_diagnostics(&win, cfg);
     // Phase E8 — show the running version in the Updates tab.
     win.set_app_version(SharedString::from(env!("CARGO_PKG_VERSION")));
@@ -272,30 +212,8 @@ pub(crate) fn open_settings(
     // and seed the Coaching + Auto-tiles controls (previously dead/cosmetic).
     {
         let snap = cfg.read();
-        refresh_profiles(&win, &snap);
-        win.set_coaching_debrief(snap.post_meeting_debrief_enabled);
-        win.set_coaching_live_tiles(snap.live_coaching_tiles_enabled);
-        win.set_record_audio(snap.record_audio_enabled);
-        win.set_auto_tiles_enabled(snap.auto_tiles_enabled);
-        win.set_fast_answers(snap.ai_fast_answers);
-        win.set_suppress_tiles(snap.suppress_tiles);
-        win.set_trigger_keywords_input(SharedString::from(snap.trigger_keywords.as_str()));
-        // v0.15.0 — seed the storage/retention controls. Days wins the display
-        // when both bounds are set (hand-edited config); saving from the UI
-        // then keeps exactly one bound active.
-        let (mode, value) = if snap.record_retention_days > 0 {
-            (2, snap.record_retention_days.to_string())
-        } else if snap.record_retention_sessions > 0 {
-            (1, snap.record_retention_sessions.to_string())
-        } else {
-            (0, "10".to_string()) // placeholder N for when the user switches mode
-        };
-        win.set_retention_mode(mode);
-        win.set_retention_value(SharedString::from(value));
-        win.set_journal_keep_value(SharedString::from(
-            snap.journal_retention_sessions.to_string(),
-        ));
-        win.set_journal_mb_value(SharedString::from(snap.journal_max_total_mb.to_string()));
+        refresh_profile_and_storage(&win, &snap);
+        win.set_trigger_keywords_input(snap.trigger_keywords.as_str().into());
 
         // Onboarding «Компоненты» — readiness rows, refreshed on EVERY open
         // (see populate_component_rows; also called on the reused-window path).
@@ -310,6 +228,9 @@ pub(crate) fn open_settings(
             let Some(w) = weak.upgrade() else { return };
             if idx != 2 {
                 super::hotkeys::cancel(&w);
+            }
+            if idx == 14 {
+                super::settings_memory::reload_memory(&w);
             }
             if idx != 11 {
                 w.set_basalt_quarantine_pending(false);
@@ -339,8 +260,8 @@ pub(crate) fn open_settings(
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if w.get_component_busy_index() != -1 {
-                return; // one inline install at a time
+            if !can_install_component(&w, idx) {
+                return;
             }
             w.set_component_busy_index(idx);
             w.set_component_busy_phase(1); // preparing
@@ -354,7 +275,7 @@ pub(crate) fn open_settings(
                 // Windows keeps components::status() order. macOS filters the
                 // first two Windows-only rows, so Voices moves from 3 to 1.
                 let result: std::result::Result<(), String> = match idx {
-                    idx if idx == if cfg!(target_os = "macos") { 1 } else { 3 } => {
+                    VOICES_ROW => {
                         let cancel = std::sync::atomic::AtomicBool::new(false);
                         let weak_cb = weak_done.clone();
                         let on = move |p: overlay_backend::tts_install::VoiceProgress| {
@@ -438,13 +359,11 @@ pub(crate) fn open_settings(
             let Some(w) = weak.upgrade() else { return };
             w.set_mic_test_result(SharedString::from(if ru { "Запись 3 с…" } else { "Recording for 3s…" }));
             let weak_for_result = w.as_weak();
-            #[cfg(target_os = "macos")]
             let (cfg_for_result, device_for_result) = (cfg_c.clone(), device.clone());
-            // Blocking WASAPI record off the UI thread; post result back.
+            // Capture on a worker. The selected input can change while recording.
             std::thread::spawn(move || {
                 // M-1: take the single-mic guard so this test can't collide with
-                // PTT / voice follow-up / dictation (a 2nd WASAPI open garbles
-                // both). Report busy instead of recording.
+                // PTT, voice follow-up or dictation.
                 let mic_guard = try_acquire_mic();
                 let msg = if mic_guard.is_none() {
                     if ru { "Микрофон занят — завершите голосовой ввод и повторите" } else { "Microphone busy — finish voice input and retry" }.to_string()
@@ -469,16 +388,12 @@ pub(crate) fn open_settings(
                             super::diagnostics::mic_probe_message(message, fallback, ru)
                         }
                         Err(e) => super::diagnostics::mic_record_error(&e, ru)
-                            .map_or_else(|| format!("error: {e}"), str::to_owned),
+                            .unwrap_or(if ru { "Не удалось проверить микрофон" } else { "Microphone test failed" }).to_owned(),
                     }
                 };
                 let _ = slint::invoke_from_event_loop(move || {
-                    #[cfg(target_os = "macos")]
-                    if cfg_for_result.read().mic_capture_device() != device_for_result {
-                        return;
-                    }
                     if let Some(w) = weak_for_result.upgrade() {
-                        w.set_mic_test_result(SharedString::from(msg));
+                        finish_mic_test(&w, &cfg_for_result.read(), device_for_result, msg);
                     }
                 });
             });
@@ -608,29 +523,18 @@ pub(crate) fn open_settings(
         });
     }
 
-    // ===== AI: cloud bridge + local server (provider switch, token/url/model
-    // saves, dropdown refresh, prompt-cache toggle, bridge + local tests) =====
-    // Extracted to settings_ai.rs (P1 domain split) — wired verbatim there
-    // (`ModelTarget` + `fetch_models` moved with it). The install/updater
-    // closures below stay in open_settings (separate later wave).
     wire_ai_settings(&win, cfg, overlay_weak);
     super::settings_model_speed::wire(&win, cfg, state);
     settings_mlx::wire(&win, cfg);
     crate::settings_hermes::wire_hermes_settings(&win, cfg, runtime);
 
-    // ===== V4 — vision (screenshot) channel: provider switch + field saves + test =====
-    // Extracted to settings_vision.rs (P1 domain split) — wired verbatim there.
     wire_vision_settings(&win, cfg);
     #[cfg(any(windows, target_os = "linux"))]
     super::settings_strata_vision::wire(&win, cfg, state);
 
-    // ===== Read-aloud (Озвучка): voice chooser + speed preset + test =====
     wire_voice_settings(&win, cfg);
 
-    // ===== Local AI: one-click in-app installer (download pipeline + Cancel) =====
-    // Extracted to settings_local_ai.rs (P1 domain split) — wired verbatim there.
-    // SECURITY: download -> verify -> spawn stays in overlay_backend::local_ai;
-    // this only CALLs install(); the sequence is byte-for-byte unchanged.
+    // The local installer verifies each downloaded artifact before launch.
     #[cfg(any(windows, target_os = "linux"))]
     wire_local_ai(&win, cfg, state, overlay_weak);
     #[cfg(any(windows, target_os = "linux"))]
@@ -772,12 +676,7 @@ pub(crate) fn open_settings(
                         snap.ui_is_ru(),
                     ),
                 ));
-                if !cfg!(target_os = "macos")
-                    && (snap.ai_provider == "codex" || snap.vision_provider == "codex")
-                    && !codex_login_busy
-                {
-                    refresh_codex_account_status(w.as_weak(), cfg_lang.clone());
-                }
+                refresh_active_codex(&w, &cfg_lang, &snap, codex_login_busy);
             }
             if let Some(o) = overlay_lang.upgrade() {
                 crate::refresh_lock_chip(&o, &cfg_lang);
@@ -826,142 +725,68 @@ pub(crate) fn open_settings(
         });
     }
 
-    // P0 — Diagnostics tab owns its callbacks (diagnostics.rs); Settings only wires.
     wire_diagnostics(&win, cfg);
 
-    // ===== STT (speech-to-text): provider switch + GigaAM GPU + field saves + test =====
-    // Extracted to settings_stt.rs (P1 domain split) — wired verbatim there.
-    // (`on_stt_gigaam_gpu_changed` moved out of the AI-local block region above
-    // into wire_stt_settings; the mic device/test callbacks stay in open_settings.)
     wire_stt_settings(&win, cfg);
     super::settings_dialogs::wire_storage(&win);
 
-    // ===== 💭 Memory (Phase 3b.3): curated personal memory review =====
-    // Pending candidates (approve/reject) + approved items (delete) over the
-    // SQLite memory tables, + Extract (heuristic over recent sessions).
-    // Extracted to settings_memory.rs.
     wire_memory(&win, cfg);
 
-    // P1.7 — config parsed from a picked server-settings file, awaiting the
-    // user's explicit Apply (set by the import-preview handler, taken by Apply,
-    // cleared by Cancel). Kept out of the live config until confirmed.
-    let pending_server_import: Rc<RefCell<Option<overlay_backend::config::Config>>> =
-        Rc::new(RefCell::new(None));
+    let pending_import = Rc::new(PendingImport::default());
 
-    // Phase E6 v28 — full-profile export (incl. keys). Native save
-    // dialog via rfd; writes the whole config.json to the chosen path.
-    {
-        let cfg_c = cfg.clone();
-        let weak = win.as_weak();
-        win.on_export_profile_clicked(move || {
-            let ru = cfg_c.read().ui_is_ru();
-            let snapshot = cfg_c.read().clone();
-            let dialog = rfd::AsyncFileDialog::new()
-                .set_title(if ru {
-                    "Экспорт настроек Суфлёра (содержит API-ключи)"
-                } else {
-                    "Export suflyor settings (contains API keys)"
-                })
-                .set_file_name("suflyor-settings.json")
-                .add_filter("JSON", &["json"]);
-            let weak = weak.clone();
-            super::settings_dialogs::pick(dialog, super::settings_dialogs::Kind::Save, move |picked| {
-                let Some(w) = weak.upgrade() else { return };
-                let msg = match picked {
-                    None => if ru {
-                        "Экспорт отменён"
-                    } else {
-                        "Export cancelled"
-                    }
-                    .to_string(),
-                    Some(path) => match overlay_backend::config::export_to(&path, &snapshot) {
-                        Ok(()) => {
-                            if ru {
-                                format!("Настройки экспортированы в {}", path.display())
-                            } else {
-                                format!("Settings exported to {}", path.display())
-                            }
-                        }
-                        Err(e) => {
-                            // Generic + log: the chain can carry a path (audit Q8).
-                            eprintln!("[overlay-host] settings export failed: {e:#}");
-                            if ru {
-                                "Настройки не экспортированы: в эту папку не удалось записать файл. Выберите другую папку и нажмите «Экспорт настроек (с ключами)» ещё раз."
-                            } else {
-                                "Settings not exported: the file could not be written to that folder. Choose another folder, then press Export settings again."
-                            }
-                            .to_string()
-                        }
-                    },
-                };
-                w.set_profile_io_result(SharedString::from(msg));
-            });
-        });
-    }
-
-    // Phase E6 v28 — full-profile import. Native open dialog; loads +
-    // persists the config, then re-syncs the token-status display.
-    // Live re-apply of every field would need a broader refresh, so
-    // we tell the user to restart for full effect.
+    // A full import supersedes any pending server preview, even on cancel.
     {
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         let overlay = overlay_weak.clone();
+        let pending = pending_import.clone();
         win.on_import_profile_clicked(move || {
-            let ru = cfg_c.read().ui_is_ru();
+            let Some(win) = weak.upgrade() else { return };
+            let request = pending.reset(&win);
+            let before = cfg_c.read().clone();
+            let ru = before.ui_is_ru();
             let dialog = rfd::AsyncFileDialog::new()
-                .set_title(if ru { "Импорт настроек Суфлёра" } else { "Import suflyor settings" })
+                .set_title(if ru { "Импорт настроек Суфлёра" } else { "Import Suflyor settings" })
                 .add_filter("JSON", &["json"]);
             let cfg_c = cfg_c.clone();
             let weak = weak.clone();
             let overlay = overlay.clone();
+            let pending = pending.clone();
             super::settings_dialogs::pick(dialog, super::settings_dialogs::Kind::File, move |picked| {
                 let Some(w) = weak.upgrade() else { return };
-                let msg = match picked {
-                    None => if ru {
-                        "Импорт отменён"
-                    } else {
-                        "Import cancelled"
-                    }
-                    .to_string(),
-                    Some(path) => {
-                        let local = cfg_c.read().clone();
-                        match overlay_backend::config::import_from(&path, &local) {
-                            Ok(imported) => {
-                                // Push the freshly-loaded values into the shared
-                                // config so the running session sees them, then
-                                // refresh the token-status display.
-                                let msg = msg_refresh_after_import(&w, &cfg_c, imported);
-                                if let Some(o) = overlay.upgrade() {
-                                    crate::refresh_lock_chip(&o, &cfg_c);
-                                }
-                                msg
-                            }
-                            Err(e) => {
-                                eprintln!("[overlay-host] settings import failed: {e:#}");
-                                if ru {
-                                    "Настройки не импортированы: файл не читается или это не экспорт настроек Суфлёра. Выберите экспортированный .json и нажмите «Импорт настроек» ещё раз."
-                                } else {
-                                    "Settings not imported: the file cannot be read or is not a Suflyor settings export. Pick the exported .json file, then press Import settings again."
-                                }
-                                .to_string()
-                            }
-                        }
-                    }
+                if !pending.is_current(request) {
+                    return;
+                }
+                let Some(path) = picked else {
+                    w.set_profile_io_result(cancelled_import(ru).into());
+                    return;
                 };
-                w.set_profile_io_result(SharedString::from(msg));
+                let Ok(imported) = config::read_profile_import(&path, &before) else {
+                    w.set_profile_io_result(if ru {
+                        "Не удалось прочитать настройки. Выберите файл полной резервной копии Суфлёра."
+                    } else {
+                        "Could not read settings. Select a full Suflyor settings backup."
+                    }.into());
+                    return;
+                };
+                let msg = match commit_import(&cfg_c, &before, imported, config::save) {
+                    Ok(true) => {
+                        let msg = msg_refresh_after_import(&w, &cfg_c, &before);
+                        if let Some(o) = overlay.upgrade() {
+                            crate::refresh_lock_chip(&o, &cfg_c);
+                        }
+                        msg
+                    }
+                    Ok(false) => stale_import(ru),
+                    Err(_) if ru => "Не удалось сохранить настройки. Проверьте свободное место и повторите импорт.",
+                    Err(_) => "Could not save settings. Check free disk space and import again.",
+                };
+                w.set_profile_io_result(msg.into());
             });
         });
     }
 
-    // ===== Server settings import/export (server-only export, two-step import
-    // preview, Apply, Cancel) =====
-    // Extracted to settings_import_export.rs (P1 domain split) — wired verbatim
-    // there (`apply_server_preview` moved with it; the shared
-    // `pending_server_import` cell is threaded in). The PROFILE export/import
-    // (above) + `refresh_profiles` + `msg_refresh_after_import` STAY here.
-    wire_import_export(&win, cfg, &pending_server_import, overlay_weak);
-
+    wire_import_export(&win, cfg, &pending_import, overlay_weak);
     profile_editor::wire(&win, cfg, runtime);
     call_profile::wire(&win, cfg);
     // Phase F — Coaching + Auto-tiles toggles (were dead). Each persists; the
@@ -1194,10 +1019,7 @@ pub(crate) fn open_settings(
         });
     }
 
-    // ===== Updates (GitHub check + download-then-run installer) =====
-    // Extracted to settings_updates.rs (P1 domain split) — wired verbatim there.
-    // SECURITY: download -> verify -> spawn stays in overlay_backend::update;
-    // this only CALLs it; the sequence is byte-for-byte unchanged.
+    // The updater verifies the downloaded installer before launching it.
     #[cfg(any(windows, target_os = "linux"))]
     wire_updates(&win);
     #[cfg(target_os = "macos")]
@@ -1213,6 +1035,7 @@ pub(crate) fn open_settings(
         super::settings_voice::byo::reset();
         super::settings_voice::zonos::on_close();
         if let Some(w) = weak_close.upgrade() {
+            pending_import.reset(&w);
             super::hotkeys::cancel(&w);
             // The microphone must not keep listening behind a hidden window.
             // Stop only capture. Keep the transcript in the same unsaved draft.
@@ -1263,37 +1086,81 @@ pub(crate) fn open_settings(
     *settings_slot = Some(win);
 }
 
-/// Both import paths call this only after successfully persisting the replacement.
-pub(crate) fn apply_imported_config(
-    win: &SettingsWindow,
-    shared: &overlay_backend::config::SharedConfig,
-    imported: overlay_backend::config::Config,
-) {
-    *shared.write() = imported;
+/// First open, reuse and successful imports must show the same values as the
+/// next session. Keep the editor and its original revision together when busy
+/// or dirty, so profile_editor can save a conflicting draft separately.
+fn refresh_profile_and_storage(win: &SettingsWindow, c: &config::Config) {
     if !profile_editor_in_use(win) {
-        refresh_profiles(win, &shared.read());
+        refresh_profiles(win, c);
+    }
+    win.set_coaching_debrief(c.post_meeting_debrief_enabled);
+    win.set_coaching_live_tiles(c.live_coaching_tiles_enabled);
+    win.set_auto_tiles_enabled(c.auto_tiles_enabled);
+    win.set_fast_answers(c.ai_fast_answers);
+    win.set_suppress_tiles(c.suppress_tiles);
+    win.set_record_audio(c.record_audio_enabled);
+    // Hand-edited files can set both bounds. Keep the existing days-first
+    // display priority without writing either value back while refreshing.
+    let (mode, value) = if c.record_retention_days > 0 {
+        (2, c.record_retention_days)
+    } else if c.record_retention_sessions > 0 {
+        (1, c.record_retention_sessions)
+    } else {
+        (0, 10) // placeholder when switching from unlimited to a bounded mode
+    };
+    win.set_retention_mode(mode);
+    win.set_retention_value(value.to_string().into());
+    win.set_journal_keep_value(c.journal_retention_sessions.to_string().into());
+    win.set_journal_mb_value(c.journal_max_total_mb.to_string().into());
+}
+
+pub(crate) fn refresh_imported_settings(
+    win: &SettingsWindow,
+    shared: &config::SharedConfig,
+    before: &config::Config,
+) {
+    let c = shared.read().clone();
+    refresh_profile_and_storage(win, &c);
+    if win.get_trigger_keywords_input().as_str() == before.trigger_keywords.as_str() {
+        win.set_trigger_keywords_input(c.trigger_keywords.as_str().into());
     }
     open_model_source(win, shared);
 }
 
-/// Phase E6 v28 — after a profile import, refresh the token-status +
-/// mic-opacity display so the user sees the new values, and return a
-/// confirmation string for the result line.
+fn bridge_changed(before: &config::Config, after: &config::Config) -> bool {
+    before.hermes_bridge_enabled != after.hermes_bridge_enabled
+        || before.hermes_bridge_host != after.hermes_bridge_host
+        || before.hermes_bridge_port != after.hermes_bridge_port
+        || before.hermes_bridge_token != after.hermes_bridge_token
+}
+
+/// Both import paths reach this only after committing to disk and memory.
 pub(crate) fn msg_refresh_after_import(
     win: &SettingsWindow,
-    cfg: &overlay_backend::config::SharedConfig,
-    imported: overlay_backend::config::Config,
-) -> String {
-    apply_imported_config(win, cfg, imported);
+    cfg: &config::SharedConfig,
+    before: &config::Config,
+) -> &'static str {
+    refresh_imported_settings(win, cfg, before);
     populate_token_status(win, cfg);
-    // Imported profiles may carry other addresses or reasoning levels.
-    overlay_backend::ai::set_reasoning_efforts(cfg.read().reasoning_efforts());
-    if cfg.read().ui_is_ru() {
+    let c = cfg.read().clone();
+    if bridge_changed(before, &c) {
+        let status = super::settings_hermes::apply_bridge_state(cfg);
+        win.set_hermes_bridge_enabled(c.hermes_bridge_enabled);
+        win.set_hermes_bridge_port(c.hermes_bridge_port.to_string().into());
+        win.set_hermes_bridge_token(c.hermes_bridge_token.as_str().into());
+        win.set_hermes_bridge_host(c.hermes_bridge_host.as_str().into());
+        win.set_hermes_bridge_status(status.into());
+    }
+    if before.hermes_api_url != c.hermes_api_url || before.hermes_api_key != c.hermes_api_key {
+        win.set_hermes_api_url(c.hermes_api_url.as_str().into());
+        win.set_hermes_api_key(c.hermes_api_key.as_str().into());
+    }
+    overlay_backend::ai::set_reasoning_efforts(c.reasoning_efforts());
+    if c.ui_is_ru() {
         "Настройки импортированы — перезапустите приложение для полного применения"
     } else {
         "Settings imported — restart the app for full effect"
     }
-    .to_string()
 }
 
 /// EN/RU copy for the Components hub rows (name + where-to-install hint).
@@ -1456,7 +1323,7 @@ pub(crate) fn populate_component_rows(
             } else if needed {
                 hint.to_string()
             } else {
-                not_needed_hint(c.kind, snap, ru)
+                optional_speech_hint(&snap.stt_provider, ru)
             };
             ComponentRow {
                 name: SharedString::from(name),
@@ -1491,30 +1358,17 @@ pub(super) fn provider_name(provider: &str, ru: bool) -> &'static str {
     }
 }
 
-fn not_needed_hint(
-    kind: overlay_backend::components::ComponentKind,
-    snap: &overlay_backend::config::Config,
-    ru: bool,
-) -> String {
-    use overlay_backend::components::ComponentKind;
-    if kind == ComponentKind::Stt {
-        let engine = match snap.stt_provider.as_str() {
-            "whisper" => "Whisper",
-            "subscription" if ru => return "Не нужно: речь распознаётся по подписке".into(),
-            "subscription" => return "Not needed: speech uses the subscription".into(),
-            _ => "Groq",
-        };
-        return if ru {
-            format!("Не нужно: речь распознаёт {engine}")
-        } else {
-            format!("Not needed: {engine} recognises speech")
-        };
-    }
-    let provider = provider_name(&snap.ai_provider, ru);
+fn optional_speech_hint(provider: &str, ru: bool) -> String {
+    let engine = match provider {
+        "whisper" => "Whisper",
+        "subscription" if ru => return "Не нужно: речь распознаётся по подписке".into(),
+        "subscription" => return "Not needed: speech uses the subscription".into(),
+        _ => "Groq",
+    };
     if ru {
-        format!("Не нужно: ответы идут через «{provider}»")
+        format!("Не нужно: речь распознаёт {engine}")
     } else {
-        format!("Not needed: answers go through {provider}")
+        format!("Not needed: {engine} recognises speech")
     }
 }
 
@@ -1718,6 +1572,66 @@ pub(crate) fn active_rows(snap: &overlay_backend::config::Config) -> Vec<Compone
     );
 
     vec![answers_row, vision_row, speech_row]
+}
+
+fn finish_mic_test(
+    win: &SettingsWindow,
+    cfg: &config::Config,
+    device: Option<String>,
+    msg: String,
+) {
+    // A successful selection or reopening the window also clears the pending text.
+    if cfg.mic_capture_device() == device && !win.get_mic_test_result().is_empty() {
+        win.set_mic_test_result(msg.into());
+    }
+}
+
+fn refresh_active_codex(
+    win: &SettingsWindow,
+    cfg: &config::SharedConfig,
+    c: &config::Config,
+    login_busy: bool,
+) {
+    if !cfg!(target_os = "macos")
+        && !login_busy
+        && (c.ai_provider == "codex" || c.vision_provider == "codex")
+    {
+        refresh_codex_account_status(win.as_weak(), cfg.clone());
+    }
+}
+
+pub(super) const VOICES_ROW: i32 = if cfg!(target_os = "macos") { 1 } else { 3 };
+
+pub(super) fn inline_install_running(win: &SettingsWindow, row: i32) -> bool {
+    win.get_component_busy_index() == row && win.get_component_busy_phase() != 8
+}
+
+fn can_install_component(win: &SettingsWindow, row: i32) -> bool {
+    if win.get_component_busy_index() != -1 {
+        return false;
+    }
+    match row {
+        VOICES_ROW => !win.get_tts_installing(),
+        #[cfg(windows)]
+        4 => !win.get_ocr_installing(),
+        _ => false,
+    }
+}
+
+// Only the worker knows when an active installation has ended. Phase 8 is
+// the terminal inline failure, displayed until the Settings window reopens.
+fn reset_idle_installers(win: &SettingsWindow) {
+    if win.get_component_busy_index() == -1 || win.get_component_busy_phase() == 8 {
+        reset_component_install_state(win);
+    }
+    if !win.get_tts_installing() {
+        win.set_tts_install_phase(0);
+        win.set_tts_install_label(SharedString::default());
+    }
+    if !win.get_tera_installing() {
+        win.set_tera_install_phase(0);
+        win.set_tera_install_label(SharedString::default());
+    }
 }
 
 fn reset_component_install_state(win: &SettingsWindow) {
@@ -2026,7 +1940,6 @@ pub(crate) fn populate_token_status(
             "Checking official Codex app-server..."
         }));
         win.set_codex_auth_busy(false);
-        win.set_codex_models_busy(false);
         win.set_codex_login_url(SharedString::default());
         win.set_codex_user_code(SharedString::default());
         win.set_codex_copy_status(SharedString::default());
@@ -2146,19 +2059,21 @@ pub(crate) fn populate_token_status(
     win.set_memory_editing_id(-1);
     // Apple Vision ships with macOS; Windows re-checks its user-writable
     // Tesseract install on every open.
-    win.set_ocr_installed(
-        cfg!(target_os = "macos") || overlay_backend::ocr_install::is_installed(),
-    );
-    win.set_ocr_installing(false);
-    win.set_ocr_install_phase(0);
+    if !win.get_ocr_installing() {
+        win.set_ocr_installed(
+            cfg!(target_os = "macos") || overlay_backend::ocr_install::is_installed(),
+        );
+        win.set_ocr_install_phase(0);
+    }
     // Speaker-diarization models — same reset-on-reopen discipline (the window is
     // reused; a stale install status must not survive).
     win.set_diar_nemotron_supported(overlay_backend::nemotron_diar::supported());
-    let engine = overlay_backend::diarize::selected_engine();
-    win.set_diar_use_nemotron(engine == overlay_backend::diarize::DiarEngine::Nemotron3);
-    win.set_diar_models_installed(overlay_backend::diarize::engine_ready(engine));
-    win.set_diar_installing(false);
-    win.set_diar_install_status(slint::SharedString::default());
+    if !win.get_diar_installing() {
+        let engine = overlay_backend::diarize::selected_engine();
+        win.set_diar_use_nemotron(engine == overlay_backend::diarize::DiarEngine::Nemotron3);
+        win.set_diar_models_installed(overlay_backend::diarize::engine_ready(engine));
+        win.set_diar_install_status(slint::SharedString::default());
+    }
     // UI-audit 2026-06-13 (CRITICAL): the Settings window is REUSED, not
     // recreated, so every transient one-shot status string survived from the
     // previous open and described a STALE action (the user caught a lingering
@@ -2205,7 +2120,7 @@ pub(crate) fn populate_token_status(
     if !win.get_strata_busy() {
         win.set_local_strata_job(-1);
     }
-    if !local_job_active && !win.get_strata_busy() {
+    if !local_job_active {
         win.set_local_choice_status(blank());
     }
     win.set_ai_bridge_test_result(blank());
@@ -2224,14 +2139,7 @@ pub(crate) fn populate_token_status(
     #[cfg(target_os = "macos")]
     super::settings_updates_macos::reset(win);
     win.set_memory_status(blank());
-    // «Компоненты» tab — the per-row install progress (busy index + status text)
-    // is transient (set by the install worker). Reset BOTH so a reopened Settings
-    // can't show a stale "Подготовка…" on a row whose install already finished
-    // (the project's #1 reused-window stale-status class — caught by
-    // settings_reset_guard).
-    win.set_component_busy_phase(0);
-    win.set_component_busy_label(blank());
-    win.set_component_busy_index(-1);
+    reset_idle_installers(win);
     win.set_ai_prompt_cache(c.ai_prompt_cache);
     win.set_ai_provider_index(ai_provider_index(&c.ai_provider, cfg!(target_os = "macos")));
     win.set_ai_local_base_url_input(SharedString::from(c.ai_local_base_url.clone()));
@@ -2294,7 +2202,6 @@ pub(crate) fn populate_token_status(
     } else {
         overlay_backend::local_ai::ManagedModel::from_config(&c.ai_local_model, c.ai_local_quality)
     };
-    let effective_quality = effective_managed_model.is_quality();
     let effective_local_model = if managed_local_server {
         overlay_backend::local_ai::active_local_model_name(&local_root, effective_managed_model)
     } else {
@@ -2341,21 +2248,10 @@ pub(crate) fn populate_token_status(
         win.set_zonos_install_label(SharedString::from(""));
     }
     populate_tts_voices(win, &c);
-    {
-        // Reset the transient install state on (re)open — the Settings window is
-        // reused, so a leftover "Готово…" / progress string must not survive.
-        win.set_tts_installing(false);
-        win.set_tts_install_phase(0);
-        win.set_tts_install_label(SharedString::from(""));
-        win.set_tera_installing(false);
-        win.set_tera_install_phase(0);
-        win.set_tera_install_label(SharedString::from(""));
-    }
     win.set_ai_local_thinking(c.ai_local_thinking);
     win.set_ai_agent_tools(c.ai_agent_tools);
     win.set_ai_web_search(c.ai_web_search);
     // Local model choice + whether the optional 26B-A4B is downloaded.
-    win.set_ai_local_quality(effective_quality);
     refresh_local_context_controls(win, &c);
     {
         let root = local_root;
@@ -2405,6 +2301,9 @@ pub(crate) fn populate_token_status(
     win.set_color_scheme_index(clamp_scheme(c.color_scheme));
     apply_scheme_settings(win, c.color_scheme);
 
+    // Every full refresh invalidates the old catalog, including after a key save.
+    refresh_active_codex(win, cfg, &c, codex_login_busy);
+
     // The native connection editor lists its draft endpoint on demand.
     // The legacy frontends populate their provider dropdowns when opened.
     if cfg!(any(target_os = "macos", feature = "remote-ui")) {
@@ -2421,6 +2320,151 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::{active_rows, ai_provider_index, component_row_copy};
     use overlay_backend::components::ComponentKind;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn imports_and_reopen_refresh_storage_without_replacing_drafts(
+    ) -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        check_import_controls(&super::SettingsWindow::new()?);
+        Ok(())
+    }
+
+    // Also exercised by the Omarchy audio test with its installed remote adapter.
+    pub(super) fn check_import_controls(win: &super::SettingsWindow) {
+        use super::{commit_import, refresh_profile_and_storage};
+        use overlay_backend::config::{self, Config};
+        use slint::Model;
+
+        let mut old = Config::defaults();
+        old.add_profile("First");
+        old.save_active_context("First notes");
+        old.record_retention_sessions = 4;
+        old.record_retention_days = 0;
+        old.record_audio_enabled = true;
+        let shared = config::shared_from(old.clone());
+        refresh_profile_and_storage(win, &old);
+        assert!(win.get_record_audio());
+        assert_eq!(win.get_retention_mode(), 1);
+        assert_eq!(win.get_retention_value(), "4");
+
+        let mut next = old.clone();
+        next.add_profile("Second");
+        next.save_active_context("Second notes");
+        next.record_audio_enabled = false;
+        next.record_retention_sessions = 0;
+        next.record_retention_days = 23;
+        next.journal_retention_sessions = 145;
+        next.journal_max_total_mb = 867;
+        assert!(commit_import(&shared, &old, next.clone(), |_| Ok(())).unwrap());
+        refresh_profile_and_storage(win, &shared.read());
+        assert_eq!(win.get_profile_names().row_data(1).unwrap(), "Second");
+        assert_eq!(win.get_active_profile_index(), 1);
+        assert_eq!(win.get_meeting_context_input(), "Second notes");
+        assert!(!win.get_record_audio());
+        assert_eq!(win.get_retention_mode(), 2);
+        assert_eq!(win.get_retention_value(), "23");
+        assert_eq!(win.get_journal_keep_value(), "145");
+        assert_eq!(win.get_journal_mb_value(), "867");
+
+        win.set_meeting_context_input("Unsaved".into());
+        assert!(commit_import(&shared, &next, old.clone(), |_| Ok(())).unwrap());
+        for _ in 0..2 {
+            // Import, then reopen the same window with stale controls.
+            win.set_record_audio(false);
+            win.set_retention_mode(0);
+            win.set_journal_keep_value("0".into());
+            refresh_profile_and_storage(win, &shared.read());
+            assert!(win.get_record_audio());
+            assert_eq!(win.get_retention_mode(), 1);
+            assert_eq!(win.get_retention_value(), "4");
+            assert_eq!(
+                win.get_journal_keep_value().as_str(),
+                old.journal_retention_sessions.to_string()
+            );
+            assert_eq!(
+                win.get_journal_mb_value().as_str(),
+                old.journal_max_total_mb.to_string()
+            );
+            assert_eq!(win.get_meeting_context_input(), "Unsaved");
+            assert_eq!(win.get_saved_profile_context(), "Second notes");
+            assert_eq!(win.get_profile_names().row_data(1).unwrap(), "Second");
+            assert_eq!(shared.read().meeting_context, "First notes");
+        }
+        old.record_retention_sessions = 0;
+        refresh_profile_and_storage(win, &old);
+        assert_eq!(win.get_retention_mode(), 0);
+        assert_eq!(win.get_retention_value(), "10");
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn reopening_does_not_restart_installers_or_accept_old_mic_results(
+    ) -> Result<(), slint::PlatformError> {
+        use super::{
+            can_install_component, finish_mic_test, inline_install_running, reset_idle_installers,
+            VOICES_ROW,
+        };
+        i_slint_backend_testing::init_no_event_loop();
+        let w = super::SettingsWindow::new()?;
+        super::reset_component_install_state(&w);
+        assert!(can_install_component(&w, VOICES_ROW));
+        w.set_tts_installing(true);
+        w.set_tts_install_phase(3);
+        w.set_tera_installing(true);
+        w.set_tera_install_label("file".into());
+        reset_idle_installers(&w);
+        assert!(!can_install_component(&w, VOICES_ROW));
+        assert_eq!(w.get_tts_install_phase(), 3);
+        assert_eq!(w.get_tera_install_label(), "file");
+        w.set_tts_installing(false);
+        w.set_tera_installing(false);
+        w.set_component_busy_index(VOICES_ROW);
+        w.set_component_busy_phase(2);
+        reset_idle_installers(&w);
+        assert!(inline_install_running(&w, VOICES_ROW));
+        assert!(!can_install_component(&w, VOICES_ROW));
+        assert_eq!(w.get_tts_install_phase(), 0);
+        assert!(w.get_tera_install_label().is_empty());
+        w.set_component_busy_phase(8);
+        reset_idle_installers(&w);
+        assert!(can_install_component(&w, VOICES_ROW));
+
+        let mut cfg = overlay_backend::config::Config::default();
+        w.set_mic_test_result("pending".into());
+        cfg.mic_device = Some("macos-uid:second".into());
+        finish_mic_test(&w, &cfg, None, "obsolete".into());
+        assert_eq!(w.get_mic_test_result(), "pending");
+        finish_mic_test(&w, &cfg, cfg.mic_capture_device(), "current".into());
+        assert_eq!(w.get_mic_test_result(), "current");
+        w.set_mic_test_result("".into());
+        finish_mic_test(&w, &cfg, cfg.mic_capture_device(), "after reopening".into());
+        assert!(w.get_mic_test_result().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_changed_bridge_requires_reconciliation_after_full_import() {
+        let mut before = overlay_backend::config::Config::defaults();
+        before.hermes_bridge_enabled = true;
+        before.hermes_bridge_token = "synthetic".into();
+        let mut after = before.clone();
+        after.record_audio_enabled = !before.record_audio_enabled;
+        assert!(!super::bridge_changed(&before, &after));
+        after.hermes_bridge_enabled = false;
+        assert!(super::bridge_changed(&before, &after));
+        after.hermes_bridge_enabled = true;
+        after.hermes_bridge_token.clear();
+        assert!(super::bridge_changed(&before, &after));
+        after
+            .hermes_bridge_token
+            .clone_from(&before.hermes_bridge_token);
+        after.hermes_bridge_port += 1;
+        assert!(super::bridge_changed(&before, &after));
+        after.hermes_bridge_port = before.hermes_bridge_port;
+        after.hermes_bridge_host = "different.invalid".into();
+        assert!(super::bridge_changed(&before, &after));
+    }
 
     #[test]
     fn active_rows_name_the_providers_and_hide_addresses() {

@@ -263,12 +263,25 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
             .count(),
         2
     );
-    assert_eq!(
-        launch
-            .matches("if !opts.download_only && !opts.skip_whisper")
-            .count(),
-        2
-    );
+    let whisper = launch
+        .split_once("if !opts.download_only && !opts.skip_whisper {")
+        .expect("download-only must skip the Whisper launch")
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    assert!(whisper.contains("let child = launch_whisper("));
+    assert!(whisper.contains("servers.whisper = Some(child)"));
+    assert_eq!(launch.matches("launch_whisper(").count(), 1);
+    let wait = launch
+        .split_once("if let Some(whisper) = servers.whisper.as_mut() {")
+        .expect("readiness requires a launched child")
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    assert!(wait.contains("wait_whisper_ready(whisper,"));
+    assert_eq!(launch.matches("wait_whisper_ready(").count(), 1);
     let apply = backend
         .split_once("pub fn apply_download_result")
         .unwrap()
@@ -301,9 +314,17 @@ fn downloaded_models_do_not_trigger_cloud_boot_engine_updates() {
         .split_once("if update_active_engine")
         .unwrap()
         .0;
-    assert!(guard.contains("c.ai_provider == \"local\""));
-    assert!(guard.contains("!c.deep_lock"));
-    assert!(guard.contains("is_managed_llama_config(&c)"));
+    assert!(guard.contains("wants_llama(&c)"));
+    let predicate = host
+        .split_once("fn wants_llama(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(predicate.contains("c.ai_provider == \"local\""));
+    assert!(predicate.contains("!c.deep_lock"));
+    assert!(predicate.contains("is_managed_llama_config(c)"));
     let choice = read("../overlay-backend/src/local_ai/model_choice.rs");
     let managed = choice
         .split_once("pub fn is_managed_llama_config")
@@ -401,9 +422,15 @@ fn macos_provider_catalogs_and_components_keep_platform_indices_honest() {
     assert!(ui.contains(
         "root.ai-provider-index = self.current-index;\n                                root.ai-provider-changed(self.current-index);"
     ));
-    assert!(ui.contains(
-        "root.vision-provider-index = self.current-index;\n                                root.vision-provider-changed(self.current-index);"
-    ));
+    let vision_binding = ui
+        .split_once("current-index <=> root.vision-provider-index;")
+        .expect("screenshot provider selection must update the shared index")
+        .1
+        .split_once('}')
+        .expect("screenshot provider handler")
+        .0;
+    assert!(vision_binding.contains("selected =>"));
+    assert!(vision_binding.contains("root.vision-provider-changed(self.current-index);"));
 
     assert_eq!(
         ui.matches("@tr(\"Version: {}\", root.app-version)").count(),
@@ -487,6 +514,24 @@ fn macos_mlx_models_are_opt_in_downloads_with_honest_state() {
     assert!(ui.contains("@tr(\"Download / Resume\")"));
     assert!(ui.contains("@tr(\"Enable for text\")"));
     assert!(ui.contains("@tr(\"Enable for Vision\")"));
+    // An installed model can fail on activation or while saving its route.
+    // A process that is still active must not mask the failure or block retry.
+    for role in ["text", "vision"] {
+        let status = ui
+            .split_once(&format!("text: root.mlx-{role}-checking ?"))
+            .expect("installation status")
+            .1
+            .split_once(';')
+            .expect("end of status binding")
+            .0;
+        let failed = status.find(&format!("root.mlx-{role}-failed ? @tr(\"Download or activation failed. Retry when ready.\")")).expect("actionable failure");
+        for state in ["active", "installed"] {
+            assert!(failed < status.find(&format!("root.mlx-{role}-{state} ?")).unwrap());
+        }
+        assert!(ui.contains(&format!(
+            "(!root.mlx-{role}-active || root.mlx-{role}-failed)"
+        )));
+    }
     assert!(ui.contains("if Platform.is-macos && root.ai-provider-index == 4 : SettingsCard"));
     assert!(ui.contains("if Platform.is-macos && root.vision-provider-index == 6 : SettingsCard"));
     assert!(ui.contains("Download size: 4.52 GiB."));

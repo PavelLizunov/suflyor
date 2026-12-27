@@ -77,11 +77,7 @@ hound = "3"
 tiny_http = "0.12"
 getrandom = "0.2"
 
-# Windows-only deps — WASAPI capture (`wasapi`), the SAPI 5 speech binding +
-# Win32 helpers (`windows`), and
-# its runtime core (`windows-core`) only apply on Windows; target-gating keeps
-# them out of the macOS dependency graph. Other targets keep the honest
-# unsupported audio seam (`audio_unavailable.rs`) — no silent fallback.
+# Windows uses WASAPI and Win32. macOS and Linux have separate capture backends.
 [target.'cfg(windows)'.dependencies]
 # Audio capture (audio.rs)
 wasapi = "0.26"
@@ -106,11 +102,6 @@ wasapi = "0.26"
 transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx", "ort-directml"] }
 ort = { version = "=2.0.0-rc.12", default-features = false }
 
-# Text-to-speech (tts.rs, read-aloud feature) — Windows SAPI 5 ISpVoice via the
-# official Win32 binding, feature-gated to just the Speech + COM namespaces it
-# needs. ISpVoice gives engine-level async speak + PAUSE/RESUME + live SetRate +
-# voice enumeration (incl. OneCore "Irina"); chosen over the `tts` crate (whose
-# WinRT backend can't pause/resume). Same 0.62 the slint binary already links.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
     "Win32_System_Com",
@@ -154,15 +145,9 @@ libc = "0.2"
 transcribe-rs = { version = "=0.3.12", default-features = false, features = ["onnx"] }
 ort = { version = "=2.0.0-rc.12", default-features = false }
 
-# macOS-only BUILD dependency — compiles the tiny Objective-C AVAudioEngine
-# microphone bridge (native/macos/mic_capture.m) via build.rs. No new runtime
-# dependency: the bridge links only the system Foundation + AVFoundation
-# frameworks. Not CPAL, not objc2 — deliberately minimal.
+# build.rs compiles both macOS audio bridges and the process memory reader.
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
-
-[dev-dependencies]
-tempfile = "3"
 
 [lints.clippy]
 # Tier 3 lint baseline — mirrors slint-experiment. These restriction lints are

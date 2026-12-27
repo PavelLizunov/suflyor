@@ -70,9 +70,21 @@ fn macos_clipboard_copy_keeps_its_native_contracts() {
     assert!(read_aloud.contains("with_winit_window(|w| w.has_focus())"));
     assert!(read_aloud.contains("focused(&windows.settings)"));
     assert!(read_aloud.contains("Key::Control.into()"));
-    assert!(host.contains("restore_text_clipboard(saved.as_ref())"));
+    let selection = host
+        .split_once("command == \"sa1\"")
+        .unwrap()
+        .1
+        .split_once("command == \"sa2\"")
+        .unwrap()
+        .0;
+    assert!(!selection.contains("clipboard_clear("));
+    let (_, after_capture) = selection
+        .split_once("SelectionClipboard::capture()")
+        .unwrap();
+    let (_, after_copy) = after_capture.split_once("send_ctrl_c()").unwrap();
+    let (_, restored) = after_copy.split_once("saved.finish()").unwrap();
+    assert!(restored.contains("spawn_text_tile("));
     assert!(host.contains("Accessibility permission is required"));
-    assert!(read_aloud.contains("ponytail: SA1 preserves only UTF-8 text"));
 }
 
 #[test]

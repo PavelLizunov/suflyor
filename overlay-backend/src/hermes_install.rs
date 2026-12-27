@@ -50,18 +50,28 @@ pub fn hermes_home() -> Option<PathBuf> {
     }
 }
 
-/// The bridge URL the LOCAL Hermes should call. A loopback or wildcard bind
-/// is reachable via 127.0.0.1; a specific non-loopback bind (e.g. a Tailscale
-/// IP) is only reachable via that address.
+/// Use a local address of the matching family for wildcard binds.
+/// Literal IPv6 addresses require brackets in URLs.
 pub fn bridge_url_for_env(bind_host: &str, port: u16) -> String {
-    let h = bind_host.trim();
-    let host = if h.is_empty() || h == "0.0.0.0" || crate::bridge::is_loopback_host(h) {
-        "127.0.0.1"
-    } else {
-        h
+    let host = bind_host.trim();
+    if let Ok(ip) = host.trim_matches(['[', ']']).parse::<std::net::Ipv6Addr>() {
+        let ip = if ip.is_unspecified() {
+            std::net::Ipv6Addr::LOCALHOST
+        } else {
+            ip
+        };
+        return format!("http://[{ip}]:{port}");
+    }
+    let host = match host {
+        "" | "0.0.0.0" | "localhost" => "127.0.0.1",
+        host => host,
     };
     format!("http://{host}:{port}")
 }
+
+// Both Settings actions perform a read-modify-replace on the same YAML.
+// Serialize them from the first read through publication.
+static CONFIG_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Bring the Hermes `.env`, which holds the bridge token, from `old` to `new`: owner-only
 /// on Unix. An unchanged file is not rewritten, only restricted.
@@ -121,6 +131,7 @@ fn install_plugin_at(
     bridge_url: &str,
     token: &str,
 ) -> Result<PluginInstalled, HermesError> {
+    let _edit = CONFIG_EDIT.lock().unwrap_or_else(|p| p.into_inner());
     // 1. Plugin files (overwrite = upgrade path).
     let pdir = home.join("plugins").join("suflyor");
     std::fs::create_dir_all(&pdir).map_err(io_at(&pdir))?;
@@ -282,7 +293,7 @@ impl ConfigFile {
 
     #[cfg(not(unix))]
     fn update(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-        crate::paths::write_private(path, bytes)
+        crate::paths::replace_private(path, bytes)
     }
 }
 
@@ -324,6 +335,7 @@ fn ensure_api_server_at(
     cfg_path: &Path,
     generate_key: impl Fn() -> String,
 ) -> Result<(String, bool), HermesError> {
+    let _edit = CONFIG_EDIT.lock().unwrap_or_else(|p| p.into_inner());
     let config = ConfigFile::read(cfg_path).map_err(io_at(cfg_path))?;
     match ensure_api_server_text(&config.text, generate_key) {
         ApiEdit::Ready(key) => {
@@ -351,6 +363,66 @@ pub enum ApiEdit {
     Unsupported,
 }
 
+/// The supported YAML subset uses a comment only after whitespace and
+/// outside a quoted scalar. Keep indentation and leave the suffix untouched.
+fn yaml_code(line: &str) -> &str {
+    let mut quote = None;
+    let mut escaped = false;
+    let mut separated = true;
+    let mut chars = line.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        if escaped {
+            escaped = false;
+        } else if let Some(q) = quote {
+            if c == '\'' && q == '\'' && chars.peek().is_some_and(|(_, ch)| *ch == '\'') {
+                chars.next();
+            } else if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' {
+                escaped = true;
+            }
+        } else if separated && c == '#' {
+            return line[..i].trim_end();
+        } else if separated && matches!(c, '\'' | '"') {
+            quote = Some(c);
+        }
+        separated = c.is_whitespace();
+    }
+    line.trim_end()
+}
+
+fn yaml_suffix(line: &str) -> &str {
+    &line[yaml_code(line).len()..]
+}
+
+fn block_end(lines: &[&str], parent: usize, limit: usize) -> usize {
+    (parent + 1..limit)
+        .find(|&i| {
+            !yaml_code(lines[i]).is_empty() && indent_of(lines[i]) <= indent_of(lines[parent])
+        })
+        .unwrap_or(limit)
+}
+
+fn child_indent(lines: &[&str], parent: usize, end: usize) -> usize {
+    lines[parent + 1..end]
+        .iter()
+        .find(|line| !yaml_code(line).is_empty())
+        .map_or(indent_of(lines[parent]) + 2, |line| indent_of(line))
+}
+
+fn key_scalar(value: &str) -> Option<String> {
+    if value.starts_with('"') {
+        serde_json::from_str(value).ok()
+    } else if value.starts_with('\'') {
+        let inner = value.strip_prefix('\'')?.strip_suffix('\'')?;
+        Some(inner.replace("''", "'"))
+    } else if value.starts_with(['|', '>', '[', '{', '&', '*', '!']) {
+        None
+    } else {
+        Some(value.to_owned())
+    }
+}
+
 /// Enable `platforms.api_server` + ensure `extra.key` via a conservative
 /// line edit (same philosophy as [`enable_in_config_text`]): only bare
 /// block-style keys are edited; anything exotic → [`ApiEdit::Unsupported`].
@@ -359,29 +431,10 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
     let normalized = existing.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
 
-    let bare_key_at = |l: &str, name: &str| -> bool {
-        let no_comment = l.split('#').next().unwrap_or("");
-        no_comment.trim_end().trim_start() == format!("{name}:")
-    };
-    // Top-level `platforms:` (column 0, no inline value, not a comment).
     let platforms_idx = lines
         .iter()
-        .position(|l| indent_of(l) == 0 && bare_key_at(l, "platforms"));
-    // A top-level `platforms: {...}` flow form → refuse.
-    if platforms_idx.is_none()
-        && lines.iter().any(|l| {
-            indent_of(l) == 0
-                && l.trim_start().starts_with("platforms:")
-                && !l
-                    .split('#')
-                    .next()
-                    .unwrap_or("")
-                    .trim()
-                    .trim_start_matches("platforms:")
-                    .trim()
-                    .is_empty()
-        })
-    {
+        .position(|line| yaml_code(line).starts_with("platforms:"));
+    if platforms_idx.is_some_and(|i| yaml_code(lines[i]) != "platforms:") {
         return ApiEdit::Unsupported;
     }
 
@@ -398,36 +451,22 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
         return finish_api(out, eol, key);
     };
 
-    // The platforms block: up to the next top-level key.
-    let mut block_end = lines.len();
-    for (i, l) in lines.iter().enumerate().skip(pidx + 1) {
-        if !l.trim().is_empty() && indent_of(l) == 0 {
-            block_end = i;
-            break;
-        }
+    let end = block_end(&lines, pidx, lines.len());
+    let platform_indent = child_indent(&lines, pidx, end);
+    let api_idx = (pidx + 1..end).find(|&i| {
+        indent_of(lines[i]) == platform_indent
+            && yaml_code(lines[i]).trim_start().starts_with("api_server:")
+    });
+    if api_idx.is_some_and(|i| yaml_code(lines[i]).trim_start() != "api_server:") {
+        return ApiEdit::Unsupported;
     }
-    let api_idx = lines
-        .iter()
-        .enumerate()
-        .take(block_end)
-        .skip(pidx + 1)
-        .find(|(_, l)| bare_key_at(l, "api_server"))
-        .map(|(i, _)| i);
 
     let mut out_lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
 
     let Some(aidx) = api_idx else {
         // platforms: exists, api_server doesn't — insert the whole sub-block.
-        if lines
-            .iter()
-            .take(block_end)
-            .skip(pidx + 1)
-            .any(|l| l.trim_start().starts_with("api_server:"))
-        {
-            return ApiEdit::Unsupported; // flow / inline form
-        }
         let key = gen_key();
-        let pad = " ".repeat(indent_of(lines[pidx]) + 2);
+        let pad = " ".repeat(platform_indent);
         out_lines.insert(pidx + 1, format!("{pad}api_server:"));
         out_lines.insert(pidx + 2, format!("{pad}  enabled: true"));
         out_lines.insert(pidx + 3, format!("{pad}  extra:"));
@@ -435,28 +474,15 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
         return finish_api(out_lines.join("\n"), eol, key);
     };
 
-    // api_server block bounds: deeper-indented lines only.
-    let a_indent = indent_of(lines[aidx]);
-    let mut a_end = block_end;
-    for (i, l) in lines.iter().enumerate().take(block_end).skip(aidx + 1) {
-        if !l.trim().is_empty() && indent_of(l) <= a_indent {
-            a_end = i;
-            break;
-        }
-    }
-
-    // Locate enabled: / extra: inside it (original indices).
-    let mut enabled_idx: Option<usize> = None;
-    let mut extra_idx: Option<usize> = None;
-    for (i, l) in lines.iter().enumerate().take(a_end).skip(aidx + 1) {
-        let t = l.split('#').next().unwrap_or("").trim();
-        if t.starts_with("enabled:") && enabled_idx.is_none() {
-            enabled_idx = Some(i);
-        }
-        if t.starts_with("extra:") && extra_idx.is_none() {
-            extra_idx = Some(i);
-        }
-    }
+    let a_end = block_end(&lines, aidx, end);
+    let api_indent = child_indent(&lines, aidx, a_end);
+    let child = |name: &str| {
+        (aidx + 1..a_end).find(|&i| {
+            indent_of(lines[i]) == api_indent && yaml_code(lines[i]).trim_start().starts_with(name)
+        })
+    };
+    let enabled_idx = child("enabled:");
+    let extra_idx = child("extra:");
 
     // Plan edits on ORIGINAL indices; apply bottom-up so nothing shifts.
     let mut replaces: Vec<(usize, String)> = Vec::new();
@@ -464,73 +490,54 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
 
     match enabled_idx {
         Some(ei) => {
-            let val = lines[ei]
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim()
+            let val = yaml_code(lines[ei])
+                .trim_start()
                 .trim_start_matches("enabled:")
-                .trim()
-                .to_string();
-            match val.as_str() {
+                .trim();
+            match val {
                 "true" => {}
                 "false" => {
                     let pad = " ".repeat(indent_of(lines[ei]));
-                    replaces.push((ei, format!("{pad}enabled: true")));
+                    replaces.push((ei, format!("{pad}enabled: true{}", yaml_suffix(lines[ei]))));
                 }
                 _ => return ApiEdit::Unsupported,
             }
         }
         None => {
-            let pad = " ".repeat(a_indent + 2);
+            let pad = " ".repeat(api_indent);
             inserts.push((aidx, vec![format!("{pad}enabled: true")]));
         }
     }
 
     let key = match extra_idx {
         Some(xi) => {
-            let after = lines[xi]
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim()
+            let after = yaml_code(lines[xi])
+                .trim_start()
                 .trim_start_matches("extra:")
-                .trim()
-                .to_string();
+                .trim();
             if !after.is_empty() {
                 return ApiEdit::Unsupported; // extra: {...}
             }
-            let x_indent = indent_of(lines[xi]);
-            let mut x_end = a_end;
-            for (i, l) in lines.iter().enumerate().take(a_end).skip(xi + 1) {
-                if !l.trim().is_empty() && indent_of(l) <= x_indent {
-                    x_end = i;
-                    break;
-                }
-            }
-            let key_idx = lines
-                .iter()
-                .enumerate()
-                .take(x_end)
-                .skip(xi + 1)
-                .find(|(_, l)| l.split('#').next().unwrap_or("").trim().starts_with("key:"))
-                .map(|(i, _)| i);
+            let x_end = block_end(&lines, xi, a_end);
+            let key_indent = child_indent(&lines, xi, x_end);
+            let key_idx = (xi + 1..x_end).find(|&i| {
+                indent_of(lines[i]) == key_indent
+                    && yaml_code(lines[i]).trim_start().starts_with("key:")
+            });
             match key_idx {
                 Some(ki) => {
-                    let val = lines[ki]
-                        .split('#')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
+                    let value = yaml_code(lines[ki])
+                        .trim_start()
                         .trim_start_matches("key:")
-                        .trim()
-                        .trim_matches('"')
-                        .trim_matches('\'')
-                        .to_string();
+                        .trim();
+                    let Some(val) = key_scalar(value) else {
+                        return ApiEdit::Unsupported;
+                    };
                     if val.is_empty() {
                         let key = gen_key();
                         let pad = " ".repeat(indent_of(lines[ki]));
-                        replaces.push((ki, format!("{pad}key: \"{key}\"")));
+                        replaces
+                            .push((ki, format!("{pad}key: \"{key}\"{}", yaml_suffix(lines[ki]))));
                         key
                     } else {
                         val
@@ -538,7 +545,7 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
                 }
                 None => {
                     let key = gen_key();
-                    let pad = " ".repeat(x_indent + 2);
+                    let pad = " ".repeat(key_indent);
                     inserts.push((xi, vec![format!("{pad}key: \"{key}\"")]));
                     key
                 }
@@ -546,7 +553,7 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
         }
         None => {
             let key = gen_key();
-            let pad = " ".repeat(a_indent + 2);
+            let pad = " ".repeat(api_indent);
             inserts.push((
                 aidx,
                 vec![format!("{pad}extra:"), format!("{pad}  key: \"{key}\"")],
@@ -573,14 +580,7 @@ pub fn ensure_api_server_text(existing: &str, gen_key: impl Fn() -> String) -> A
 
 /// Re-apply EOL style and wrap as `Updated(text, key)`.
 fn finish_api(text: String, eol: &str, key: String) -> ApiEdit {
-    let mut t = text;
-    if !t.ends_with('\n') {
-        t.push('\n');
-    }
-    if eol == "\r\n" {
-        t = t.replace('\n', "\r\n");
-    }
-    ApiEdit::Updated(t, key)
+    ApiEdit::Updated(with_eol(text, eol), key)
 }
 
 /// Result of the conservative `config.yaml` text edit.
@@ -666,26 +666,10 @@ pub fn enable_in_config_text(existing: &str) -> EnableEdit {
     let normalized = existing.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.split('\n').collect();
 
-    // Locate a TOP-LEVEL `plugins:` key (column 0; ignore comments).
-    let plugins_idx = lines.iter().position(|l| {
-        let no_comment = l.split('#').next().unwrap_or("");
-        indent_of(l) == 0 && no_comment.trim_end() == "plugins:"
-    });
-
-    // Top-level `plugins:` with inline content (flow mapping) → refuse.
-    let has_flow_plugins = lines.iter().any(|l| {
-        indent_of(l) == 0
-            && l.trim_start().starts_with("plugins:")
-            && !l
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim_end()
-                .trim_start_matches("plugins:")
-                .trim()
-                .is_empty()
-    });
-    if plugins_idx.is_none() && has_flow_plugins {
+    let plugins_idx = lines
+        .iter()
+        .position(|line| yaml_code(line).starts_with("plugins:"));
+    if plugins_idx.is_some_and(|i| yaml_code(lines[i]) != "plugins:") {
         return EnableEdit::Unsupported;
     }
 
@@ -699,31 +683,12 @@ pub fn enable_in_config_text(existing: &str) -> EnableEdit {
         return finish(out, eol);
     };
 
-    // Scan the plugins block: lines after `plugins:` until the next
-    // top-level key (indent 0 with content).
-    let mut block_end = lines.len();
-    for (i, l) in lines.iter().enumerate().skip(pidx + 1) {
-        if !l.trim().is_empty() && indent_of(l) == 0 {
-            block_end = i;
-            break;
-        }
-    }
-
-    // Find `enabled:` inside the block — the SHALLOWEST match, so a nested
-    // `plugins.entries.<x>.enabled:` never shadows the real allow-list.
-    let mut enabled_idx: Option<usize> = None;
-    for (i, l) in lines.iter().enumerate().take(block_end).skip(pidx + 1) {
-        let no_comment = l.split('#').next().unwrap_or("");
-        if no_comment.trim().starts_with("enabled:") {
-            let shallower = match enabled_idx {
-                Some(prev) => indent_of(l) < indent_of(lines[prev]),
-                None => true,
-            };
-            if shallower {
-                enabled_idx = Some(i);
-            }
-        }
-    }
+    let end = block_end(&lines, pidx, lines.len());
+    let plugin_indent = child_indent(&lines, pidx, end);
+    let enabled_idx = (pidx + 1..end).find(|&i| {
+        indent_of(lines[i]) == plugin_indent
+            && yaml_code(lines[i]).trim_start().starts_with("enabled:")
+    });
 
     let mut out_lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
 
@@ -731,24 +696,21 @@ pub fn enable_in_config_text(existing: &str) -> EnableEdit {
         None => {
             // `plugins:` exists but no `enabled:` — insert both lines right
             // after the `plugins:` line.
-            out_lines.insert(pidx + 1, "  enabled:".to_string());
-            out_lines.insert(pidx + 2, "    - suflyor".to_string());
+            let pad = " ".repeat(plugin_indent);
+            out_lines.insert(pidx + 1, format!("{pad}enabled:"));
+            out_lines.insert(pidx + 2, format!("{pad}  - suflyor"));
         }
         Some(eidx) => {
             let eline = &lines[eidx];
             let e_indent = indent_of(eline);
-            let after_colon = eline
-                .split('#')
-                .next()
-                .unwrap_or("")
-                .trim()
+            let after_colon = yaml_code(eline)
+                .trim_start()
                 .trim_start_matches("enabled:")
-                .trim()
-                .to_string();
+                .trim();
             if after_colon == "[]" {
                 // Empty flow list → convert to a block list with our item.
                 let pad = " ".repeat(e_indent);
-                out_lines[eidx] = format!("{pad}enabled:");
+                out_lines[eidx] = format!("{pad}enabled:{}", yaml_suffix(eline));
                 out_lines.insert(eidx + 1, format!("{pad}  - suflyor"));
                 return finish(out_lines.join("\n"), eol);
             }
@@ -756,26 +718,29 @@ pub fn enable_in_config_text(existing: &str) -> EnableEdit {
                 // Non-empty flow list / scalar — refuse to guess.
                 return EnableEdit::Unsupported;
             }
-            // Block list: walk items (deeper-indented `- …` lines).
+            // YAML allows list dashes at the same indent as the key.
             let mut item_indent: Option<usize> = None;
             let mut last_item = eidx;
-            for (i, l) in lines.iter().enumerate().take(block_end).skip(eidx + 1) {
-                if l.trim().is_empty() {
+            for (i, line) in lines.iter().enumerate().take(end).skip(eidx + 1) {
+                let code = yaml_code(line);
+                if code.is_empty() {
                     continue;
                 }
-                let ind = indent_of(l);
-                if ind <= e_indent {
+                let ind = indent_of(line);
+                let entry = code.trim_start().strip_prefix("- ");
+                if ind < e_indent || (ind == e_indent && entry.is_none()) {
                     break;
                 }
-                let t = l.trim_start();
-                if let Some(item) = t.strip_prefix("- ").or_else(|| t.strip_prefix("-")) {
-                    let name = item.trim().trim_matches('"').trim_matches('\'');
-                    if name == "suflyor" {
-                        return EnableEdit::AlreadyEnabled;
-                    }
-                    item_indent.get_or_insert(ind);
-                    last_item = i;
+                let Some(item) = entry else {
+                    return EnableEdit::Unsupported;
+                };
+                if *item_indent.get_or_insert(ind) != ind {
+                    return EnableEdit::Unsupported;
                 }
+                if item.trim().trim_matches('"').trim_matches('\'') == "suflyor" {
+                    return EnableEdit::AlreadyEnabled;
+                }
+                last_item = i;
             }
             let pad = " ".repeat(item_indent.unwrap_or(e_indent + 2));
             out_lines.insert(last_item + 1, format!("{pad}- suflyor"));
@@ -786,14 +751,17 @@ pub fn enable_in_config_text(existing: &str) -> EnableEdit {
 
 /// Re-apply the original EOL style and wrap as `Updated`.
 fn finish(text: String, eol: &str) -> EnableEdit {
-    let mut t = text;
+    EnableEdit::Updated(with_eol(text, eol))
+}
+
+fn with_eol(mut t: String, eol: &str) -> String {
     if !t.ends_with('\n') {
         t.push('\n');
     }
     if eol == "\r\n" {
         t = t.replace('\n', "\r\n");
     }
-    EnableEdit::Updated(t)
+    t
 }
 
 #[cfg(test)]
@@ -1218,7 +1186,73 @@ mod tests {
     }
 
     #[test]
+    fn indentless_list_and_comments_keep_the_original_plugin_settings() {
+        let src = "plugins:\n# retained\n  enabled:\n  - old\n# still in list\n  - other\n  disabled: []\n";
+        let EnableEdit::Updated(text) = enable_in_config_text(src) else {
+            panic!("expected update")
+        };
+        assert_eq!(text, src.replace("  disabled:", "  - suflyor\n  disabled:"));
+        assert_eq!(enable_in_config_text(&text), EnableEdit::AlreadyEnabled);
+        let nested = "plugins:\n    entries:\n        item:\n            enabled: true\n";
+        let EnableEdit::Updated(text) = enable_in_config_text(nested) else {
+            panic!("expected direct list")
+        };
+        assert!(text.contains("plugins:\n    enabled:\n      - suflyor\n    entries:"));
+        assert!(text.ends_with("            enabled: true\n"));
+    }
+
+    #[test]
+    fn only_direct_api_fields_change_and_quoted_hashes_are_data() {
+        for (literal, expected) in [
+            ("\"test # value\"", "test # value"),
+            ("'test # value'", "test # value"),
+            ("'it''s # data'", "it's # data"),
+            ("fixture#part", "fixture#part"),
+        ] {
+            let src = format!("platforms:\n# block\n  api_server:\n    extra:\n      enabled: true\n      nested:\n        key: unrelated\n# note\n      key: {literal} # keep\n    enabled: false # direct\n");
+            let ApiEdit::Updated(text, key) = ensure_api_server_text(&src, genkey) else {
+                panic!("expected update")
+            };
+            assert_eq!(key, expected);
+            assert_eq!(text, src.replace("false # direct", "true # direct"));
+            assert_eq!(
+                ensure_api_server_text(&text, genkey),
+                ApiEdit::Ready(expected.into())
+            );
+        }
+    }
+
+    #[test]
+    fn concurrent_setup_actions_preserve_both_edits() {
+        let home = config_fixture_home();
+        let path = home.path().join("config.yaml");
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                install_plugin_at(home.path(), "http://127.0.0.1:8654", "fixture").unwrap();
+            });
+            scope.spawn(|| {
+                start.wait();
+                ensure_api_server_at(&path, genkey).unwrap();
+            });
+        });
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(enable_in_config_text(&text), EnableEdit::AlreadyEnabled);
+        assert_eq!(
+            ensure_api_server_text(&text, genkey),
+            ApiEdit::Ready(genkey())
+        );
+    }
+
+    #[test]
     fn bridge_url_host_selection() {
+        assert_eq!(bridge_url_for_env("::1", 8654), "http://[::1]:8654");
+        assert_eq!(bridge_url_for_env("::", 8654), "http://[::1]:8654");
+        assert_eq!(
+            bridge_url_for_env("2001:db8::1", 9000),
+            "http://[2001:db8::1]:9000"
+        );
         assert_eq!(bridge_url_for_env("", 8654), "http://127.0.0.1:8654");
         assert_eq!(
             bridge_url_for_env("127.0.0.1", 8654),

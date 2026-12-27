@@ -170,7 +170,7 @@ fn find_onnx(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let p = entry.path();
-        if p.extension().and_then(|e| e.to_str()) == Some("onnx") {
+        if p.extension().and_then(|e| e.to_str()) == Some("onnx") && p.is_file() {
             return Some(p);
         }
     }
@@ -274,7 +274,12 @@ pub mod text {
             if !cur.is_empty() {
                 cur.push(' ');
             }
-            cur.push_str(word);
+            for ch in word.chars() {
+                if cur.chars().count() == max {
+                    out.push(std::mem::take(&mut cur));
+                }
+                cur.push(ch);
+            }
         }
         if !cur.is_empty() {
             out.push(cur);
@@ -292,6 +297,17 @@ mod tests {
         let root = super::tts_root().expect("config dir must be resolvable");
         assert!(root.to_string_lossy().contains("suflyor"));
         assert!(root.to_string_lossy().contains("tts"));
+    }
+
+    #[test]
+    fn an_unbroken_word_is_split_without_losing_unicode() {
+        let word = "я".repeat(super::text::MAX_CHUNK_CHARS * 2 + 1);
+        let chunks = super::text::chunk_text(&word);
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks
+            .iter()
+            .all(|s| s.chars().count() <= super::text::MAX_CHUNK_CHARS));
+        assert_eq!(chunks.concat(), word);
     }
 
     #[test]

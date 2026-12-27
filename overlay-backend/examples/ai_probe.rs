@@ -1,12 +1,12 @@
 //! Manual AI-request probe — fire a real request through the SAME path the app
-//! uses (`ai::build_request` -> `ai::complete`) against whatever endpoint
+//! uses (`ai::build_request` -> `ai::complete_endpoint`) against whatever endpoint
 //! `config.json` points at (local llama or cloud bridge), and print BOTH the
 //! assembled system prompt (so you can see KB / RAG injection) and the model's
 //! answer. A repeatable harness for checking hypotheses about prompts/answers.
 //!
 //! Run:
-//!   cargo run -p overlay-backend --example ai_probe -- "Что такое Exasol?"
-//!   cargo run -p overlay-backend --example ai_probe -- "что такое kubernetes"
+//!   cargo run --manifest-path overlay-backend/Cargo.toml --example ai_probe -- "Что такое Exasol?"
+//!   cargo run --manifest-path overlay-backend/Cargo.toml --example ai_probe -- "что такое kubernetes"
 //!
 //! To A/B the KB grounding, ask about a term that IS a KB key (e.g. "Exasol",
 //! "kubernetes") vs one that isn't — the printed system prompt shows whether a
@@ -16,11 +16,11 @@ use overlay_backend::ai::{self, MessageContent};
 use overlay_backend::config;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> std::process::ExitCode {
     let question = std::env::args().skip(1).collect::<Vec<_>>().join(" ");
     if question.trim().is_empty() {
         eprintln!("usage: ai_probe <question...>");
-        std::process::exit(2);
+        return std::process::ExitCode::from(2);
     }
 
     let cfg = config::load();
@@ -42,17 +42,22 @@ async fn main() {
 
     println!("\n===== ENDPOINT =====");
     println!(
-        "provider: {}   model: {}   url: {}",
+        "provider: {}   model: {}",
         if ep.is_local { "local" } else { "cloud" },
-        ep.model,
-        ep.base_url
+        ep.model
     );
 
     println!("\n===== QUESTION =====\n{question}");
 
     println!("\n===== ANSWER =====");
     match ai::complete_endpoint(&ep, messages, 400).await {
-        Ok(answer) => println!("{answer}"),
-        Err(e) => eprintln!("AI error: {e:#}"),
+        Ok(answer) => {
+            println!("{answer}");
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("AI error: {e}");
+            std::process::ExitCode::FAILURE
+        }
     }
 }

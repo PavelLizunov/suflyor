@@ -1,7 +1,7 @@
 //! suflyor-tts — neural read-aloud sidecar.
 //!
 //! Reads one command per line on stdin and synthesizes + plays Russian speech
-//! via sherpa-onnx + WASAPI. Lives in its own process so its onnxruntime never
+//! via sherpa-onnx and WASAPI or CPAL. Lives in its own process so its onnxruntime never
 //! shares a binary with the main app's `ort`/GigaAM STT runtime (the two collide
 //! when static-linked together → native crash).
 //!
@@ -72,16 +72,6 @@ impl PlaybackSpeed {
     }
 }
 
-#[cfg(not(windows))]
-fn playback_failed(pb: &Playback) -> bool {
-    pb.failed()
-}
-
-#[cfg(windows)]
-fn playback_failed(_pb: &Playback) -> bool {
-    false
-}
-
 fn take_finished_playback<P>(current: &mut Option<(u64, P)>, id: u64) -> Option<P> {
     if current.as_ref().map(|(active, _)| *active) != Some(id) {
         return None;
@@ -144,8 +134,7 @@ fn main() {
         std::process::exit(diar::run_cli(&args[2..]));
     }
 
-    // stdin → Cmd channel. Dropping `tx` on EOF makes the worker's recv() return
-    // Err, which exits the process.
+    // EOF or a read error sends Shutdown to the worker, which stops playback.
     let (tx, rx) = mpsc::channel::<Message>();
     let worker_tx = tx.clone();
     std::thread::spawn(move || {
@@ -172,11 +161,7 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
         }
     };
     let voices = engine::scan_voices(&tts_dir);
-    eprintln!(
-        "[suflyor-tts] {} voice(s): {:?}",
-        voices.len(),
-        voices.iter().map(|v| v.id.as_str()).collect::<Vec<_>>()
-    );
+    eprintln!("[suflyor-tts] {} voice(s)", voices.len());
 
     let mut current_voice = engine::pick_voice_id(&voices, "");
     let mut engine_opt: Option<NeuralEngine> = None;
@@ -189,6 +174,7 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
     // Latency diagnostics: time from a SPEAK to its first audio chunk.
     let mut speak_t0: Option<std::time::Instant> = None;
     let mut announced = true;
+    let mut synth_failed = false;
 
     // Tell the parent we're alive.
     let mut out = std::io::stdout();
@@ -213,6 +199,7 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
             Some(Message::Command(Cmd::Speak(text))) => {
                 speak_t0 = Some(std::time::Instant::now());
                 announced = false;
+                synth_failed = false;
                 if let Some((id, pb)) = current.take() {
                     pb.stop();
                     emit_playback_event(&mut out, "DONE", id);
@@ -225,10 +212,10 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
                     if let Some(id) = current_voice.clone() {
                         match engine::load_voice(&tts_dir, &id) {
                             Ok(e) => {
-                                eprintln!("[suflyor-tts] loaded '{id}' (sr={})", e.sample_rate());
+                                eprintln!("[suflyor-tts] voice loaded (sr={})", e.sample_rate());
                                 engine_opt = Some(e);
                             }
-                            Err(err) => eprintln!("[suflyor-tts] load '{id}' failed: {err:#}"),
+                            Err(_) => eprintln!("[suflyor-tts] voice load failed"),
                         }
                     }
                 }
@@ -247,8 +234,8 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
                                 current = Some((id, pb));
                                 pending = VecDeque::from(chunks);
                             }
-                            Err(err) => {
-                                eprintln!("[suflyor-tts] playback start failed: {err:#}");
+                            Err(_) => {
+                                eprintln!("[suflyor-tts] playback start failed");
                                 emit_playback_failure(&mut out, id, "playback");
                             }
                         }
@@ -298,22 +285,19 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
                 pending.clear();
                 match engine::load_voice(&tts_dir, &id) {
                     Ok(e) => {
-                        eprintln!("[suflyor-tts] switched to '{id}'");
+                        eprintln!("[suflyor-tts] voice changed");
                         engine_opt = Some(e);
                         current_voice = Some(id);
                     }
-                    Err(err) => eprintln!("[suflyor-tts] switch '{id}' failed: {err:#}"),
+                    Err(_) => eprintln!("[suflyor-tts] voice switch failed"),
                 }
             }
             Some(Message::PlaybackDone(id)) => {
                 if let Some(pb) = take_finished_playback(&mut current, id) {
-                    let failed = playback_failed(&pb);
+                    let failed = pb.failed();
                     pb.stop();
-                    if failed {
-                        emit_playback_failure(&mut out, id, "playback");
-                    } else {
-                        emit_playback_event(&mut out, "DONE", id);
-                    }
+                    pending.clear();
+                    emit_result(&mut out, id, failed, synth_failed);
                 }
             }
             Some(Message::Shutdown) => break,
@@ -322,7 +306,7 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
                     if let Some(chunk) = pending.pop_front() {
                         let speed = engine::rate_to_speed(rate);
                         match e.synth(&chunk, speed, sid) {
-                            Ok(mut samples) => {
+                            Ok(mut samples) if !samples.is_empty() => {
                                 // Inter-chunk gap: chunks are concatenated with no
                                 // silence between them, so the last word of one and
                                 // the first of the next run together (the tester's
@@ -343,7 +327,10 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
                                     announced = true;
                                 }
                             }
-                            Err(err) => eprintln!("[suflyor-tts] synth failed: {err:#}"),
+                            Ok(_) | Err(_) => {
+                                synth_failed = true;
+                                eprintln!("[suflyor-tts] synth chunk failed");
+                            }
                         }
                         if pending.is_empty() {
                             pb.end_of_stream();
@@ -360,6 +347,16 @@ fn worker(rx: mpsc::Receiver<Message>, events: mpsc::Sender<Message>) {
     // continuing after closing the app).
     if let Some((_, pb)) = current.take() {
         pb.stop();
+    }
+}
+
+fn emit_result(out: &mut impl Write, id: u64, playback_failed: bool, synth_failed: bool) {
+    if playback_failed {
+        emit_playback_failure(out, id, "playback");
+    } else if synth_failed {
+        emit_playback_failure(out, id, "synth");
+    } else {
+        emit_playback_event(out, "DONE", id);
     }
 }
 
@@ -410,7 +407,7 @@ mod tests {
     #[test]
     fn emit_playback_failure_formats_playback_error() {
         let mut out = Vec::new();
-        emit_playback_failure(&mut out, 1, "playback");
+        emit_result(&mut out, 1, true, false);
         assert_eq!(
             String::from_utf8(out).unwrap(),
             "FAILED id=1 reason=playback\n"
@@ -418,9 +415,16 @@ mod tests {
     }
 
     #[test]
+    fn successful_device_drain_cannot_mask_a_synthesis_failure() {
+        let mut out = Vec::new();
+        emit_result(&mut out, 7, false, true);
+        assert_eq!(out, b"FAILED id=7 reason=synth\n");
+    }
+
+    #[test]
     fn emit_playback_done_formats_done_event() {
         let mut out = Vec::new();
-        emit_playback_event(&mut out, "DONE", 1);
+        emit_result(&mut out, 1, false, false);
         assert_eq!(String::from_utf8(out).unwrap(), "DONE id=1\n");
     }
 

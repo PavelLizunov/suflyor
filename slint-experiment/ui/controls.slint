@@ -54,8 +54,7 @@ export component CloseButton inherits Rectangle {
     }
 }
 
-// Shared identity mark for auxiliary window headers. Settings keeps its local
-// copy so this UI-only change does not alter the shared Settings layout.
+// Shared identity mark for Settings and auxiliary window headers.
 export component BrandHeaderMark inherits Rectangle {
     in property <length> mark-size: 22px;
     width: mark-size;
@@ -173,6 +172,9 @@ export component WindowHeader inherits HorizontalLayout {
 export component SelectableText inherits Rectangle {
     height: ti.preferred-height;
     in property <string> text;
+    // Scrollable selection fields track the cursor during drags and Page Up/Down.
+    in property <length> page-height;
+    callback cursor-moved(length);
     // When display text differs from source text, show it without a selectable
     // TextInput so clipboard/memory can never receive the display-only rewrite.
     in property <string> source-text: root.text;
@@ -198,11 +200,17 @@ export component SelectableText inherits Rectangle {
                 title: @tr("Add selection to memory");
                 activated => { root.capture(ti.anchor-position-byte-offset, ti.cursor-position_byte-offset); }
             }
+            if root.page-height > 0px : MenuItem {
+                title: @tr("Select all");
+                activated => { ti.select-all(); }
+            }
         }
         ti := TextInput {
             text: root.text;
             read-only: true;
             single-line: false;
+            page-height: root.page-height;
+            cursor-position-changed(pos) => { root.cursor-moved(pos.y); }
             wrap: root.wrap;
             font-size: root.font-size;
             font-weight: root.font-weight;

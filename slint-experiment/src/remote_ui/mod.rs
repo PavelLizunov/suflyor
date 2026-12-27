@@ -29,7 +29,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// How often in-place model edits are diffed and sent.
@@ -229,13 +229,29 @@ thread_local! {
 
 /// The writer of the connected shell, if any. Messages sent while no shell is
 /// connected are dropped: the shell receives full snapshots on `hello`.
-static OUTBOX: Mutex<Option<Sender<String>>> = Mutex::new(None);
+struct Outbox {
+    sender: Option<Arc<Sender<String>>>,
+    // Capture can run on a worker thread. Keep state changes and their
+    // publication ordered with the snapshot sent to a reconnecting shell.
+    concealed: bool,
+}
+
+impl Outbox {
+    fn send(&self, message: Value) {
+        if let Some(tx) = &self.sender {
+            let _ = tx.send(message.to_string());
+        }
+    }
+}
+
+static OUTBOX: Mutex<Outbox> = Mutex::new(Outbox {
+    sender: None,
+    concealed: false,
+});
 
 fn send(message: Value) {
     if let Ok(outbox) = OUTBOX.lock() {
-        if let Some(tx) = outbox.as_ref() {
-            let _ = tx.send(message.to_string());
-        }
+        outbox.send(message);
     }
 }
 
@@ -279,6 +295,35 @@ fn live_objects() -> Vec<Rc<dyn RemoteObject>> {
 
 fn object(id: &str) -> Option<Rc<dyn RemoteObject>> {
     REGISTRY.with(|r| r.borrow().objects.get(id).and_then(Weak::upgrade))
+}
+
+// Mirror tile.slint's "changed blocks" on a model replacement. Polling
+// in-place changes (such as marking a paragraph) deliberately bypasses this.
+fn reset_tile_selection(tile: &generated::TileWindow) {
+    if tile.get_copied_block_index() != -1 {
+        tile.set_copied_block_index(-1);
+    }
+    if tile.get_marked_count() != 0 {
+        tile.set_marked_count(0);
+    }
+    if tile.get_mark_anchor() != -1 {
+        tile.set_mark_anchor(-1);
+    }
+    if tile.get_capture_block_index() != -1 {
+        tile.set_capture_block_index(-1);
+    }
+    if !tile.get_capture_text().is_empty() {
+        tile.set_capture_text(SharedString::default());
+    }
+    if tile.get_capture_pending() {
+        tile.set_capture_pending(false);
+    }
+    if tile.get_select_mode() {
+        tile.set_select_mode(false);
+    }
+    if tile.get_has_unread_followup() {
+        tile.set_has_unread_followup(false);
+    }
 }
 
 // ---------------------------------------------------------------- window base
@@ -332,11 +377,6 @@ impl RemoteBase {
 
     pub fn hide(&self) -> Result<(), slint::PlatformError> {
         self.host.hide()
-    }
-
-    /// Publish initial properties after the generated state has been constructed.
-    pub fn send_snapshot(&self, snapshot: Value) {
-        send(snapshot);
     }
 
     pub fn send_prop(&self, name: &str, value: Value) {
@@ -524,7 +564,7 @@ pub fn native_resize_move(id: isize, x: i32, y: i32, w: i32, h: i32) -> bool {
     native_move(id, x, y)
 }
 
-/// A window request the shell carries out on the layer: `focus`, `pin`.
+/// A window request the shell carries out on the layer: `focus`, `move`.
 pub fn native_request(id: isize, request: &str, value: Value) -> bool {
     let Some(adapter) = native(id) else {
         return false;
@@ -536,7 +576,10 @@ pub fn native_request(id: isize, request: &str, value: Value) -> bool {
 /// Asks the shell to take every Suflyor surface off screen (`true`) or bring
 /// them back, around a screen capture.
 pub fn conceal(on: bool) {
-    send(json!({ "t": "conceal", "value": on }));
+    if let Ok(mut outbox) = OUTBOX.lock() {
+        outbox.concealed = on;
+        outbox.send(json!({ "t": "conceal", "value": on }));
+    }
 }
 
 // ---------------------------------------------------------------- platform
@@ -668,9 +711,13 @@ fn serve(stream: UnixStream, tasks: Sender<Task>) {
         return;
     };
     let (tx, rx) = mpsc::channel::<String>();
-    if let Ok(mut outbox) = OUTBOX.lock() {
-        *outbox = Some(tx);
-    }
+    let sender = Arc::new(tx);
+    let origin = Arc::downgrade(&sender);
+    let Ok(mut outbox) = OUTBOX.lock() else {
+        return;
+    };
+    outbox.sender = Some(sender);
+    drop(outbox);
     let _ = std::thread::Builder::new()
         .name("remote-ui-write".into())
         .spawn(move || {
@@ -679,6 +726,8 @@ fn serve(stream: UnixStream, tasks: Sender<Task>) {
                     break;
                 }
             }
+            // Replacing the sender also releases the old blocking reader.
+            let _ = writer.shutdown(std::net::Shutdown::Both);
         });
     let _ = std::thread::Builder::new()
         .name("remote-ui-read".into())
@@ -689,7 +738,9 @@ fn serve(stream: UnixStream, tasks: Sender<Task>) {
                     log::warn!("remote-ui: unreadable message from the shell");
                     continue;
                 };
-                let run: Box<dyn FnOnce() + Send> = Box::new(move || dispatch(&message));
+                let source = origin.clone();
+                let run: Box<dyn FnOnce() + Send> =
+                    Box::new(move || dispatch_from(&source, &message));
                 if tasks.send(Task::Run(run)).is_err() {
                     break;
                 }
@@ -697,20 +748,51 @@ fn serve(stream: UnixStream, tasks: Sender<Task>) {
         });
 }
 
-/// Handles one shell message on the event loop thread.
+// A queued message belongs to its original socket. If a replacement
+// arrives during a callback, send its response only to the original writer.
+fn dispatch_from(origin: &std::sync::Weak<Sender<String>>, message: &Value) {
+    let Some(sender) = origin.upgrade() else {
+        return;
+    };
+    let current = OUTBOX.lock().is_ok_and(|outbox| {
+        outbox
+            .sender
+            .as_ref()
+            .is_some_and(|active| Arc::ptr_eq(active, &sender))
+    });
+    if !current {
+        return;
+    }
+    dispatch_with_writer(message, Some(&sender));
+}
+
+/// Handles a direct call on the event loop thread.
 pub fn dispatch(message: &Value) {
+    let sender = OUTBOX.lock().ok().and_then(|outbox| outbox.sender.clone());
+    dispatch_with_writer(message, sender.as_deref());
+}
+
+fn dispatch_with_writer(message: &Value, writer: Option<&Sender<String>>) {
+    let reply = |message: Value| {
+        if let Some(sender) = writer {
+            let _ = sender.send(message.to_string());
+        }
+    };
     let t = message["t"].as_str().unwrap_or_default();
     let win = message["win"].as_str().unwrap_or_default();
     match t {
         "hello" => {
             for object in live_objects() {
-                send(object.snapshot());
+                reply(object.snapshot());
             }
             let globals = REGISTRY.with(|r| r.borrow().globals.clone());
             for ((global, name), value) in globals {
-                send(json!({ "t": "global", "global": global, "name": name, "value": value }));
+                reply(json!({ "t": "global", "global": global, "name": name, "value": value }));
             }
-            send(json!({ "t": "ready" }));
+            if let Ok(outbox) = OUTBOX.lock() {
+                reply(json!({ "t": "conceal", "value": outbox.concealed }));
+                reply(json!({ "t": "ready" }));
+            }
         }
         "set" => {
             let name = message["name"].as_str().unwrap_or_default();
@@ -728,8 +810,8 @@ pub fn dispatch(message: &Value) {
                 .and_then(|o| o.call(name, &args));
             if let Some(id) = message.get("id") {
                 match result {
-                    Ok(value) => send(json!({ "t": "ret", "id": id, "value": value })),
-                    Err(error) => send(json!({ "t": "ret", "id": id, "error": error })),
+                    Ok(value) => reply(json!({ "t": "ret", "id": id, "value": value })),
+                    Err(error) => reply(json!({ "t": "ret", "id": id, "error": error })),
                 }
             } else if let Err(e) = result {
                 log::warn!("remote-ui: call {win}.{name}: {e}");

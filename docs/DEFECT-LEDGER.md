@@ -8,6 +8,38 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-224 The Windows gate can abort on an unknown base   Severity: P2   Status: Candidate
+
+Audit 395, Windows PowerShell 5.1. An unresolved revision wrote a fatal diagnostic before the gate could select its fallback. A separate offline setup fixture described a busy port with the wrong object type. Both failures reproduced on `07eedaa6`. The 11 native gate cases, including an unknown base and an untracked file, and both PowerShell fixture suites passed on `511636dc`.
+
+### D-223 A screenshot instruction appears as a question in the answer card   Severity: **P1**   Status: Candidate
+
+Audit 395, 21.28. A region capture exposed the automatic instruction as a user message. The Windows comparison on `07eedaa6` covers the original image, regeneration and an identical sentence typed by the user. Only the typed sentence appears in the copy, once. The first answer is replaced and the same image is sent once per request.
+
+### D-222 Stop can leave a queued reply or held input bound to the next meeting   Severity: P1   Status: Candidate
+
+Audit 395, 21.02 and 21.13–15. Bind held audio at key down and release both input devices on Stop. Invalidate queued manual and automatic answers before the next meeting. The regression cases in `tile_ptt.rs` and `tile_controller.rs` cover a completed hold, a delayed UI callback and an automatic answer whose format changed while it was queued.
+
+### D-221 CI condition tests can miss changes to the final job   Severity: **P1**   Status: Candidate
+
+Audit 395, 35.08–10. In isolated workflow copies, two independent changes to required conditions rejected a valid build while 51 tests passed. Renaming the final job also went undetected. Tests now evaluate the actual job rules and identities. All 17 deliberately broken copies failed the new checks. The original, a blank-line edit and a dependency reorder passed.
+
+### D-220 The Hermes installer smoke test depends on the caller's profile   Severity: P2   Status: Candidate
+
+Audit 395, 13.13. The on-demand fixture and installer resolved an empty home setting differently. The fixture now isolates the home directory before any installer operation. The explicit smoke test verifies that repeated installation preserves unrelated settings.
+
+### D-219 Full import accepts unrelated objects   Severity: P1   Status: Candidate
+
+Audit 395, 03.01 and 19.02. Import used the ordinary configuration defaults even for an empty object. Profile validation now precedes saving. Tests cover unrelated objects, compatible exports, a stale preview, failed persistence and the recording and retention controls in the reused window.
+
+### D-218 An archive confirmation can refer to a different meeting after a list refresh   Severity: P0   Status: Candidate
+
+Audit 395, 17.01. The previous confirmation resolved a row number against the current list. In `archive_actions.rs`, `archive_callbacks_never_redirect_an_action_after_sqlite_reorders_the_rows` moves meeting B into meeting A's row in SQLite. Both deletion and summary replacement reject stale confirmations, even before the refreshed list is displayed. The test observes authorized actions without deleting real meetings.
+
+### D-217 The system channel selection can disagree with session delivery   Severity: P1   Status: Candidate
+
+Audit 395, 16.35. The system switch previously changed the displayed state without consistently gating both consumers. In `slint_session.rs`, `muted_channel_never_reaches_the_recorder_or_stt` verifies the recorded tracks and the speech input for each channel. `blocked_forwarder_rechecks_each_input_and_session_before_send` covers mute, pause, Stop and a new session while the queue is full.
+
 ### D-216 Startup diagnostics include the speech address or model directory   Severity: P2   Status: Candidate
 
 On `85a66c11`, starting the host with a custom Whisper or GigaAM configuration inserts the full server address or folder into the local startup log. An older configuration can even contain a URL with credentials. Log the backend and configuration state only. Verify on a synthetic profile without printing any URL or directory.

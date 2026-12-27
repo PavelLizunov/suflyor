@@ -49,14 +49,7 @@ pub(crate) fn wire(
             cancel.store(false, Ordering::Relaxed);
             w.set_strata_update_job(if check { 1 } else { 2 });
             w.set_strata_busy(true);
-            w.set_strata_update_status(
-                if ru {
-                    "Подготовка…"
-                } else {
-                    "Preparing…"
-                }
-                .into(),
-            );
+            w.set_strata_update_status(super::settings_local_ai::preparing_copy(ru));
             let weak = weak.clone();
             let cfg = cfg.clone();
             std::thread::spawn(move || {

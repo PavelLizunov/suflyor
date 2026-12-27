@@ -7,24 +7,18 @@
 //! Loopback trick: open a *render* endpoint, but initialise its
 //! IAudioClient with Direction::Capture — WASAPI returns the audio
 //! that's being played back. This is the same approach pluely uses.
-//!
-//! Tier 3 note: this module is one of the few exempt from
-//! `clippy::unwrap_used` (12 sites). The unwraps are inside loops
-//! guarded by `byte_q.len() >= 4` etc. — bounds-checked precondition
-//! makes them safe. Rewriting to `.next_chunk::<4>().unwrap_or(...)`
-//! would obscure the invariant. See module-level `#[allow]` below.
-#![allow(
-    clippy::unwrap_used,
-    reason = "bounds-checked precondition makes these pop_front().unwrap() calls safe"
-)]
 
+pub use crate::audio_pcm::rms_dbfs;
+use crate::audio_pcm::{resample_and_quantise, CaptureLimit};
+pub use crate::audio_pcm::{
+    AudioChunk, AudioSource, DeviceList, TranscriptLine, TARGET_SAMPLE_RATE,
+};
 pub use crate::audio_probe::OutputProbe;
 use crate::audio_probe::{classify_output_probe, probe_clip, PROBE_RATE};
 use crate::audio_route::{
     DeviceSelection, RecoveryDecision, RecoveryPolicy, RecoveryReason, RouteWatcher,
 };
 use anyhow::{anyhow, Context, Result};
-use serde::Serialize;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -46,50 +40,9 @@ fn device_collection(dir: &Direction) -> Result<wasapi::DeviceCollection> {
         .context("get_device_collection")
 }
 
-/// Target format for downstream STT.
-pub const TARGET_SAMPLE_RATE: u32 = 16_000;
-
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "lowercase")]
-pub enum AudioSource {
-    /// What the other party says — captured via WASAPI loopback.
-    System,
-    /// What you say — captured from microphone endpoint.
-    Mic,
-}
-
-/// One line in the rolling session transcript. Each STT-completed
-/// utterance becomes a `TranscriptLine` and joins the runtime
-/// `VecDeque<TranscriptLine>` (max ~5 min of conversation).
-///
-/// Moved from `src-tauri/src/runtime.rs` 2026-05-27 as part of
-/// Phase B2 port #1 (run_post_meeting_debrief) — the ported fn
-/// takes `Vec<TranscriptLine>` and needs the type accessible from
-/// overlay-backend without pulling in Tauri.
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct TranscriptLine {
-    pub source: AudioSource,
-    pub text: String,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Clone)]
-pub struct AudioChunk {
-    pub source: AudioSource,
-    /// 16 kHz mono i16 PCM samples.
-    pub pcm_i16: Vec<i16>,
-    pub timestamp_ms: u64,
-}
-
-#[derive(Debug, Serialize)]
-pub struct DeviceList {
-    pub outputs: Vec<String>,
-    pub inputs: Vec<String>,
-}
-
 /// Enumerate render + capture endpoints for settings dropdowns.
 pub fn list_devices() -> Result<DeviceList> {
-    wasapi::initialize_mta().ok().map(|_| ()).unwrap_or(());
+    let _ = wasapi::initialize_mta();
 
     Ok(DeviceList {
         outputs: enumerate(&Direction::Render).context("enumerate output devices")?,
@@ -155,6 +108,33 @@ fn find_device_by_name(dir: &Direction, name: &str) -> Option<wasapi::Device> {
     None
 }
 
+/// Some headset mixers expose system sound through a capture endpoint.
+fn capture_device(
+    direction: Direction,
+    selected: Option<&str>,
+) -> Result<(wasapi::Device, Direction)> {
+    let Some(name) = selected else {
+        return Ok((get_default_device(&direction)?, direction));
+    };
+    if let Some(device) = find_device_by_name(&direction, name) {
+        return Ok((device, direction));
+    }
+    let other = match direction {
+        Direction::Render => Direction::Capture,
+        Direction::Capture => Direction::Render,
+    };
+    find_device_by_name(&other, name)
+        .map(|device| (device, other))
+        .ok_or_else(|| anyhow!("selected device unavailable"))
+}
+
+fn drain_f32(bytes: &mut VecDeque<u8>, samples: &mut Vec<f32>) {
+    let (frames, _) = bytes.make_contiguous().as_chunks::<4>();
+    let consumed = frames.len() * 4;
+    samples.extend(frames.iter().copied().map(f32::from_le_bytes));
+    bytes.drain(..consumed);
+}
+
 /// Handle returned to caller — drop it to stop all capture threads.
 pub struct CaptureHandle {
     stop: Arc<AtomicBool>,
@@ -166,54 +146,47 @@ impl Drop for CaptureHandle {
     }
 }
 
-/// Start capture of system audio (loopback) + microphone.
-/// Either source may be skipped by passing an unknown name (logged + ignored).
+/// Start both recovery loops. A temporary device failure is retried.
 pub fn start_capture(
     mic_device: Option<String>,
     sys_device: Option<String>,
 ) -> Result<(mpsc::Receiver<AudioChunk>, CaptureHandle)> {
+    start_capture_with(mic_device, sys_device, |source, device, tx, stop| {
+        let (name, direction) = match source {
+            AudioSource::System => ("audio-system", Direction::Render),
+            AudioSource::Mic => ("audio-mic", Direction::Capture),
+        };
+        thread::Builder::new()
+            .name(name.into())
+            .spawn(move || capture_with_recovery(source, direction, device, tx, stop))?;
+        Ok(())
+    })
+}
+
+fn start_capture_with(
+    mic_device: Option<String>,
+    sys_device: Option<String>,
+    mut spawn: impl FnMut(
+        AudioSource,
+        Option<String>,
+        mpsc::Sender<AudioChunk>,
+        Arc<AtomicBool>,
+    ) -> std::io::Result<()>,
+) -> Result<(mpsc::Receiver<AudioChunk>, CaptureHandle)> {
     let (tx, rx) = mpsc::channel::<AudioChunk>(128);
-    let stop = Arc::new(AtomicBool::new(false));
-
-    // System audio (loopback on render endpoint)
-    {
-        let tx = tx.clone();
-        let stop = stop.clone();
-        thread::Builder::new()
-            .name("audio-system".into())
-            .spawn(move || {
-                if let Err(e) = capture_with_recovery(
-                    AudioSource::System,
-                    Direction::Render,
-                    sys_device,
-                    tx,
-                    stop,
-                ) {
-                    log::error!("system audio capture failed: {e:#}");
-                }
-            })?;
-    }
-
-    // Microphone (direct capture endpoint)
-    {
-        let tx = tx;
-        let stop = stop.clone();
-        thread::Builder::new()
-            .name("audio-mic".into())
-            .spawn(move || {
-                if let Err(e) = capture_with_recovery(
-                    AudioSource::Mic,
-                    Direction::Capture,
-                    mic_device,
-                    tx,
-                    stop,
-                ) {
-                    log::error!("microphone capture failed: {e:#}");
-                }
-            })?;
-    }
-
-    Ok((rx, CaptureHandle { stop }))
+    // Own the stop flag before the first spawn. If the second spawn fails,
+    // dropping this handle also stops a worker retrying a missing endpoint.
+    let handle = CaptureHandle {
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    spawn(
+        AudioSource::System,
+        sys_device,
+        tx.clone(),
+        handle.stop.clone(),
+    )?;
+    spawn(AudioSource::Mic, mic_device, tx, handle.stop.clone())?;
+    Ok((rx, handle))
 }
 
 /// Reopen an endpoint that Windows invalidates during a headset/profile switch.
@@ -223,7 +196,7 @@ fn capture_with_recovery(
     device_name: Option<String>,
     tx: mpsc::Sender<AudioChunk>,
     stop: Arc<AtomicBool>,
-) -> Result<()> {
+) {
     let start_ts = Instant::now();
     let selection = DeviceSelection::from_configured(device_name);
     let mut recovery_attempt = 0_u32;
@@ -276,7 +249,6 @@ fn capture_with_recovery(
             thread::sleep(Duration::from_secs(1));
         }
     }
-    Ok(())
 }
 
 enum CaptureExit {
@@ -298,40 +270,7 @@ fn capture_thread(
     // Returns Err if already initialized — safe to ignore.
     let _ = wasapi::initialize_mta();
 
-    // Try requested direction first; fall back to the other direction.
-    // This handles devices like Astro A50 "Stream Out" — exposed as a
-    // capture endpoint that already contains the desired mixed audio,
-    // so no WASAPI loopback magic is needed.
-    let (device, used_dir) = match selection.configured_name() {
-        Some(name) if !name.is_empty() => {
-            if let Some(d) = find_device_by_name(&endpoint_dir, name) {
-                (d, endpoint_dir)
-            } else {
-                let other_dir = match endpoint_dir {
-                    Direction::Render => Direction::Capture,
-                    Direction::Capture => Direction::Render,
-                };
-                if let Some(d) = find_device_by_name(&other_dir, name) {
-                    log::info!(
-                        "[{source:?}] device '{}' found as {:?} endpoint (not {:?})",
-                        name,
-                        other_dir,
-                        endpoint_dir
-                    );
-                    (d, other_dir)
-                } else {
-                    return Err(anyhow!(
-                        "device '{}' not found in either Render or Capture endpoints",
-                        name
-                    ));
-                }
-            }
-        }
-        _ => (
-            get_default_device(&endpoint_dir).context("get default device")?,
-            endpoint_dir,
-        ),
-    };
+    let (device, used_dir) = capture_device(endpoint_dir, selection.configured_name())?;
 
     let dev_name = device.get_friendlyname().unwrap_or_else(|_| "?".into());
     let endpoint_id = device.get_id().context("get endpoint id")?;
@@ -450,15 +389,7 @@ fn capture_thread(
         last_frame_at = Instant::now();
 
         // Decode f32 LE
-        while byte_q.len() >= 4 {
-            let b = [
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-            ];
-            f32_buf.push(f32::from_le_bytes(b));
-        }
+        drain_f32(&mut byte_q, &mut f32_buf);
 
         // Emit when we've buffered ~200 ms of native audio.
         if f32_buf.len() >= chunk_samples_target {
@@ -522,46 +453,29 @@ pub fn record_source_until_stop(
     sys_device: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<i16>> {
+    if stop.load(Ordering::Acquire) {
+        return Ok(Vec::new());
+    }
     let _ = wasapi::initialize_mta();
-
-    // Pick the right device + WASAPI direction for the source.
-    let (device_name, endpoint_dir) = match source {
+    let (name, direction) = match source {
         AudioSource::Mic => (mic_device, Direction::Capture),
         AudioSource::System => (sys_device, Direction::Render),
     };
+    let selected = DeviceSelection::from_configured(name);
+    let (device, _) = capture_device(direction, selected.configured_name())?;
+    record_device(&device, CaptureLimit::Manual(&stop), None)
+}
 
-    // Mirror start_capture's device-resolution logic: try requested
-    // direction first, fall back to the other (handles A50 Stream Out
-    // which lives on Capture but provides system audio).
-    let (device, used_dir) = match device_name.as_deref() {
-        Some(name) if !name.is_empty() => {
-            if let Some(d) = find_device_by_name(&endpoint_dir, name) {
-                (d, endpoint_dir)
-            } else {
-                let other_dir = match endpoint_dir {
-                    Direction::Render => Direction::Capture,
-                    Direction::Capture => Direction::Render,
-                };
-                if let Some(d) = find_device_by_name(&other_dir, name) {
-                    (d, other_dir)
-                } else {
-                    return Err(anyhow!("device '{}' not found", name));
-                }
-            }
-        }
-        _ => (
-            get_default_device(&endpoint_dir).context("get default device")?,
-            endpoint_dir,
-        ),
-    };
-
-    log::info!(
-        "[PTT {:?}] opening '{}' as {:?}",
-        source,
-        device.get_friendlyname().unwrap_or_default(),
-        used_dir
-    );
-
+/// Fixed probes and push-to-talk use the same native-rate mono capture.
+fn record_device(
+    device: &wasapi::Device,
+    limit: CaptureLimit<'_>,
+    start_playback: Option<std::sync::mpsc::Sender<()>>,
+) -> Result<Vec<i16>> {
+    let wait = Duration::from_millis(500);
+    if limit.next_poll(Duration::ZERO, wait).is_none() {
+        return Ok(Vec::new());
+    }
     let mut client = device.get_iaudioclient()?;
     let mix_format = client.get_mixformat()?;
     let actual_rate = mix_format.get_samplespersec();
@@ -579,80 +493,42 @@ pub fn record_source_until_stop(
     let cap_client = client.get_audiocaptureclient()?;
     client.start_stream()?;
 
+    let started = Instant::now();
+    if let Some(ready) = start_playback {
+        let _ = ready.send(());
+    }
     let mut byte_q: VecDeque<u8> = VecDeque::with_capacity(64 * 1024);
-    // Reserve for ~30 sec worst case; grows automatically if longer.
-    let mut all_f32: Vec<f32> = Vec::with_capacity((actual_rate as usize) * 30);
-
-    while !stop.load(Ordering::Acquire) {
-        // Short timeout so we notice the stop flag quickly (≤500 ms).
-        if event.wait_for_event(500).is_err() {
+    let mut all_f32 = Vec::new();
+    while let Some(poll) = limit.next_poll(started.elapsed(), wait) {
+        if event
+            .wait_for_event(poll.as_millis().max(1) as u32)
+            .is_err()
+        {
             continue;
         }
         byte_q.clear();
         if cap_client.read_from_device_to_deque(&mut byte_q).is_err() {
             continue;
         }
-        while byte_q.len() >= 4 {
-            let b = [
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-            ];
-            all_f32.push(f32::from_le_bytes(b));
-        }
+        drain_f32(&mut byte_q, &mut all_f32);
     }
 
     let _ = client.stop_stream();
     let ratio = actual_rate as f64 / TARGET_SAMPLE_RATE as f64;
-    let pcm = resample_and_quantise(&all_f32, ratio);
-    log::info!(
-        "[PTT {:?}] stopped — captured {} samples ({:.1}s mono 16kHz)",
-        source,
-        pcm.len(),
-        pcm.len() as f32 / TARGET_SAMPLE_RATE as f32
-    );
-    Ok(pcm)
+    Ok(resample_and_quantise(&all_f32, ratio))
 }
 
-/// Record the microphone for a fixed duration, return 16 kHz mono i16 PCM.
-/// Blocking — suitable for spawn_blocking from an async command.
-/// Record the SYSTEM (loopback) audio for a fixed duration, return
-/// 16 kHz mono i16 PCM. Thin wrapper over `record_source_until_stop`:
-/// spawns a sleep+set-flag thread to terminate after `duration_ms`.
-/// Used by the overlay-host's sys chip for a 3s loopback-health probe
-/// (mirrors `record_mic_blocking` for the mic chip).
+/// Record the selected system audio for a fixed duration after opening it.
+/// This is the passive, blocking check used by the system-audio chip.
 pub fn record_sys_blocking(duration_ms: u64, sys_device: Option<String>) -> Result<Vec<i16>> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_setter = stop.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(duration_ms));
-        stop_setter.store(true, Ordering::Release);
-    });
-    record_source_until_stop(AudioSource::System, None, sys_device, stop)
-}
-
-/// RMS energy of 16-bit PCM samples in dBFS (0 = full-scale, −∞ = silence).
-/// Shared by the mic chip + the diagnostics mic/system-audio level checks. A
-/// silent room is < −55 dBFS; real speech is > −40 dBFS (threshold −45 dBFS).
-#[must_use]
-pub fn rms_dbfs(samples: &[i16]) -> f64 {
-    if samples.is_empty() {
-        return f64::NEG_INFINITY;
-    }
-    let sum_sq: f64 = samples
-        .iter()
-        .map(|s| {
-            let v = f64::from(*s) / 32768.0;
-            v * v
-        })
-        .sum();
-    let rms = (sum_sq / samples.len() as f64).sqrt();
-    if rms <= 0.0 {
-        f64::NEG_INFINITY
-    } else {
-        20.0 * rms.log10()
-    }
+    let _ = wasapi::initialize_mta();
+    let selected = DeviceSelection::from_configured(sys_device);
+    let (device, _) = capture_device(Direction::Render, selected.configured_name())?;
+    record_device(
+        &device,
+        CaptureLimit::Timed(Duration::from_millis(duration_ms)),
+        None,
+    )
 }
 
 /// A short, gentle, royalty-free ambient clip (faded + level-reduced) used as
@@ -679,25 +555,13 @@ fn clip_frames_to_bytes(clip: &[i16], cursor: &mut usize, frames: usize) -> Vec<
     out
 }
 
-/// Play the embedded ambient cue (stereo) through the default RENDER device
-/// until `stop` is set. 32-bit float, WASAPI shared event mode; autoconvert
-/// adapts the clip's 44.1 kHz stereo to the device format. Mirrors the capture
-/// loop in `record_source_until_stop`. Used by [`play_tone_and_capture`].
-fn play_test_clip(stop: Arc<AtomicBool>) -> Result<()> {
+/// Open the render endpoint by its stable ID in the playback thread.
+fn play_clip(render_id: &str, clip: &[i16], rate: u32, stop: &AtomicBool) -> Result<()> {
     let _ = wasapi::initialize_mta();
-    let device = get_default_device(&Direction::Render).context("default render device")?;
+    let device = DeviceEnumerator::new()?.get_device(render_id)?;
     let mut client = device.get_iaudioclient()?;
     let (_def, min_period) = client.get_device_period()?;
-    // Present our format as 44.1 kHz STEREO f32; autoconvert resamples/upmixes
-    // to whatever the output device actually runs.
-    let desired = WaveFormat::new(
-        32,
-        32,
-        &SampleType::Float,
-        DIAG_CHIME_RATE as usize,
-        2,
-        None,
-    );
+    let desired = WaveFormat::new(32, 32, &SampleType::Float, rate as usize, 2, None);
     let mode = StreamMode::EventsShared {
         autoconvert: true,
         buffer_duration_hns: min_period,
@@ -706,57 +570,93 @@ fn play_test_clip(stop: Arc<AtomicBool>) -> Result<()> {
     let event = client.set_get_eventhandle()?;
     let render_client = client.get_audiorenderclient()?;
     let buffer_frames = client.get_buffer_size()?;
+    let mut cursor = 0_usize;
+    // Pre-fill the entire buffer before starting, then top it up on each event.
+    let pre = clip_frames_to_bytes(clip, &mut cursor, buffer_frames as usize);
+    render_client.write_to_device(buffer_frames as usize, &pre, None)?;
+    client.start_stream()?;
+    let playback = (|| -> Result<()> {
+        while !stop.load(Ordering::Acquire) {
+            if event.wait_for_event(200).is_err() {
+                continue;
+            }
+            let padding = client.get_current_padding()?;
+            let avail = buffer_frames.saturating_sub(padding);
+            if avail > 0 {
+                let chunk = clip_frames_to_bytes(clip, &mut cursor, avail as usize);
+                render_client.write_to_device(avail as usize, &chunk, None)?;
+            }
+        }
+        Ok(())
+    })();
+    let _ = client.stop_stream();
+    playback
+}
+
+fn render_id_for_probe(
+    direction: Direction,
+    selected: impl FnOnce() -> Result<String>,
+    default: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    match direction {
+        Direction::Render => selected(),
+        // A capture-only headset mix cannot play sound itself.
+        Direction::Capture => default(),
+    }
+}
+
+fn capture_with_clip(
+    sys_device: Option<String>,
+    clip: Vec<i16>,
+    rate: u32,
+    playback_delay_ms: u64,
+    duration_ms: u64,
+) -> Result<Vec<i16>> {
+    let _ = wasapi::initialize_mta();
+    let selected = DeviceSelection::from_configured(sys_device);
+    let (device, direction) = capture_device(Direction::Render, selected.configured_name())?;
+    let render_id = render_id_for_probe(
+        direction,
+        || Ok(device.get_id()?),
+        || Ok(get_default_device(&Direction::Render)?.get_id()?),
+    )?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let play_stop = stop.clone();
+    // A failed loopback start drops the sender without playing a cue.
+    let (start_playback, ready) = std::sync::mpsc::channel();
+    let playback = thread::Builder::new()
+        .name("audio-probe".into())
+        .spawn(move || {
+            if ready.recv().is_err() {
+                return Ok(());
+            }
+            thread::sleep(Duration::from_millis(playback_delay_ms));
+            if play_stop.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            play_clip(&render_id, &clip, rate, &play_stop)
+        })?;
+    let captured = record_device(
+        &device,
+        CaptureLimit::Timed(Duration::from_millis(duration_ms)),
+        Some(start_playback),
+    );
+    stop.store(true, Ordering::Release);
+    playback
+        .join()
+        .map_err(|_| anyhow!("output probe playback interrupted"))??;
+    captured
+}
+
+/// Play the diagnostics cue through the selected output and record its loopback.
+pub fn play_tone_and_capture(sys_device: Option<String>) -> Result<Vec<i16>> {
     let clip: Vec<i16> = DIAG_CHIME_S16
         .as_chunks::<2>()
         .0
         .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
-    let mut cursor = 0_usize;
-    // Pre-fill the entire buffer before starting, then top it up on each event.
-    let pre = clip_frames_to_bytes(&clip, &mut cursor, buffer_frames as usize);
-    render_client.write_to_device(buffer_frames as usize, &pre, None)?;
-    client.start_stream()?;
-    while !stop.load(Ordering::Acquire) {
-        if event.wait_for_event(200).is_err() {
-            continue;
-        }
-        // `break` (not `?`) on a transient padding error so `stop_stream()`
-        // below always runs — graceful shutdown over abrupt early-return.
-        let padding = match client.get_current_padding() {
-            Ok(p) => p,
-            Err(_) => break,
-        };
-        let avail = buffer_frames.saturating_sub(padding);
-        if avail == 0 {
-            continue;
-        }
-        let chunk = clip_frames_to_bytes(&clip, &mut cursor, avail as usize);
-        let _ = render_client.write_to_device(avail as usize, &chunk, None);
-    }
-    let _ = client.stop_stream();
-    Ok(())
-}
-
-/// Diagnostics system-audio self-test: play a short test tone through the
-/// default output WHILE recording the system loopback, and return the captured
-/// PCM. If the loopback "hears" the tone the app just played, the whole
-/// output→loopback path works — the user doesn't have to play any audio. The
-/// caller measures the captured level (see `rms_dbfs`) to decide pass/fail.
-pub fn play_tone_and_capture(sys_device: Option<String>) -> Result<Vec<i16>> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let stop_play = stop.clone();
-    let play = std::thread::spawn(move || {
-        if let Err(e) = play_test_clip(stop_play) {
-            log::warn!("diagnostics test cue failed: {e:#}");
-        }
-    });
-    // Let the render stream come up before sampling the loopback.
-    std::thread::sleep(std::time::Duration::from_millis(250));
-    let captured = record_sys_blocking(1200, sys_device);
-    stop.store(true, Ordering::Release);
-    let _ = play.join();
-    captured
+    capture_with_clip(sys_device, clip, DIAG_CHIME_RATE, 0, 1200)
 }
 
 /// Let the loopback capture come up before the first tone.
@@ -764,176 +664,40 @@ const PROBE_START_DELAY_MS: u64 = 450;
 /// Capture long enough for both pattern repetitions plus stream startup.
 const PROBE_CAPTURE_MS: u64 = 3_000;
 
-/// Play the probe on `device_name` when it is a render endpoint, otherwise on
-/// the default output, until `stop` is set. A capture-only "Stream Out"
-/// endpoint cannot be a render target; the loopback capture still listens to
-/// the SELECTED endpoint in [`verify_output_device`].
-fn play_probe_clip(device_name: Option<&str>, stop: Arc<AtomicBool>) -> Result<()> {
-    let _ = wasapi::initialize_mta();
-    let device = match device_name.filter(|name| !name.is_empty()) {
-        Some(name) => match find_device_by_name(&Direction::Render, name) {
-            Some(device) => device,
-            None => get_default_device(&Direction::Render)?,
-        },
-        None => get_default_device(&Direction::Render)?,
-    };
-    let mut client = device.get_iaudioclient()?;
-    let (_def, min_period) = client.get_device_period()?;
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, PROBE_RATE as usize, 2, None);
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: min_period,
-    };
-    client.initialize_client(&desired, &Direction::Render, &mode)?;
-    let event = client.set_get_eventhandle()?;
-    let render_client = client.get_audiorenderclient()?;
-    let buffer_frames = client.get_buffer_size()?;
-    let clip = probe_clip(2);
-    let mut cursor = 0_usize;
-    let pre = clip_frames_to_bytes(&clip, &mut cursor, buffer_frames as usize);
-    render_client.write_to_device(buffer_frames as usize, &pre, None)?;
-    client.start_stream()?;
-    while !stop.load(Ordering::Acquire) {
-        if event.wait_for_event(200).is_err() {
-            continue;
-        }
-        let padding = match client.get_current_padding() {
-            Ok(padding) => padding,
-            Err(_) => break,
-        };
-        let available = buffer_frames.saturating_sub(padding);
-        if available == 0 {
-            continue;
-        }
-        let chunk = clip_frames_to_bytes(&clip, &mut cursor, available as usize);
-        let _ = render_client.write_to_device(available as usize, &chunk, None);
-    }
-    let _ = client.stop_stream();
-    Ok(())
-}
-
 /// Guided-setup system-audio check on the selected output endpoint.
 ///
 /// Plays [`probe_clip`] and records the endpoint's loopback at the same time.
 /// The result is positive only when the ordered two-tone pattern is present in
 /// the recording; a loud room or another app playing audio cannot pass it.
 pub fn verify_output_device(sys_device: Option<String>) -> Result<OutputProbe> {
-    let stop = Arc::new(AtomicBool::new(false));
-    let play_stop = stop.clone();
-    let play_device = sys_device.clone();
-    let playback_failed = Arc::new(AtomicBool::new(false));
-    let failed = playback_failed.clone();
-    let playback = thread::Builder::new()
-        .name("audio-probe".into())
-        .spawn(move || {
-            thread::sleep(Duration::from_millis(PROBE_START_DELAY_MS));
-            if let Err(error) = play_probe_clip(play_device.as_deref(), play_stop) {
-                log::warn!("guided output probe playback failed: {error:#}");
-                failed.store(true, Ordering::Release);
-            }
-        })?;
-    let captured = record_sys_blocking(PROBE_CAPTURE_MS, sys_device);
-    stop.store(true, Ordering::Release);
-    let _ = playback.join();
-    if playback_failed.load(Ordering::Acquire) {
-        return Err(anyhow!("output probe playback failed"));
-    }
-    captured.map(|pcm| classify_output_probe(&pcm))
+    capture_with_clip(
+        sys_device,
+        probe_clip(2),
+        PROBE_RATE,
+        PROBE_START_DELAY_MS,
+        PROBE_CAPTURE_MS,
+    )
+    .map(|pcm| classify_output_probe(&pcm))
 }
 
 pub fn record_mic_blocking(duration_ms: u64, mic_device: Option<String>) -> Result<Vec<i16>> {
-    use std::time::Instant;
-
     let _ = wasapi::initialize_mta();
-
     let device = match mic_device.as_deref() {
         Some(name) if !name.is_empty() => find_device_by_name(&Direction::Capture, name)
             .ok_or_else(|| anyhow!("mic '{}' not found", name))?,
         _ => get_default_device(&Direction::Capture).context("default capture device")?,
     };
 
-    let mut client = device.get_iaudioclient()?;
-    let mix_format = client.get_mixformat()?;
-    let actual_rate = mix_format.get_samplespersec();
-
-    let desired = WaveFormat::new(32, 32, &SampleType::Float, actual_rate as usize, 1, None);
-    let (_def, min_period) = client.get_device_period()?;
-    let mode = StreamMode::EventsShared {
-        autoconvert: true,
-        buffer_duration_hns: min_period,
-    };
-
-    client.initialize_client(&desired, &Direction::Capture, &mode)?;
-    let event = client.set_get_eventhandle()?;
-    let cap_client = client.get_audiocaptureclient()?;
-    client.start_stream()?;
-
-    let ratio = actual_rate as f64 / TARGET_SAMPLE_RATE as f64;
-    let deadline = Instant::now() + std::time::Duration::from_millis(duration_ms);
-    let mut byte_q: VecDeque<u8> = VecDeque::with_capacity(64 * 1024);
-    let mut f32_all: Vec<f32> =
-        Vec::with_capacity((actual_rate as usize) * (duration_ms as usize) / 1000);
-
-    while Instant::now() < deadline {
-        if event.wait_for_event(500).is_err() {
-            continue;
-        }
-        byte_q.clear();
-        if cap_client.read_from_device_to_deque(&mut byte_q).is_err() {
-            continue;
-        }
-        while byte_q.len() >= 4 {
-            let b = [
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-                byte_q.pop_front().unwrap(),
-            ];
-            f32_all.push(f32::from_le_bytes(b));
-        }
-    }
-    let _ = client.stop_stream();
-
-    Ok(resample_and_quantise(&f32_all, ratio))
-}
-
-/// Average-decimate `input` (f32, native rate, mono) → i16 at 16 kHz.
-/// Simple but good enough for STT.
-fn resample_and_quantise(input: &[f32], ratio: f64) -> Vec<i16> {
-    if input.is_empty() || ratio <= 0.0 {
-        return Vec::new();
-    }
-    let out_len = (input.len() as f64 / ratio).floor() as usize;
-    let mut out = Vec::with_capacity(out_len);
-
-    if (ratio - 3.0).abs() < 1e-6 {
-        const INV_3: f32 = 1.0 / 3.0;
-        let full_chunks = input.len() / 3;
-        for i in 0..full_chunks {
-            let idx = i * 3;
-            let sum = input[idx] + input[idx + 1] + input[idx + 2];
-            let mean = sum * INV_3;
-            let clamped = mean.clamp(-1.0, 1.0);
-            out.push((clamped * i16::MAX as f32) as i16);
-        }
-        return out;
-    }
-
-    for i in 0..out_len {
-        let start = (i as f64 * ratio).floor() as usize;
-        let end = (((i + 1) as f64 * ratio).floor() as usize).min(input.len());
-        if start >= end {
-            continue;
-        }
-        let mean: f32 = input[start..end].iter().copied().sum::<f32>() / (end - start) as f32;
-        let clamped = mean.clamp(-1.0, 1.0);
-        out.push((clamped * i16::MAX as f32) as i16);
-    }
-    out
+    record_device(
+        &device,
+        CaptureLimit::Timed(Duration::from_millis(duration_ms)),
+        None,
+    )
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
 
     #[test]
@@ -956,19 +720,46 @@ mod tests {
     }
 
     #[test]
-    fn rms_dbfs_silence_and_full_scale() {
-        // Empty / all-zero → -inf (silence).
-        assert_eq!(rms_dbfs(&[]), f64::NEG_INFINITY);
-        assert_eq!(rms_dbfs(&[0, 0, 0, 0]), f64::NEG_INFINITY);
-        // Full-scale square wave → ~0 dBFS.
-        let full = [i16::MAX, i16::MIN, i16::MAX, i16::MIN];
-        let d = rms_dbfs(&full);
-        assert!(d > -0.5 && d <= 0.0, "full-scale ~0 dBFS, got {d}");
-        // A tiny signal sits well below the -45 dBFS speech threshold.
-        assert!(
-            rms_dbfs(&[10, -10, 10, -10]) < -45.0,
-            "tiny signal must read as quiet"
+    fn second_worker_spawn_failure_stops_the_first_recovery_loop() {
+        let mut first = None;
+        let result = start_capture_with(None, Some("missing".into()), |source, _, _, stop| {
+            if source == AudioSource::System {
+                first = Some(stop);
+                Ok(())
+            } else {
+                Err(std::io::Error::other("synthetic launch failure"))
+            }
+        });
+        assert!(result.is_err());
+        assert!(first.unwrap().load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn probe_uses_the_actual_render_endpoint_and_preserves_capture_only_mixers() {
+        let selected = || Ok("selected".to_string());
+        let default = || Ok("default".to_string());
+        assert_eq!(
+            render_id_for_probe(Direction::Render, selected, default).unwrap(),
+            "selected"
         );
+        assert_eq!(
+            render_id_for_probe(Direction::Capture, selected, default).unwrap(),
+            "default"
+        );
+        assert!(
+            render_id_for_probe(Direction::Render, || Err(anyhow!("missing")), default).is_err()
+        );
+    }
+
+    #[test]
+    fn f32_decoder_consumes_only_complete_samples() {
+        let mut bytes = VecDeque::from(0.25f32.to_le_bytes().to_vec());
+        bytes.extend((-0.5f32).to_le_bytes());
+        bytes.push_back(12);
+        let mut samples = vec![0.75];
+        drain_f32(&mut bytes, &mut samples);
+        assert_eq!(samples, [0.75, 0.25, -0.5]);
+        assert_eq!(bytes, VecDeque::from([12]));
     }
 
     #[test]
@@ -977,104 +768,28 @@ mod tests {
         let mut cursor = 0_usize;
         // 3 frames → 3 × 2ch × 4 bytes = 24; reads wrap past the clip end.
         let b = clip_frames_to_bytes(&clip, &mut cursor, 3);
-        assert_eq!(b.len(), 24);
+        let (samples, tail) = b.as_chunks::<4>();
+        assert!(tail.is_empty());
+        let actual = samples
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            actual,
+            [100_i16, -100, 200, -200, 100, -100].map(|s| f32::from(s) / 32768.0)
+        );
         assert_eq!(cursor, 6, "3 frames × 2 channels = 6 samples consumed");
+        let next = clip_frames_to_bytes(&clip, &mut cursor, 1);
+        assert_eq!(
+            &next[..],
+            &b[8..16],
+            "the next write starts at the second stereo frame"
+        );
         // Empty clip → silence, no panic / no div-by-zero.
         let mut c2 = 0_usize;
         let z = clip_frames_to_bytes(&[], &mut c2, 2);
         assert_eq!(z.len(), 16);
         assert!(z.iter().all(|&x| x == 0));
-    }
-
-    #[test]
-    fn decimator_48k_to_16k_is_3_to_1() {
-        let input: Vec<f32> = (0..48).map(|i| (i as f32) / 100.0).collect();
-        let out = resample_and_quantise(&input, 3.0);
-        // 48 / 3 = 16 samples out
-        assert_eq!(out.len(), 16);
-    }
-
-    #[test]
-    fn decimator_handles_empty() {
-        let out = resample_and_quantise(&[], 3.0);
-        assert!(out.is_empty());
-    }
-
-    /// INTEGRATION: a 1 kHz sine wave at 48 kHz, decimated 3:1, must still
-    /// have its peak in autocorrelation at ~16 samples (= 1 kHz at 16 kHz).
-    /// This proves frequency content is preserved — not just length.
-    #[test]
-    fn decimator_preserves_1khz_sine_frequency() {
-        let sample_rate = 48_000.0;
-        let target_rate = 16_000.0;
-        let freq = 1000.0;
-        let n_samples = 9600; // 200 ms
-        let input: Vec<f32> = (0..n_samples)
-            .map(|i| (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate).sin())
-            .collect();
-
-        let out = resample_and_quantise(&input, (sample_rate / target_rate) as f64);
-        assert_eq!(out.len(), 3200, "200 ms at 16 kHz = 3200 samples");
-
-        // Autocorrelation: find lag at peak (excluding lag=0). For 1 kHz at
-        // 16 kHz, period = 16 samples → peak should be at lag 16 (±1).
-        let signal: Vec<f32> = out.iter().map(|&s| s as f32 / i16::MAX as f32).collect();
-        let mut best_lag = 0usize;
-        let mut best_corr = f32::MIN;
-        for lag in 8..=32 {
-            let mut corr = 0.0;
-            for i in 0..(signal.len() - lag) {
-                corr += signal[i] * signal[i + lag];
-            }
-            if corr > best_corr {
-                best_corr = corr;
-                best_lag = lag;
-            }
-        }
-        assert!(
-            (16i32 - best_lag as i32).abs() <= 1,
-            "expected period ≈16 samples (1 kHz at 16 kHz), got lag={best_lag}"
-        );
-    }
-
-    #[test]
-    fn decimator_ratio_one_is_identity_quantisation() {
-        // ratio=1.0 means no resampling — output length == input length,
-        // and each sample is just quantised to i16.
-        let input = vec![0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out.len(), input.len());
-        // Check sign + approximate magnitude on bounds.
-        assert_eq!(out[0], 0);
-        assert!(
-            (out[3] - i16::MAX).abs() <= 1,
-            "max should round to i16::MAX"
-        );
-    }
-
-    #[test]
-    fn decimator_oversaturation_clamped() {
-        // f32 input > 1.0 should be clamped, not wrap around to negative.
-        let input = vec![2.0_f32, -2.0, 5.5];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out[0], i16::MAX);
-        assert_eq!(out[1], i16::MIN + 1, "−1.0 clamp * i16::MAX = i16::MIN+1");
-        assert_eq!(out[2], i16::MAX);
-    }
-
-    #[test]
-    fn decimator_preserves_average_amplitude() {
-        // Constant DC signal at 0.5 should stay near 0.5 after averaging.
-        let input = vec![0.5f32; 4800]; // 100 ms at 48k
-        let out = resample_and_quantise(&input, 3.0);
-        let target_i16 = (0.5 * i16::MAX as f32) as i16;
-        for &s in &out {
-            assert!(
-                (s as i32 - target_i16 as i32).abs() <= 1,
-                "DC must survive decimation: got {} expected {}",
-                s,
-                target_i16
-            );
-        }
     }
 }

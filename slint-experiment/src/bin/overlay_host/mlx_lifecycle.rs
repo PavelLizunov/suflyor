@@ -1,15 +1,9 @@
 //! Host-side route boundary for the one-resident-model macOS MLX sidecar.
 
-use super::{
-    markdown, AskRoute, MarkdownBlock, ModelRc, MonitorHint, RuntimeEvents, SharedString, TileKind,
-    TileSpec, TileWindow, VecModel,
-};
+use super::{AskRoute, MonitorHint, RuntimeEvents, TileKind, TileSpec};
 use std::sync::Arc;
 
-fn lifecycle_lock() -> &'static std::sync::Mutex<()> {
-    static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-    LOCK.get_or_init(|| std::sync::Mutex::new(()))
-}
+static LIFECYCLE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 fn selected_mlx_model(route: AskRoute, config: &overlay_backend::config::Config) -> Option<String> {
     match route {
@@ -44,7 +38,7 @@ pub(crate) fn activate_mlx_model(model: &str) -> Result<(), ()> {
     if overlay_backend::mlx_runtime::active_endpoint_for_model(model).is_some() {
         return Ok(());
     }
-    let _guard = lifecycle_lock()
+    let _guard = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if overlay_backend::mlx_runtime::active_endpoint_for_model(model).is_none() {
@@ -58,17 +52,42 @@ pub(crate) fn activate_mlx_model(model: &str) -> Result<(), ()> {
 }
 
 pub(crate) fn stop_mlx_model() {
-    let _guard = lifecycle_lock()
+    let _guard = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     overlay_backend::mlx_runtime::stop();
     overlay_backend::ai::clear_request_perf();
 }
 
+fn still_unused(config: &overlay_backend::config::Config, retiring: u64, current: u64) -> bool {
+    retiring == current && config.ai_provider != "mlx" && config.vision_provider != "mlx"
+}
+
+/// Only after the new provider was saved. Neither the host lock, sidecar
+/// startup nor process teardown may block the Settings event loop.
+pub(crate) fn stop_unused_mlx(config: overlay_backend::config::SharedConfig, generation: u64) {
+    if std::thread::Builder::new()
+        .name("mlx-provider-stop".into())
+        .spawn(move || {
+            let _guard = LIFECYCLE_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if overlay_backend::mlx_runtime::stop_if_idle_when(|current| {
+                still_unused(&config.read(), generation, current)
+            }) {
+                overlay_backend::ai::clear_request_perf();
+            }
+        })
+        .is_err()
+    {
+        eprintln!("[overlay-host] could not schedule idle MLX shutdown");
+    }
+}
+
 /// Stop a superseded prewarm only while that exact model is still resident.
 #[cfg(target_os = "macos")]
 pub(crate) fn stop_mlx_model_if_active(model: &str) {
-    let _guard = lifecycle_lock()
+    let _guard = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if overlay_backend::mlx_runtime::active_endpoint_for_model(model).is_some()
@@ -113,7 +132,7 @@ pub(crate) fn resolve_route_endpoint(
 pub(crate) fn start_mlx_for_unlock(
     config: &overlay_backend::config::SharedConfig,
 ) -> Result<(), ()> {
-    let _guard = lifecycle_lock()
+    let _guard = LIFECYCLE_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let model = {
@@ -138,29 +157,12 @@ pub(crate) fn start_mlx_for_unlock(
     Ok(())
 }
 
-pub(crate) fn show_mlx_runtime_error(weak: slint::Weak<TileWindow>, is_ru: bool) {
-    let message = if is_ru {
+pub(crate) fn mlx_runtime_error(is_ru: bool) -> &'static str {
+    if is_ru {
         "Не удалось запустить локальный AI. Проверьте установленную модель в Настройках."
     } else {
         "Couldn't start local AI. Check the installed model in Settings."
-    };
-    let _ = slint::invoke_from_event_loop(move || {
-        if let Some(tile) = weak.upgrade() {
-            tile.set_followup_busy(false);
-            tile.set_source_label(SharedString::from(if is_ru {
-                "ai · ошибка"
-            } else {
-                "ai · error"
-            }));
-            tile.set_blocks(ModelRc::new(VecModel::from(vec![MarkdownBlock {
-                kind: markdown::kind::PARAGRAPH,
-                text: SharedString::from(message),
-                display_text: SharedString::from(message),
-                lang: SharedString::from(""),
-                marked: false,
-            }])));
-        }
-    });
+    }
 }
 
 pub(crate) fn spawn_mlx_runtime_error(
@@ -186,12 +188,7 @@ pub(crate) fn spawn_mlx_runtime_error(
             } else {
                 "Local AI".into()
             },
-            answer: if is_ru {
-                "Не удалось запустить локальный AI. Проверьте установленную модель в Настройках."
-                    .into()
-            } else {
-                "Couldn't start local AI. Check the installed model in Settings.".into()
-            },
+            answer: mlx_runtime_error(is_ru).into(),
             source: "ai_error".into(),
             is_translation: false,
             highlights: vec!["AI error".into()],
@@ -208,6 +205,20 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
     use super::*;
+
+    #[test]
+    fn delayed_stop_rechecks_generation_and_both_providers() {
+        let mut config = overlay_backend::config::Config::defaults();
+        config.ai_provider = "cloud".into();
+        config.vision_provider = "off".into();
+        assert!(still_unused(&config, 12, 12));
+        assert!(!still_unused(&config, 12, 13));
+        config.vision_provider = "mlx".into();
+        assert!(!still_unused(&config, 12, 12));
+        config.vision_provider = "same".into();
+        config.ai_provider = "mlx".into();
+        assert!(!still_unused(&config, 12, 12));
+    }
 
     #[test]
     fn selection_covers_text_vision_same_and_cloud_without_fallback() {

@@ -124,7 +124,7 @@ pub async fn detect_kind(base_url: &str) -> ServerKind {
     );
     let kind = kind_from_replies(health.as_ref(), props.as_ref(), version.as_ref());
     log::info!("local AI server kind: {kind:?}");
-    if health.is_some() || props.is_some() || version.is_some() || kind != ServerKind::Other {
+    if health.is_some() || props.is_some() || version.is_some() {
         remember_kind(base_url, kind);
     } else {
         forget_kind(base_url);

@@ -30,6 +30,16 @@ if [[ "$action" = uninstall ]]; then
     fi
     rm -rf "$plugin_dir"
     for name in suflyord suflyor-tts suflyor-teratts; do rm -f "$prefix/$name"; done
+    # The prefix can be shared. Only remove runtime trees we installed.
+    for name in speech-gpu nemotron; do
+        if [[ -d "$prefix/$name" && ! -L "$prefix/$name" ]]; then
+            if [[ -f "$prefix/$name/.suflyor-omarchy-runtime" ]]; then
+                rm -rf -- "$prefix/$name"
+            else
+                printf 'Kept unmarked runtime directory: %s\n' "$prefix/$name" >&2
+            fi
+        fi
+    done
     rmdir "$prefix" 2>/dev/null || true
     printf 'Removed the Suflyor Omarchy plugin; configuration and models retained.\n'
     exit
@@ -119,11 +129,15 @@ for name in suflyor-tts suflyor-teratts; do
     fi
 done
 for name in speech-gpu nemotron; do
-    if [[ -d "$build/$name" ]]; then cp -R "$build/$name" "$bin_stage/$name"; fi
+    if [[ -d "$build/$name" ]]; then
+        [[ ! -L "$build/$name" ]] || { printf 'Runtime root cannot be a symlink: %s\n' "$name" >&2; exit 1; }
+        cp -R "$build/$name" "$bin_stage/$name"
+        install -m 0644 /dev/null "$bin_stage/$name/.suflyor-omarchy-runtime"
+    fi
 done
 
 # A fresh source URL avoids Qt retaining old nested types in the shared shell.
-# The full source tree is versioned together, while the stable root owns assets.
+# The stable manifest points into a versioned copy with its own runtime and assets.
 ui_revision="$(find "$root/omarchy-plugin" -type f -name '*.qml' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 ui_name="ui-$ui_revision"
 cp -R "$root/omarchy-plugin" "$staging"

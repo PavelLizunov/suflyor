@@ -47,7 +47,7 @@ fn windows_mirror_to_the_shell_socket() {
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("timeout");
     let deadline = Instant::now() + Duration::from_secs(5);
-    while OUTBOX.lock().unwrap().is_none() {
+    while OUTBOX.lock().unwrap().sender.is_none() {
         assert!(Instant::now() < deadline, "shell connection not registered");
         std::thread::sleep(Duration::from_millis(10));
     }
@@ -112,7 +112,72 @@ fn windows_mirror_to_the_shell_socket() {
     assert_eq!(changed["win"].as_str(), Some(tile_id.as_str()));
     assert_eq!(changed["value"][0]["text"], "answer");
 
-    // A reconnecting shell gets the full state back.
+    // Polling a mark keeps the edit buffer. Replacing the model with
+    // identical text and no marks must clear it even without a QML client.
+    tile.set_marked_count(1);
+    tile.set_capture_block_index(0);
+    tile.set_capture_text("edited".into());
+    let original = blocks.row_data(0).unwrap();
+    blocks.set_row_data(
+        0,
+        MarkdownBlock {
+            marked: true,
+            ..original.clone()
+        },
+    );
+    for object in live_objects() {
+        object.poll_models();
+    }
+    assert_eq!(tile.get_marked_count(), 1);
+    assert_eq!(tile.get_capture_text(), "edited");
+    for name in [
+        "marked-count",
+        "capture-block-index",
+        "capture-text",
+        "blocks",
+    ] {
+        assert_eq!(next(&mut lines)["name"], name);
+    }
+    // A follow-up appends a row, then changes just its text. Each poll
+    // must send the updated blocks without clearing the editor in QML.
+    let mut followup = MarkdownBlock {
+        text: "First".into(),
+        ..Default::default()
+    };
+    blocks.push(followup.clone());
+    for text in ["First", "First reply"] {
+        if followup.text != text {
+            followup.text = text.into();
+            blocks.set_row_data(1, followup.clone());
+        }
+        for object in live_objects() {
+            object.poll_models();
+        }
+        let update = next(&mut lines);
+        assert_eq!(update["t"], "prop");
+        assert_eq!(update["win"], tile_id.as_str());
+        assert_eq!(update["name"], "blocks");
+        assert_eq!(update["value"][0]["marked"], true);
+        assert_eq!(update["value"][1]["text"], text);
+        assert_eq!(tile.get_capture_text(), "edited");
+        assert_eq!(tile.get_marked_count(), 1);
+    }
+    tile.set_blocks(ModelRc::new(VecModel::from(vec![original, followup])));
+    assert_eq!(tile.get_marked_count(), 0);
+    assert_eq!(tile.get_capture_block_index(), -1);
+    assert!(tile.get_capture_text().is_empty());
+    for name in [
+        "marked-count",
+        "capture-block-index",
+        "capture-text",
+        "blocks",
+    ] {
+        assert_eq!(next(&mut lines)["name"], name);
+    }
+
+    // A reconnecting shell gets the full state, including capture in progress.
+    conceal(true);
+    assert_eq!(next(&mut lines), json!({"t": "conceal", "value": true}));
     dispatch(&json!({ "t": "hello" }));
     let mut snapshots = Vec::new();
     loop {
@@ -128,6 +193,12 @@ fn windows_mirror_to_the_shell_socket() {
         .expect("ask snapshot");
     assert_eq!(ask_state["visible"], true);
     assert_eq!(ask_state["props"]["query"], "typed");
+    assert_eq!(
+        snapshots.last().unwrap(),
+        &json!({"t": "conceal", "value": true})
+    );
+    conceal(false);
+    assert_eq!(next(&mut lines), json!({"t": "conceal", "value": false}));
 
     drop(tile);
     let closed = next(&mut lines);
@@ -135,5 +206,31 @@ fn windows_mirror_to_the_shell_socket() {
         (closed["t"].as_str(), closed["win"].as_str()),
         (Some("close"), Some(tile_id.as_str()))
     );
+
+    // Replace the connection during a callback. Its reply belongs to the
+    // first writer, and work from that connection still queued is obsolete.
+    // A previous call can still hold the old writer when its next task runs.
+    let previous = OUTBOX.lock().unwrap().sender.clone().unwrap();
+    let origin = Arc::downgrade(&previous);
+    let (replacement, incoming) = mpsc::channel();
+    ask.on_submitted(move |_| {
+        OUTBOX.lock().unwrap().sender = Some(Arc::new(replacement.clone()));
+    });
+    dispatch_from(
+        &origin,
+        &json!({ "t": "call", "win": id, "name": "submitted", "args": ["old"], "id": 1 }),
+    );
+    let reply = next(&mut lines);
+    assert_eq!(reply["t"], "ret");
+    assert_eq!(reply["id"], 1);
+    assert!(matches!(
+        incoming.try_recv(),
+        Err(mpsc::TryRecvError::Empty)
+    ));
+    dispatch_from(
+        &origin,
+        &json!({ "t": "set", "win": id, "name": "query", "value": "stale" }),
+    );
+    assert_eq!(ask.get_query(), "typed");
     let _ = std::fs::remove_dir_all(dir);
 }

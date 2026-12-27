@@ -391,17 +391,9 @@ mod windows_impl {
         wanted && applied.is_ok()
     }
 
-    /// Toggle the window's TASKBAR exclusion. Wired to the stealth toggle so the
-    /// overlay also disappears from the taskbar (a screen-share viewer shouldn't see
-    /// "suflyor" in the taskbar). WS_EX_TOOLWINDOW/APPWINDOW only affect the taskbar
-    /// at show-time, so a bit change does a brief hide -> restyle -> show-no-activate
-    /// and re-asserts topmost. Only the TOOLWINDOW/APPWINDOW bits are touched (via
-    /// `skip_taskbar_exstyle`); all other ex-style bits (layered / transparent /
-    /// etc.) are preserved.
-    ///
-    /// I2: BOTH directions force the TOOLWINDOW baseline + clear APPWINDOW, so an
-    /// overlay window can never become a taskbar-eligible APPWINDOW through this
-    /// toggle (and a winit re-show that dropped TOOLWINDOW gets it re-asserted).
+    /// Keep the overlay out of the taskbar for both stealth settings (I2).
+    /// Windows reads TOOLWINDOW/APPWINDOW at show time. If those bits changed,
+    /// briefly hide, restyle and show without activation, then restore topmost.
     pub fn set_skip_taskbar(hwnd: HWND, skip: bool) -> Result<(), Box<dyn std::error::Error>> {
         unsafe {
             let before = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -1069,9 +1061,10 @@ mod windows_impl {
             );
             // skip off: SAME baseline — APPWINDOW cleared AND the missing
             // TOOLWINDOW re-asserted (the old code left TOOLWINDOW absent here).
-            let off = skip_taskbar_exstyle(unrelated | app, false);
-            assert_eq!(off, unrelated | tool);
-            assert_eq!(off & app, 0);
+            assert_eq!(
+                skip_taskbar_exstyle(unrelated | app, false),
+                unrelated | tool
+            );
             // The bare regression input (no TOOLWINDOW, APPWINDOW set) lands the
             // exact baseline in BOTH directions.
             assert_eq!(skip_taskbar_exstyle(app, true), tool);
@@ -1099,11 +1092,9 @@ mod windows_impl {
 
             let overlay = transparency_exstyle(preserved | app, true);
             assert_eq!(overlay, preserved | tool | transparent);
-            assert_eq!(overlay & app, 0);
 
             let tile = transparency_exstyle(preserved | app | transparent, false);
             assert_eq!(tile, preserved | tool);
-            assert_eq!(tile & app, 0);
         }
     }
 }

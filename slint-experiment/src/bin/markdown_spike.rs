@@ -174,11 +174,8 @@ fn flush(
     lang: &mut String,
 ) {
     if let Some(k) = kind.take() {
-        if !text.is_empty() || k == self::kind::HR {
+        if !text.is_empty() {
             out.push(block(k, std::mem::take(text), std::mem::take(lang)));
-        } else {
-            text.clear();
-            lang.clear();
         }
     }
     text.clear();

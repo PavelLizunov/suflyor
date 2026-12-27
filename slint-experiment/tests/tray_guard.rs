@@ -142,6 +142,13 @@ fn restore_keeps_compact_mode_and_icon_lifecycle_is_clean() {
         .find("fn tray_action_dispatch(")
         .expect("helper after restore");
     let restore = &bar_tray[restore_start..restore_end];
+    let (before_resize, _) = restore
+        .split_once("resize_wayland_bar(")
+        .expect("restore the remapped Wayland bar");
+    let (_, visible) = before_resize
+        .split_once("if !BAR_TRAY_HIDDEN.load(Ordering::Relaxed) && o.window().is_visible()")
+        .expect("a repeated show must keep the visible Wayland bar in place");
+    assert!(visible.split_whitespace().take(3).eq(["{", "return;", "}"]));
     assert!(
         !restore.contains("apply_bar_size"),
         "restore must not touch the compact sizing"
@@ -287,6 +294,29 @@ fn every_non_open_tray_action_closes_the_styled_menu_first() {
         bar_tray.contains("slint_replay::tray::return_focus();"),
         "dismissal must complete the notification-area focus lifecycle"
     );
+}
+
+#[test]
+fn delayed_tray_callbacks_check_the_same_open_before_moving_or_dismissing() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let bar = read(root, "src/bin/overlay_host/bar_tray.rs");
+    let open = bar.split_once("fn open_tray_menu(").unwrap().1;
+    let (setup, reveal) = open.split_once("let reveal =").unwrap();
+    assert!(setup.contains("let generation = focus_armed.borrow_mut().begin_open()"));
+    let (before_move, after_move) = reveal
+        .split_once("move_window_pos_only(hwnd, x, y)")
+        .unwrap();
+    assert!(before_move.contains("!focus_for_reveal.borrow().is_current_open(generation)"));
+    assert!(after_move.contains("mark_revealed(generation)"));
+    let fallback = after_move.split_once("let fallback =").unwrap().1;
+    let (before_hide, _) = fallback.split_once("dismiss_tray_menu(window,").unwrap();
+    assert!(before_hide.contains("!armed_for_fallback.borrow().is_current_open(generation)"));
+    let dismiss = bar.split_once("fn dismiss_tray_menu(").unwrap().1;
+    assert!(dismiss
+        .split_once("menu.hide()")
+        .unwrap()
+        .0
+        .contains("borrow_mut().close()"));
 }
 
 #[test]

@@ -6,11 +6,9 @@
 #   pwsh scripts/build-slint-release.ps1            # build only
 #   pwsh scripts/build-slint-release.ps1 -Installer # also run makensis
 #
-# After build, install the exe via:
-#   1. Copy target/release/overlay-host.exe somewhere on PATH
-#   OR
-#   2. Run scripts/slint-installer.nsi via makensis to make an NSIS
-#      installer (target/release/bundle/suflyor-slint-setup.exe).
+# Run overlay-host.exe from target/release alongside DirectML.dll,
+# suflyor-tts.exe and suflyor-teratts.exe. Use -Installer for a portable
+# setup program in target/release/bundle/suflyor-slint-setup.exe.
 
 param([switch]$Installer)
 

@@ -170,7 +170,6 @@ jobs:
           --test i18n_guard
           --test icon_guard
           --test lock_chip_geometry_guard
-          --test lock_chip_layout_guard
           --test lock_mode_menu_guard
           --test lock_mode_menu_interaction
           --test macos_settings_guard
@@ -523,12 +522,15 @@ jobs:
             *) echo "Missing or inconsistent macOS result" >&2; exit 1 ;;
           esac
 
-  # Advisory regression tests for the path selector and gate logic.
-  # Uses only bash + git already on the runner — no downloads.
+  # Required offline regression tests use tools already on the runner.
   validate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Offline package, Hermes and remote UI regression tests
         run: |
           python3 .github/scripts/test_rc_manifest.py
@@ -538,6 +540,13 @@ jobs:
         run: bash .github/scripts/test-docs-only-detection.sh
       - name: gate logic regression test
         run: bash .github/scripts/test-gate-logic.sh
+      - name: Local push hook and Linux installer fixtures
+        run: bash .github/scripts/test-local-scripts.sh
+      - name: Offline PowerShell fixtures for cleanup, local setup and captures
+        shell: pwsh
+        run: |
+          ./.github/scripts/test-post-release-cleanup.ps1
+          ./.github/scripts/test-offline-setup.ps1
       - name: Verify Mac mini routing and failure handling
         run: python3 -m unittest discover -s .github/mac-mini
       - name: Verify macOS parts cover the local gate

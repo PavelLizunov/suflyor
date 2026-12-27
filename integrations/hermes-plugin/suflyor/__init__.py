@@ -15,6 +15,7 @@ suflyor's «Память»); `suflyor_set_profile` writes a call-prep profile.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import urllib.error
@@ -26,10 +27,17 @@ _TIMEOUT = 15
 _DEFAULT_LIMIT = 10
 _MIN_LIMIT = 1
 _MAX_LIMIT = 50
+_MAX_TRANSCRIPT_CHARS = 500_000  # TRANSCRIPT_CAP_MAX in bridge.rs
 
 
 def _base_url() -> str:
-    return os.environ.get("SUFLYOR_BRIDGE_URL", _DEFAULT_URL).rstrip("/")
+    base = os.environ.get("SUFLYOR_BRIDGE_URL", _DEFAULT_URL).strip().rstrip("/")
+    parts = urllib.parse.urlsplit(base)
+    if (parts.scheme not in ("http", "https") or not parts.hostname or parts.port == 0
+            or parts.username is not None or parts.query or parts.fragment
+            or any(c.isspace() for c in base)):
+        raise ValueError("invalid bridge URL")
+    return base
 
 
 def _request(method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
@@ -41,28 +49,39 @@ def _request(method: str, path: str, params: dict | None = None, body: dict | No
     token = os.environ.get("SUFLYOR_BRIDGE_TOKEN", "").strip()
     if not token:
         return {"_error": "SUFLYOR_BRIDGE_TOKEN не задан (см. suflyor → Настройки → Hermes)"}
-    url = _base_url() + path
-    if params:
-        url += "?" + urllib.parse.urlencode(params)
-    data = json.dumps(body).encode("utf-8") if body is not None else None
-    req = urllib.request.Request(url, data=data, method=method)
-    req.add_header("Authorization", f"Bearer {token}")
-    if data is not None:
-        req.add_header("Content-Type", "application/json")
-    # Loopback only — never route a localhost bridge call through a proxy.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
+        url = _base_url() + path
+    except ValueError:
+        return {"_error": "проверь адрес моста в SUFLYOR_BRIDGE_URL"}
+    try:
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        data = json.dumps(body).encode("utf-8") if body is not None else None
+        req = urllib.request.Request(url, data=data, method=method)
+        req.add_header("Authorization", f"Bearer {token}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         with opener.open(req, timeout=_TIMEOUT) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-        return json.loads(raw) if raw else {}
+            result = json.load(resp)
+        if not isinstance(result, dict):
+            return {"_error": "неожиданный ответ моста"}
+        return result
     except urllib.error.HTTPError as e:
-        if e.code == 401:
-            return {"_error": "мост отклонил токен (401) — проверь SUFLYOR_BRIDGE_TOKEN"}
-        return {"_error": f"мост вернул HTTP {e.code}"}
+        with e:
+            if e.code == 401:
+                return {"_error": "мост отклонил токен (401) — проверь SUFLYOR_BRIDGE_TOKEN"}
+            if e.code == 404 and path.startswith("/sessions/") and path.endswith("/summary"):
+                try:
+                    if json.loads(e.read(1024)) == {"error": "no summary"}:
+                        return {"summary": None}
+                except (ValueError, OSError, http.client.HTTPException):
+                    pass
+            return {"_error": f"мост вернул HTTP {e.code}"}
     except urllib.error.URLError:
         return {"_error": "мост недоступен — включён ли он в suflyor → Настройки → Hermes?"}
-    except (ValueError, TimeoutError) as e:
-        return {"_error": f"ошибка запроса к мосту: {e}"}
+    except (ValueError, OSError, http.client.HTTPException):
+        return {"_error": "ошибка запроса к мосту"}
 
 
 def _pretty(obj) -> str:
@@ -87,7 +106,11 @@ def _h_status(_args: dict) -> str:
     r = _request("GET", "/health")
     if "_error" in r:
         return f"suflyor: НЕДОСТУПЕН. {r['_error']}"
-    return f"suflyor подключён (версия {r.get('version', '?')})."
+    version = r.get("version")
+    if (r.get("ok") is not True or r.get("app") != "suflyor"
+            or not isinstance(version, str) or not version.strip()):
+        return "suflyor: НЕДОСТУПЕН. Проверь адрес моста в SUFLYOR_BRIDGE_URL."
+    return f"suflyor подключён (версия {version})."
 
 
 def _h_recent(args: dict) -> str:
@@ -106,13 +129,22 @@ def _h_transcript(args: dict) -> str:
     if not sid:
         return "Нужен session_id (возьми из suflyor_recent_sessions)."
     params = {}
-    if args.get("max_chars"):
-        params["max_chars"] = int(args["max_chars"])
+    if "max_chars" in args:
+        value = args["max_chars"]
+        try:
+            limit = int(value) if type(value) in (int, str) else 0
+        except ValueError:
+            limit = 0
+        if limit < 1:
+            return "max_chars должен быть положительным целым числом."
+        params["max_chars"] = min(limit, _MAX_TRANSCRIPT_CHARS)
     r = _request("GET", f"/sessions/{urllib.parse.quote(sid)}", params=params or None)
     if "_error" in r:
         return r["_error"]
     lines = r.get("transcript", [])
     if not lines:
+        if r.get("truncated"):
+            return "Первая реплика не помещается в лимит. Увеличь max_chars."
         return f"Сессия {sid}: транскрипт пуст."
     who = {"mic": "Я", "system": "Собеседник"}
     text = "\n".join(f"[{who.get(l.get('source'), l.get('source'))}] {l.get('text', '')}" for l in lines)
@@ -186,7 +218,9 @@ def _h_set_profile(args: dict) -> str:
     context = str(args.get("context", "")).strip()
     if not name or not context:
         return "Нужны name и context профиля."
-    set_active = bool(args.get("set_active", True))
+    set_active = args.get("set_active", True)
+    if not isinstance(set_active, bool):
+        return "Укажи set_active как true или false без кавычек."
     r = _request("POST", "/profiles", body={"name": name, "context": context, "set_active": set_active})
     if "_error" in r:
         return r["_error"]
@@ -218,7 +252,8 @@ _TOOLS = [
     (_schema("suflyor_get_transcript",
              "Полный текстовый транскрипт одного созвона (реплики Я/Собеседник). Аудио НЕ отдаётся.",
              {"session_id": {**_STR, "description": "id из suflyor_recent_sessions"},
-              "max_chars": {**_INT, "description": "лимит символов (по умолчанию 60000)"}},
+              "max_chars": {**_INT, "minimum": 1, "maximum": _MAX_TRANSCRIPT_CHARS,
+                            "description": "лимит символов (по умолчанию 60000)"}},
              ["session_id"]),
      _h_transcript, "📄"),
     (_schema("suflyor_get_summary", "Саммери (итоги) одного созвона, если оно есть.",

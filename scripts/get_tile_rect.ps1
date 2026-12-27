@@ -3,7 +3,6 @@ using System;
 using System.Runtime.InteropServices;
 public class W {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
-    [DllImport("user32.dll")] public static extern IntPtr FindWindow(string c, string n);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool EnumWindows(EnumWindowsProc p, IntPtr l);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr h, System.Text.StringBuilder s, int max);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);

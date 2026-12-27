@@ -1226,7 +1226,11 @@ mod tests {
             ..old.clone()
         };
         let merged = config::apply_server_settings(&old, imported);
-        crate::settings_controller::apply_imported_config(&w, &shared, merged);
+        assert!(
+            crate::settings_import_export::commit_import(&shared, &old, merged, |_| Ok(()))
+                .unwrap()
+        );
+        crate::settings_controller::refresh_imported_settings(&w, &shared, &old);
         finish(
             &w,
             &shared,

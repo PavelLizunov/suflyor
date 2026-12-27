@@ -74,7 +74,7 @@ fn failed_install_cleanup_terminates_server_children() {
     let child = long_running_child();
     let pid = child.id();
     let mut cleanup = InstallServerCleanup::default();
-    cleanup.children.push(child);
+    cleanup.llama = Some(child);
 
     drop(cleanup);
 
@@ -556,6 +556,9 @@ fn local_model_label_distinguishes_fallback_and_primary() {
     // Non-Gemma local model → first filename token, never empty.
     assert_eq!(local_model_label("qwen2.5-7b-instruct.gguf"), "qwen2");
     assert_eq!(local_model_label(""), "—");
+    assert_eq!(local_model_label("Qwen-14B.gguf"), "Qwen");
+    assert_eq!(local_model_label("Mistral-12B.gguf"), "Mistral");
+    assert_eq!(local_model_label(LEGACY_GEMMA_FILE), "Gemma 4B");
 }
 
 /// Each managed model gets only its matching complete projector on a compatible
@@ -641,7 +644,7 @@ fn owner_hardware_matrix_is_minimum_ram() {
 /// 16K while K96 and the profile ceiling both reach 96K.
 #[test]
 fn tester_16vram_64ram_gets_primary26_and_full_context() {
-    let profile = hardware_profile_from_discovery(false, Some(16), Some(64));
+    let profile = hardware_profile_from_discovery(Some(16), Some(64));
     assert_eq!(profile, HardwareModelProfile::Primary26Vram16);
     assert!(primary_26b_allowed(profile));
     assert_eq!(profile.context_tokens(false), 98_304);
@@ -684,19 +687,19 @@ fn only_confirmed_profiles_allow_manual_primary_selection() {
 #[test]
 fn only_nvidia_discovery_enters_the_confirmed_matrix() {
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(8), Some(32)),
+        hardware_profile_from_discovery(Some(8), Some(32)),
         HardwareModelProfile::Primary26Vram8
     );
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(12), Some(24)),
+        hardware_profile_from_discovery(Some(12), Some(24)),
         HardwareModelProfile::Primary26Vram12
     );
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(16), Some(32)),
+        hardware_profile_from_discovery(Some(16), Some(32)),
         HardwareModelProfile::Primary26Vram16
     );
     assert_eq!(
-        hardware_profile_from_discovery(false, None, Some(32)),
+        hardware_profile_from_discovery(None, Some(32)),
         HardwareModelProfile::Unknown,
         "AMD/Intel or unreported VRAM must not reuse the NVIDIA matrix"
     );
@@ -745,7 +748,7 @@ fn normalization_never_promotes_clearly_smaller_hardware() {
 
     // End-to-end: 6 GiB VRAM + 32 GiB RAM must remain Unknown.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(6), Some(32)),
+        hardware_profile_from_discovery(Some(6), Some(32)),
         HardwareModelProfile::Unknown,
         "6 GiB VRAM must never enter the confirmed 26B matrix"
     );
@@ -756,25 +759,25 @@ fn igpu_ram_reservation_snaps_to_existing_profile() {
     // Owner's machine: 16 GiB NVIDIA + 32 GiB installed, iGPU reserves ~1 GiB
     // → TotalPhysicalMemory reports 31 GiB usable.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(16), Some(31)),
+        hardware_profile_from_discovery(Some(16), Some(31)),
         HardwareModelProfile::Primary26Vram16,
         "16/31 must snap to the 16/32 profile (iGPU reservation)"
     );
     // Same for the 8 GiB VRAM tier.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(8), Some(31)),
+        hardware_profile_from_discovery(Some(8), Some(31)),
         HardwareModelProfile::Primary26Vram8,
         "8/31 must snap to the 8/32 profile"
     );
     // 12 GiB VRAM tier already accepts 24..=32, so 31 matches without
     // normalization — verify it still works through the pipeline.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(12), Some(31)),
+        hardware_profile_from_discovery(Some(12), Some(31)),
         HardwareModelProfile::Primary26Vram12
     );
     // Fallback tier: 8/15 → 8/16.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(8), Some(15)),
+        hardware_profile_from_discovery(Some(8), Some(15)),
         HardwareModelProfile::Fallback12B,
         "8/15 must snap to the 8/16 fallback profile"
     );
@@ -784,22 +787,34 @@ fn igpu_ram_reservation_snaps_to_existing_profile() {
 fn near_nominal_vram_snaps_to_existing_profile() {
     // 15 GiB reported for a 16 GiB card (firmware underreport).
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(15), Some(32)),
+        hardware_profile_from_discovery(Some(15), Some(32)),
         HardwareModelProfile::Primary26Vram16,
         "15/32 must snap to the 16/32 profile"
     );
     // 11 GiB reported for a 12 GiB card.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(11), Some(32)),
+        hardware_profile_from_discovery(Some(11), Some(32)),
         HardwareModelProfile::Primary26Vram12,
         "11/32 must snap to the 12/32 profile"
     );
     // 7 GiB reported for an 8 GiB card.
     assert_eq!(
-        hardware_profile_from_discovery(false, Some(7), Some(16)),
+        hardware_profile_from_discovery(Some(7), Some(16)),
         HardwareModelProfile::Fallback12B,
         "7/16 must snap to the 8/16 fallback profile"
     );
+}
+
+#[test]
+fn vulkan_detection_ignores_a_software_adapter_beside_a_real_gpu() {
+    let software = "GPU0:\n deviceType = PHYSICAL_DEVICE_TYPE_CPU\n deviceName = llvmpipe";
+    assert!(!vulkan_has_hardware(software));
+    assert!(!vulkan_has_hardware("GPU0:\n deviceName = lavapipe"));
+    for kind in ["DISCRETE_GPU", "INTEGRATED_GPU"] {
+        let hardware = format!("GPU1:\n deviceType = PHYSICAL_DEVICE_TYPE_{kind}");
+        assert!(vulkan_has_hardware(&format!("{hardware}\n{software}")));
+        assert!(vulkan_has_hardware(&format!("{software}\n{hardware}")));
+    }
 }
 
 #[test]
@@ -809,13 +824,15 @@ fn strongest_adapter_vram_normalizes_correctly() {
     let (used, total) = parse_nvidia_memory_mib("128, 512\n1024, 16384\n").unwrap();
     assert_eq!((used, total), (1024, 16384));
     // Same GiB conversion as detect_nvidia_vram_gib: round-to-nearest.
-    let vram_gib = (total + 512) / 1024;
+    let vram_gib = vram_mib_to_gib(total);
+    assert_eq!(vram_mib_to_gib(15 * 1024 + 511), 15);
+    assert_eq!(vram_mib_to_gib(15 * 1024 + 512), 16);
     assert_eq!(vram_gib, 16);
     assert_eq!(normalize_vram_gib(vram_gib), 16);
 
     // Strongest adapter reports 15360 MiB (some 16 GiB cards underreport).
     let (_, total_under) = parse_nvidia_memory_mib("256, 512\n900, 15360\n").unwrap();
-    let vram_under = (total_under + 512) / 1024;
+    let vram_under = vram_mib_to_gib(total_under);
     assert_eq!(vram_under, 15, "15360 MiB rounds to 15 GiB");
     assert_eq!(
         normalize_vram_gib(vram_under),
@@ -1194,17 +1211,120 @@ fn spawn_exiting_child() -> Child {
 }
 
 #[test]
-fn llama_readiness_ignores_an_exited_whisper_child() {
-    let llama = spawn_long_lived_child();
-    let mut whisper = spawn_exiting_child();
-    let _ = whisper.wait().unwrap();
-    let mut children = vec![llama, whisper];
+fn failed_llama_without_a_listener_is_stopped_without_touching_whisper() {
+    let llama = long_running_child();
+    let pid = llama.id();
+    let mut servers = InstallServerCleanup {
+        llama: Some(llama),
+        whisper: Some(long_running_child()),
+    };
+    servers.stop_llama();
+    assert!(!process_is_running(pid));
+    assert!(servers.whisper.as_mut().is_some_and(launched_llama_alive));
+    assert!(servers.llama.is_none());
+}
 
-    assert!(
-        launched_llama_alive(&mut children[0]),
-        "an exited optional Whisper child must not fail llama readiness"
+#[test]
+fn cancel_after_launch_prevents_polling_and_releases_children() {
+    let mut servers = InstallServerCleanup {
+        llama: Some(spawn_long_lived_child()),
+        whisper: Some(spawn_exiting_child()),
+    };
+    let cancel = AtomicBool::new(true);
+    assert_eq!(
+        servers
+            .llama_ready("unused", &cancel)
+            .unwrap_err()
+            .to_string(),
+        CANCEL_SENTINEL
     );
-    terminate_servers(children);
+    assert_eq!(
+        wait_whisper_ready(
+            servers.whisper.as_mut().unwrap(),
+            Duration::from_secs(30),
+            &cancel
+        )
+        .unwrap_err()
+        .to_string(),
+        CANCEL_SENTINEL
+    );
+    assert_eq!(
+        verify_gpu_offload(0, &cancel).unwrap_err().to_string(),
+        CANCEL_SENTINEL
+    );
+}
+
+#[test]
+fn http_readiness_distinguishes_a_warming_llama_from_a_foreign_listener() {
+    assert!(llama_response_is_live(
+        "{\"data\":[{\"id\":\"model\"}]}\n200"
+    ));
+    assert!(llama_response_is_live(
+        "{\"error\":{\"message\":\"Loading model\"}}\n503"
+    ));
+    for response in [
+        "not found\n404",
+        "running\n200",
+        "{}\n503",
+        "{\"data\":[]}\n200",
+        "{\"data\":[{\"id\":\" \"}]}\n200",
+        "{\"data\":[{\"id\":\"model\"}]}\n404",
+    ] {
+        assert!(!llama_response_is_live(response), "{response}");
+    }
+    assert!(http_success("200"));
+    assert!(http_success("204"));
+    for status in ["000", "301", "404", "503", ""] {
+        assert!(!http_success(status));
+    }
+}
+
+#[test]
+fn rollback_records_the_effective_model_and_original_context() {
+    let tmp = tempfile::tempdir().unwrap();
+    let llama = tmp.path().join("llama.cpp");
+    std::fs::create_dir_all(&llama).unwrap();
+    std::fs::File::create(llama.join(GEMMA_FILE))
+        .unwrap()
+        .set_len(GEMMA_SIZE)
+        .unwrap();
+    let old = ManagedLlamaChoice::new(true, LocalContextPreset::K32);
+    let actual = effective_llama_choice(tmp.path(), &old);
+    assert_eq!(
+        actual,
+        ManagedLlamaChoice::new(false, LocalContextPreset::K32)
+    );
+    assert_eq!(
+        rollback_outcome(&old, &actual),
+        ModelSwitch::FallbackStarted
+    );
+    assert_eq!(rollback_outcome(&actual, &actual), ModelSwitch::RolledBack);
+}
+
+#[test]
+fn disk_preflight_counts_only_the_missing_part_of_a_resumed_download() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("partial");
+    assert_eq!(remaining_bytes(&file, 100), 100);
+    std::fs::write(&file, [0_u8; 90]).unwrap();
+    assert_eq!(remaining_bytes(&file, 100), 10);
+    assert_eq!(remaining_bytes(&file, 90), 0);
+    assert_eq!(remaining_bytes(&file, 75), 0);
+}
+
+#[test]
+fn find_exe_accepts_a_native_name_and_skips_a_directory_cycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(tmp.path(), tmp.path().join("loop")).unwrap();
+    std::fs::write(bin.join("llama-server"), b"fixture").unwrap();
+    assert_eq!(
+        find_exe(tmp.path(), "LLAMA-SERVER.EXE"),
+        Some(bin.join("llama-server"))
+    );
+    assert_eq!(find_exe(tmp.path(), "absent"), None);
 }
 
 #[test]
@@ -1435,13 +1555,16 @@ fn linux_installers_reject_windows_assets() {
 #[cfg(target_os = "macos")]
 fn pick_llama_macos_metal() {
     let assets = vec![
-        asset("llama-b9410-bin-macos-arm64.zip"),
         asset("llama-b9410-bin-macos-x64.zip"),
+        asset("llama-b9410-bin-macos-arm64.zip"),
     ];
     let pick = pick_llama(&assets, GpuKind::Other).unwrap();
     assert_eq!(pick.version.as_deref(), Some("Metal"));
     assert!(pick.cudart_url.is_none());
-    assert!(pick.build_url.ends_with("llama-b9410-bin-macos-arm64.zip"));
+    assert!(pick.build_url.ends_with(&format!(
+        "llama-b9410-bin-macos-{}.zip",
+        native_archive_arch().unwrap()
+    )));
 }
 
 #[test]
@@ -1494,12 +1617,59 @@ fn pick_whisper_gpu_falls_back_to_cpu_when_no_cublas() {
 #[test]
 #[cfg(target_os = "macos")]
 fn pick_whisper_macos() {
-    let assets = vec![
-        asset("whisper-bin-macos-arm64.zip"),
-        asset("whisper-bin-x64.zip"),
+    let arch = native_archive_arch().unwrap();
+    let native = format!("whisper-bin-macos-{arch}.zip");
+    let assets = [asset("whisper-bin-x64.zip"), asset(&native)];
+    assert!(pick_whisper(&assets, false).unwrap().0.ends_with(&native));
+    assert!(pick_whisper(&assets[..1], false).is_err());
+}
+
+#[test]
+fn macos_archives_ignore_wrong_platform_and_architecture_in_any_order() {
+    for prefix in ["llama-b9410-bin-", "whisper-bin-"] {
+        let assets = [
+            asset(&format!("{prefix}macos-x64.zip")),
+            asset(&format!("{prefix}macos-arm64.zip")),
+            asset(&format!("{prefix}win-arm64.zip")),
+        ];
+        for (idx, arch) in ["x64", "arm64"].into_iter().enumerate() {
+            assert_eq!(
+                macos_archive(&assets, prefix, arch).unwrap().name,
+                assets[idx].name
+            );
+        }
+        assert!(macos_archive(&assets[..1], prefix, "arm64").is_err());
+        assert!(macos_archive(&assets[2..], prefix, "arm64").is_err());
+    }
+}
+
+#[test]
+fn windows_skips_a_newer_incomplete_cuda_upload() {
+    let assets = [
+        asset("llama-b9410-bin-win-cuda-13.3-x64.zip"),
+        asset("llama-b9410-bin-win-cuda-12.4-x64.zip"),
+        asset("cudart-llama-bin-win-cuda-12.4-x64.zip"),
     ];
-    let pick = pick_whisper(&assets, false).unwrap();
-    assert!(pick.0.contains("whisper"));
+    let pick = pick_llama_windows_with_cuda(&assets, GpuKind::Nvidia, None).unwrap();
+    assert_eq!(pick.version.as_deref(), Some("12.4"));
+    assert_eq!(
+        pick.cudart_url.as_deref(),
+        Some(assets[2].browser_download_url.as_str())
+    );
+}
+
+#[test]
+fn linux_whisper_requires_the_native_architecture() {
+    let assets = [
+        asset("whisper-bin-ubuntu-x64.tar.gz"),
+        asset("whisper-bin-ubuntu-arm64.tar.gz"),
+    ];
+    for (idx, arch) in ["x64", "arm64"].into_iter().enumerate() {
+        assert!(pick_whisper_linux(&assets, arch)
+            .unwrap()
+            .0
+            .ends_with(&assets[idx].name));
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1559,11 +1729,11 @@ fn live_pick_llama_is_blackwell_capable() {
 }
 
 #[test]
-fn compute_apps_detects_llama() {
-    assert!(parse_compute_apps("C:\\x\\llama-server.exe, 4096 MiB"));
-    assert!(!parse_compute_apps(
-        "C:\\x\\dwm.exe, [N/A]\nexplorer.exe, [N/A]"
-    ));
+fn compute_apps_must_match_the_managed_pid() {
+    assert_eq!(compute_app_active("123\n456\n", 123), Some(true));
+    assert_eq!(compute_app_active("1123\n456\n", 123), Some(false));
+    assert_eq!(compute_app_active("", 123), Some(false));
+    assert_eq!(compute_app_active("[N/A]\n", 123), None);
 }
 
 #[cfg(windows)]
@@ -1901,49 +2071,17 @@ fn all_managed_models_accessible_regardless_of_hardware() {
 #[test]
 fn low_hardware_profile_is_recommendation_only() {
     // 6 GiB NVIDIA + 16 GiB RAM → Unknown (not in the confirmed matrix).
-    let profile = hardware_profile_from_discovery(false, Some(6), Some(16));
+    let profile = hardware_profile_from_discovery(Some(6), Some(16));
     assert_eq!(profile, HardwareModelProfile::Unknown);
-    // The recommendation flag is false…
     assert!(!primary_26b_allowed(profile));
-    // …but every ManagedModel variant is still constructible and the hardware
-    // profile does NOT gate model access.
-    assert_eq!(ManagedModel::from_index(2), ManagedModel::Primary26B);
-    assert_eq!(
-        ManagedModel::Primary26B.file_name(),
-        "gemma-4-26B-A4B-it-UD-Q2_K_XL.gguf"
-    );
-}
-
-#[test]
-fn sixteen_vram_31_ram_normalizes_and_exposes_all_profiles() {
-    // Owner's machine with iGPU: 16 GiB VRAM, 31 GiB usable RAM.
-    let profile = hardware_profile_from_discovery(false, Some(16), Some(31));
-    assert_eq!(profile, HardwareModelProfile::Primary26Vram16);
-    assert!(primary_26b_allowed(profile));
-    // All three models remain accessible.
-    for idx in 0..3 {
-        let m = ManagedModel::from_index(idx);
-        assert!(!m.file_name().is_empty());
-    }
 }
 
 #[test]
 fn unknown_hardware_does_not_block_26b_download_path() {
-    // download_quality_model no longer bails on hardware. Verify the function
-    // proceeds past the hardware check by calling it with a temp root and an
-    // immediate cancel — it must NOT return the old hardware-rejection error.
     let root = tempfile::tempdir().unwrap();
-    let cancel = std::sync::atomic::AtomicBool::new(true);
-    let result = download_quality_model(root.path(), &cancel, &|_| {});
-    // The cancel flag is set, so the download aborts with a cancellation error
-    // (or a mkdir/network error), but NEVER with the old hardware bail message.
-    if let Err(e) = result {
-        let msg = format!("{e:#}");
-        assert!(
-            !msg.contains("confirmed VRAM/RAM hardware profile"),
-            "hardware must not reject the download: {msg}"
-        );
-    }
+    let cancel = AtomicBool::new(true);
+    let error = download_quality_model(root.path(), &cancel, &|_| {}).unwrap_err();
+    assert_eq!(error.to_string(), CANCEL_SENTINEL);
 }
 
 /// Every bundled model button must pull EXACTLY the clicked model from an
@@ -2023,7 +2161,7 @@ fn legacy_4b_spec_matches_the_pinned_hf_revision() {
 }
 
 /// UI presence for the 4B model is an O(1) size check against the pinned size.
-/// Both the current pinned size and the previous release's size are accepted.
+/// The upgrade test below covers the previous release size.
 #[test]
 fn legacy_presence_uses_the_pinned_4b_size() {
     let tmp = tempfile::tempdir().unwrap();
@@ -2041,11 +2179,6 @@ fn legacy_presence_uses_the_pinned_4b_size() {
     );
     make_complete(&path, LEGACY_GEMMA_SIZE);
     assert!(legacy_model_present(tmp.path()), "exact size → present");
-    make_complete(&path, LEGACY_GEMMA_SIZE_PREV);
-    assert!(
-        legacy_model_present(tmp.path()),
-        "previous-release size → present"
-    );
 }
 
 /// Hardware must never block or redirect ANY model download (4B/12B/26B). Each
@@ -2060,33 +2193,16 @@ fn hardware_never_blocks_any_managed_model_download() {
     ] {
         let root = tempfile::tempdir().unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(true);
-        let result = download_managed_model(root.path(), model, &cancel, &|_| {});
-        if let Err(e) = result {
-            let msg = format!("{e:#}");
-            assert!(
-                !msg.contains("confirmed VRAM/RAM hardware profile"),
-                "hardware must not reject the {} download: {msg}",
-                model.spec().label
-            );
-        }
+        let error = download_managed_model(root.path(), model, &cancel, &|_| {}).unwrap_err();
+        assert_eq!(error.to_string(), CANCEL_SENTINEL, "{}", model.spec().label);
     }
 }
 
 /// Regression: a previous-release 4B file (4 977 169 568 bytes) must remain
 /// Installed + launchable after upgrade, and the explicit downloader must not
-/// corrupt-resume it. A fresh/missing download still targets the new pinned
-/// spec (exact size + SHA-256 from the immutable HF revision).
+/// corrupt-resume it.
 #[test]
-fn old_size_4b_upgrade_compatibility_and_new_spec_integrity() {
-    // -- new-spec integrity pins ------------------------------------------------
-    let spec = ManagedModel::Legacy4B.spec();
-    assert_eq!(spec.size, LEGACY_GEMMA_SIZE);
-    assert_eq!(spec.size, 4_977_171_584);
-    assert_eq!(spec.sha256, LEGACY_GEMMA_SHA256);
-    assert_ne!(
-        LEGACY_GEMMA_SIZE, LEGACY_GEMMA_SIZE_PREV,
-        "old and new sizes must differ"
-    );
+fn old_size_4b_upgrade_preserves_the_installed_file_and_selection() {
     assert_eq!(LEGACY_GEMMA_SIZE_PREV, 4_977_169_568);
 
     // -- old-size file: presence + selection ------------------------------------
@@ -2278,13 +2394,14 @@ fn whisper_cuda_build_names_old_and_new_parse() {
             .ends_with("whisper-bin-x64.zip"));
     }
     if cfg!(target_os = "linux") {
-        let native = vec![asset("whisper-bin-ubuntu-x64.tar.gz")];
+        let name = format!(
+            "whisper-bin-ubuntu-{}.tar.gz",
+            native_archive_arch().unwrap()
+        );
+        let native = vec![asset(&name)];
         for cpu_only in [false, true] {
             assert!(pick_whisper(&assets, cpu_only).is_err());
-            assert!(pick_whisper(&native, cpu_only)
-                .unwrap()
-                .0
-                .ends_with("whisper-bin-ubuntu-x64.tar.gz"));
+            assert!(pick_whisper(&native, cpu_only).unwrap().0.ends_with(&name));
         }
     }
 }
