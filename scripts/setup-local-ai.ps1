@@ -62,20 +62,81 @@ function Write-Step($msg) { Write-Host "`n=== $msg ===" -ForegroundColor Cyan }
 # known size. GitHub release zips use a normal CDN and need no looping.
 function Save-Model([string]$Url, [string]$Out, [long]$ExpectedSize) {
     for ($i = 0; $i -lt 60; $i++) {
-        $cur = if (Test-Path $Out) { (Get-Item $Out).Length } else { 0 }
-        if ($cur -ge $ExpectedSize) { break }
+        $cur = if (Test-Path -LiteralPath $Out) { (Get-Item -LiteralPath $Out).Length } else { 0 }
+        if ($cur -gt $ExpectedSize) { throw "Model is larger than expected. Check $Out ($cur / $ExpectedSize)" }
+        if ($cur -eq $ExpectedSize) { break }
         Write-Host ("  {0:N0} / {1:N0} bytes ({2:N1}%) - fetching..." -f $cur, $ExpectedSize, ($cur / $ExpectedSize * 100))
-        & curl.exe -L --retry 10 --retry-all-errors --retry-delay 2 -C - -o $Out $Url
+        & curl.exe --fail -L --retry 10 --retry-all-errors --retry-delay 2 -C - -o $Out $Url
     }
-    $cur = if (Test-Path $Out) { (Get-Item $Out).Length } else { 0 }
-    if ($cur -lt $ExpectedSize) { throw "download incomplete: $Out ($cur / $ExpectedSize)" }
+    $cur = if (Test-Path -LiteralPath $Out) { (Get-Item -LiteralPath $Out).Length } else { 0 }
+    if ($cur -ne $ExpectedSize) { throw "unexpected model size: $Out ($cur / $ExpectedSize)" }
     Write-Host ("  OK {0:N0} bytes" -f $cur) -ForegroundColor Green
 }
 
-# Download a small file (vocab/json) with retries.
-function Save-Small([string]$Url, [string]$Out) {
-    & curl.exe -sL --retry 8 --retry-all-errors --retry-delay 2 -o $Out $Url
-    if (-not (Test-Path $Out) -or (Get-Item $Out).Length -eq 0) { throw "download failed: $Out" }
+function Assert-GigaamVocab([string]$Path) {
+    $lines = [IO.File]::ReadAllLines($Path)
+    if ($lines.Length -lt 250 -or -not $lines[0].StartsWith('<unk>')) {
+        throw "Invalid GigaAM vocabulary. Check $Path"
+    }
+}
+
+function Install-GigaamVocab([string]$Out) {
+    if ((Test-Path -LiteralPath $Out) -and (Get-Item -LiteralPath $Out).Length) {
+        # Never overwrite an existing custom vocabulary.
+        Assert-GigaamVocab $Out
+        return
+    }
+    $bundled = Join-Path $PSScriptRoot '..\overlay-backend\assets\gigaam-v3-vocab.txt'
+    $temp = "$Out.$([guid]::NewGuid().ToString('N')).tmp"
+    try {
+        if (Test-Path -LiteralPath $bundled -PathType Leaf) {
+            Copy-Item -LiteralPath $bundled -Destination $temp
+        } else {
+            & curl.exe --fail -sSL --retry 8 --retry-all-errors --retry-delay 2 -o $temp $GIGAAM_VOCAB_URL
+            if ($LASTEXITCODE -ne 0) { throw 'GigaAM vocabulary download failed' }
+        }
+        Assert-GigaamVocab $temp
+        Move-Item -LiteralPath $temp -Destination $Out -Force
+    } finally {
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-ListenerOwners([int]$Port) {
+    Get-NetTCPConnection -State Listen -ErrorAction Stop |
+        Where-Object { $_.LocalPort -eq $Port -and $_.LocalAddress -in @('127.0.0.1','0.0.0.0','::') } |
+        Select-Object -ExpandProperty OwningProcess -Unique
+}
+
+function Start-LocalServer([string]$Exe, [int]$Port, [string[]]$Arguments) {
+    if (-not $Exe) { throw "Server executable for port $Port not found" }
+    $owners = @(Get-ListenerOwners $Port)
+    if ($owners.Count) {
+        $existing = Get-Process -Id $owners[0] -ErrorAction Stop
+        if ($owners.Count -eq 1 -and $existing.Path -eq $Exe) {
+            $command = (Get-CimInstance Win32_Process -Filter "ProcessId = $($existing.Id)").CommandLine
+            if ($command -and $command.EndsWith(" " + ($Arguments -join ' '))) {
+                Write-Host "  Server already listening on port $Port with these settings."
+                return $existing
+            }
+        }
+        throw "Port $Port is in use. Stop the existing server before changing settings."
+    }
+    $server = Start-Process -FilePath $Exe -WindowStyle Hidden -ArgumentList $Arguments -PassThru
+    $deadline = [DateTime]::UtcNow.AddMinutes(2)
+    try {
+        do {
+            if ($server.HasExited) { throw "Server exited before listening on port $Port" }
+            $owners = @(Get-ListenerOwners $Port)
+            if ($owners.Count -eq 1 -and $owners[0] -eq $server.Id) { return $server }
+            if ($owners.Count) { throw "Another process acquired port $Port" }
+            Start-Sleep -Milliseconds 500
+        } while ([DateTime]::UtcNow -lt $deadline)
+        throw "Server did not start listening on port $Port"
+    } catch {
+        if (-not $server.HasExited) { Stop-Process -InputObject $server -Force -ErrorAction SilentlyContinue }
+        throw
+    }
 }
 
 # Pick a release asset URL by regex from a GitHub repo's latest release.
@@ -139,6 +200,7 @@ function Get-WhisperCublas([string]$Repo) {
 }
 
 New-Item -ItemType Directory -Force $Root | Out-Null
+$Root = (Get-Item -LiteralPath $Root).FullName
 $llamaDir   = Join-Path $Root 'llama.cpp'
 $whisperDir = Join-Path $Root 'whisper.cpp'
 $gigaamDir  = Join-Path $Root 'gigaam-v3'
@@ -195,7 +257,7 @@ if (-not $SkipGigaam) {
     Write-Step 'GigaAM-v3 (Russian STT, runs in-process in the app)'
     New-Item -ItemType Directory -Force $gigaamDir | Out-Null
     Save-Model $GIGAAM_MODEL_URL (Join-Path $gigaamDir 'model.int8.onnx') $GIGAAM_MODEL_SIZE
-    Save-Small $GIGAAM_VOCAB_URL (Join-Path $gigaamDir 'vocab.txt')
+    Install-GigaamVocab (Join-Path $gigaamDir 'vocab.txt')
     Write-Host '  GigaAM model.int8.onnx + vocab.txt ready' -ForegroundColor Green
 }
 
@@ -205,24 +267,24 @@ if (-not $NoLaunch) {
         Write-Step 'Starting llama-server on :8080'
         $srv = Get-ChildItem $llamaDir -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
         $ngl = if ($hasNvidia) { '99' } else { '0' }
-        Start-Process -FilePath $srv.FullName -WindowStyle Hidden -ArgumentList @(
-            '-m', (Join-Path $llamaDir $GEMMA_FILE), '--host', '127.0.0.1', '--port', '8080',
+        $llama = Start-LocalServer $srv.FullName 8080 @(
+            '-m', ('"{0}"' -f $gemmaPath), '--host', '127.0.0.1', '--port', '8080',
             '-ngl', $ngl, '-c', '8192', '--jinja')
-        Write-Host '  llama-server launching (model load takes a few seconds)'
+        Write-Host '  llama-server listening on :8080'
         if ($hasNvidia) {
             # Verify the GPU is ACTUALLY used. A CUDA build too old for the
             # driver/arch loads fine but offloads 0 layers -> silent CPU. Poll
             # nvidia-smi until llama-server shows up as a compute app (or give up).
             Write-Host '  checking GPU offload (up to ~30s)...'
             $apps = $null
-            $onGpu = $false
+            $line = $null
             foreach ($try in 1..6) {
                 Start-Sleep -Seconds 5
-                $apps = & nvidia-smi --query-compute-apps=process_name,used_memory --format=csv,noheader 2>$null
-                if ($apps | Select-String -SimpleMatch 'llama-server') { $onGpu = $true; break }
+                $apps = & nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>$null
+                $line = $apps | Where-Object { $_ -match "^\s*$($llama.Id)," } | Select-Object -First 1
+                if ($line) { break }
             }
-            if ($onGpu) {
-                $line = ($apps | Select-String -SimpleMatch 'llama-server' | Select-Object -First 1).ToString().Trim()
+            if ($line) {
                 Write-Host ("  LLM compute: GPU  (CUDA {0}; {1})" -f $CudaVer, $line) -ForegroundColor Green
             } else {
                 Write-Host ("  LLM compute: CPU  -- GPU offload NOT detected with CUDA {0}." -f $CudaVer) -ForegroundColor Yellow
@@ -235,10 +297,10 @@ if (-not $NoLaunch) {
     if (-not $SkipWhisper) {
         Write-Step 'Starting whisper-server on :8081'
         $wsrv = Get-ChildItem $whisperDir -Recurse -Filter 'whisper-server.exe' | Select-Object -First 1
-        Start-Process -FilePath $wsrv.FullName -WindowStyle Hidden -ArgumentList @(
-            '-m', (Join-Path $whisperDir $WHISPER_FILE), '--host', '127.0.0.1', '--port', '8081',
+        $null = Start-LocalServer $wsrv.FullName 8081 @(
+            '-m', ('"{0}"' -f (Join-Path $whisperDir $WHISPER_FILE)), '--host', '127.0.0.1', '--port', '8081',
             '--inference-path', '/v1/audio/transcriptions')
-        Write-Host '  whisper-server launching'
+        Write-Host '  whisper-server listening on :8081'
     }
 }
 
@@ -250,5 +312,5 @@ Write-Host @"
   STT tab   -> Local GigaAM-v3        dir: $gigaamDir   (best Russian, in-process)
 
   Tip: the bar's active-stack readout shows 'local: ... - ...' when nothing leaves your PC.
-  Re-run this script anytime to (re)start the servers; downloads resume / skip if present.
+  Re-running reuses matching servers. Stop them first to change their settings.
 "@ -ForegroundColor Green

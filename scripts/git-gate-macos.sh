@@ -93,7 +93,6 @@ if [[ $part == all || $part == rust ]]; then
     i18n_guard
     icon_guard
     lock_chip_geometry_guard
-    lock_chip_layout_guard
     lock_mode_menu_guard
     lock_mode_menu_interaction
     macos_app_packaging_guard

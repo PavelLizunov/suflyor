@@ -13,7 +13,6 @@ public class MouseSim {
     [DllImport("user32.dll")] public static extern void mouse_event(uint dwFlags, uint dx, uint dy, uint dwData, IntPtr dwExtraInfo);
     public const uint LEFTDOWN = 0x0002;
     public const uint LEFTUP = 0x0004;
-    public const uint MOVE = 0x0001;
 }
 "@
 [MouseSim]::SetCursorPos($X, $Y)

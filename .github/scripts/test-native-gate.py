@@ -83,7 +83,7 @@ class NativeGateTests(unittest.TestCase):
         return [line.partition(" ")[2] if line != "stage" else line for line in lines]
 
     def test_selected_tests_build_once_before_directml(self):
-        for path, units in [("ui/example.slint", False), ("src/lib.rs", True)]:
+        for path, units in [("ui/example.slint", False), ("build.rs", True), ("src/lib.rs", True)]:
             with self.subTest(path=path):
                 self.stage("slint-experiment/" + path)
                 fmt, check, build, stage, run = self.trace_checks(GATE.name, ("1", "2") if units else None)
@@ -92,7 +92,7 @@ class NativeGateTests(unittest.TestCase):
                 self.assertEqual(build, run + " --no-run")
                 self.assertTrue(run.startswith("test --locked "))
                 self.assertEqual("--lib --bin overlay-host" in run, units)
-                self.assertEqual(run.count("--test "), 19)
+                self.assertEqual(run.count("--test "), 18)
 
     def test_failed_build_stops_before_staging(self):
         self.stage("slint-experiment/src/lib.rs")
@@ -129,6 +129,43 @@ class NativeGateTests(unittest.TestCase):
         self.stage("README.md")
         self.stage("overlay-backend/src/lib.rs")
         self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("-ListOnly"))
+
+    def test_utf8_paths_in_staged_and_untracked_changes(self):
+        self.stage("overlay-backend/src/словарь.rs")
+        self.assertIn("crates=overlay-backend", self.gate("-ListOnly"))
+        path = self.root / "slint-experiment/ui/окно.slint"
+        path.parent.mkdir(parents=True)
+        path.touch()
+        result = self.inspect("manual", "-Base", "HEAD")
+        self.assertIn("files=2 crates=overlay-backend,slint-experiment", result)
+
+    def inspect(self, stage, *args):
+        return subprocess.run(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             str(self.root / "scripts" / GATE.name), stage, "-ListOnly", *args], cwd=self.root,
+            check=True, capture_output=True, timeout=30).stdout.decode(errors="replace")
+
+    def test_explicit_full_includes_empty_diff(self):
+        self.assertIn("tier=full files=0", self.inspect("push", "-Base", "HEAD", "-Full"))
+        self.assertIn("no changed files", self.inspect("push", "-Base", "HEAD"))
+        (self.root / "scripts/ci.ps1").write_text("Write-Output FULL_FIXTURE\nexit 0\n")
+        output = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+             "scripts/git-gate-native.ps1", "push", "-Base", "HEAD", "-Full"],
+            cwd=self.root, timeout=30)
+        self.assertIn(b"FULL_FIXTURE", output)
+
+    def test_push_from_remote_tip_includes_the_whole_range(self):
+        for path in ["overlay-backend/src/lib.rs", "README.md"]:
+            self.stage(path)
+            self.git("-c", "user.name=Gate", "-c", "user.email=gate@example.invalid",
+                     "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+        tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        result = self.inspect("push", "-Base", "HEAD~2", "-PushTip", tip)
+        self.assertIn("files=2 crates=overlay-backend", result)
+        self.assertIn("crates=overlay-backend", self.inspect("push", "-Base", "missing"))
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.inspect("push", "-Base", "HEAD~2", "-PushTip", "0" * 40)
 
 
 if __name__ == "__main__":

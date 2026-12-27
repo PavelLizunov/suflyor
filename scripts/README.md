@@ -62,4 +62,4 @@ powershell -ExecutionPolicy Bypass -File scripts\setup-local-ai.ps1
 - whisper.cpp with Whisper large-v3-turbo: mixed Russian and English STT at `http://127.0.0.1:8081/v1`
 - GigaAM-v3: Russian STT, in-process, no server
 
-Flags: `-Cpu` (force CPU), `-NoLaunch` (download only), `-SkipLlama`, `-SkipWhisper`, `-SkipGigaam`. Re-running resumes partial downloads and skips completed components.
+Flags include `-Cpu` (force CPU), `-NoLaunch` (download only), `-SkipLlama`, `-SkipWhisper` and `-SkipGigaam`. Re-running resumes partial downloads and reuses servers launched with the same settings. Stop an existing server before changing its settings. Setup waits up to two minutes for each new server to listen on its own port.

@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     return Err("Gate 0B is a macOS-only feasibility prototype".into());
 
     #[cfg(target_os = "macos")]
-    run_macos()
+    macos::run()
 }
 
 #[cfg(target_os = "macos")]
@@ -54,9 +54,9 @@ mod macos {
         fn suflyor_gate0b_start_system_audio();
         fn suflyor_gate0b_stop_system_audio();
         fn suflyor_gate0b_capture_screen();
-        fn suflyor_gate0b_open_privacy_settings(section: u32);
+        fn suflyor_gate0b_open_privacy_settings();
         fn suflyor_gate0b_snapshot(snapshot: *mut NativeSnapshot);
-        fn suflyor_gate0b_copy_message(buffer: *mut c_char, capacity: usize);
+        fn suflyor_gate0b_copy_message(buffer: *mut c_char, capacity: usize) -> i32;
         fn suflyor_gate0b_shutdown();
     }
 
@@ -177,16 +177,16 @@ mod macos {
             suflyor_gate0b_stop_system_audio();
         });
         window.on_open_system_settings(|| unsafe {
-            suflyor_gate0b_open_privacy_settings(2);
+            suflyor_gate0b_open_privacy_settings();
         });
         window.on_capture_screen(|| unsafe {
             suflyor_gate0b_capture_screen();
         });
         window.on_open_mic_settings(|| unsafe {
-            suflyor_gate0b_open_privacy_settings(0);
+            suflyor_gate0b_open_privacy_settings();
         });
         window.on_open_screen_settings(|| unsafe {
-            suflyor_gate0b_open_privacy_settings(1);
+            suflyor_gate0b_open_privacy_settings();
         });
         let weak = window.as_weak();
         window.on_refresh(move || {
@@ -252,12 +252,12 @@ mod macos {
         window.set_screen_detail_text(
             "Captures only this app window and retains dimensions, not image data.".into(),
         );
-        window.set_event_text(native_message(snapshot.last_error).into());
+        window.set_event_text(native_message().into());
     }
 
-    fn native_message(last_error: i32) -> String {
+    fn native_message() -> String {
         let mut buffer = [0_i8; 320];
-        unsafe { suflyor_gate0b_copy_message(buffer.as_mut_ptr(), buffer.len()) };
+        let last_error = unsafe { suflyor_gate0b_copy_message(buffer.as_mut_ptr(), buffer.len()) };
         let message = unsafe { CStr::from_ptr(buffer.as_ptr()) }.to_string_lossy();
         if last_error == 0 {
             message.into_owned()
@@ -273,9 +273,4 @@ mod macos {
             "yes"
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn run_macos() -> Result<(), Box<dyn Error>> {
-    macos::run()
 }

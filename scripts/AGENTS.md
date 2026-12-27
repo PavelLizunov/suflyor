@@ -43,13 +43,14 @@ All scripts in `scripts/` are classified below by domain, inspection/execution m
 #### `scripts/git-gate-native.ps1`
 - **Purpose:** Agent-agnostic selective gate invoked by `.githooks/pre-commit`, `.githooks/pre-push`, and manual workflows.
 - **Classification Rules:**
-  - `docs`: Non-executable text/documentation changes (`.md`, `.html`, `.txt`). Runs git diff checks only; no Cargo compilation.
+  - `docs` covers text/documentation changes (`.md`, `.html`, `.txt`) except the three embedded knowledge files. Runs Git diff checks only.
   - `targeted`: Every normal change and every prerelease. Runs checks only for each affected crate/surface; multi-crate or high-risk paths do not auto-escalate.
   - `full`: Selected only by explicit `-Full` while publishing an owner-authorized stable release. Delegates to `scripts/ci.ps1`.
 - **Inspection vs Execution:**
   - `powershell scripts/git-gate-native.ps1 manual -ListOnly` or `classify`: Inspects changed files and outputs the selected tier without triggering syntax checks or Cargo builds.
   - `commit` / `push` / `manual`: Runs `git diff --check`, validates changed PowerShell syntax, then executes the selected formatting/test gate.
 - **Maintenance Guidelines:**
+  - The pre-push hook checks each advertised update against the checked-out commit. Deletions need no build. An update targeting another commit must be verified from its own checkout.
   - Enforces `$env:CARGO_INCREMENTAL = '0'` and `$env:CARGO_BUILD_JOBS = '2'` to prevent disk bloat and OOM conditions during gate execution.
 
 #### `scripts/ci.ps1`

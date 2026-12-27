@@ -8,7 +8,6 @@ public class W {
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int idx);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(POINT p);
-    [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT p);
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L,T,R,B; }
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X,Y; }
 }

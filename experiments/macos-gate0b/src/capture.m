@@ -47,8 +47,8 @@ static NSString *gateMessage;
 static void set_message(NSString *message, int32_t code) {
     [gateMessageLock lock];
     gateMessage = [message copy];
-    [gateMessageLock unlock];
     atomic_store(&gateLastError, code);
+    [gateMessageLock unlock];
     fprintf(stderr, "[gate0b] %s code=%d\n", message.UTF8String, code);
 }
 
@@ -400,7 +400,7 @@ static uint32_t microphone_permission(void) {
         SCContentFilter *filter =
             [[SCContentFilter alloc] initWithDesktopIndependentWindow:target];
         SCStreamConfiguration *configuration = [SCStreamConfiguration new];
-        CGFloat scale = NSScreen.mainScreen.backingScaleFactor;
+        CGFloat scale = filter.pointPixelScale;
         configuration.width = MAX(1, (size_t)llround(target.frame.size.width * scale));
         configuration.height = MAX(1, (size_t)llround(target.frame.size.height * scale));
         configuration.showsCursor = NO;
@@ -489,8 +489,7 @@ void suflyor_gate0b_capture_screen(void) {
     [gateController captureScreen];
 }
 
-void suflyor_gate0b_open_privacy_settings(uint32_t section) {
-    (void)section;
+void suflyor_gate0b_open_privacy_settings(void) {
     NSURL *url = [NSWorkspace.sharedWorkspace
         URLForApplicationWithBundleIdentifier:@"com.apple.systempreferences"];
     if (url == nil) {
@@ -530,9 +529,9 @@ void suflyor_gate0b_snapshot(SuflyorGate0BSnapshot *snapshot) {
     snapshot->system_frames = atomic_load(&gateSystemFrames);
 }
 
-void suflyor_gate0b_copy_message(char *buffer, size_t capacity) {
+int32_t suflyor_gate0b_copy_message(char *buffer, size_t capacity) {
     if (buffer == NULL || capacity == 0) {
-        return;
+        return 0;
     }
     [gateMessageLock lock];
     const char *message = gateMessage.UTF8String;
@@ -540,7 +539,9 @@ void suflyor_gate0b_copy_message(char *buffer, size_t capacity) {
         message = "";
     }
     snprintf(buffer, capacity, "%s", message);
+    int32_t code = atomic_load(&gateLastError);
     [gateMessageLock unlock];
+    return code;
 }
 
 void suflyor_gate0b_shutdown(void) {

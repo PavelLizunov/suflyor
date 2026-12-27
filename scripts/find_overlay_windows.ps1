@@ -1,4 +1,3 @@
-$results = New-Object System.Collections.ArrayList
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -14,9 +13,7 @@ public static class W {
 }
 "@
 
-$pids = (Get-Process overlay-host -ErrorAction SilentlyContinue).Id
-$pids | ForEach-Object { $script:targetPids = @() } -Begin {} -End {}
-$script:targetPids = $pids
+$script:targetPids = (Get-Process overlay-host -ErrorAction SilentlyContinue).Id
 
 $script:found = New-Object System.Collections.ArrayList
 

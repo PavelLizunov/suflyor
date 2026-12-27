@@ -16,7 +16,7 @@ owns_entry() {
 case ${1:-} in
   enable)
     binary=$(realpath -- "${2:?Pass the installed patched Hyprland binary}")
-    [[ -x "$binary" ]] || { printf 'Not executable: %s\n' "$binary" >&2; exit 1; }
+    [[ -f "$binary" && -x "$binary" ]] || { printf 'Not executable: %s\n' "$binary" >&2; exit 1; }
     if [[ -e "$entry" ]] && ! owns_entry; then
       printf 'An unrelated user session override already exists: %s\n' "$entry" >&2
       exit 1
@@ -27,7 +27,7 @@ case ${1:-} in
       printf '#!/usr/bin/env bash\nset -euo pipefail\n'
       printf 'binary=%q\n' "$binary"
       printf 'state=%q\n' "$state"
-      printf 'if [[ -e "$state/disabled" || ! -x "$binary" ]]; then\n'
+      printf 'if [[ -e "$state/disabled" || ! -f "$binary" || ! -x "$binary" ]]; then\n'
       printf '  exec /usr/bin/start-hyprland "$@"\nfi\n'
       printf 'exec /usr/bin/start-hyprland --path "$binary" "$@"\n'
     } > "$launcher"
@@ -54,7 +54,8 @@ case ${1:-} in
     ;;
   status)
     printf 'Next uwsm login: '
-    if owns_entry && [[ ! -e "$state/disabled" ]]; then
+    if owns_entry && [[ ! -e "$state/disabled" && -x "$launcher" && -f "$state/binary" ]] &&
+       IFS= read -r binary < "$state/binary" && [[ -f "$binary" && -x "$binary" ]]; then
       printf 'Suflyor clean capture\n'
     else
       printf 'stock or other configuration\n'

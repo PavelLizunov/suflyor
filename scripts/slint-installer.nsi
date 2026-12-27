@@ -28,6 +28,7 @@ RequestExecutionLevel user
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
 OutFile "..\slint-experiment\target\release\bundle\suflyor-slint-setup.exe"
 InstallDir "${PRODUCT_INSTALL_DIR}"
+InstallDirRegKey HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation"
 ShowInstDetails show
 ShowUnInstDetails show
 
@@ -105,28 +106,38 @@ Function SaveVoice
   ${EndIf}
 FunctionEnd
 
-Section "Main" SEC_MAIN
-  ; Upgrades may race the Tera sidecar draining its last utterance after the
-  ; host exits. Detect only processes whose executable path is exactly inside
-  ; this install directory, ask once, then stop that installed copy. Other
-  ; development/test copies with the same image names are never touched.
+!macro CheckInstalledCopy
+  ; Only a successful check allows replacing or deleting files. The helper
+  ; limits any confirmed stop to processes under this installation directory.
   InitPluginsDir
   SetOutPath "$PLUGINSDIR"
   File /oname=stop-installed-suflyor.ps1 "stop-installed-suflyor.ps1"
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-installed-suflyor.ps1" -InstallDir "$INSTDIR" -CheckOnly'
-  Pop $0
-  Pop $1
-  StrCmp $0 10 0 install_processes_clear
-    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Suflyor is running. Setup must close this installed copy before updating it; the current session and speech will stop. Other copies will not be touched." IDOK install_stop_processes IDCANCEL install_cancelled
-  install_stop_processes:
-    nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-installed-suflyor.ps1" -InstallDir "$INSTDIR"'
+  ; A 32-bit PowerShell cannot resolve the path of a 64-bit host.
+  StrCpy $2 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+  IfFileExists "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" 0 +2
+    StrCpy $2 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+  check_processes:
+    nsExec::ExecToStack '"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-installed-suflyor.ps1" -InstallDir "$INSTDIR" -CheckOnly'
     Pop $0
     Pop $1
-    StrCmp $0 0 install_processes_clear
-    MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Setup could not close the installed Suflyor processes. Close Suflyor manually, then click Retry." IDRETRY install_stop_processes IDCANCEL install_cancelled
-  install_cancelled:
+    StrCmp $0 0 processes_clear
+    StrCmp $0 10 processes_running
+    MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Could not check whether Suflyor is running. Check that Windows PowerShell is available, then retry." /SD IDCANCEL IDRETRY check_processes IDCANCEL processes_cancelled
+  processes_running:
+    MessageBox MB_OKCANCEL|MB_ICONEXCLAMATION "Suflyor is running. Close this installed copy to continue? The current session and speech will stop. Other copies will stay open." /SD IDCANCEL IDCANCEL processes_cancelled
+    nsExec::ExecToStack '"$2" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-installed-suflyor.ps1" -InstallDir "$INSTDIR"'
+    Pop $0
+    Pop $1
+    StrCmp $0 0 processes_clear
+    MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Could not close Suflyor. Close the installed copy manually, then retry." /SD IDCANCEL IDRETRY check_processes
+  processes_cancelled:
+    SetErrorLevel 1
     Abort
-  install_processes_clear:
+  processes_clear:
+!macroend
+
+Section "Main" SEC_MAIN
+  !insertmacro CheckInstalledCopy
   SetOutPath "$INSTDIR"
   File "..\slint-experiment\target\release\${PRODUCT_EXE}"
   ; Read-aloud (TTS) sidecar — a separate process so its neural-TTS onnxruntime
@@ -153,11 +164,9 @@ Section "Main" SEC_MAIN
   ; App icon — used by the Start-menu + Desktop shortcuts and the
   ; Add/Remove Programs entry (the .exe also embeds it via build.rs).
   File "..\slint-experiment\assets\icon.ico"
-  ; Bundle translations directory so @tr() can find .po files at runtime.
-  ; (Slint compiles translations INTO the binary via with_bundled_translations,
-  ; so technically not needed at runtime; included for future runtime-load mode.)
+  ; Translations are compiled into the host. Keep the working directory
+  ; of existing shortcuts and remove legacy .po files on uninstall.
   SetOutPath "$INSTDIR\translations\ru\LC_MESSAGES"
-  File "..\slint-experiment\translations\ru\LC_MESSAGES\slint-replay.po"
 
   ; Start menu shortcut
   CreateDirectory "$SMPROGRAMS\suflyor-slint"
@@ -190,18 +199,28 @@ Section "Main" SEC_MAIN
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayVersion" "${PRODUCT_VERSION}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "Publisher" "${PRODUCT_PUBLISHER}"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "UninstallString" "$\"$INSTDIR\uninstall.exe$\""
-  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation" "$\"$INSTDIR$\""
+  WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "DisplayIcon" "$\"$INSTDIR\icon.ico$\""
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "NoModify" "1"
   WriteRegStr HKCU "${PRODUCT_UNINST_KEY}" "NoRepair" "1"
 SectionEnd
 
 Section "Uninstall"
+  !insertmacro CheckInstalledCopy
+  ; A process can still start after the check. Keep the uninstall entry
+  ; and shortcuts until all shipped binaries have been removed.
+  remove_binaries:
+    ClearErrors
+    Delete "$INSTDIR\${PRODUCT_EXE}"
+    Delete "$INSTDIR\suflyor-tts.exe"
+    Delete "$INSTDIR\suflyor-teratts.exe"
+    Delete "$INSTDIR\DirectML.dll"
+    IfErrors 0 binaries_removed
+    MessageBox MB_RETRYCANCEL|MB_ICONSTOP "Could not remove all Suflyor binaries. Close any running copy, then retry." /SD IDCANCEL IDRETRY remove_binaries
+    SetErrorLevel 1
+    Abort
+  binaries_removed:
   Delete "$INSTDIR\setup-voice.txt"
-  Delete "$INSTDIR\${PRODUCT_EXE}"
-  Delete "$INSTDIR\suflyor-tts.exe"
-  Delete "$INSTDIR\suflyor-teratts.exe"
-  Delete "$INSTDIR\DirectML.dll"
   Delete "$INSTDIR\icon.ico"
   Delete "$INSTDIR\uninstall.exe"
   Delete "$INSTDIR\translations\ru\LC_MESSAGES\slint-replay.po"
