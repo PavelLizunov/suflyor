@@ -1,20 +1,13 @@
 //! Settings → Hermes tab (ТЗ 2026-07-09, `docs/goal-hermes-integration-2026-07-09.md`).
 //!
-//! Two directions:
-//! - **Bridge** (Hermes → suflyor): a loopback `overlay_backend::bridge` server the
-//!   local Hermes agent reads from. Toggle starts/stops it LIVE; port + token are
-//!   editable; a button mints a fresh token. Off by default; no token ⇒ won't start.
-//! - **Hermes API** (suflyor → Hermes): url + key for the agent's OpenAI-compatible
-//!   server, a connection test, and «Подготовить профиль» — a slow agentic call that
-//!   researches a seed line into a new active call-profile (never on the live path).
-//!
-//! The running bridge handle lives in a thread-local (the Settings window is
-//! reused/dropped, the bridge must outlive it) — mirrors `transcript_player`'s
-//! PLAYER slot. `apply_bridge_state` is the single start/stop entry: called at
-//! boot (auto-start when enabled) and by the toggle.
+//! The bridge lets Hermes read from Suflyor. It binds to loopback by
+//! default, or a configured interface, and requires a token. The displayed
+//! token is read-only. Regenerating it restarts a running bridge.
+//! The separate Hermes API handles connection tests and profile preparation.
 
 use super::{ComponentHandle, SettingsWindow, SharedString};
 use overlay_backend::bridge::{self, BridgeHandle};
+use overlay_backend::config::{self, Config, SharedConfig};
 use overlay_backend::hermes_install::{HermesError, PluginInstalled};
 use std::cell::RefCell;
 
@@ -57,6 +50,81 @@ fn bridge_port_error_label(ru: bool) -> &'static str {
         "порт: нужно число 1–65535"
     } else {
         "port: enter a number 1–65535"
+    }
+}
+
+fn save_error(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить настройки Hermes. Проверьте свободное место и повторите попытку."
+    } else {
+        "Could not save Hermes settings. Check free disk space and try again."
+    }
+}
+
+fn save_change(
+    shared: &SharedConfig,
+    edit: impl FnOnce(&mut Config),
+    persist: impl FnOnce(&Config) -> anyhow::Result<()>,
+) -> anyhow::Result<bool> {
+    let mut current = shared.write();
+    let mut next = current.clone();
+    edit(&mut next);
+    if *current == next {
+        return Ok(false);
+    }
+    persist(&next)?;
+    *current = next;
+    Ok(true)
+}
+
+fn bridge_address(host: &str, port: &str) -> Option<(String, u16)> {
+    let port = port.trim().parse::<std::num::NonZeroU16>().ok()?;
+    Some((host.trim().to_owned(), port.get()))
+}
+
+fn save_bridge(w: &SettingsWindow, cfg: &SharedConfig, edit: impl FnOnce(&mut Config)) {
+    let result = save_change(cfg, edit, config::save);
+    let c = cfg.read();
+    let ru = c.ui_is_ru();
+    match result {
+        Err(_) => {
+            w.set_hermes_bridge_enabled(c.hermes_bridge_enabled);
+            w.set_hermes_bridge_status(save_error(ru).into());
+        }
+        Ok(false) => {
+            // The two frontends send one callback per field for a single Save.
+            // The second must not restart the listener or hide a bind error.
+            if w.get_hermes_bridge_status() == bridge_port_error_label(ru) {
+                w.set_hermes_bridge_status(
+                    current_bridge_status(&c.hermes_bridge_host, c.hermes_bridge_port, ru).into(),
+                );
+            }
+        }
+        Ok(true) => {
+            w.set_hermes_bridge_remote(!bridge::is_loopback_host(&c.hermes_bridge_host));
+            w.set_hermes_bridge_token(c.hermes_bridge_token.as_str().into());
+            drop(c);
+            w.invoke_backup_status_requested();
+            w.set_hermes_bridge_status(apply_bridge_state(cfg).into());
+        }
+    }
+}
+
+fn same_api(c: &Config, url: &str, key: &str) -> bool {
+    c.hermes_api_url == url && c.hermes_api_key == key
+}
+
+fn finish_api_test(w: &SettingsWindow, c: &Config, url: &str, key: &str, msg: String) {
+    if w.get_hermes_api_test_result().is_empty() {
+        return;
+    }
+    if same_api(c, url, key)
+        && w.get_hermes_api_url().trim() == url
+        && w.get_hermes_api_key().trim() == key
+    {
+        w.set_hermes_api_test_result(msg.into());
+    } else {
+        w.set_hermes_api_test_result(SharedString::default());
     }
 }
 
@@ -139,12 +207,15 @@ pub(crate) fn apply_bridge_state(cfg: &overlay_backend::config::SharedConfig) ->
             h.stop();
         }
     });
-    let (enabled, ru) = {
+    let (enabled, port, ru) = {
         let c = cfg.read();
-        (c.hermes_bridge_enabled, c.ui_language == "ru")
+        (c.hermes_bridge_enabled, c.hermes_bridge_port, c.ui_is_ru())
     };
     if !enabled {
         return bridge_status_label(false, "", 0, ru);
+    }
+    if port == 0 {
+        return bridge_port_error_label(ru).into();
     }
     match bridge::start(cfg.clone()) {
         Ok(handle) => {
@@ -189,72 +260,53 @@ pub(crate) fn wire_hermes_settings(
     };
     win.set_hermes_bridge_status(SharedString::from(current_bridge_status(&host, port, ru)));
 
-    // -- toggle: persist + start/stop live --
     {
-        let cfg_c = cfg.clone();
+        let cfg = cfg.clone();
         let weak = win.as_weak();
         win.on_hermes_bridge_toggled(move |on| {
-            {
-                let mut c = cfg_c.write();
+            let Some(w) = weak.upgrade() else { return };
+            save_bridge(&w, &cfg, |c| {
                 c.hermes_bridge_enabled = on;
-                // Minting on first enable saves a click: a blank token would just
-                // refuse to start.
                 if on && c.hermes_bridge_token.trim().is_empty() {
                     c.hermes_bridge_token = bridge::generate_token();
                 }
-                let _ = overlay_backend::config::save(&c);
-            }
-            let status = apply_bridge_state(&cfg_c);
-            if let Some(w) = weak.upgrade() {
-                w.set_hermes_bridge_token(SharedString::from(
-                    cfg_c.read().hermes_bridge_token.clone(),
-                ));
-                w.set_hermes_bridge_status(SharedString::from(status));
-            }
+            });
         });
     }
 
-    // -- port save (re-applies the bridge if running) --
-    {
-        let cfg_c = cfg.clone();
+    // Both callbacks validate and persist the pair, including for a caller
+    // that updates only one field. Invalid ports never apply a new host.
+    let save_address = |is_port: bool| {
+        let cfg = cfg.clone();
         let weak = win.as_weak();
-        win.on_hermes_bridge_port_save(move |txt| {
-            let Ok(port) = txt.trim().parse::<u16>() else {
-                if let Some(w) = weak.upgrade() {
-                    w.set_hermes_bridge_status(SharedString::from(bridge_port_error_label(
-                        cfg_c.read().ui_language == "ru",
-                    )));
-                }
+        move |value: SharedString| {
+            let Some(w) = weak.upgrade() else { return };
+            let (host, port) = if is_port {
+                (w.get_hermes_bridge_host(), value)
+            } else {
+                (value, w.get_hermes_bridge_port())
+            };
+            let Some((host, port)) = bridge_address(&host, &port) else {
+                w.set_hermes_bridge_status(bridge_port_error_label(cfg.read().ui_is_ru()).into());
                 return;
             };
-            {
-                let mut c = cfg_c.write();
+            save_bridge(&w, &cfg, |c| {
+                c.hermes_bridge_host = host;
                 c.hermes_bridge_port = port;
-                let _ = overlay_backend::config::save(&c);
-            }
-            let status = apply_bridge_state(&cfg_c);
-            if let Some(w) = weak.upgrade() {
-                w.set_hermes_bridge_status(SharedString::from(status));
-            }
-        });
-    }
+            });
+        }
+    };
+    win.on_hermes_bridge_host_save(save_address(false));
+    win.on_hermes_bridge_port_save(save_address(true));
 
-    // -- regenerate token (re-applies if running) --
     {
-        let cfg_c = cfg.clone();
+        let cfg = cfg.clone();
         let weak = win.as_weak();
         win.on_hermes_bridge_regen_token(move || {
-            let token = bridge::generate_token();
-            {
-                let mut c = cfg_c.write();
-                c.hermes_bridge_token = token.clone();
-                let _ = overlay_backend::config::save(&c);
-            }
-            let status = apply_bridge_state(&cfg_c);
-            if let Some(w) = weak.upgrade() {
-                w.set_hermes_bridge_token(SharedString::from(token));
-                w.set_hermes_bridge_status(SharedString::from(status));
-            }
+            let Some(w) = weak.upgrade() else { return };
+            save_bridge(&w, &cfg, |c| {
+                c.hermes_bridge_token = bridge::generate_token()
+            });
         });
     }
 
@@ -271,14 +323,32 @@ pub(crate) fn wire_hermes_settings(
             } else {
                 "Installing…"
             }));
-            // The .env write needs a real token — mint on first use, exactly
-            // like the enable-toggle does.
-            let (host, port, token, bridge_on) = {
-                let mut c = cfg_c.write();
-                if c.hermes_bridge_token.trim().is_empty() {
-                    c.hermes_bridge_token = bridge::generate_token();
-                    let _ = overlay_backend::config::save(&c);
+            if cfg_c.read().hermes_bridge_port == 0 {
+                w.set_hermes_plugin_install_status(bridge_port_error_label(ru).into());
+                return;
+            }
+            // Do not publish a token to the plugin if Suflyor cannot save it.
+            match save_change(
+                &cfg_c,
+                |c| {
+                    if c.hermes_bridge_token.trim().is_empty() {
+                        c.hermes_bridge_token = bridge::generate_token();
+                    }
+                },
+                config::save,
+            ) {
+                Err(_) => {
+                    w.set_hermes_plugin_install_status(save_error(ru).into());
+                    return;
                 }
+                Ok(true) => {
+                    w.invoke_backup_status_requested();
+                    w.set_hermes_bridge_status(apply_bridge_state(&cfg_c).into());
+                }
+                Ok(false) => {}
+            }
+            let (host, port, token, bridge_on) = {
+                let c = cfg_c.read();
                 (
                     c.hermes_bridge_host.clone(),
                     c.hermes_bridge_port,
@@ -303,42 +373,38 @@ pub(crate) fn wire_hermes_settings(
         });
     }
 
-    // -- bind host save (re-applies the bridge if running; updates the warning) --
-    {
-        let cfg_c = cfg.clone();
+    let save_api = |is_key: bool| {
+        let cfg = cfg.clone();
         let weak = win.as_weak();
-        win.on_hermes_bridge_host_save(move |txt| {
-            let host = txt.trim().to_string();
-            {
-                let mut c = cfg_c.write();
-                c.hermes_bridge_host = host.clone();
-                let _ = overlay_backend::config::save(&c);
+        move |value: SharedString| {
+            let Some(w) = weak.upgrade() else { return };
+            let (url, key) = if is_key {
+                (w.get_hermes_api_url(), value)
+            } else {
+                (value, w.get_hermes_api_key())
+            };
+            match save_change(
+                &cfg,
+                |c| {
+                    c.hermes_api_url = url.trim().to_owned();
+                    c.hermes_api_key = key.trim().to_owned();
+                },
+                config::save,
+            ) {
+                Ok(true) => {
+                    w.set_hermes_api_test_result(SharedString::default());
+                    w.set_hermes_api_setup_status(SharedString::default());
+                    w.invoke_backup_status_requested();
+                }
+                Ok(false) => {}
+                Err(_) => {
+                    w.set_hermes_api_test_result(save_error(cfg.read().ui_is_ru()).into());
+                }
             }
-            let status = apply_bridge_state(&cfg_c);
-            if let Some(w) = weak.upgrade() {
-                w.set_hermes_bridge_remote(!bridge::is_loopback_host(&host));
-                w.set_hermes_bridge_status(SharedString::from(status));
-            }
-        });
-    }
-
-    // -- Hermes API url/key save --
-    {
-        let cfg_c = cfg.clone();
-        win.on_hermes_api_url_save(move |txt| {
-            let mut c = cfg_c.write();
-            c.hermes_api_url = txt.trim().to_string();
-            let _ = overlay_backend::config::save(&c);
-        });
-    }
-    {
-        let cfg_c = cfg.clone();
-        win.on_hermes_api_key_save(move |txt| {
-            let mut c = cfg_c.write();
-            c.hermes_api_key = txt.trim().to_string();
-            let _ = overlay_backend::config::save(&c);
-        });
-    }
+        }
+    };
+    win.on_hermes_api_url_save(save_api(false));
+    win.on_hermes_api_key_save(save_api(true));
 
     // -- «Ключ из локального Hermes» (тестер не обязан знать, что такое
     // API_SERVER_KEY): включает platforms.api_server в конфиге ЛОКАЛЬНОГО
@@ -355,6 +421,10 @@ pub(crate) fn wire_hermes_settings(
                 "Setting up…"
             }));
             let cfg_save = cfg_c.clone();
+            let (previous_url, previous_key) = {
+                let c = cfg_c.read();
+                (c.hermes_api_url.clone(), c.hermes_api_key.clone())
+            };
             let weak_res = w.as_weak();
             std::thread::spawn(move || {
                 let result = overlay_backend::hermes_install::ensure_api_server();
@@ -362,11 +432,31 @@ pub(crate) fn wire_hermes_settings(
                     let Some(w) = weak_res.upgrade() else { return };
                     match result {
                         Ok((key, changed)) => {
+                            if !same_api(&cfg_save.read(), &previous_url, &previous_key)
+                                || w.get_hermes_api_url().trim() != previous_url
+                                || w.get_hermes_api_key().trim() != previous_key
                             {
-                                let mut c = cfg_save.write();
-                                c.hermes_api_key = key.clone();
-                                let _ = overlay_backend::config::save(&c);
+                                w.set_hermes_api_setup_status(
+                                    if ru {
+                                        "Подключение изменилось. Повторите получение ключа."
+                                    } else {
+                                        "The connection changed. Request the key again."
+                                    }
+                                    .into(),
+                                );
+                                return;
                             }
+                            if save_change(
+                                &cfg_save,
+                                |c| c.hermes_api_key.clone_from(&key),
+                                config::save,
+                            )
+                            .is_err()
+                            {
+                                w.set_hermes_api_setup_status(save_error(ru).into());
+                                return;
+                            }
+                            w.set_hermes_api_test_result(SharedString::default());
                             w.set_hermes_api_key(SharedString::from(key));
                             w.invoke_backup_status_requested();
                             w.set_hermes_api_setup_status(SharedString::from(if changed {
@@ -401,7 +491,11 @@ pub(crate) fn wire_hermes_settings(
         let cfg_c = cfg.clone();
         let weak = win.as_weak();
         let runtime = runtime.clone();
+        let tests = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
         win.on_hermes_api_test(move || {
+            use std::sync::atomic::Ordering;
+            let tests = tests.clone();
+            let request = tests.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             let ru = cfg_c.read().ui_is_ru();
             let Some(w) = weak.upgrade() else { return };
             w.set_hermes_api_test_result(SharedString::from(if ru {
@@ -413,6 +507,18 @@ pub(crate) fn wire_hermes_settings(
                 let c = cfg_c.read();
                 (c.hermes_api_url.clone(), c.hermes_api_key.clone())
             };
+            if w.get_hermes_api_url().trim() != url || w.get_hermes_api_key().trim() != key {
+                w.set_hermes_api_test_result(
+                    if ru {
+                        "Сначала сохраните адрес и ключ Hermes."
+                    } else {
+                        "Save the Hermes address and key first."
+                    }
+                    .into(),
+                );
+                return;
+            }
+            let cfg_done = cfg_c.clone();
             let weak_res = w.as_weak();
             runtime.spawn(async move {
                 let messages = vec![overlay_backend::ai::ChatMessage {
@@ -434,7 +540,9 @@ pub(crate) fn wire_hermes_settings(
                         Err(e) => super::status_copy::connection_failed(ru, &format!("{e:#}")),
                     };
                 let _ = weak_res.upgrade_in_event_loop(move |w| {
-                    w.set_hermes_api_test_result(SharedString::from(msg));
+                    if tests.load(Ordering::Relaxed) == request {
+                        finish_api_test(&w, &cfg_done.read(), &url, &key, msg);
+                    }
                 });
             });
         });
@@ -705,6 +813,81 @@ mod tests {
             bridge_port_error_label(false),
             "port: enter a number 1–65535"
         );
+    }
+
+    #[test]
+    fn bridge_endpoint_is_validated_as_one_pair_and_persisted_once() -> anyhow::Result<()> {
+        use super::{bridge_address, config, save_change};
+
+        for port in ["", "0", " 000 ", "-1", "65536", "abc"] {
+            assert!(bridge_address("other.invalid", port).is_none());
+        }
+        assert_eq!(bridge_address(" ", " 1 "), Some((String::new(), 1)));
+        let Some((host, port)) = bridge_address(" other.invalid ", "65535") else {
+            anyhow::bail!("valid port rejected");
+        };
+        let shared = config::shared_from(config::Config::defaults());
+        let before = shared.read().clone();
+        let update = |c: &mut config::Config| {
+            c.hermes_bridge_host.clone_from(&host);
+            c.hermes_bridge_port = port;
+        };
+        assert!(save_change(&shared, update, |_| anyhow::bail!("disk full")).is_err());
+        assert!(*shared.read() == before);
+        assert!(save_change(&shared, update, |next| {
+            assert_eq!(next.hermes_bridge_host, "other.invalid");
+            assert_eq!(next.hermes_bridge_port, 65535);
+            Ok(())
+        })?);
+        assert!(!save_change(&shared, update, |_| anyhow::bail!(
+            "second save"
+        ))?);
+        assert!(save_change(
+            &shared,
+            |c| c.hermes_api_key = "new".into(),
+            |_| anyhow::bail!("disk full")
+        )
+        .is_err());
+        assert!(shared.read().hermes_api_key == before.hermes_api_key);
+        Ok(())
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn api_result_requires_the_same_saved_and_displayed_connection(
+    ) -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let w = super::SettingsWindow::new()?;
+        let mut c = super::Config {
+            hermes_api_url: "https://test.invalid".into(),
+            hermes_api_key: "fixture".into(),
+            ..Default::default()
+        };
+        w.set_hermes_api_url(c.hermes_api_url.as_str().into());
+        w.set_hermes_api_key(c.hermes_api_key.as_str().into());
+        let finish = |cfg: &super::Config| {
+            super::finish_api_test(
+                &w,
+                cfg,
+                "https://test.invalid",
+                "fixture",
+                "accepted".into(),
+            );
+        };
+        w.set_hermes_api_test_result("waiting".into());
+        finish(&c);
+        assert_eq!(w.get_hermes_api_test_result(), "accepted");
+        w.set_hermes_api_url("https://other.invalid".into());
+        finish(&c);
+        assert!(w.get_hermes_api_test_result().is_empty());
+        w.set_hermes_api_url(c.hermes_api_url.as_str().into());
+        finish(&c);
+        assert!(w.get_hermes_api_test_result().is_empty());
+        c.hermes_api_key = "rotated".into();
+        w.set_hermes_api_test_result("waiting".into());
+        finish(&c);
+        assert!(w.get_hermes_api_test_result().is_empty());
+        Ok(())
     }
 
     #[test]

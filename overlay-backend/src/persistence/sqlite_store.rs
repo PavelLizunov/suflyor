@@ -641,22 +641,20 @@ impl Store {
         let rows = stmt
             .query_map(params![profile_id, limit], row_to_item)
             .context("query list_memory_items")?;
-        let mut out = Vec::new();
-        for r in rows {
-            out.push(r.context("map memory item")?);
-        }
-        Ok(out)
+        rows.collect::<rusqlite::Result<Vec<_>>>()
+            .context("map memory item")
     }
 
-    /// Edit an approved item's text. Also resets `norm_status` to `'none'`: a
-    /// user-authored edit must not keep a stale normalization badge.
+    /// A user edit invalidates both the normalization badge and the old search
+    /// label. Keep the original source for provenance.
     pub fn update_memory_item_text(&mut self, id: i64, text: &str) -> Result<()> {
-        self.conn
+        let changed = self.conn
             .execute(
-                "UPDATE memory_items SET text = ?2, norm_status = 'none' WHERE id = ?1",
+                "UPDATE memory_items SET text = ?2, entity = NULL, norm_status = 'none' WHERE id = ?1",
                 params![id, text],
             )
             .context("update memory item text")?;
+        anyhow::ensure!(changed == 1, "memory item no longer available");
         Ok(())
     }
 
@@ -1418,7 +1416,7 @@ mod tests {
                     text: "бекап сервер z14".into(),
                     source_session_id: None,
                     source_text: Some("ну это бекап сервер z14".into()),
-                    entity: None,
+                    entity: Some("z14".into()),
                     norm_status: "pending".into(),
                 },
                 10,
@@ -1428,7 +1426,7 @@ mod tests {
         let it = &store.list_memory_items("default", true, -1).unwrap()[0];
         assert_eq!(it.source_text.as_deref(), Some("ну это бекап сервер z14"));
         assert_eq!(it.norm_status, "pending");
-        assert_eq!(it.entity, None);
+        assert_eq!(it.entity.as_deref(), Some("z14"));
         // A manual text edit resets the legacy normalization status.
         store
             .update_memory_item_text(id, "мой правленый факт")
@@ -1436,6 +1434,10 @@ mod tests {
         let it = &store.list_memory_items("default", true, -1).unwrap()[0];
         assert_eq!(it.text, "мой правленый факт");
         assert_eq!(it.norm_status, "none");
+        assert_eq!(it.entity, None);
+        assert_eq!(it.source_text.as_deref(), Some("ну это бекап сервер z14"));
+        store.delete_memory_item(id).unwrap();
+        assert!(store.update_memory_item_text(id, "late edit").is_err());
     }
 
     #[test]

@@ -1,20 +1,11 @@
-//! 💭 Memory tab (Phase 3b.3) — the curated-personal-memory REVIEW UI, wired
-//! into the Settings window. Lists the pending `memory_candidates` (Approve /
-//! Reject) + the APPROVED `memory_items` (Delete) over the SQLite memory tables
-//! (3b.1), and runs the heuristic extractor (3b.2a) over recent sessions on the
-//! "Extract" button. Everything goes through `persistence::Store` (the SQL
-//! surface); the AI "deep extract" button lands with 3b.2b.
-//!
-//! Opened from Settings, so this is OFF the hot path — each action opens a fresh
-//! `Store`, mutates, and reloads the two lists. SECURITY: renders only the
-//! user's own candidate/item text (their session Q&A / topics); no secret
-//! reaches the tab.
+//! Review personal memory. All SQLite work runs on workers. A failed read
+//! leaves the last loaded lists visible, and a failed write keeps the draft.
 
 use std::collections::HashSet;
 
 use overlay_backend::memory::extract_heuristic;
 use overlay_backend::persistence::{
-    open_default_store, MemoryCandidate, MemoryItem, NewMemoryItem,
+    open_default_store, MemoryCandidate, MemoryItem, NewMemoryItem, Store,
 };
 
 use super::{ComponentHandle, MemoryRow, ModelRc, SettingsWindow, SharedString, VecModel};
@@ -43,10 +34,8 @@ const _: () = assert!(MEMORY_TAB_CAP * 2 * 140 + 800 < 32_767);
 /// a double-click can't launch two scans (P1-3).
 static EXTRACT_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Monotonic generation shared by every memory-tab refresh (reload / mutation /
-/// add / edit). Each schedules its catalog read on a worker thread and bumps the
-/// generation first; the apply back on the event loop runs ONLY if its generation
-/// is still the latest, so a slow refresh can't land on top of a newer one.
+// A mutation schedules a fresh read only after SQLite acknowledges it.
+// Ignore an older read if a newer read has been scheduled in the meantime.
 static REFRESH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 fn bump_refresh_gen() -> u64 {
@@ -57,125 +46,95 @@ fn is_latest_refresh(gen: u64) -> bool {
     REFRESH_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen
 }
 
-/// Wire the 💭 Memory tab: load the candidate + item lists and bind the
-/// approve / reject / delete / extract callbacks. `cfg` only picks the status
-/// language at click time, so a live language switch applies to the next action.
+thread_local! {
+    // The tab and these sets both live on the UI thread. Do not deduplicate
+    // the database itself. A later intentional submission remains valid.
+    static ADDING: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::new(HashSet::new());
+    static EDITING: std::cell::RefCell<HashSet<i32>> = std::cell::RefCell::new(HashSet::new());
+}
+
+fn begin_add(text: &str) -> bool {
+    !text.is_empty() && ADDING.with(|pending| pending.borrow_mut().insert(text.into()))
+}
+
+fn write_error(w: &SettingsWindow) {
+    w.set_memory_status(
+        if w.get_ui_language_index() == 0 {
+            "Не удалось сохранить изменения. Проверьте доступ к базе памяти и повторите попытку."
+        } else {
+            "Could not save changes. Check access to the memory database and try again."
+        }
+        .into(),
+    );
+}
+
+fn now_ms() -> i64 {
+    i64::try_from(overlay_backend::journal::now_unix_ms()).unwrap_or(0)
+}
+
 pub(crate) fn wire_memory(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
     reload_memory(win);
 
-    // Mutations open the catalog (blocking SQLite open + write) and reload both
-    // lists on a worker thread, so a slow catalog never freezes the window.
+    let bind = |action: fn(&mut Store, i64) -> anyhow::Result<()>| {
+        let weak = win.as_weak();
+        move |id: i32| {
+            let Some(w) = weak.upgrade() else { return };
+            mutate_and_reload(&w, move |store| action(store, i64::from(id)), |_, _| {});
+        }
+    };
+    win.on_memory_approve(bind(|store, id| {
+        store.approve_candidate(id, now_ms()).map(|_| ())
+    }));
+    win.on_memory_reject(bind(|store, id| store.set_candidate_status(id, "rejected")));
+    win.on_memory_delete_item(bind(Store::delete_memory_item));
+    win.on_memory_restore_item(bind(|store, id| {
+        store.restore_memory_item_source(id).map(|_| ())
+    }));
+
     {
         let weak = win.as_weak();
-        win.on_memory_approve(move |id| {
-            if let Some(w) = weak.upgrade() {
-                mutate_and_reload(&w, move || {
-                    if let Ok(mut store) = open_default_store() {
-                        let now =
-                            i64::try_from(overlay_backend::journal::now_unix_ms()).unwrap_or(0);
-                        if let Err(e) = store.approve_candidate(i64::from(id), now) {
-                            eprintln!("[overlay-host] memory approve failed: {e:#}");
-                        }
-                    }
-                });
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_memory_reject(move |id| {
-            if let Some(w) = weak.upgrade() {
-                mutate_and_reload(&w, move || {
-                    if let Ok(mut store) = open_default_store() {
-                        if let Err(e) = store.set_candidate_status(i64::from(id), "rejected") {
-                            eprintln!("[overlay-host] memory reject failed: {e:#}");
-                        }
-                    }
-                });
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_memory_delete_item(move |id| {
-            if let Some(w) = weak.upgrade() {
-                mutate_and_reload(&w, move || {
-                    if let Ok(mut store) = open_default_store() {
-                        if let Err(e) = store.delete_memory_item(i64::from(id)) {
-                            eprintln!("[overlay-host] memory delete failed: {e:#}");
-                        }
-                    }
-                });
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        win.on_memory_restore_item(move |id| {
-            if let Some(w) = weak.upgrade() {
-                mutate_and_reload(&w, move || {
-                    if let Ok(mut store) = open_default_store() {
-                        if let Err(e) = store.restore_memory_item_source(i64::from(id)) {
-                            eprintln!("[overlay-host] memory restore failed: {e:#}");
-                        }
-                    }
-                });
-            }
-        });
-    }
-    {
-        let weak = win.as_weak();
-        let cfg_c = cfg.clone();
+        let cfg = cfg.clone();
         win.on_memory_extract(move || {
             let Some(w) = weak.upgrade() else { return };
-            // P1-3: the extractor scans candidate texts + reads AI turns for the
-            // recent sessions + inserts — far too heavy for the Slint event loop
-            // (froze the window on a large DB). Run it on a worker thread; the
-            // status text is the busy indicator and EXTRACT_RUNNING guards a
-            // double-fire. The Slint models are only ever touched back on the
-            // event loop via invoke_from_event_loop.
             if EXTRACT_RUNNING.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 return;
             }
-            let ru = cfg_c.read().ui_is_ru();
-            w.set_memory_status(SharedString::from(if ru {
-                "Ищу предложения…"
-            } else {
-                "Looking for suggestions…"
-            }));
+            let ru = cfg.read().ui_is_ru();
+            w.set_memory_status(
+                if ru {
+                    "Ищу предложения…"
+                } else {
+                    "Looking for suggestions…"
+                }
+                .into(),
+            );
             let done = w.as_weak();
             std::thread::spawn(move || {
-                let inserted = run_extract();
+                let result = open_default_store().and_then(|mut store| run_extract(&mut store));
                 let _ = slint::invoke_from_event_loop(move || {
                     EXTRACT_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
                     if let Some(w) = done.upgrade() {
-                        w.set_memory_status(SharedString::from(extract_status(ru, inserted)));
+                        w.set_memory_status(extract_status(ru, result).into());
+                        // An interrupted scan may already have inserted suggestions.
                         reload_memory(&w);
                     }
                 });
             });
         });
     }
-    // v0.16.0 — manual "add your own fact" (personal knowledge base). Inserts
-    // straight into the APPROVED items as kind `note` (typing the fact IS the
-    // consent the approve step otherwise provides); empty input is a no-op.
     {
         let weak = win.as_weak();
-        let cfg_c = cfg.clone();
         win.on_memory_add_fact(move |text| {
             let Some(w) = weak.upgrade() else { return };
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
+            let submitted = text.trim().to_owned();
+            if w.get_memory_add_text().trim() != submitted || !begin_add(&submitted) {
                 return;
             }
-            let ru = cfg_c.read().ui_is_ru();
-            let fact = trimmed.to_string();
-            let submitted = fact.clone();
-            let done = w.as_weak();
-            let gen = bump_refresh_gen();
-            std::thread::spawn(move || {
-                let outcome = match open_default_store() {
-                    Ok(mut store) => store
+            let fact = submitted.clone();
+            mutate_and_reload(
+                &w,
+                move |store| {
+                    store
                         .insert_memory_item(
                             &NewMemoryItem {
                                 profile_id: PROFILE.into(),
@@ -186,194 +145,159 @@ pub(crate) fn wire_memory(win: &SettingsWindow, cfg: &overlay_backend::config::S
                                 entity: None,
                                 norm_status: "none".into(),
                             },
-                            i64::try_from(overlay_backend::journal::now_unix_ms()).unwrap_or(0),
+                            now_ms(),
                         )
                         .map(|_| ())
-                        .map_err(|e| format!("{e:#}")),
-                    Err(e) => Err(format!("{e:#}")),
-                };
-                let (cands, items) = read_memory_lists();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = done.upgrade() {
-                        if !is_latest_refresh(gen) {
-                            if outcome.is_ok()
-                                && w.get_memory_add_text().trim() == submitted.as_str()
-                            {
-                                w.set_memory_add_text(SharedString::default());
-                            }
-                            reload_memory(&w);
-                            return;
-                        }
-                        match outcome {
-                            Ok(()) => {
-                                // Clear only what we actually saved: if the user kept
-                                // typing, leave the newer text alone (a DB failure also
-                                // keeps it — audit Q5).
-                                if w.get_memory_add_text().trim() == submitted.as_str() {
-                                    w.set_memory_add_text(SharedString::default());
-                                }
-                                w.set_memory_status(SharedString::from(if ru {
-                                    "Факт добавлен"
-                                } else {
-                                    "Fact added"
-                                }));
-                            }
-                            Err(e) => {
-                                eprintln!("[overlay-host] memory add-fact failed: {e}");
-                                w.set_memory_status(SharedString::from(if ru {
-                                    "Факт не сохранён: локальная база памяти недоступна. Нажмите «Добавить» ещё раз."
-                                } else {
-                                    "Fact not saved: the local memory database is unavailable. Press Add again."
-                                }));
-                            }
-                        }
-                        apply_memory_rows(&w, &cands, &items);
-                    }
-                });
-            });
+                },
+                move |w, ok| finish_add(w, &submitted, ok),
+            );
         });
     }
-    // A1 (ТЗ 2026-07-02) — save an inline edit of an approved fact. Empty/whitespace
-    // text = "no change" (keep the original, just leave edit mode); a non-empty edit
-    // goes through the existing update_memory_item_text, then reload + exit edit mode.
     {
         let weak = win.as_weak();
         win.on_memory_edit_save(move |id, text| {
             let Some(w) = weak.upgrade() else { return };
-            let edit = text.trim().to_string();
-            let done = w.as_weak();
-            let gen = bump_refresh_gen();
-            std::thread::spawn(move || {
-                if !edit.is_empty() {
-                    match open_default_store() {
-                        Ok(mut store) => {
-                            if let Err(e) = store.update_memory_item_text(i64::from(id), &edit) {
-                                eprintln!("[overlay-host] memory edit failed: {e:#}");
-                            }
-                        }
-                        Err(e) => eprintln!("[overlay-host] memory edit: store open failed: {e:#}"),
-                    }
-                }
-                let (cands, items) = read_memory_lists();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = done.upgrade() {
-                        if !is_latest_refresh(gen) {
-                            reload_memory(&w);
-                            return;
-                        }
-                        // Leave edit mode only if this row is still the one being
-                        // edited — a newer edit may have moved on.
-                        if w.get_memory_editing_id() == id {
-                            w.set_memory_editing_id(-1);
-                        }
-                        apply_memory_rows(&w, &cands, &items);
-                    }
-                });
-            });
+            let submitted = text.trim().to_owned();
+            if w.get_memory_editing_id() != id || w.get_memory_edit_text().trim() != submitted {
+                return;
+            }
+            if submitted.is_empty() {
+                w.set_memory_editing_id(-1);
+                return;
+            }
+            if !EDITING.with(|pending| pending.borrow_mut().insert(id)) {
+                return;
+            }
+            let edit = submitted.clone();
+            mutate_and_reload(
+                &w,
+                move |store| store.update_memory_item_text(i64::from(id), &edit),
+                move |w, ok| finish_edit(w, id, &submitted, ok),
+            );
         });
     }
 }
 
-/// Read pending candidates + active items (a blocking SQLite open + queries).
-/// Best-effort: a catalog-open failure leaves the lists empty. Runs OFF the
-/// event loop — never call it on the Slint UI thread.
-fn read_memory_lists() -> (Vec<MemoryCandidate>, Vec<MemoryItem>) {
-    match open_default_store() {
-        Ok(store) => (
-            store
-                .list_candidates(PROFILE, "pending", MEMORY_TAB_CAP)
-                .unwrap_or_default(),
-            store
-                .list_memory_items(PROFILE, false, MEMORY_TAB_CAP)
-                .unwrap_or_default(),
-        ),
-        Err(_) => (Vec::new(), Vec::new()),
+fn finish_add(w: &SettingsWindow, submitted: &str, ok: bool) {
+    ADDING.with(|pending| pending.borrow_mut().remove(submitted));
+    if ok {
+        if w.get_memory_add_text().trim() == submitted {
+            w.set_memory_add_text(SharedString::default());
+        }
+        w.set_memory_status(
+            if w.get_ui_language_index() == 0 {
+                "Факт добавлен"
+            } else {
+                "Fact added"
+            }
+            .into(),
+        );
     }
 }
 
-/// Push the candidate + item rows into the tab's models. MUST run on the Slint
-/// event loop (it touches the window's models).
-fn apply_memory_rows(win: &SettingsWindow, cands: &[MemoryCandidate], items: &[MemoryItem]) {
-    let c_rows: Vec<MemoryRow> = cands.iter().map(candidate_row).collect();
-    let i_rows: Vec<MemoryRow> = items.iter().map(item_row).collect();
-    win.set_memory_candidates(ModelRc::new(VecModel::from(c_rows)));
-    win.set_memory_items(ModelRc::new(VecModel::from(i_rows)));
+fn finish_edit(w: &SettingsWindow, id: i32, submitted: &str, ok: bool) {
+    EDITING.with(|pending| pending.borrow_mut().remove(&id));
+    if ok && w.get_memory_editing_id() == id && w.get_memory_edit_text().trim() == submitted {
+        w.set_memory_editing_id(-1);
+    }
 }
 
-/// Run a catalog mutation off the event loop, then refresh both lists (also
-/// off-thread) and apply the rows back on the loop.
-fn mutate_and_reload(win: &SettingsWindow, mutate: impl FnOnce() + Send + 'static) {
+fn mutate_and_reload(
+    win: &SettingsWindow,
+    mutate: impl FnOnce(&mut Store) -> anyhow::Result<()> + Send + 'static,
+    finished: impl FnOnce(&SettingsWindow, bool) + Send + 'static,
+) {
     let weak = win.as_weak();
-    let gen = bump_refresh_gen();
     std::thread::spawn(move || {
-        mutate();
-        let (cands, items) = read_memory_lists();
+        let ok = open_default_store()
+            .and_then(|mut store| mutate(&mut store))
+            .is_ok();
         let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = weak.upgrade() {
-                if is_latest_refresh(gen) {
-                    apply_memory_rows(&w, &cands, &items);
-                } else {
-                    reload_memory(&w);
-                }
+            let Some(w) = weak.upgrade() else { return };
+            if ok {
+                w.set_memory_status(SharedString::default());
+                reload_memory(&w);
+            } else {
+                write_error(&w);
             }
+            finished(&w, ok);
         });
     });
 }
 
-/// Refresh the two lists without blocking the event loop: read the catalog on a
-/// worker thread, then apply the rows back on the loop. Safe to call from the
-/// event loop (it only spawns) — used at tab open and from the Diagnostics tab.
+type MemoryLists = (Vec<MemoryCandidate>, Vec<MemoryItem>);
+
+fn read_memory_lists(store: &Store) -> anyhow::Result<MemoryLists> {
+    Ok((
+        store.list_candidates(PROFILE, "pending", MEMORY_TAB_CAP)?,
+        store.list_memory_items(PROFILE, false, MEMORY_TAB_CAP)?,
+    ))
+}
+
 pub(crate) fn reload_memory(win: &SettingsWindow) {
     let weak = win.as_weak();
-    let gen = bump_refresh_gen();
+    let generation = bump_refresh_gen();
     std::thread::spawn(move || {
-        let (cands, items) = read_memory_lists();
+        let lists = open_default_store().and_then(|store| read_memory_lists(&store));
         let _ = slint::invoke_from_event_loop(move || {
-            if is_latest_refresh(gen) {
+            if is_latest_refresh(generation) {
                 if let Some(w) = weak.upgrade() {
-                    apply_memory_rows(&w, &cands, &items);
+                    apply_memory_rows(&w, lists);
                 }
             }
         });
     });
 }
 
-/// Run the heuristic extractor over the most-recent sessions, inserting any
-/// candidate whose text isn't already present (in ANY status — so a rejected or
-/// approved one never re-appears). Returns how many NEW candidates were added.
-fn run_extract() -> usize {
-    let Ok(mut store) = open_default_store() else {
-        return 0;
+fn apply_memory_rows(w: &SettingsWindow, lists: anyhow::Result<MemoryLists>) {
+    let failure = if w.get_ui_language_index() == 0 {
+        "Не удалось прочитать базу памяти. Откройте вкладку заново."
+    } else {
+        "Could not read the memory database. Reopen this tab to try again."
     };
-    // Existing candidate texts across ALL statuses → never re-suggest one. One
-    // text-only query instead of three unbounded full-row scans (P1-3).
-    let mut seen: HashSet<String> = store
-        .candidate_texts(PROFILE)
-        .unwrap_or_default()
-        .into_iter()
-        .collect();
-    let sessions = store.list_sessions().unwrap_or_default();
+    let Ok((cands, items)) = lists else {
+        w.set_memory_status(failure.into());
+        return;
+    };
+    if w.get_memory_status().as_str() == failure {
+        w.set_memory_status(SharedString::default());
+    }
+    let c_rows: Vec<MemoryRow> = cands.iter().map(candidate_row).collect();
+    let i_rows: Vec<MemoryRow> = items.iter().map(item_row).collect();
+    w.set_memory_candidates(ModelRc::new(VecModel::from(c_rows)));
+    w.set_memory_items(ModelRc::new(VecModel::from(i_rows)));
+}
+
+/// Deduplicate against every prior suggestion, including rejected ones.
+fn run_extract(store: &mut Store) -> anyhow::Result<usize> {
+    let mut seen: HashSet<String> = store.candidate_texts(PROFILE)?.into_iter().collect();
+    let sessions = store.list_sessions()?;
     let mut inserted = 0usize;
-    let now = i64::try_from(overlay_backend::journal::now_unix_ms()).unwrap_or(0);
+    let now = now_ms();
     for s in sessions.into_iter().take(EXTRACT_RECENT_SESSIONS) {
-        let turns = store.session_ai_turns(&s.id).unwrap_or_default();
+        let turns = store.session_ai_turns(&s.id)?;
         for cand in extract_heuristic(&s.id, &turns) {
-            // Skip a text we've already suggested; otherwise insert + count.
-            if seen.insert(cand.text.clone()) && store.insert_candidate(&cand, now).is_ok() {
+            if seen.insert(cand.text.clone()) {
+                store.insert_candidate(&cand, now)?;
                 inserted += 1;
             }
         }
     }
-    inserted
+    Ok(inserted)
 }
 
-/// Status line after Extract: how many new suggestions landed, or that none did.
-fn extract_status(ru: bool, inserted: usize) -> String {
+fn extract_status(ru: bool, inserted: anyhow::Result<usize>) -> String {
     match (ru, inserted) {
-        (true, 0) => "Новых предложений нет".to_string(),
-        (true, n) => format!("Новых предложений: {n}"),
-        (false, 0) => "No new suggestions".to_string(),
-        (false, n) => format!("New suggestions: {n}"),
+        (true, Ok(0)) => "Новых предложений нет".into(),
+        (true, Ok(n)) => format!("Новых предложений: {n}"),
+        (false, Ok(0)) => "No new suggestions".into(),
+        (false, Ok(n)) => format!("New suggestions: {n}"),
+        (true, Err(_)) => {
+            "Не удалось завершить поиск предложений. Проверьте доступ к базе памяти.".into()
+        }
+        (false, Err(_)) => {
+            "Could not finish finding suggestions. Check access to the memory database.".into()
+        }
     }
 }
 
@@ -420,10 +344,70 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extract_status_follows_ui_language() {
-        assert_eq!(extract_status(false, 0), "No new suggestions");
-        assert_eq!(extract_status(false, 19), "New suggestions: 19");
-        assert_eq!(extract_status(true, 0), "Новых предложений нет");
-        assert_eq!(extract_status(true, 3), "Новых предложений: 3");
+    fn extract_status_follows_ui_language() -> anyhow::Result<()> {
+        let mut store = Store::open_in_memory()?;
+        assert_eq!(
+            extract_status(false, run_extract(&mut store)),
+            "No new suggestions"
+        );
+        assert_eq!(extract_status(false, Ok(19)), "New suggestions: 19");
+        assert_eq!(extract_status(true, Ok(0)), "Новых предложений нет");
+        assert_eq!(extract_status(true, Ok(3)), "Новых предложений: 3");
+        for ru in [true, false] {
+            let failed = extract_status(ru, Err(anyhow::anyhow!("private")));
+            assert_ne!(failed, extract_status(ru, Ok(0)));
+            assert!(!failed.contains("private"));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn memory_failures_keep_the_last_list_and_edit_and_add_cannot_submit_twice(
+    ) -> anyhow::Result<()> {
+        use slint::Model;
+        i_slint_backend_testing::init_no_event_loop();
+        let w = SettingsWindow::new().map_err(|_| anyhow::anyhow!("create test window"))?;
+        let mut store = Store::open_in_memory()?;
+        let id = store.insert_memory_item(
+            &NewMemoryItem {
+                profile_id: PROFILE.into(),
+                kind: "note".into(),
+                text: "saved".into(),
+                source_session_id: None,
+                source_text: None,
+                entity: None,
+                norm_status: "none".into(),
+            },
+            0,
+        )? as i32;
+        apply_memory_rows(&w, read_memory_lists(&store));
+        assert_eq!(w.get_memory_items().row_count(), 1);
+        apply_memory_rows(&w, Err(anyhow::anyhow!("private")));
+        assert_eq!(w.get_memory_items().row_count(), 1);
+        assert!(!w.get_memory_status().is_empty() && !w.get_memory_status().contains("private"));
+        w.set_memory_editing_id(id);
+        w.set_memory_edit_text("my draft".into());
+        finish_edit(&w, id, "my draft", false);
+        assert_eq!(w.get_memory_editing_id(), id);
+        assert_eq!(w.get_memory_edit_text(), "my draft");
+        finish_edit(&w, id, "earlier draft", true);
+        assert_eq!(w.get_memory_editing_id(), id);
+        finish_edit(&w, id, "my draft", true);
+        assert_eq!(w.get_memory_editing_id(), -1);
+
+        w.set_memory_add_text("new".into());
+        assert!(begin_add("new"));
+        assert!(!begin_add("new"));
+        finish_add(&w, "new", false);
+        assert_eq!(w.get_memory_add_text(), "new");
+        assert!(begin_add("new"));
+        w.set_memory_add_text("next".into());
+        finish_add(&w, "new", true);
+        assert_eq!(w.get_memory_add_text(), "next");
+        assert!(begin_add("next"));
+        finish_add(&w, "next", true);
+        assert!(w.get_memory_add_text().is_empty());
+        Ok(())
     }
 }
