@@ -139,6 +139,10 @@ fn linux_capture_error_copy(
             "Время выбора области истекло (120 с). Снова нажмите сочетание клавиш для снимка экрана и выберите область.",
             "Region selection timed out after 120 seconds. Press the capture shortcut again and select a region.",
         )),
+        Some(RegionSelectionError::CaptureTimedOut) => Some((
+            "Не удалось сделать снимок за 10 с. Снова нажмите сочетание клавиш для снимка экрана и выберите область поменьше.",
+            "Screen capture timed out after 10 seconds. Press the capture shortcut again and select a smaller region.",
+        )),
         Some(RegionSelectionError::SlurpFailed) => Some((
             "slurp не смог выбрать область экрана Wayland. Убедитесь, что сеанс Wayland доступен, и снова нажмите сочетание клавиш для снимка экрана.",
             "slurp could not select a Wayland screen region. Make sure the Wayland session is available and press the capture shortcut again.",
@@ -1001,12 +1005,20 @@ mod tests {
             Some(RegionSelectionError::SlurpMissing),
             Some(RegionSelectionError::SlurpFailed),
             Some(RegionSelectionError::TimedOut),
+            Some(RegionSelectionError::CaptureTimedOut),
             None,
         ] {
             let copy = super::linux_capture_error_copy(error);
             assert!(copy.is_some_and(|(ru, en)| {
                 ru.contains("сочетание клавиш") && en.contains("capture shortcut again")
             }));
+        }
+        for (error, seconds) in [
+            (RegionSelectionError::TimedOut, "120"),
+            (RegionSelectionError::CaptureTimedOut, "10"),
+        ] {
+            assert!(super::linux_capture_error_copy(Some(error))
+                .is_some_and(|(ru, en)| ru.contains(seconds) && en.contains(seconds)));
         }
     }
 

@@ -105,7 +105,9 @@ int32_t suflyor_macos_capture_display_bgra(
     *out_len = 0;
 
     dispatch_semaphore_t sema = dispatch_semaphore_create(0);
-    __block CGImageRef captured_image = NULL;
+    // The completion block can outlive a timed-out caller. ARC then releases
+    // the late image with the block, even if nobody waits for the result.
+    __block id image_owner = nil;
     __block CGDirectDisplayID captured_display_id = kCGNullDirectDisplay;
     __block NSError *captured_error = nil;
 
@@ -168,9 +170,7 @@ int32_t suflyor_macos_capture_display_bgra(
         [SCScreenshotManager captureImageWithFilter:filter
                                       configuration:config
                                   completionHandler:^(CGImageRef image, NSError *cap_err) {
-            if (image != NULL) {
-                captured_image = CGImageRetain(image);
-            }
+            image_owner = (__bridge id)image;
             captured_error = cap_err;
             dispatch_semaphore_signal(sema);
         }];
@@ -181,10 +181,11 @@ int32_t suflyor_macos_capture_display_bgra(
         return -2;
     }
 
-    if (captured_image == NULL) {
+    if (image_owner == nil) {
         return captured_error ? (int32_t)captured_error.code : -3;
     }
 
+    CGImageRef captured_image = (__bridge_retained CGImageRef)image_owner;
     size_t w = CGImageGetWidth(captured_image);
     size_t h = CGImageGetHeight(captured_image);
     size_t bytes_per_row = w * 4;

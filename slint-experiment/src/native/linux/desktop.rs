@@ -202,8 +202,7 @@ pub fn close() {
         if let Ok(existing) = query("binds") {
             if let Some(bindings) = existing.as_array() {
                 let script = unbind_script(bindings, &owner);
-                // One request for every binding: a slow compositor reply per
-                // binding used to push the service stop past its time limit.
+                // Batch all owned unbinds in one eval to bound service stop time.
                 if !script.is_empty() {
                     let _ = hypr(&["eval", &script]);
                 }

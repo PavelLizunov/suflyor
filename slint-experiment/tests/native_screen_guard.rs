@@ -36,6 +36,7 @@ fn macos_screencapturekit_adapter_is_wired() {
     let build_rs = fs::read_to_string(root.join("build.rs")).expect("read build.rs");
     assert!(build_rs.contains("src/native/macos/screen.m"));
     assert!(build_rs.contains("framework=ScreenCaptureKit"));
+    assert!(build_rs.contains("-fobjc-arc"));
     assert!(build_rs.contains("framework=Vision"));
 
     let mod_rs = fs::read_to_string(root.join("src/native/mod.rs")).expect("read mod.rs");
@@ -57,6 +58,14 @@ fn macos_screencapturekit_adapter_is_wired() {
         fs::read_to_string(root.join("src/native/macos/screen.m")).expect("read screen.m");
     assert!(screen_m.contains("SCShareableContent"));
     assert!(screen_m.contains("SCScreenshotManager"));
+    let (callbacks, completed) = screen_m
+        .split_once("dispatch_semaphore_wait(sema, timeout)")
+        .expect("bounded screen capture wait");
+    assert!(callbacks.contains("__block id image_owner"));
+    assert!(callbacks.contains("image_owner = (__bridge id)image"));
+    assert!(!callbacks.contains("CGImageRetain("));
+    assert!(!callbacks.contains("__bridge_retained"));
+    assert!(completed.contains("(__bridge_retained CGImageRef)image_owner"));
     assert!(screen_m.contains("CGPreflightScreenCaptureAccess"));
     assert!(screen_m.contains("CGRequestScreenCaptureAccess"));
     assert!(

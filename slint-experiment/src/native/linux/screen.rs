@@ -14,13 +14,18 @@ const MAX_OUTPUT_BYTES: usize = 256 * 1024 * 1024; // 256 MiB output cap
 const MAX_DIMENSION: u32 = 32768;
 const MAX_PIXELS: u64 = 64_000_000;
 
+fn timed_out(status: std::process::ExitStatus) -> bool {
+    // GNU timeout --signal=KILL can itself be killed with the process group.
+    matches!(status.code(), Some(124 | 137)) || status.signal() == Some(9)
+}
+
 /// Capture the monitor currently under the cursor (or focused) on Hyprland.
 ///
 /// Returns the captured BGRA frame and the monitor's global origin `(x, y)`.
 pub fn capture_display() -> Result<(CapturedBgra, i32, i32), Box<dyn Error>> {
     let mon_out = run_cmd("10s", "hyprctl", &["-j", "monitors"])?;
     if !mon_out.status.success() {
-        if mon_out.status.code() == Some(124) {
+        if timed_out(mon_out.status) {
             return Err("hyprctl monitors timed out after 10s".into());
         }
         return Err(format!("hyprctl monitors failed: exit {:?}", mon_out.status.code()).into());
@@ -49,8 +54,8 @@ pub fn capture_display() -> Result<(CapturedBgra, i32, i32), Box<dyn Error>> {
         &["-s", "1", "-o", &mon.name, "-t", "ppm", "-"],
     )?;
     if !grim_out.status.success() {
-        if grim_out.status.code() == Some(124) {
-            return Err("grim timed out after 10s".into());
+        if timed_out(grim_out.status) {
+            return Err(RegionSelectionError::CaptureTimedOut.into());
         }
         let err = String::from_utf8_lossy(&grim_out.stderr);
         return Err(format!(
@@ -71,6 +76,7 @@ pub enum RegionSelectionError {
     SlurpMissing,
     SlurpFailed,
     TimedOut,
+    CaptureTimedOut,
 }
 impl std::fmt::Display for RegionSelectionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -79,6 +85,7 @@ impl std::fmt::Display for RegionSelectionError {
             Self::SlurpMissing => "slurp is not installed",
             Self::SlurpFailed => "slurp failed to select a Wayland region",
             Self::TimedOut => "slurp timed out after 120s",
+            Self::CaptureTimedOut => "grim timed out after 10s",
         })
     }
 }
@@ -89,8 +96,7 @@ fn check_slurp_status(output: &Output) -> Result<(), RegionSelectionError> {
         return Ok(());
     }
     Err(match output.status.code() {
-        Some(124 | 137) => RegionSelectionError::TimedOut,
-        None if output.status.signal() == Some(9) => RegionSelectionError::TimedOut,
+        _ if timed_out(output.status) => RegionSelectionError::TimedOut,
         Some(127) => RegionSelectionError::SlurpMissing,
         // Esc / right click: slurp exits 1 and prints "selection cancelled".
         Some(1)
@@ -122,8 +128,8 @@ pub fn capture_region(
     before_capture();
     let grim_out = run_cmd("10s", "grim", &["-s", "1", "-g", &geom, "-t", "ppm", "-"])?;
     if !grim_out.status.success() {
-        if grim_out.status.code() == Some(124) {
-            return Err("grim timed out after 10s".into());
+        if timed_out(grim_out.status) {
+            return Err(RegionSelectionError::CaptureTimedOut.into());
         }
         let err = String::from_utf8_lossy(&grim_out.stderr);
         return Err(format!("grim failed to capture region: {}", err.trim()).into());
@@ -317,9 +323,7 @@ fn parse_slurp_output(s: &str) -> Result<(i32, i32, u32, u32), Box<dyn Error>> {
     if w > MAX_DIMENSION || h > MAX_DIMENSION {
         return Err(format!("selection dimension exceeds maximum of {MAX_DIMENSION}").into());
     }
-    let pixels = (w as u64)
-        .checked_mul(h as u64)
-        .ok_or("pixel count overflow")?;
+    let pixels = u64::from(w) * u64::from(h);
     if pixels > MAX_PIXELS {
         return Err(format!("selection exceeds maximum of {MAX_PIXELS} pixels").into());
     }
@@ -354,9 +358,6 @@ fn next_header_token<'a>(data: &'a [u8], idx: &mut usize) -> Result<&'a [u8], Bo
     let start = *idx;
     while *idx < data.len() && !data[*idx].is_ascii_whitespace() && data[*idx] != b'#' {
         *idx += 1;
-    }
-    if start == *idx {
-        return Err("empty token in PPM header".into());
     }
     Ok(&data[start..*idx])
 }
@@ -403,16 +404,12 @@ fn parse_ppm(data: &[u8]) -> Result<CapturedBgra, Box<dyn Error>> {
     if w > MAX_DIMENSION || h > MAX_DIMENSION {
         return Err(format!("PPM dimension exceeds maximum of {MAX_DIMENSION}").into());
     }
-    let num_pixels = (w as u64)
-        .checked_mul(h as u64)
-        .ok_or("pixel count overflow")?;
+    let num_pixels = u64::from(w) * u64::from(h);
     if num_pixels > MAX_PIXELS {
         return Err(format!("PPM pixel count {num_pixels} exceeds limit of {MAX_PIXELS}").into());
     }
 
-    let expected_bytes = (num_pixels as usize)
-        .checked_mul(3)
-        .ok_or("byte count overflow")?;
+    let expected_bytes = num_pixels as usize * 3;
     let raster = &data[idx..];
     if raster.len() != expected_bytes {
         return Err(format!(
@@ -441,6 +438,17 @@ fn parse_ppm(data: &[u8]) -> Result<CapturedBgra, Box<dyn Error>> {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn capture_commands_recognize_timeout_and_killed_process_groups() {
+        use std::process::ExitStatus;
+        for raw in [124 << 8, 137 << 8, 9] {
+            assert!(timed_out(ExitStatus::from_raw(raw)));
+        }
+        for raw in [0, 1 << 8, 9 << 8, 127 << 8, 15] {
+            assert!(!timed_out(ExitStatus::from_raw(raw)));
+        }
+    }
 
     #[test]
     fn slurp_status_distinguishes_cancellation_from_failures() {
@@ -501,6 +509,7 @@ mod tests {
         assert!(parse_ppm(b"P6").is_err());
         assert!(parse_ppm(b"P6 10").is_err());
         assert!(parse_ppm(b"P6 10 10").is_err());
+        assert!(parse_ppm(b"P6 10 10 # unterminated comment").is_err());
         assert!(parse_ppm(b"P6 10 10 255").is_err()); // No delimiter after maxval
 
         // Bad numeric tokens
@@ -555,12 +564,18 @@ mod tests {
 
     #[test]
     fn test_overflow_ppm() {
-        // Dimension > 32768
-        assert!(parse_ppm(b"P6 32769 1 255\n").is_err());
-        assert!(parse_ppm(b"P6 1 32769 255\n").is_err());
-
-        // Pixels > 64,000,000 (30000 x 3000 = 90,000,000)
-        assert!(parse_ppm(b"P6 30000 3000 255\n").is_err());
+        // An empty raster must fail for the right reason, even at the boundary.
+        let error = |header: &[u8]| parse_ppm(header).err().unwrap().to_string();
+        for header in [b"P6 32769 1 255\n", b"P6 1 32769 255\n"] {
+            assert_eq!(error(header), "PPM dimension exceeds maximum of 32768");
+        }
+        assert_eq!(
+            error(b"P6 30000 3000 255\n"),
+            "PPM pixel count 90000000 exceeds limit of 64000000"
+        );
+        for header in [b"P6 32768 1 255\n".as_slice(), b"P6 8000 8000 255\n"] {
+            assert!(error(header).starts_with("PPM raster size mismatch"));
+        }
     }
 
     #[test]

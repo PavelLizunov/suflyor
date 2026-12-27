@@ -131,9 +131,6 @@ pub fn view_id(window: &slint::Window) -> Result<isize, Error> {
                 ),
                 address: None,
             });
-            if let Some(address) = id.address {
-                return Ok(address);
-            }
             if let Some(found) = all
                 .iter()
                 .find(|c| c["title"].as_str() == Some(&id.title))
@@ -251,29 +248,31 @@ pub fn hide_own() -> Vec<(isize, bool)> {
             if c["hidden"].as_bool() == Some(true) {
                 continue;
             }
-            if HIDDEN_ALPHA
+            let pending = HIDDEN_ALPHA
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&id)
-            {
-                hidden.push((id, true));
-                continue;
-            }
+                .get(&id)
+                .cloned();
             let selector = format!("address:0x{id:x}");
-            let saved: Vec<_> = [
-                "opacity",
-                "opacity_inactive",
-                "opacity_fullscreen",
-                "no_screen_share",
-                "no_anim",
-            ]
-            .iter()
-            .filter_map(|name| {
-                super::desktop::property(&selector, name)
-                    .ok()
-                    .map(|v| (name.to_string(), v))
-            })
-            .collect();
+            // A partial restore may already have made some states visible again.
+            // Hide them again but keep the original values for the next restore.
+            let saved = pending.unwrap_or_else(|| {
+                [
+                    "opacity",
+                    "opacity_inactive",
+                    "opacity_fullscreen",
+                    "no_screen_share",
+                    "no_anim",
+                ]
+                .iter()
+                .filter_map(|name| {
+                    super::desktop::property(&selector, name)
+                        .ok()
+                        .filter(|v| v.is_boolean() || v.as_f64().is_some())
+                        .map(|v| (name.to_string(), v))
+                })
+                .collect()
+            });
             if saved.len() == 5 {
                 let _ = super::desktop::set_property(&selector, "no_anim", "1");
                 let mut transparent = true;
@@ -316,7 +315,7 @@ pub fn show_own(hidden: &[(isize, bool)]) {
                     .remove(id);
             } else {
                 log::warn!(
-                    "capture protection restore failed twice; window kept transparent for retry"
+                    "window restore incomplete after capture; saved properties kept for retry"
                 );
             }
         }
@@ -336,6 +335,7 @@ fn restore_properties(
             1
         }
     });
+    let mut restored = true;
     for (name, value) in saved {
         let value = if let Some(flag) = value.as_bool() {
             Some(if flag {
@@ -346,17 +346,21 @@ fn restore_properties(
         } else {
             value.as_f64().map(|alpha| alpha.to_string())
         };
-        if let Some(value) = value {
-            if set(name, &value).is_err()
-                && name.as_str() == "no_screen_share"
-                && value == "1"
-                && set(name, &value).is_err()
-            {
+        let Some(value) = value else {
+            return false;
+        };
+        if set(name, &value).is_err() {
+            let protection = name == "no_screen_share";
+            if (!protection || value == "1") && set(name, &value).is_ok() {
+                continue;
+            }
+            if protection && value == "1" {
                 return false;
             }
+            restored = false;
         }
     }
-    true
+    restored
 }
 pub fn drag_begin(id: isize) {
     if let (Ok((cx, cy)), Ok((x, y, _, _))) = (cursor(), rect(id)) {
@@ -438,11 +442,48 @@ mod tests {
             ("no_screen_share".into(), serde_json::json!(false)),
         ];
         let mut calls = Vec::new();
-        assert!(restore_properties(&mut saved, |name, _| {
+        assert!(!restore_properties(&mut saved, |name, _| {
             calls.push(name.to_string());
-            Err("compositor unavailable".into())
+            if name == "no_screen_share" {
+                Err("compositor unavailable".into())
+            } else {
+                Ok(())
+            }
         }));
         assert_eq!(calls, ["no_screen_share", "opacity"]);
+    }
+
+    #[test]
+    fn partial_restore_keeps_original_values_for_a_later_retry() {
+        for protected in [false, true] {
+            for failing in [
+                "opacity",
+                "opacity_inactive",
+                "opacity_fullscreen",
+                "no_anim",
+            ] {
+                let mut saved = vec![
+                    ("no_screen_share".into(), serde_json::json!(protected)),
+                    ("opacity".into(), serde_json::json!(0.8)),
+                    ("opacity_inactive".into(), serde_json::json!(0.7)),
+                    ("opacity_fullscreen".into(), serde_json::json!(0.6)),
+                    ("no_anim".into(), serde_json::json!(false)),
+                ];
+                let original = saved.clone();
+                let mut failed = 0;
+                assert!(!restore_properties(&mut saved, |name, _| {
+                    if name == failing {
+                        failed += 1;
+                        Err("compositor unavailable".into())
+                    } else {
+                        Ok(())
+                    }
+                }));
+                assert_eq!(failed, 2);
+                assert_eq!(saved, original);
+                assert!(restore_properties(&mut saved, |_, _| Ok(())));
+            }
+        }
     }
 
     #[test]
