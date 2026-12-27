@@ -128,23 +128,23 @@ pub fn apply_llama_choice(
 #[must_use]
 pub fn local_model_label(basename: &str) -> String {
     let l = basename.to_ascii_lowercase();
-    if l.contains("26b") {
-        "Gemma 26B-A4B".to_string()
-    } else if l.contains("12b") {
-        "Gemma 12B".to_string()
-    } else if l.contains("e4b") || l.contains("e2b") || l.contains("4b") {
-        "Gemma 4B".to_string()
-    } else if l.contains("gemma") {
-        "Gemma".to_string()
-    } else {
-        basename
+    if !l.contains("gemma") {
+        return basename
             .trim_end_matches(".gguf")
             .trim_end_matches(".bin")
             .split(['-', '.', '/', ' ', ':'])
             .find(|s| !s.is_empty())
             .unwrap_or("—")
-            .to_string()
+            .to_string();
     }
+    let mut tokens = l.split(|c: char| !c.is_ascii_alphanumeric());
+    match tokens.find(|token| matches!(*token, "26b" | "12b" | "e4b" | "e2b" | "4b")) {
+        Some("26b") => "Gemma 26B-A4B",
+        Some("12b") => "Gemma 12B",
+        Some(_) => "Gemma 4B",
+        None => "Gemma",
+    }
+    .to_string()
 }
 
 /// Basename of the candidate profile Settings should display. This is stat-only
@@ -204,9 +204,13 @@ pub fn managed_model_present(root: &Path, model: ManagedModel) -> bool {
 pub fn effective_managed_model(root: &Path, requested: ManagedModel) -> ManagedModel {
     if managed_model_present(root, requested) {
         requested
-    } else if fallback_model_present(root) {
-        ManagedModel::Fallback12B
-    } else if legacy_model_present(root) {
+    } else {
+        fallback_model(root)
+    }
+}
+
+fn fallback_model(root: &Path) -> ManagedModel {
+    if !fallback_model_present(root) && legacy_model_present(root) {
         ManagedModel::Legacy4B
     } else {
         ManagedModel::Fallback12B
@@ -217,24 +221,18 @@ pub(super) fn effective_verified_managed_model(
     root: &Path,
     requested: ManagedModel,
 ) -> ManagedModel {
-    if requested == ManagedModel::Primary26B && quality_model_verified(root) {
-        return requested;
-    }
-    if requested != ManagedModel::Primary26B && managed_model_present(root, requested) {
-        return requested;
-    }
-    if fallback_model_present(root) {
-        ManagedModel::Fallback12B
-    } else if legacy_model_present(root) {
-        ManagedModel::Legacy4B
+    if requested != ManagedModel::Primary26B {
+        effective_managed_model(root, requested)
+    } else if quality_model_verified(root) {
+        requested
     } else {
-        ManagedModel::Fallback12B
+        fallback_model(root)
     }
 }
 
 /// Resolve a persisted primary preference to the candidate profile displayed by
 /// Settings. This is intentionally stat-only; worker launch paths use
-/// [`effective_verified_local_quality`] before loading the primary.
+/// [`effective_verified_managed_model`] before loading the primary.
 #[must_use]
 pub fn effective_local_quality(root: &Path, requested_quality: bool) -> bool {
     requested_quality && quality_model_present(root)
@@ -246,21 +244,7 @@ pub fn effective_local_quality(root: &Path, requested_quality: bool) -> bool {
 /// cannot leave a stale model or prep-model id in requests. Same-size integrity
 /// failures are repaired by [`repair_managed_model_state_after_verification`].
 pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) -> bool {
-    if !is_managed_llama_config(cfg) {
-        return false;
-    }
-    let custom_was_set = !cfg.ai_local_custom_gguf.trim().is_empty();
-    if let Some(changed) = repair_valid_custom_model_state(cfg, root) {
-        return changed;
-    }
-    cfg.ai_local_custom_gguf.clear();
-    if custom_was_set {
-        cfg.ai_local_recipe = None;
-        cfg.ai_local_thinking_override = None;
-    }
-    let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
-    custom_was_set
-        | repair_managed_model_state_for_model(cfg, root, effective_managed_model(root, requested))
+    repair_managed_model_state_with(cfg, root, effective_managed_model)
 }
 
 /// Worker-only version of [`repair_managed_model_state`]. It is called after a
@@ -269,6 +253,14 @@ pub fn repair_managed_model_state(cfg: &mut crate::config::Config, root: &Path) 
 pub fn repair_managed_model_state_after_verification(
     cfg: &mut crate::config::Config,
     root: &Path,
+) -> bool {
+    repair_managed_model_state_with(cfg, root, effective_verified_managed_model)
+}
+
+fn repair_managed_model_state_with(
+    cfg: &mut crate::config::Config,
+    root: &Path,
+    resolve: fn(&Path, ManagedModel) -> ManagedModel,
 ) -> bool {
     if !is_managed_llama_config(cfg) {
         return false;
@@ -283,12 +275,8 @@ pub fn repair_managed_model_state_after_verification(
         cfg.ai_local_thinking_override = None;
     }
     let requested = ManagedModel::from_config(&cfg.ai_local_model, cfg.ai_local_quality);
-    custom_was_set
-        | repair_managed_model_state_for_model(
-            cfg,
-            root,
-            effective_verified_managed_model(root, requested),
-        )
+    let changed = repair_managed_model_state_for_model(cfg, root, resolve(root, requested));
+    custom_was_set || changed
 }
 
 /// Whether the configured local text endpoint may safely receive an image
@@ -339,7 +327,7 @@ pub(super) fn repair_valid_custom_model_state(
         || cfg.ai_local_vision
         || cfg.ai_local_recipe.is_some()
         || cfg.ai_local_thinking_override.is_some()
-        || (vision_routes_to_managed_llama(cfg) && cfg.vision_provider != "off");
+        || vision_routes_to_managed_llama(cfg);
     let choice = ManagedLlamaChoice::for_custom(
         path,
         LocalContextPreset::from_config(&cfg.ai_local_context),
@@ -387,14 +375,10 @@ pub(super) fn repair_managed_model_state_for_model(
     changed
 }
 
-/// True when either the current 12B fallback or the legacy 4B fallback is
-/// complete. The latter remains launchable only to preserve an existing install
-/// until the user runs the new installer.
+/// True if either supported base model (12B or 4B) is complete.
 #[must_use]
 pub fn base_model_present(root: &Path) -> bool {
-    let llama_dir = root.join("llama.cpp");
-    file_has_expected_size(&llama_dir.join(GEMMA_FILE), GEMMA_SIZE)
-        || legacy_gguf_complete(&llama_dir.join(LEGACY_GEMMA_FILE))
+    fallback_model_present(root) || legacy_model_present(root)
 }
 
 /// The conventional GigaAM model directory under the local-AI root
@@ -452,7 +436,7 @@ pub fn local_model_resource_warning(root: &Path, base_url: &str, model_id: &str)
         return "Требования к памяти выбранной внешней модели неизвестны.".to_string();
     }
     let lower = model_id.to_ascii_lowercase();
-    if lower.contains("26b-a4b") {
+    if lower.contains("gemma") && lower.contains("26b-a4b") {
         let profile = detected_hardware_model_profile(false);
         let matrix = match profile {
             HardwareModelProfile::Primary26Vram8 => "профиль 8 ГБ VRAM / 32+ ГБ RAM",
@@ -466,12 +450,12 @@ pub fn local_model_resource_warning(root: &Path, base_url: &str, model_id: &str)
             "Gemma 26B-A4B: {:.1} GiB на диске; {matrix}. Память для vision: неизвестно.",
             GEMMA26_SIZE as f64 / GIB as f64
         )
-    } else if lower.contains("12b") {
+    } else if lower.contains("gemma") && lower.contains("12b") {
         format!(
             "Gemma 12B QAT fallback: {:.1} GiB на диске. Матрица 8 ГБ VRAM / 16-31 ГБ RAM подтверждена владельцем. Память для vision: неизвестно.",
             GEMMA_SIZE as f64 / GIB as f64
         )
-    } else if lower.contains("e4b") || lower.contains("4b") {
+    } else if lower.contains("gemma") && (lower.contains("e4b") || lower.contains("-4b")) {
         format!(
             "Legacy Gemma 4B: {:.1} GiB на диске. Память для vision: неизвестно.",
             LEGACY_GEMMA_SIZE as f64 / GIB as f64
@@ -483,11 +467,9 @@ pub fn local_model_resource_warning(root: &Path, base_url: &str, model_id: &str)
     }
 }
 
-/// Pick which llama GGUF to load: the 26B only when requested and complete;
-/// otherwise the always-installed 12B fallback.
-/// Centralised so `ensure_servers` and `install`'s launch agree. Does the disk
-/// check then defers the choice to the pure [`pick_llama_gguf`] (unit-tested
-/// without materialising a 6 GB file).
+/// Both install and launch honor an explicitly selected, complete 4B or 12B
+/// file and verify the pinned 26B before use. A missing choice falls back to
+/// 12B, then 4B, then the expected 12B path if no base model is installed.
 pub(super) fn selected_llama_gguf(llama_dir: &Path, model: ManagedModel) -> PathBuf {
     match model {
         ManagedModel::Primary26B => {
@@ -519,10 +501,8 @@ pub(super) fn fallback_llama_gguf(llama_dir: &Path) -> PathBuf {
     complete_fallback_llama_gguf(llama_dir).unwrap_or_else(|| llama_dir.join(GEMMA_FILE))
 }
 
-/// Complete fallback GGUF available for a launch-time model-load check. The
-/// current 12B is preferred, while a complete legacy 4B remains supported until
-/// the user installs 12B. `None` means a binary-only verification is the best
-/// safe check available.
+/// Prefer 12B for automatic fallback. The complete 4B remains a valid explicit
+/// choice. Without either file, only a binary check is possible.
 pub(super) fn complete_fallback_llama_gguf(llama_dir: &Path) -> Option<PathBuf> {
     let current = llama_dir.join(GEMMA_FILE);
     if file_has_expected_size(&current, GEMMA_SIZE) {
@@ -533,7 +513,7 @@ pub(super) fn complete_fallback_llama_gguf(llama_dir: &Path) -> Option<PathBuf> 
     }
 }
 
-/// Pure model-choice rule (no I/O): an explicit model only when complete.
+/// Use the requested file when complete, otherwise check fallback files on disk.
 pub(super) fn pick_llama_gguf(
     llama_dir: &Path,
     model: ManagedModel,

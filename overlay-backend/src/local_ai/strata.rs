@@ -21,7 +21,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -46,9 +46,10 @@ mod updates;
 pub use updates::*;
 
 use super::{
-    curl_resumable, curl_success_body, detect_nvidia_memory_mib, ensure_disk_space, extract_zip,
-    free_llama_port, is_loopback_v1_on_port, is_reachable, llama_reachable, pinned_file_matches,
-    spawn_owned, terminate_child_tree, wait_for_nvidia_vram_release, Progress, GIB,
+    curl_resumable, curl_success_body, ensure_disk_space, extract_zip, free_llama_port,
+    is_loopback_v1_on_port, is_reachable, llama_reachable, llama_vram_before_stop,
+    pinned_file_matches, spawn_owned, terminate_child_tree, wait_for_nvidia_vram_release, Progress,
+    GIB,
 };
 
 /// New installs include the official component updater (Strata release 0.2.23).
@@ -188,11 +189,11 @@ static STRATA_CHILD_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
 /// Set by a Settings switch that is waiting for the lifecycle lock, so a
 /// boot or watchdog start of Strata (which holds that lock while the model
 /// loads) gives up instead of making the user wait up to ten minutes.
-static STRATA_START_ABORT: AtomicBool = AtomicBool::new(false);
+static STRATA_START_ABORT: AtomicUsize = AtomicUsize::new(0);
 
 /// Ask a Strata start that is still loading to stop.
 pub fn abort_strata_start() {
-    STRATA_START_ABORT.store(true, Ordering::Relaxed);
+    STRATA_START_ABORT.fetch_add(1, Ordering::Relaxed);
 }
 
 #[must_use]
@@ -421,18 +422,16 @@ fn strata_engine_path(dir: &Path, cfg: &serde_json::Value) -> Option<PathBuf> {
         }
         return newest_component_package(&components, component);
     }
-    let path = PathBuf::from(exe);
-    let cwd = PathBuf::from(cfg["cwd"].as_str().unwrap_or("."));
-    let cwd = if cwd.is_absolute() {
-        cwd
-    } else {
-        dir.join(cwd)
-    };
-    Some(if path.is_absolute() {
+    Some(config_path(dir, cfg, exe))
+}
+
+fn config_path(dir: &Path, cfg: &serde_json::Value, value: &str) -> PathBuf {
+    let path = PathBuf::from(value);
+    if path.is_absolute() {
         path
     } else {
-        cwd.join(path)
-    })
+        dir.join(cfg["cwd"].as_str().unwrap_or(".")).join(path)
+    }
 }
 
 /// The newest usable run config of one Strata folder. 0.2.23 names the two
@@ -473,7 +472,10 @@ fn profile_config(dir: &Path, profile: StrataSetupProfile) -> PathBuf {
 }
 
 fn own_strata_installed_in(dir: &Path) -> bool {
-    strata_python(dir).is_file() && strata_config(dir).is_file()
+    let runtime = strata_runtime_dir(dir);
+    strata_python(&runtime).is_file()
+        && runtime.join("serve").join("server.py").is_file()
+        && strata_config(dir).is_file()
 }
 
 /// The value after `flag` in a run config's `args`.
@@ -545,8 +547,7 @@ fn profile_location(root: &Path, profile: StrataSetupProfile) -> Option<(PathBuf
     .then_some((dir, config))
 }
 
-/// Stat-only: Suflyor's own install has the venv and the run config that
-/// setup writes last.
+/// Check the interpreter, server script and run config used by a managed start.
 #[must_use]
 pub fn own_strata_installed(root: &Path) -> bool {
     own_strata_installed_in(&strata_dir(root))
@@ -579,10 +580,9 @@ impl FoundStrata {
             return false;
         };
         let cfg = parse_json_file(&text);
-        let cwd = self.dir.join(cfg["cwd"].as_str().unwrap_or("."));
-        ["--native", "--engram", "--pack"]
-            .iter()
-            .all(|flag| args_value(&cfg, flag).is_none_or(|value| cwd.join(value).exists()))
+        ["--native", "--engram", "--pack"].iter().all(|flag| {
+            args_value(&cfg, flag).is_none_or(|value| config_path(&self.dir, &cfg, value).exists())
+        })
     }
 
     /// The venv, the server script and the model config are all in place.
@@ -1656,41 +1656,48 @@ fn run_setup_command(
     drop(tx);
 
     let mut log = create_private_log(&dir.join("suflyor-setup.log")).ok();
-    let mut tail: Vec<String> = Vec::new();
+    let mut last = String::new();
     let mut stopped_on: Option<String> = None;
+    let mut consume = |line: String| {
+        if let Some(file) = log.as_mut() {
+            let _ = writeln!(file, "{line}");
+        }
+        if let Some(reason) = setup_stop_reason(&line) {
+            stopped_on = Some(reason);
+        }
+        if !line.trim().is_empty() {
+            last.clone_from(&line);
+        }
+        on(Progress::Step(line));
+    };
     let status = loop {
         if cancel.load(Ordering::Relaxed) {
             terminate_child_tree(child);
             bail!("{CANCEL_SENTINEL}");
         }
-        match rx.recv_timeout(Duration::from_millis(500)) {
-            Ok(line) => {
-                if let Some(file) = log.as_mut() {
-                    let _ = writeln!(file, "{line}");
-                }
-                if let Some(reason) = setup_stop_reason(&line) {
-                    stopped_on = Some(reason);
-                }
-                on(Progress::Step(line.clone()));
-                tail.push(line);
-                if tail.len() > 6 {
-                    tail.remove(0);
-                }
-            }
+        match rx.recv_timeout(Duration::from_millis(200)) {
+            Ok(line) => consume(line),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
-            // Both pipes closed: the setup has ended or is about to.
-            Err(mpsc::RecvTimeoutError::Disconnected) => break child.wait()?,
+            // Closing both pipes does not guarantee process exit. Remain cancellable.
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                std::thread::sleep(Duration::from_millis(50))
+            }
         }
         if let Some(status) = child.try_wait()? {
-            // Drain what the readers still hold.
-            for line in rx.try_iter() {
-                if let Some(file) = log.as_mut() {
-                    let _ = writeln!(file, "{line}");
+            // A reader may still be forwarding the last [X] line. Bound the
+            // drain in case a descendant inherited a pipe and keeps it open.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < deadline {
+                super::bail_if_cancelled(cancel)?;
+                match rx.recv_timeout(
+                    deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(100)),
+                ) {
+                    Ok(line) => consume(line),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 }
-                if let Some(reason) = setup_stop_reason(&line) {
-                    stopped_on = Some(reason);
-                }
-                tail.push(line);
             }
             break status;
         }
@@ -1704,12 +1711,6 @@ fn run_setup_command(
         bail!("{STRATA_SETUP_STOPPED}{reason}");
     }
     if !status.success() {
-        let last = tail
-            .iter()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .cloned()
-            .unwrap_or_default();
         bail!("Strata setup failed ({status}): {last}");
     }
     Ok(())
@@ -1724,7 +1725,7 @@ fn run_setup(
     _cancel: &AtomicBool,
     _on: &dyn Fn(Progress),
 ) -> Result<()> {
-    bail!("the Strata engine is installed from the Windows app only")
+    bail!("Strata installation is available on Windows and Linux")
 }
 
 /// Read a pipe and send one cleaned line per `\n` or `\r` (download meters
@@ -1853,9 +1854,10 @@ fn first_model_id(body: &str) -> Option<String> {
         .ok()?
         .get("data")?
         .as_array()?
-        .first()?
-        .get("id")?
-        .as_str()
+        .iter()
+        .filter_map(|item| item.get("id")?.as_str())
+        .map(str::trim)
+        .find(|id| !id.is_empty())
         .map(str::to_owned)
 }
 
@@ -2229,6 +2231,12 @@ pub fn start_strata_at(
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
 ) -> StrataStart {
+    let attempt = STRATA_START_ABORT.load(Ordering::Relaxed);
+    let cancelled =
+        || cancel.load(Ordering::Relaxed) || STRATA_START_ABORT.load(Ordering::Relaxed) != attempt;
+    if cancelled() {
+        return StrataStart::Cancelled;
+    }
     if !strata_python(dir).is_file()
         || !dir.join("serve").join("server.py").is_file()
         || !config.is_file()
@@ -2241,7 +2249,11 @@ pub fn start_strata_at(
         .unwrap_or_else(|p| p.into_inner())
         .as_deref()
         == Some(config);
-    if same_install && strata_running() && strata_answers_for(&expected) {
+    let already_ready = same_install && strata_running() && strata_answers_for(&expected);
+    if cancelled() {
+        return StrataStart::Cancelled;
+    }
+    if already_ready {
         return StrataStart::Ready;
     }
     if super::catalog::desktop::stop_before_launch_locked().is_err() {
@@ -2251,6 +2263,9 @@ pub fn start_strata_at(
     // Our just-stopped child may hold the port for a moment; a foreign
     // listener keeps answering and is reported busy, never adopted.
     for _ in 0..20 {
+        if cancelled() {
+            return StrataStart::Cancelled;
+        }
         if !strata_reachable() {
             break;
         }
@@ -2260,16 +2275,18 @@ pub fn start_strata_at(
         return StrataStart::PortBusy;
     }
     let had_llama = llama_reachable();
-    let used_vram = had_llama
-        .then(detect_nvidia_memory_mib)
-        .flatten()
-        .map(|(used, _)| used);
+    let used_vram = had_llama.then(|| llama_vram_before_stop(root)).flatten();
+    if cancelled() {
+        return StrataStart::Cancelled;
+    }
     // Owner-aware: a foreign :8080 listener stays; only ours is stopped.
     let _ = free_llama_port(root);
     if had_llama && !wait_for_nvidia_vram_release(used_vram, Duration::from_secs(10)) {
         log::warn!("strata: VRAM did not release after stopping llama-server");
     }
-    STRATA_START_ABORT.store(false, Ordering::Relaxed);
+    if cancelled() {
+        return StrataStart::Cancelled;
+    }
     on(Progress::Step("Starting Strata".to_string()));
     let child = match launch_strata(dir, config) {
         Ok(child) => child,
@@ -2285,7 +2302,7 @@ pub fn start_strata_at(
     *STRATA_CHILD_DIR.lock().unwrap_or_else(|p| p.into_inner()) = Some(dir.to_path_buf());
     let started = Instant::now();
     while started.elapsed() < STRATA_READY_BUDGET {
-        if cancel.load(Ordering::Relaxed) || STRATA_START_ABORT.load(Ordering::Relaxed) {
+        if cancelled() {
             stop_strata();
             return StrataStart::Cancelled;
         }
@@ -2294,7 +2311,12 @@ pub fn start_strata_at(
             stop_strata();
             return StrataStart::FailedToStart;
         }
-        if strata_answers_for(&expected) {
+        let ready = strata_answers_for(&expected);
+        if cancelled() {
+            stop_strata();
+            return StrataStart::Cancelled;
+        }
+        if ready {
             log::info!("strata ready: load_ms={}", started.elapsed().as_millis());
             return StrataStart::Ready;
         }
@@ -2342,8 +2364,12 @@ pub fn activate_strata_profile(
             profile.model_name()
         );
     }
-    let answer = strata_completion(profile.model_name(), "120", 256)
-        .context("the Strata model did not answer")?;
+    let answer = strata_completion(profile.model_name(), "120", 256);
+    if cancel.load(Ordering::Relaxed) {
+        stop_strata();
+        bail!(super::CANCEL_SENTINEL);
+    }
+    let answer = answer.context("the Strata model did not answer")?;
     if answer.trim().is_empty() {
         stop_strata();
         bail!("the Strata model returned an empty answer");
@@ -2351,8 +2377,8 @@ pub fn activate_strata_profile(
     Ok(answer)
 }
 
-/// Use a Strata the user started on :8090 instead of starting one: frees
-/// the built-in engine (both need the GPU), then checks that it answers. The
+/// Check the user's existing Strata on :8090 before freeing our built-in
+/// engine. A failed check leaves the previous model running. The
 /// readiness completion names the model the server actually reports.
 /// Callers hold the lifecycle lock.
 #[must_use]
@@ -2377,6 +2403,15 @@ pub fn use_running_strata(root: &Path) -> StrataStart {
 
 /// Point the local provider at Strata after a confirmed start.
 pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
+    let vision_available = cfg.ai_local_vision && strata_vision_available(&super::default_root());
+    apply_strata_choice_with_vision(cfg, model_id, vision_available);
+}
+
+fn apply_strata_choice_with_vision(
+    cfg: &mut crate::config::Config,
+    model_id: &str,
+    vision_available: bool,
+) {
     super::model_state::retain_local_vision_token_origin(cfg, STRATA_BASE_URL, true);
     let route_changed = cfg.ai_local_base_url != STRATA_BASE_URL || cfg.ai_local_model != model_id;
     cfg.ai_local_base_url = STRATA_BASE_URL.to_string();
@@ -2391,8 +2426,13 @@ pub fn apply_strata_choice(cfg: &mut crate::config::Config, model_id: &str) {
     }
     // Preserve an explicitly enabled encoder; merely downloading it never
     // declares image capability or changes the screenshot route.
-    cfg.ai_local_vision &= strata_vision_available(&super::default_root());
-    if !cfg.ai_local_vision && cfg.vision_provider == "same" {
+    cfg.ai_local_vision &= vision_available;
+    let local = cfg.vision_local_base_url.trim();
+    if !cfg.ai_local_vision
+        && (cfg.vision_provider == "same"
+            || (cfg.vision_provider == "local"
+                && (local.is_empty() || is_managed_strata_endpoint(local))))
+    {
         cfg.vision_provider = "off".to_string();
     }
 }
@@ -2511,6 +2551,11 @@ mod tests {
             Some("qwen3.8-flash-next-iq2_xs")
         );
         assert_eq!(first_model_id(r#"{"data":[]}"#), None);
+        assert_eq!(
+            first_model_id(r#"{"data":[{"id":" "},{"id":" good "}]}"#).as_deref(),
+            Some("good")
+        );
+        assert_eq!(first_model_id(r#"{"data":[{"id":"  "},{}]}"#), None);
     }
 
     #[test]
@@ -2540,7 +2585,7 @@ mod tests {
     }
 
     #[test]
-    fn installed_needs_venv_and_run_config() {
+    fn installed_needs_interpreter_server_and_run_config() {
         let root = std::env::temp_dir().join(format!("suflyor-strata-test-{}", std::process::id()));
         let dir = strata_dir(&root);
         let _ = std::fs::remove_dir_all(&root);
@@ -2549,6 +2594,9 @@ mod tests {
         std::fs::write(strata_python(&dir), b"").unwrap();
         assert!(!own_strata_installed(&root));
         std::fs::write(strata_config(&dir), b"{}").unwrap();
+        assert!(!own_strata_installed(&root));
+        std::fs::create_dir_all(dir.join("serve")).unwrap();
+        std::fs::write(dir.join("serve/server.py"), b"").unwrap();
         assert!(own_strata_installed(&root));
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2821,6 +2869,25 @@ mod tests {
     }
 
     #[test]
+    fn separate_vision_routes_survive_a_text_only_strata_switch() {
+        for (url, expected) in [
+            ("", "off"),
+            (STRATA_BASE_URL, "off"),
+            ("http://127.0.0.1:12345/v1", "local"),
+        ] {
+            let mut cfg = crate::config::Config {
+                vision_provider: "local".to_string(),
+                vision_local_base_url: url.to_string(),
+                ai_local_vision: true,
+                ..Default::default()
+            };
+            apply_strata_choice_with_vision(&mut cfg, "strata-model", false);
+            assert_eq!(cfg.vision_provider, expected);
+            assert_eq!(cfg.vision_local_base_url, url);
+        }
+    }
+
+    #[test]
     fn applying_strata_turns_off_local_vision() {
         let mut cfg = crate::config::Config {
             ai_local_vision: true,
@@ -2829,7 +2896,7 @@ mod tests {
             ai_local_prep_model: "x".to_string(),
             ..Default::default()
         };
-        apply_strata_choice(&mut cfg, "inkling-2-mini-sq-10");
+        apply_strata_choice_with_vision(&mut cfg, "inkling-2-mini-sq-10", false);
         assert_eq!(cfg.ai_local_base_url, STRATA_BASE_URL);
         assert_eq!(cfg.ai_local_model, "inkling-2-mini-sq-10");
         assert!(!cfg.ai_local_vision);

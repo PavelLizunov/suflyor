@@ -237,18 +237,50 @@ pub struct LocalAiResult {
 /// leaving a local server running without a handle in `AppState`.
 #[derive(Default)]
 struct InstallServerCleanup {
-    children: Vec<Child>,
+    llama: Option<Child>,
+    whisper: Option<Child>,
 }
 
 impl InstallServerCleanup {
     fn into_children(mut self) -> Vec<Child> {
-        std::mem::take(&mut self.children)
+        self.llama
+            .take()
+            .into_iter()
+            .chain(self.whisper.take())
+            .collect()
+    }
+
+    fn stop_llama(&mut self) {
+        if let Some(mut child) = self.llama.take() {
+            // A failed launch may still be alive without ever binding the port.
+            if !matches!(child.try_wait(), Ok(Some(_))) {
+                terminate_child_tree(child);
+            }
+        }
+    }
+
+    fn llama_ready(&mut self, alias: &str, cancel: &AtomicBool) -> Result<bool> {
+        bail_if_cancelled(cancel)?;
+        let ready = self.llama.as_mut().is_some_and(|child| {
+            wait_for_model_or_cancel(
+                LLAMA_BASE_URL,
+                alias,
+                STRICT_LLAMA_READY_BUDGET,
+                child,
+                cancel,
+            )
+        });
+        bail_if_cancelled(cancel)?;
+        Ok(ready)
     }
 }
 
 impl Drop for InstallServerCleanup {
     fn drop(&mut self) {
-        terminate_servers(std::mem::take(&mut self.children));
+        self.stop_llama();
+        if let Some(child) = self.whisper.take() {
+            terminate_child_tree(child);
+        }
     }
 }
 
@@ -373,6 +405,22 @@ fn warn_if_nvidia_vram_busy(on: Option<&dyn Fn(Progress)>) {
     }
 }
 
+/// A known CPU-only process need not free memory belonging to other apps.
+/// Unknown ownership or incomplete NVIDIA telemetry retains the device guard.
+fn llama_vram_before_stop(root: &Path) -> Option<u64> {
+    let (used, _) = detect_nvidia_memory_mib()?;
+    if used >= 2048 {
+        if let Some(rec) = load_owned_process(root, LLAMA_PORT) {
+            if pid_matches_owned_record(root, LLAMA_PORT, rec.pid)
+                && nvidia_compute_active(rec.pid) == Some(false)
+            {
+                return None;
+            }
+        }
+    }
+    Some(used)
+}
+
 fn wait_for_nvidia_vram_release(before_mib: Option<u64>, budget: Duration) -> bool {
     let Some(before) = before_mib.filter(|used| *used >= 2048) else {
         return true;
@@ -447,8 +495,8 @@ pub fn apply_result(cfg: &mut crate::config::Config, res: &LocalAiResult) {
         cfg.stt_whisper_model = WHISPER_MODEL_ID.to_string();
         cfg.stt_gigaam_dir = res.stt_gigaam_dir.clone();
     }
-    // Preserve an explicitly configured cloud/separate vision endpoint; only a
-    // route that resolves back to managed :8080 is disabled.
+    // A working projector selects the installed model for vision. Without it,
+    // disable only routes to managed :8080, preserving separate endpoints.
     cfg.ai_local_vision = res.ai_local_vision;
     if cfg.ai_local_vision {
         cfg.vision_provider = "same".to_string();
@@ -481,47 +529,34 @@ pub fn install(
     let mut prefer_quality = hardware_profile.uses_primary_26b();
     on(Progress::Step(hardware_profile_status(hardware_profile)));
 
-    // P1.5 — fail fast on insufficient disk BEFORE pulling gigabytes. Count only
-    // what we'd actually fetch: a model already complete at its dest is skipped
-    // (mirrors reuse_if_available's dest check), and the server binaries add a
-    // flat allowance only when not already installed.
+    // curl -C - appends to partial models. Reserve only the missing bytes,
+    // plus room for the archive and extraction of each missing engine.
     {
         let mut need: u64 = 0;
         if !opts.skip_llama {
-            if file_len(&llama_dir.join(GEMMA_FILE)) < GEMMA_SIZE {
-                need += GEMMA_SIZE;
-            }
-            if file_len(&llama_dir.join(MMPROJ_FILE)) < MMPROJ_SIZE {
-                need += MMPROJ_SIZE;
-            }
-            if prefer_quality && file_len(&llama_dir.join(GEMMA26_FILE)) < GEMMA26_SIZE {
-                need += GEMMA26_SIZE;
-            }
-            if prefer_quality && file_len(&llama_dir.join(MMPROJ26_FILE)) < MMPROJ26_SIZE {
-                need += MMPROJ26_SIZE;
+            need += remaining_bytes(&llama_dir.join(GEMMA_FILE), GEMMA_SIZE);
+            need += remaining_bytes(&llama_dir.join(MMPROJ_FILE), MMPROJ_SIZE);
+            if prefer_quality {
+                need += remaining_bytes(&llama_dir.join(GEMMA26_FILE), GEMMA26_SIZE);
+                need += remaining_bytes(&llama_dir.join(MMPROJ26_FILE), MMPROJ26_SIZE);
             }
             if find_exe(&llama_dir, "llama-server.exe").is_none() {
                 need += LLAMA_BINARIES_ALLOWANCE;
             }
         }
         if !opts.skip_whisper {
-            if file_len(&whisper_dir.join(WHISPER_FILE)) < WHISPER_SIZE {
-                need += WHISPER_SIZE;
-            }
+            need += remaining_bytes(&whisper_dir.join(WHISPER_FILE), WHISPER_SIZE);
             if find_exe(&whisper_dir, "whisper-server.exe").is_none()
                 && find_exe(&whisper_dir, "server.exe").is_none()
             {
                 need += WHISPER_BINARIES_ALLOWANCE;
             }
         }
-        if !opts.skip_gigaam && file_len(&gigaam_dir.join("model.int8.onnx")) < GIGAAM_MODEL_SIZE {
-            need += GIGAAM_MODEL_SIZE;
-        }
-        if !opts.skip_gigaam
-            && gigaam_cuda
-            && file_len(&gigaam_dir.join("model.onnx")) < GIGAAM_CUDA_SIZE
-        {
-            need += GIGAAM_CUDA_SIZE;
+        if !opts.skip_gigaam {
+            need += remaining_bytes(&gigaam_dir.join("model.int8.onnx"), GIGAAM_MODEL_SIZE);
+            if gigaam_cuda {
+                need += remaining_bytes(&gigaam_dir.join("model.onnx"), GIGAAM_CUDA_SIZE);
+            }
         }
         ensure_disk_space(&opts.root, need, on)?;
     }
@@ -699,6 +734,7 @@ pub fn install(
             }
             Ok(())
         })();
+        bail_if_cancelled(cancel)?;
         match giga_res {
             Ok(()) => gigaam_ok = true,
             Err(e) => {
@@ -713,6 +749,7 @@ pub fn install(
     }
 
     // ---- launch servers ----------------------------------------------------
+    bail_if_cancelled(cancel)?;
     let mut servers = InstallServerCleanup::default();
     if !opts.download_only && !opts.skip_llama {
         // The lock may have been recorded while a long model download was in
@@ -731,9 +768,8 @@ pub fn install(
         // a clear conflict instead of killing it (audit P0.1).
         let had_llama = llama_reachable();
         let used_vram = had_llama
-            .then(detect_nvidia_memory_mib)
-            .flatten()
-            .map(|(used, _)| used);
+            .then(|| llama_vram_before_stop(&opts.root))
+            .flatten();
         if !stop_listener_on_port(LLAMA_PORT, &opts.root) {
             bail!(
                 "port :8080 is in use by another application — close it (or stop that server) and retry the local-AI install"
@@ -770,11 +806,13 @@ pub fn install(
             false,
         );
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        bail_if_cancelled(cancel)?;
         let child = launch_hidden(&exe, &arg_refs)?;
         record_owned_process(&opts.root, LLAMA_PORT, child.id());
-        servers.children.push(child);
+        servers.llama = Some(child);
     }
     if !opts.download_only && !opts.skip_whisper {
+        bail_if_cancelled(cancel)?;
         on(Progress::Step("Starting whisper-server :8081".to_string()));
         let exe = find_exe(&whisper_dir, "whisper-server.exe")
             .or_else(|| find_exe(&whisper_dir, "server.exe"))
@@ -786,21 +824,10 @@ pub fn install(
         }
         std::thread::sleep(Duration::from_millis(300));
         let bin = whisper_dir.join(WHISPER_FILE);
-        let child = launch_hidden(
-            &exe,
-            &[
-                "-m",
-                &bin.to_string_lossy(),
-                "--host",
-                "127.0.0.1",
-                "--port",
-                WHISPER_PORT,
-                "--inference-path",
-                "/v1/audio/transcriptions",
-            ],
-        )?;
+        bail_if_cancelled(cancel)?;
+        let child = launch_whisper(&exe, &bin)?;
         record_owned_process(&opts.root, WHISPER_PORT, child.id());
-        servers.children.push(child);
+        servers.whisper = Some(child);
     }
 
     // ---- wait for llama readiness + verify GPU offload --------------------
@@ -825,12 +852,7 @@ pub fn install(
         } else {
             GEMMA_FILE
         };
-        let ready: Result<()> = servers
-            .children
-            .first_mut()
-            .is_some_and(|llama| {
-                wait_for_expected_llama(expected_alias, STRICT_LLAMA_READY_BUDGET, llama)
-            })
+        let ready: Result<()> = servers.llama_ready(expected_alias, cancel)?
             .then_some(())
             .ok_or_else(|| {
                 anyhow!(
@@ -849,23 +871,13 @@ pub fn install(
                 on(Progress::Step(
                     "Primary model did not start — using Gemma 12B".to_string(),
                 ));
-                // Free :8080 — owner-aware, this kills the failed GPU llama WE
-                // launched. Then drop only its now-dead handle: llama is servers[0]
-                // here (this block runs only when !skip_llama, and llama is pushed
-                // before whisper). Do NOT pop() — that would kill the whisper server
-                // (pushed last) and wedge its readiness wait below (CRITICAL fix).
+                bail_if_cancelled(cancel)?;
+                servers.stop_llama();
                 if !stop_listener_on_port(LLAMA_PORT, &opts.root) {
                     return Err(anyhow!(
                         "could not reclaim :8080 after the failed llama launch"
                     ))
                     .context(NOT_READY_RU);
-                }
-                if !servers.children.is_empty() {
-                    // Reap the failed llama's handle (its process was already killed
-                    // by the port-free above) so the Child isn't dropped unreaped
-                    // (clippy::zombie_processes). Do NOT touch whisper (servers[1..]).
-                    let mut dead = servers.children.remove(0);
-                    let _ = dead.wait();
                 }
                 std::thread::sleep(Duration::from_millis(800));
                 let exe2 = find_exe(&llama_dir, "llama-server.exe")
@@ -885,15 +897,12 @@ pub fn install(
                     false,
                 );
                 let arg_refs: Vec<&str> = fallback_args.iter().map(String::as_str).collect();
+                bail_if_cancelled(cancel)?;
                 let child2 = launch_hidden(&exe2, &arg_refs)?;
                 record_owned_process(&opts.root, LLAMA_PORT, child2.id());
-                servers.children.push(child2);
+                servers.llama = Some(child2);
                 let fallback_ready: Result<()> = servers
-                    .children
-                    .last_mut()
-                    .is_some_and(|llama| {
-                        wait_for_expected_llama(GEMMA_FILE, STRICT_LLAMA_READY_BUDGET, llama)
-                    })
+                    .llama_ready(GEMMA_FILE, cancel)?
                     .then_some(())
                     .ok_or_else(|| anyhow!("the newly launched 12B fallback did not become ready"));
                 if let Err(fallback_error) = fallback_ready {
@@ -906,14 +915,13 @@ pub fn install(
                     on(Progress::Step(
                         "GPU fallback did not start — retrying Gemma 12B on CPU".to_string(),
                     ));
+                    bail_if_cancelled(cancel)?;
+                    servers.stop_llama();
                     if !stop_listener_on_port(LLAMA_PORT, &opts.root) {
                         return Err(anyhow!(
                             "could not reclaim :8080 after the failed 12B GPU launch"
                         ))
                         .context(NOT_READY_RU);
-                    }
-                    if let Some(mut dead) = servers.children.pop() {
-                        let _ = dead.wait();
                     }
                     std::thread::sleep(Duration::from_millis(800));
                     force_cpu = true;
@@ -927,12 +935,11 @@ pub fn install(
                         false,
                     );
                     let cpu_refs: Vec<&str> = cpu_args.iter().map(String::as_str).collect();
+                    bail_if_cancelled(cancel)?;
                     let child3 = launch_hidden(&exe2, &cpu_refs)?;
                     record_owned_process(&opts.root, LLAMA_PORT, child3.id());
-                    servers.children.push(child3);
-                    if !servers.children.last_mut().is_some_and(|llama| {
-                        wait_for_expected_llama(GEMMA_FILE, STRICT_LLAMA_READY_BUDGET, llama)
-                    }) {
+                    servers.llama = Some(child3);
+                    if !servers.llama_ready(GEMMA_FILE, cancel)? {
                         return Err(anyhow!(
                             "the newly launched 12B CPU fallback did not become ready"
                         ))
@@ -949,7 +956,12 @@ pub fn install(
         }
         match effective_gpu {
             GpuKind::Nvidia => {
-                on_gpu = verify_gpu_offload(24);
+                let pid = servers
+                    .llama
+                    .as_ref()
+                    .context("missing llama-server child")?
+                    .id();
+                on_gpu = verify_gpu_offload(pid, cancel)?;
                 let verdict = if on_gpu {
                     format!("GPU (CUDA {})", cuda_version.as_deref().unwrap_or("?"))
                 } else {
@@ -958,21 +970,20 @@ pub fn install(
                 on(Progress::Gpu(verdict));
             }
             GpuKind::Other => {
-                // Vulkan offload isn't visible to nvidia-smi; the model loaded +
-                // generated above, so report GPU. The tester confirms the speedup.
-                on_gpu = true;
-                on(Progress::Gpu("GPU (Vulkan)".to_string()));
+                // A successful response alone proves neither Metal nor Vulkan
+                // acceleration. The installed build may have fallen back to CPU.
+                on(Progress::Gpu(
+                    "Hardware acceleration unverified".to_string(),
+                ));
             }
             GpuKind::None => on(Progress::Gpu("CPU".to_string())),
         }
     }
-    if !opts.download_only && !opts.skip_whisper {
-        // P0.2: whisper had no strict readiness check after launch.
+    if let Some(whisper) = servers.whisper.as_mut() {
         on(Progress::Step("Waiting for whisper-server".to_string()));
-        wait_ready(&format!("{WHISPER_BASE_URL}/models"), 60)
-            .context("whisper-server did not become ready")?;
+        wait_whisper_ready(whisper, Duration::from_secs(60), cancel)?;
     }
-
+    bail_if_cancelled(cancel)?;
     let selected_model = if prefer_quality {
         GEMMA26_FILE
     } else {
@@ -1242,6 +1253,16 @@ fn wait_for_expected_model_at(
     budget: Duration,
     llama: &mut Child,
 ) -> bool {
+    wait_for_model_or_cancel(base_url, expected, budget, llama, &AtomicBool::new(false))
+}
+
+fn wait_for_model_or_cancel(
+    base_url: &str,
+    expected: &str,
+    budget: Duration,
+    llama: &mut Child,
+    cancel: &AtomicBool,
+) -> bool {
     let base_url = base_url.trim_end_matches('/');
     let port = catalog::port_from_base_url(base_url)
         .map(|p| p.to_string())
@@ -1256,14 +1277,14 @@ fn wait_for_expected_model_at(
     let deadline = started + budget;
     let mut retried_truncated_reasoning = false;
     while Instant::now() < deadline {
-        if !launched_llama_alive(llama) {
+        if cancel.load(Ordering::Relaxed) || !launched_llama_alive(llama) {
             return false;
         }
         let models = curl_success_body(&["-f", "-sS", "--max-time", "3", &models_url]);
         let model_listed = models
             .as_deref()
             .is_some_and(|body| models_list_expected_model(true, body, expected));
-        let mut completion = if model_listed {
+        let mut completion = if model_listed && !cancel.load(Ordering::Relaxed) {
             curl_success_body(&[
                 "-f",
                 "-sS",
@@ -1286,6 +1307,7 @@ fn wait_for_expected_model_at(
             Some(expected),
         );
         if status == catalog::ProbeCompletionStatus::TruncatedReasoningOnly
+            && !cancel.load(Ordering::Relaxed)
             && !retried_truncated_reasoning
             && Instant::now() < deadline
         {
@@ -1661,18 +1683,7 @@ fn wait_for_pid_exit(pid: &str, budget: Duration) -> bool {
     false
 }
 
-/// Free `port` of OUR orphaned server so a fresh one can bind. OWNER-AWARE
-/// (audit P0.1): only a LISTENING process whose exe lives under `root` (our
-/// install dir, e.g. `…\suflyor-local-ai`) is killed — a stranger's process on
-/// the port is left ALIVE and logged. Returns `true` when the port is free of
-/// any non-ours listener (so the caller may bind), `false` when a stranger holds
-/// it (so the caller surfaces a port-conflict instead of stealing the port).
-///
-/// Why this matters: a stale projector-less llama-server orphaned by a
-/// force-killed previous run keeps :8080; the new `--mmproj` server can't bind,
-/// `wait_ready` still sees the old one answer, and F8 vision returns HTTP 500.
-/// We must replace OUR orphan but never an unrelated app's server. Parses
-/// `netstat -ano`.
+/// Terminate the already selected Windows process and its descendants.
 #[cfg(windows)]
 fn kill_pid_tree(pid: &str) -> bool {
     run_capture("taskkill", &["/T", "/F", "/PID", pid])
@@ -1712,6 +1723,8 @@ fn path_is_under_root(path: &str, root_lc: &str) -> bool {
         || path_lc.starts_with(&format!("{root}/"))
 }
 
+/// Identify listeners with netstat and reclaim a stale managed server before
+/// launching a replacement. An unknown or foreign owner leaves the port busy.
 #[cfg(windows)]
 fn stop_listener_on_port(port: &str, root: &Path) -> bool {
     let Ok(out) = run_capture("netstat", &["-ano", "-p", "tcp"]) else {
@@ -2183,8 +2196,8 @@ pub enum ModelSwitch {
     /// The requested profile failed strict readiness, but the previous profile
     /// was restored and its child handles are returned.
     RolledBack,
-    /// The requested primary could not be started, but the RAM-safe fallback
-    /// passed readiness and is now serving. Callers must persist that downgrade.
+    /// The requested or previous model was unavailable. A different managed
+    /// model passed readiness. Callers must persist the actual selection.
     FallbackStarted,
     /// A FOREIGN process holds :8080 (started outside our `root`) we won't
     /// force-kill — the OLD model keeps serving, so the switch did NOT happen.
@@ -2223,36 +2236,47 @@ pub fn switch_local_model(
     target: ManagedLlamaChoice,
     want_whisper: bool,
 ) -> (ModelSwitch, Vec<Child>) {
+    let (outcome, children, _) =
+        switch_local_model_with_choice(root, previous, target, want_whisper);
+    (outcome, children)
+}
+
+/// Return the exact choice that passed readiness, including its context. A
+/// file may disappear before rollback, so re-reading the config is insufficient.
+#[must_use]
+pub fn switch_local_model_with_choice(
+    root: &Path,
+    previous: ManagedLlamaChoice,
+    target: ManagedLlamaChoice,
+    want_whisper: bool,
+) -> (ModelSwitch, Vec<Child>, Option<ManagedLlamaChoice>) {
     if !crate::deep_lock::lifecycle_launch_allowed(crate::deep_lock::deep_lock_active(), false) {
         log::info!("local AI: model switch skipped while deep-locked");
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     // This is a worker-only launch boundary. A UI presence query is deliberately
     // stat-only, but loading the primary always performs (or reuses) an exact
     // SHA-256 review before we stop the currently serving fallback.
     if target.is_custom() {
         if valid_custom_choice_path(&target).is_none() {
-            return (ModelSwitch::TargetUnavailable, Vec::new());
+            return (ModelSwitch::TargetUnavailable, Vec::new(), None);
         }
     } else if target.model == ManagedModel::Primary26B {
         if !quality_model_verified(root) {
-            return (ModelSwitch::TargetUnavailable, Vec::new());
+            return (ModelSwitch::TargetUnavailable, Vec::new(), None);
         }
     } else if !managed_model_present(root, target.model) {
-        return (ModelSwitch::TargetUnavailable, Vec::new());
+        return (ModelSwitch::TargetUnavailable, Vec::new(), None);
     }
     let had_llama = llama_reachable();
-    let used_vram = had_llama
-        .then(detect_nvidia_memory_mib)
-        .flatten()
-        .map(|(used, _)| used);
+    let used_vram = had_llama.then(|| llama_vram_before_stop(root)).flatten();
     // A foreign owner we can't kill means the old model stays up — don't lie.
     if !free_llama_port(root) {
-        return (ModelSwitch::PortBusy, Vec::new());
+        return (ModelSwitch::PortBusy, Vec::new(), None);
     }
     if had_llama && !wait_for_nvidia_vram_release(used_vram, Duration::from_secs(10)) {
         log::warn!("local AI: VRAM did not release before model switch");
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     let baseline_vram = detect_nvidia_memory_mib().map(|(used, _)| used);
     // Let the OS release the port before the relaunch binds it.
@@ -2263,48 +2287,95 @@ pub fn switch_local_model(
         .first_mut()
         .is_some_and(|llama| wait_for_expected_llama(&expected, STRICT_LLAMA_READY_BUDGET, llama))
     {
-        return (ModelSwitch::Switched, started);
+        return (ModelSwitch::Switched, started, Some(target));
     }
     terminate_servers(started);
     if !wait_for_nvidia_vram_baseline(baseline_vram, Duration::from_secs(10)) {
         log::warn!("local AI: VRAM did not release before model rollback");
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     if !free_llama_port(root) {
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     std::thread::sleep(Duration::from_millis(800));
     let rollback_choice = effective_llama_choice(root, &previous);
     let rollback_expected = llama_choice_name(root, &rollback_choice);
-    let mut rollback = ensure_servers(root, true, want_whisper, rollback_choice);
+    let mut rollback = ensure_servers(root, true, want_whisper, rollback_choice.clone());
     if rollback.first_mut().is_some_and(|llama| {
         wait_for_expected_llama(&rollback_expected, STRICT_LLAMA_READY_BUDGET, llama)
     }) {
-        (ModelSwitch::RolledBack, rollback)
+        (
+            rollback_outcome(&previous, &rollback_choice),
+            rollback,
+            Some(rollback_choice),
+        )
     } else {
         terminate_servers(rollback);
-        (ModelSwitch::FailedToStart, Vec::new())
+        (ModelSwitch::FailedToStart, Vec::new(), None)
     }
 }
 
-/// True if llama-server is answering on :8080 (even a 503 "loading" counts —
-/// the process is alive and bound). A `false` means a truly dead port
-/// (connection refused), which is the ONLY thing the boot/watchdog recovery
-/// acts on. Public so the runtime watchdog can distinguish "server crashed"
-/// from "server answered with an error" before deciding to relaunch.
-#[must_use]
-pub fn llama_reachable() -> bool {
-    is_reachable(&format!("{LLAMA_BASE_URL}/models"))
+fn rollback_outcome(previous: &ManagedLlamaChoice, actual: &ManagedLlamaChoice) -> ModelSwitch {
+    if previous == actual {
+        ModelSwitch::RolledBack
+    } else {
+        ModelSwitch::FallbackStarted
+    }
 }
 
-/// Make :8080 actually serve — the robust primitive shared by boot and the
-/// runtime watchdog. If llama already answers (even a mid-load 503) we leave
-/// it ALONE: killing a healthy/warming server would defeat warm-up and drop
-/// in-flight requests. Only a truly-dead port triggers a clean owner-aware
-/// free + relaunch via [`switch_local_model`], which POLLS until the fresh
-/// server answers and returns the honest [`ModelSwitch`]. Whisper (:8081) is
-/// never touched here (boot launches STT separately). Call from a worker
-/// thread (blocks up to ~21 s on the relaunch+poll path).
+fn http_success(code: &str) -> bool {
+    code.trim()
+        .parse::<u16>()
+        .is_ok_and(|status| (200..300).contains(&status))
+}
+
+fn llama_response_is_live(response: &str) -> bool {
+    let Some((body, code)) = response.rsplit_once('\n') else {
+        return false;
+    };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    if code.trim() == "503" {
+        return json
+            .pointer("/error/message")
+            .and_then(|v| v.as_str())
+            .is_some_and(|message| message.to_ascii_lowercase().contains("loading"));
+    }
+    http_success(code)
+        && json
+            .get("data")
+            .and_then(|v| v.as_array())
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item.get("id")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|id| !id.trim().is_empty())
+                })
+            })
+}
+
+/// Recognise a model catalog or llama.cpp's loading response. An unrelated
+/// HTTP service on :8080 must not reset the watchdog's failure count.
+#[must_use]
+pub fn llama_reachable() -> bool {
+    curl_success_body(&[
+        "-s",
+        "--max-time",
+        "2",
+        "-w",
+        "\n%{http_code}",
+        &format!("{LLAMA_BASE_URL}/models"),
+    ])
+    .as_deref()
+    .is_some_and(llama_response_is_live)
+}
+
+/// Reuse an answering or warming model so in-flight requests survive. Otherwise
+/// call [`restart_llama_server`] to free the managed listener and relaunch.
+/// The launch and fallback may each spend 120 s checking readiness in addition
+/// to stopping the old server and waiting for VRAM. Run on a worker thread.
+/// Whisper is managed separately.
 #[must_use]
 pub fn ensure_llama_serving(root: &Path, choice: ManagedLlamaChoice) -> (ModelSwitch, Vec<Child>) {
     if !crate::deep_lock::lifecycle_launch_allowed(crate::deep_lock::deep_lock_active(), false) {
@@ -2360,10 +2431,7 @@ pub(crate) fn restart_llama_server_for_route_inner(
         return (ModelSwitch::FailedToStart, Vec::new());
     }
     let had_llama = llama_reachable();
-    let used_vram = had_llama
-        .then(detect_nvidia_memory_mib)
-        .flatten()
-        .map(|(used, _)| used);
+    let used_vram = had_llama.then(|| llama_vram_before_stop(root)).flatten();
     if !free_llama_port(root) {
         return (ModelSwitch::PortBusy, Vec::new());
     }
@@ -2709,8 +2777,8 @@ pub fn update_llama_engine_with_choice(
     let rel = github_llama_release_for_cuda(gpu, max_cuda)?;
     let latest =
         parse_build_tag(&rel.tag_name).context("latest llama.cpp release has no build tag")?;
-    if installed.is_some_and(|cur| cur >= latest) {
-        return Ok((EngineUpdate::UpToDate { build: latest }, Vec::new()));
+    if let Some(build) = installed.filter(|cur| *cur >= latest) {
+        return Ok((EngineUpdate::UpToDate { build }, Vec::new()));
     }
     bail_if_cancelled(cancel)?;
 
@@ -2780,9 +2848,8 @@ pub fn update_llama_engine_with_choice(
         .unwrap_or_else(|| llama_dir.clone());
     let had_live_llama = llama_reachable();
     let used_vram = had_live_llama
-        .then(detect_nvidia_memory_mib)
-        .flatten()
-        .map(|(used, _)| used);
+        .then(|| llama_vram_before_stop(root))
+        .flatten();
     if !free_llama_port(root) {
         let _ = std::fs::remove_dir_all(&staging);
         return Ok((
@@ -3595,7 +3662,7 @@ fn ensure_servers_for_route(
     // projector, so the relaunch is usually needless. The rare projector-less
     // orphan (old install force-killed) is accepted; install()'s owner-aware
     // stop_listener_on_port still frees :8080 for a fresh install.
-    if want_llama && !is_reachable(&format!("{LLAMA_BASE_URL}/models")) {
+    if want_llama && !llama_reachable() {
         let llama_dir = root.join("llama.cpp");
         let custom_gguf = valid_custom_choice_path(&choice);
         let gguf = custom_gguf
@@ -3651,19 +3718,7 @@ fn ensure_servers_for_route(
             .or_else(|| find_exe(&whisper_dir, "server.exe"));
         if let Some(exe) = exe {
             if bin.exists() {
-                if let Ok(child) = launch_hidden(
-                    &exe,
-                    &[
-                        "-m",
-                        &bin.to_string_lossy(),
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        WHISPER_PORT,
-                        "--inference-path",
-                        "/v1/audio/transcriptions",
-                    ],
-                ) {
+                if let Ok(child) = launch_whisper(&exe, &bin) {
                     record_owned_process(root, WHISPER_PORT, child.id());
                     started.push(child);
                 }
@@ -3671,6 +3726,22 @@ fn ensure_servers_for_route(
         }
     }
     started
+}
+
+fn launch_whisper(exe: &Path, model: &Path) -> Result<Child> {
+    launch_hidden(
+        exe,
+        &[
+            "-m",
+            &model.to_string_lossy(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            WHISPER_PORT,
+            "--inference-path",
+            "/v1/audio/transcriptions",
+        ],
+    )
 }
 
 /// Native launcher arguments shared by install, boot, watchdog, switching, and
@@ -3721,14 +3792,8 @@ fn llama_server_args_for_port(
             HardwareModelProfile::Fallback12B => "34",
             HardwareModelProfile::Primary26Vram8
             | HardwareModelProfile::Primary26Vram12
-            | HardwareModelProfile::Primary26Vram16 => "99",
-            HardwareModelProfile::Unknown => {
-                if cfg!(target_os = "macos") {
-                    "99"
-                } else {
-                    "0"
-                }
-            }
+            | HardwareModelProfile::Primary26Vram16
+            | HardwareModelProfile::Unknown => "99",
         };
         args.extend([
             "-ngl".to_string(),
@@ -3903,7 +3968,7 @@ fn pick_llama_with_cuda(
 ) -> Result<LlamaPick> {
     #[cfg(target_os = "linux")]
     {
-        let arch = linux_arch()?;
+        let arch = native_archive_arch()?;
         pick_llama_linux_with_cuda(assets, gpu, arch, max_cuda)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -3916,19 +3981,7 @@ fn pick_llama_with_cuda(
     #[cfg(target_os = "macos")]
     {
         let _ = (gpu, max_cuda);
-        let mac_asset = assets
-            .iter()
-            .find(|a| {
-                a.name.starts_with("llama-")
-                    && (a.name.contains("bin-macos-arm64.zip")
-                        || a.name.contains("bin-macos-x64.zip"))
-            })
-            .or_else(|| {
-                assets
-                    .iter()
-                    .find(|a| a.name.starts_with("llama-") && a.name.contains("macos"))
-            })
-            .ok_or_else(|| anyhow!("no llama macOS build asset"))?;
+        let mac_asset = macos_archive(assets, "llama-", native_archive_arch()?)?;
         Ok(LlamaPick {
             build_url: mac_asset.browser_download_url.clone(),
             build_size: mac_asset.size,
@@ -4011,14 +4064,14 @@ fn pick_llama_windows_with_cuda(
     })
 }
 
-#[cfg(target_os = "linux")]
-fn linux_arch() -> Result<&'static str> {
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn native_archive_arch() -> Result<&'static str> {
     if cfg!(target_arch = "x86_64") {
         Ok("x64")
     } else if cfg!(target_arch = "aarch64") {
         Ok("arm64")
     } else {
-        bail!("unsupported Linux architecture")
+        bail!("unsupported archive architecture")
     }
 }
 
@@ -4143,6 +4196,22 @@ fn whisper_cublas_version_of(name: &str) -> Option<(u32, u32, u32)> {
     Some((maj, min, patch))
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn macos_archive<'a>(assets: &'a [GhAsset], prefix: &str, arch: &str) -> Result<&'a GhAsset> {
+    for target in [arch, "universal", "universal2"] {
+        for os in ["macos", "darwin"] {
+            let suffix = format!("-{os}-{target}.zip");
+            if let Some(asset) = assets
+                .iter()
+                .find(|a| a.name.starts_with(prefix) && a.name.ends_with(&suffix))
+            {
+                return Ok(asset);
+            }
+        }
+    }
+    bail!("no {prefix} archive for macOS {arch}")
+}
+
 /// Pick the whisper.cpp Windows build: the highest-version cuBLAS (GPU) build when
 /// a GPU is available, else the plain CPU build (`whisper-bin-x64.zip`). Unlike
 /// llama.cpp the cuBLAS zip BUNDLES the CUDA runtime DLLs, so there is no separate
@@ -4153,24 +4222,17 @@ fn pick_whisper(assets: &[GhAsset], force_cpu: bool) -> Result<(String, u64)> {
     #[cfg(target_os = "linux")]
     {
         let _ = force_cpu;
-        let arch = linux_arch()?;
+        let arch = native_archive_arch()?;
         return pick_whisper_linux(assets, arch);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
     {
-        if cfg!(target_os = "macos") {
-            let is_arm = cfg!(target_arch = "aarch64");
-            let needle = if is_arm { "macos-arm64" } else { "macos" };
-            if let Some(a) = assets.iter().find(|a| a.name.contains(needle)) {
-                return Ok((a.browser_download_url.clone(), a.size));
-            }
-            if let Some(a) = assets
-                .iter()
-                .find(|a| a.name.contains("macos") || a.name.contains("darwin"))
-            {
-                return Ok((a.browser_download_url.clone(), a.size));
-            }
-        }
+        let _ = force_cpu;
+        let a = macos_archive(assets, "whisper-", native_archive_arch()?)?;
+        Ok((a.browser_download_url.clone(), a.size))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
         if !force_cpu {
             let best = assets
                 .iter()
@@ -4217,6 +4279,7 @@ pub fn download_managed_model(
     cancel: &AtomicBool,
     on: &dyn Fn(Progress),
 ) -> Result<()> {
+    bail_if_cancelled(cancel)?;
     let spec = model.spec();
     if model == ManagedModel::Primary26B && !primary_26b_allowed_on_current_hardware() {
         log::warn!(
@@ -4244,9 +4307,11 @@ pub fn download_managed_model(
     ) {
         on(Progress::Step(format!("{}: файл уже загружен", spec.label)));
     } else {
+        ensure_disk_space(root, remaining_bytes(&dest, spec.size), on)?;
         curl_resumable(spec.url, &dest, spec.size, spec.label, cancel, on)?;
     }
     verify_sha256(&dest, spec.sha256, spec.label)?;
+    bail_if_cancelled(cancel)?;
     if model == ManagedModel::Primary26B {
         cache_quality_model_verification(&dest, true);
     }
@@ -4416,14 +4481,8 @@ fn archive_entry_is_safe(entry: &str) -> bool {
     // trailing dots and spaces from path components, so components like ".. ",
     // ".. .", "...", "....", ". ." resolve to traversal aliases or "..".
     // A bare "." is the harmless current-dir, and tar may emit "./"-prefixed entries.
-    !e.split('/').any(|c| {
-        let is_dots_spaces = !c.is_empty() && c.chars().all(|ch| ch == '.' || ch == ' ');
-        if is_dots_spaces {
-            c != "."
-        } else {
-            c.trim_end_matches([' ', '.']) == ".."
-        }
-    })
+    !e.split('/')
+        .any(|c| !c.is_empty() && c != "." && c.chars().all(|ch| ch == '.' || ch == ' '))
 }
 
 pub(crate) fn extract_zip(zip: &Path, dest_dir: &Path) -> Result<()> {
@@ -4569,8 +4628,6 @@ fn archive_link_target_is_safe(link_path: &str, target: &str) -> bool {
             } else {
                 return false;
             }
-        } else if comp.trim_end_matches([' ', '.']) == ".." {
-            return false;
         } else {
             stack.push(comp);
         }
@@ -4696,49 +4753,69 @@ fn curl_small(url: &str, out: &Path) -> Result<()> {
 
 // ---- GPU verification + readiness ------------------------------------------
 
-/// True if `nvidia-smi`'s compute-apps list mentions `llama-server`.
-fn parse_compute_apps(stdout: &str) -> bool {
-    stdout
-        .lines()
-        .any(|l| l.to_ascii_lowercase().contains("llama-server"))
+fn compute_app_active(stdout: &str, pid: u32) -> Option<bool> {
+    let mut found = false;
+    for line in stdout.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        found |= line.parse::<u32>().ok()? == pid;
+    }
+    Some(found)
 }
 
-fn verify_gpu_offload(tries: u32) -> bool {
-    for _ in 0..tries {
-        std::thread::sleep(Duration::from_secs(5));
-        if let Ok(out) = run_capture(
-            "nvidia-smi",
-            &[
-                "--query-compute-apps=process_name,used_memory",
-                "--format=csv,noheader",
-            ],
-        ) {
-            if parse_compute_apps(&String::from_utf8_lossy(&out.stdout)) {
-                return true;
-            }
-        }
+fn nvidia_compute_active(pid: u32) -> Option<bool> {
+    let out = run_capture(
+        "nvidia-smi",
+        &["--query-compute-apps=pid", "--format=csv,noheader,nounits"],
+    )
+    .ok()?;
+    if !out.status.success() {
+        return None;
     }
-    false
+    compute_app_active(&String::from_utf8_lossy(&out.stdout), pid)
 }
 
-/// Poll an OpenAI-style `/models` endpoint until it answers (server ready) or
-/// the budget runs out. Errors when the server never became reachable within
-/// the budget — audit P0.2: install used to report success even when the model
-/// never loaded.
-fn wait_ready(url: &str, max_secs: u64) -> Result<()> {
-    let deadline = max_secs / 2;
-    for _ in 0..deadline {
-        if let Ok(out) = run_capture(
-            curl_exe(),
-            &["-s", "-o", dev_null(), "--max-time", "2", url],
-        ) {
-            if out.status.success() {
-                return Ok(());
-            }
+fn verify_gpu_offload(pid: u32, cancel: &AtomicBool) -> Result<bool> {
+    for _ in 0..24 {
+        bail_if_cancelled(cancel)?;
+        if nvidia_compute_active(pid) == Some(true) {
+            return Ok(true);
         }
-        std::thread::sleep(Duration::from_secs(2));
+        for _ in 0..20 {
+            bail_if_cancelled(cancel)?;
+            std::thread::sleep(Duration::from_millis(250));
+        }
     }
-    bail!("server at {url} did not become ready within {max_secs}s")
+    Ok(false)
+}
+
+/// whisper.cpp serves its built-in page at /, not an OpenAI model catalog.
+/// A successful response must come from the child that loaded the chosen file.
+fn wait_whisper_ready(whisper: &mut Child, budget: Duration, cancel: &AtomicBool) -> Result<()> {
+    let deadline = Instant::now() + budget;
+    let url = format!("http://127.0.0.1:{WHISPER_PORT}/");
+    while Instant::now() < deadline {
+        bail_if_cancelled(cancel)?;
+        if !launched_llama_alive(whisper) {
+            bail!("whisper-server exited before becoming ready");
+        }
+        if launched_llama_owns_listener(whisper, WHISPER_PORT)
+            && curl_success_body(&[
+                "-s",
+                "-o",
+                dev_null(),
+                "-w",
+                "%{http_code}",
+                "--max-time",
+                "2",
+                &url,
+            ])
+            .is_some_and(|code| http_success(&code))
+            && launched_llama_owns_listener(whisper, WHISPER_PORT)
+        {
+            return bail_if_cancelled(cancel);
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    bail!("whisper-server did not become ready in time")
 }
 
 // ---- process + fs helpers --------------------------------------------------
@@ -4751,6 +4828,10 @@ fn preflight() -> Result<()> {
         bail!("tar not found");
     }
     Ok(())
+}
+
+fn remaining_bytes(path: &Path, expected: u64) -> u64 {
+    expected.saturating_sub(file_len(path))
 }
 
 pub(super) fn file_len(p: &Path) -> u64 {
@@ -5120,15 +5201,19 @@ pub(crate) fn find_exe(dir: &Path, name: &str) -> Option<PathBuf> {
     let want_bare = want.strip_suffix(".exe").unwrap_or(&want);
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
-        let entries = std::fs::read_dir(&d).ok()?;
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
         for e in entries.flatten() {
             let p = e.path();
             if p.is_dir() {
-                stack.push(p);
+                if !p.is_symlink() {
+                    stack.push(p);
+                }
             } else if let Some(n) = p.file_name().and_then(|n| n.to_str()) {
                 let n_lower = n.to_ascii_lowercase();
                 let n_bare = n_lower.strip_suffix(".exe").unwrap_or(&n_lower);
-                if n_lower == want || n_bare == want_bare {
+                if n_bare == want_bare {
                     return Some(p);
                 }
             }

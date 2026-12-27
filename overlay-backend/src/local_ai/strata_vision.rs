@@ -10,29 +10,16 @@ const URL: &str = "https://huggingface.co/ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO
 
 struct Target {
     config: PathBuf,
+    original: Vec<u8>,
     json: serde_json::Value,
     helper: PathBuf,
     model: PathBuf,
     projector: PathBuf,
 }
 
-fn config_path(dir: &Path, cfg: &serde_json::Value, value: &str) -> PathBuf {
-    let cwd = PathBuf::from(cfg["cwd"].as_str().unwrap_or("."));
-    let cwd = if cwd.is_absolute() {
-        cwd
-    } else {
-        dir.join(cwd)
-    };
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        path
-    } else {
-        cwd.join(path)
-    }
-}
-
 fn target_at(dir: &Path, config: &Path) -> Option<Target> {
-    let json = parse_json_file(&std::fs::read_to_string(config).ok()?);
+    let original = std::fs::read(config).ok()?;
+    let json = parse_json_file(std::str::from_utf8(&original).ok()?);
     let name = json["model_name"].as_str()?;
     // These are the original family's supported quantizations in the pinned
     // setup. In particular Coder and Qwen3.6 cannot use this image projector.
@@ -55,6 +42,7 @@ fn target_at(dir: &Path, config: &Path) -> Option<Target> {
     let projector = model.parent()?.join(FILE);
     Some(Target {
         config: config.to_owned(),
+        original,
         json,
         helper,
         model,
@@ -86,8 +74,8 @@ fn configured_at(dir: &Path, target: &Target) -> bool {
     })
 }
 
-/// Stat-only readiness for Settings. Activation verifies the pinned bytes and
-/// sends a real image before declaring the route enabled.
+/// Settings checks for the configured files. Activation verifies the bundled
+/// projector when adding it and tests image input for both new and existing setups.
 #[must_use]
 pub fn strata_vision_available(root: &Path) -> bool {
     let (dir, config) = active_location(root);
@@ -142,28 +130,41 @@ fn with_cpu_encoder(t: &Target) -> serde_json::Value {
     json
 }
 
-fn replace_config(path: &Path, bytes: &[u8]) -> Result<()> {
+fn require_config(path: &Path, expected: &[u8]) -> Result<()> {
+    if std::fs::read(path)? != expected {
+        bail!("the Strata configuration changed during activation");
+    }
+    Ok(())
+}
+
+fn replace_config(path: &Path, expected: &[u8], bytes: &[u8]) -> Result<()> {
+    require_config(path, expected)?;
     crate::paths::replace_private(path, bytes).context("replace Strata Vision configuration")
 }
 
-fn verify_image(cancel: &AtomicBool) -> Result<()> {
+fn verify_image(model: &str, cancel: &AtomicBool) -> Result<()> {
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
     rt.block_on(async {
-        let request = crate::ai::complete(
-            STRATA_BASE_URL, "", "strata",
-            crate::vision::build_vision_request(crate::vision::SYNTHETIC_TEST_IMAGE_DATA_URL, "Reply with: ok"),
-            16,
-        );
+        let endpoint = crate::ai::AiEndpoint {
+            protocol: crate::ai::AiProtocol::OpenAiCompatible,
+            base_url: STRATA_BASE_URL.to_string(),
+            bearer: String::new(),
+            model: model.to_string(),
+            reasoning_effort: None,
+            is_local: true,
+            local_policy: None,
+        };
+        let request = crate::vision::probe_vision_answer(&endpoint);
         tokio::pin!(request);
         let deadline = tokio::time::sleep(Duration::from_secs(120));
         tokio::pin!(deadline);
         loop {
             tokio::select! {
                 result = &mut request => {
-                    if result?.trim().is_empty() { bail!("Strata returned an empty image answer"); }
-                    return Ok(());
+                    result?;
+                    return super::super::bail_if_cancelled(cancel);
                 }
                 _ = &mut deadline => bail!("Strata image verification timed out"),
                 _ = tokio::time::sleep(Duration::from_millis(100)) => super::super::bail_if_cancelled(cancel)?,
@@ -195,15 +196,17 @@ pub fn enable_strata_vision(
     if (owned && !same) || (!owned && strata_reachable()) {
         bail!("Strata is managed by another process or installation");
     }
+    let model = t.json["model_name"]
+        .as_str()
+        .context("Strata model missing")?;
     // An already configured, running encoder needs only the image check.
     if configured_at(&dir, &t) && owned {
-        verify_image(cancel)?;
+        verify_image(model, cancel)?;
+        require_config(&t.config, &t.original)?;
         super::super::bail_if_cancelled(cancel)?;
         return commit();
     }
-    let original = std::fs::read(&t.config)?;
-    let changed = !configured_at(&dir, &t);
-    if changed {
+    let written = if !configured_at(&dir, &t) {
         // Preserve an incomplete user configuration rather than silently
         // replacing its GPU selection, projector or custom settings.
         if !t.json["vision"].is_null() {
@@ -213,14 +216,14 @@ pub fn enable_strata_vision(
             bail!("download and verify the Strata Vision encoder first");
         }
         super::super::verify_sha256(&t.projector, SHA256, "Strata Vision")?;
-        if std::fs::read(&t.config)? != original {
-            bail!("the Strata configuration changed during verification");
-        }
-        replace_config(
-            &t.config,
-            &serde_json::to_vec_pretty(&with_cpu_encoder(&t))?,
-        )?;
-    }
+        super::super::bail_if_cancelled(cancel)?;
+        let bytes = serde_json::to_vec_pretty(&with_cpu_encoder(&t))?;
+        replace_config(&t.config, &t.original, &bytes)?;
+        Some(bytes)
+    } else {
+        require_config(&t.config, &t.original)?;
+        None
+    };
     stop_strata();
     let result = (|| {
         let outcome = start_strata(root, cancel, on);
@@ -229,14 +232,16 @@ pub fn enable_strata_vision(
         }
         super::super::bail_if_cancelled(cancel)?;
         on(Progress::Step("Checking Strata image input".to_string()));
-        verify_image(cancel)?;
+        verify_image(model, cancel)?;
+        require_config(&t.config, written.as_deref().unwrap_or(&t.original))?;
         super::super::bail_if_cancelled(cancel)?;
         commit()
     })();
     if let Err(error) = result {
         stop_strata();
-        if changed {
-            replace_config(&t.config, &original)
+        if let Some(written) = &written {
+            // Never undo an edit made while the image probe was running.
+            replace_config(&t.config, written, &t.original)
                 .context("restore previous Strata configuration")?;
         }
         if owned {
@@ -299,14 +304,29 @@ mod tests {
             .unwrap()
             .iter()
             .any(|a| a == "--vram-reserve-mib"));
-        assert_eq!(
-            updated["args"].as_array().unwrap().len(),
-            t.json["args"].as_array().unwrap().len() + 1
-        );
+        let mut expected = t.json["args"].as_array().unwrap().clone();
+        expected.push(serde_json::json!("--vision"));
+        assert_eq!(updated["args"], serde_json::Value::Array(expected));
         assert_eq!(std::fs::read(&path).unwrap(), before);
-        replace_config(&path, &serde_json::to_vec(&updated).unwrap()).unwrap();
-        replace_config(&path, &before).unwrap();
+        let written = serde_json::to_vec(&updated).unwrap();
+        replace_config(&path, &before, &written).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), written);
+        replace_config(&path, &written, &before).unwrap();
         assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[test]
+    fn activation_and_rollback_preserve_an_intervening_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = fixture(dir.path());
+        let t = target_at(dir.path(), &path).unwrap();
+        let written = serde_json::to_vec(&with_cpu_encoder(&t)).unwrap();
+        replace_config(&path, &t.original, &written).unwrap();
+        let edited = br#"{"new":"external settings"}"#;
+        std::fs::write(&path, edited).unwrap();
+        assert!(replace_config(&path, &written, &t.original).is_err());
+        assert!(replace_config(&path, &t.original, &written).is_err());
+        assert_eq!(std::fs::read(path).unwrap(), edited);
     }
 
     #[test]

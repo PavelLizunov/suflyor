@@ -156,12 +156,6 @@ fn run_updater(
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&output).context("updater output")?)
         .stderr(std::fs::File::create(dir.join("suflyor-update.log")).context("updater log")?);
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        cmd.process_group(0);
-    }
-    crate::download::no_window(&mut cmd);
     let mut child = spawn_owned(&mut cmd)?;
     let started = Instant::now();
     let budget = Duration::from_secs(if check_only { 60 } else { 900 });
@@ -189,12 +183,12 @@ fn run_updater(
 }
 
 fn report_version(value: &serde_json::Value) -> Option<String> {
-    value.as_str().map(str::to_owned).or_else(|| {
-        value
-            .get("version")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-    })
+    value
+        .as_str()
+        .or_else(|| value.get("version")?.as_str())
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
 }
 
 fn parse_report(
@@ -261,7 +255,11 @@ fn parse_report(
         );
     }
     let version = report_version(&engine["installed_after"])
-        .or_else(|| report_version(&engine["installed_before"]))
+        .or_else(|| {
+            (status == "current")
+                .then(|| report_version(&engine["installed_before"]))
+                .flatten()
+        })
         .context("Strata engine version missing")?;
     Ok(StrataUpdate {
         version,
@@ -308,6 +306,17 @@ mod tests {
         let update = parse_report(true, &report, false, "strata-engine").unwrap();
         assert_eq!(update.version, "0.2.1");
         assert!(!update.update_available);
+    }
+
+    #[test]
+    fn an_upgrade_cannot_report_the_previous_version_as_newly_installed() {
+        for status in ["available", "installed", "updated"] {
+            let report = serde_json::json!({
+                "ok": true, "results": [{"component":"engine", "status":status,
+                "installed_before":"0.1.69","installed_after":" "}]
+            });
+            assert!(parse_report(true, &report, false, "strata-engine").is_err());
+        }
     }
 
     #[test]
