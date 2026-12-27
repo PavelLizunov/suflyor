@@ -2210,16 +2210,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
             // Render answer markdown via the spike adapter
             // (same pattern as on_spawn_tile_clicked at ~line 996).
-            let blocks: Vec<MarkdownBlock> = markdown::parse(&display_answer)
-                .into_iter()
-                .map(|b| MarkdownBlock {
-                    kind: b.kind,
-                    text: SharedString::from(b.text),
-                    display_text: SharedString::from(b.display_text),
-                    lang: SharedString::from(b.lang),
-                    marked: false,
-                })
-                .collect();
+            let blocks = to_md_blocks(&display_answer);
             tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
             wire_terms(
                 &tile,
@@ -3441,9 +3432,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     c.deep_lock && overlay_backend::deep_lock::cfg_is_managed_local(&c),
                 )
             };
-            let recent_tx = {
-                let st = slint_replay::runtime_state::lock(&slint_rt_c);
-                select_recent_labeled(&st.transcript, 8).join("\n")
+            let (recent_tx, scope, generation) = {
+                let mut st = slint_replay::runtime_state::lock(&slint_rt_c);
+                (select_recent_labeled(&st.transcript, 8).join("\n"),
+                 st.session_request_scope(), st.session_gen)
             };
             let has_tx = !recent_tx.trim().is_empty();
             let question = if has_tx {
@@ -3503,29 +3495,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // the cloud fields unconditionally, which silently failed for a
             // local-provider user (the cloud bridge wasn't even running).
             let ep = cfg_ref.read().ai_endpoint(false);
-            let requires_bearer = ep.requires_bearer();
-            let (base_url, bearer, model) =
-                (ep.base_url.clone(), ep.bearer.clone(), ep.model.clone());
-            // Cloud and the remote P100 subscription need a bearer; a LOCAL
-            // server (llama.cpp / Ollama) usually doesn't — so an empty LOCAL
-            // bearer must NOT block the ask. This is why "+ tile" wrongly said
-            // "AI не настроен" for a working local model.
             if (!matches!(ep.protocol, ai::AiProtocol::CodexSubscription)
-                && base_url.is_empty())
-                || (requires_bearer && bearer.is_empty())
-                || model.is_empty()
+                && ep.base_url.is_empty())
+                || (ep.requires_bearer() && ep.bearer.trim().is_empty())
+                || ep.model.is_empty()
             {
                 if let Some(t) = weak_for_ai.upgrade() {
-                    let blocks: Vec<MarkdownBlock> = markdown::parse(manual_tile_not_configured(is_ru))
-                    .into_iter()
-                    .map(|b| MarkdownBlock {
-                        kind: b.kind,
-                        text: SharedString::from(b.text),
-                        display_text: SharedString::from(b.display_text),
-                        lang: SharedString::from(b.lang),
-                        marked: false,
-                    })
-                    .collect();
+                    let blocks = to_md_blocks(manual_tile_not_configured(is_ru));
                     t.set_blocks(ModelRc::new(VecModel::from(blocks)));
                     t.set_source_label(SharedString::from(if is_ru {
                         "ai · не настроен"
@@ -3536,6 +3512,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 return;
             }
 
+            warn_if_over_cost_cap(&events_c, &cfg_ref, &slint_rt_c, ep.is_cost_free(), "manual_tile");
             let bridge_for_answer = bridge_c.clone();
             let events_for_answer = events_c.clone();
             let handle_for_answer = rt.clone();
@@ -3550,29 +3527,35 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     role: "user".to_string(),
                     content: ai::MessageContent::Text(question),
                 }];
-                let result = ai::complete_with_usage_endpoint(
-                    &ep,
-                    messages.clone(),
-                    AskRoute::Text.max_tokens(),
-                )
-                .await;
-
-                // Post result back to UI thread.
+                let task = tokio::task::id();
+                let result = slint_replay::runtime_state::until_session_changes(
+                    scope,
+                    ai::complete_with_usage_endpoint(&ep, messages.clone(), AskRoute::Text.max_tokens()),
+                ).await;
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(tile) = weak_for_ai.upgrade() else {
-                        return;
-                    };
-                    if !tile_request_open(tile_id) {
+                    let Some(tile) = weak_for_ai.upgrade() else { return };
+                    if !tile_task_is_current(tile_id, task) {
                         return;
                     }
                     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
                     tile.set_followup_busy(false);
+                    let cost_micro = match &result {
+                        Some(Ok((_, usage))) => ep.billed_microcents(usage.input, usage.output),
+                        _ => 0,
+                    };
+                    let Some(result) = result.filter(|_| {
+                        record_manual_cost(&slint_rt_cost, generation, cost_micro)
+                    }) else {
+                        let interrupted = if is_ru { "Запрос прерван при смене сессии." }
+                            else { "Request interrupted by a session change." };
+                        tile.set_source_label(SharedString::default());
+                        tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks(interrupted))));
+                        tile.set_plain_notice(true);
+                        return;
+                    };
                     match result {
                         Ok((response, usage)) => {
-                            // Local, Codex and the owner's remote P100
-                            // subscription are free (the endpoint method owns
-                            // the rule; billed cloud keeps the existing price).
-                            let cost_micro = ep.billed_microcents(usage.input, usage.output);
+                            let model = &ep.model;
                             let cost_usd = ai::microcents_to_usd(cost_micro);
                             let md = format!("# {heading_for_task}\n\n{response}\n");
                             if !response.trim().is_empty() {
@@ -3597,16 +3580,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 );
                                 sync_live_tile_registry(&slint_rt_cost, &bridge_for_answer);
                             }
-                            let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
-                                .into_iter()
-                                .map(|b| MarkdownBlock {
-                                    kind: b.kind,
-                                    text: SharedString::from(b.text),
-                                    display_text: SharedString::from(b.display_text),
-                                    lang: SharedString::from(b.lang),
-                                    marked: false,
-                                })
-                                .collect();
+                            let blocks = to_md_blocks(&md);
                             tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
                             let label = if usage.tok_per_sec > 0.0 {
                                 format!(
@@ -3619,18 +3593,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             let label =
                                 tile_text::completion_label(label, &usage.finish_reason, is_ru);
                             tile.set_source_label(SharedString::from(label));
-                            // Bill the session like F6/F9 so the cost cap can see
-                            // "+ tile" spend. This was a silent hole: cloud
-                            // "+ tile" clicks never accumulated into the session
-                            // meter, so max_session_cost_usd never tripped. (The
-                            // bar's $ label was removed in the Glacier redesign;
-                            // the accumulation stays — the cost cap still reads it.)
-                            {
-                                let mut st =
-                                    slint_replay::runtime_state::lock(&slint_rt_cost);
-                                st.session_cost_microcents =
-                                    st.session_cost_microcents.saturating_add(cost_micro);
-                            }
                         }
                         Err(e) => {
                             // Privacy: classify the error rather than dump
@@ -3656,16 +3618,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             } else {
                                 manual_tile_failure(heading_for_task, category, is_ru)
                             };
-                            let blocks: Vec<MarkdownBlock> = markdown::parse(&md)
-                                .into_iter()
-                                .map(|b| MarkdownBlock {
-                                    kind: b.kind,
-                                    text: SharedString::from(b.text),
-                                    display_text: SharedString::from(b.display_text),
-                                    lang: SharedString::from(b.lang),
-                                    marked: false,
-                                })
-                                .collect();
+                            let blocks = to_md_blocks(&md);
                             tile.set_blocks(ModelRc::new(VecModel::from(blocks)));
                             tile.set_source_label(SharedString::from(tile_text::error_label(is_ru)));
                             tile.set_plain_notice(true);
