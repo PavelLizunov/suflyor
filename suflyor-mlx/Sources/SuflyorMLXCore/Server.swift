@@ -209,6 +209,7 @@ actor GenerationGate {
 
     private var busy = false
     private var waiters: [Waiter] = []
+    var waitingCount: Int { waiters.count }
 
     func acquire() async throws {
         try Task.checkCancellation()
