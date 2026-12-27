@@ -176,16 +176,15 @@ pub fn test_practice_prompt(response_lang: &str) -> String {
     )
 }
 
+pub const TEST_PRACTICE_VISION_PROMPT: &str = "Вопрос со скриншота — разбери для самопроверки.";
+
 /// Build a [`VisionMode::TestPractice`] request: a SYSTEM turn carrying the
 /// study/self-check instructions ([`test_practice_prompt`]) + a user turn with a
 /// short ask and the screenshot. No persona/context (intentionally — see
 /// `test_practice_prompt`). (v0.11.0)
 #[must_use]
 pub fn build_test_practice_request(image_data_url: &str, response_lang: &str) -> Vec<ChatMessage> {
-    let mut messages = build_vision_request(
-        image_data_url,
-        "Вопрос со скриншота — разбери для самопроверки.",
-    );
+    let mut messages = build_vision_request(image_data_url, TEST_PRACTICE_VISION_PROMPT);
     messages.insert(
         0,
         ChatMessage {

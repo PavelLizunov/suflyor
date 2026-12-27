@@ -970,10 +970,45 @@ mod tests {
         assert!(!ai::uses_fast_answer_format(&retry.history));
         assert_eq!(text_of(&retry.history[1]), request);
         assert!(text_of(&retry.history[0]).contains("English"));
-        let image =
-            overlay_backend::vision::build_vision_request("data:image/png;base64,AAAA", "question");
-        assert!(crate::contains_image(&image));
         assert!(!crate::contains_image(&retry.history));
+    }
+
+    #[test]
+    fn capture_retry_keeps_the_image_and_instruction_out_of_the_visible_question() {
+        use overlay_backend::vision::{self, SYNTHETIC_TEST_IMAGE_DATA_URL as IMAGE};
+
+        for (messages, expected) in [
+            (
+                vision::build_vision_request_with_context(IMAGE, "", "context"),
+                "",
+            ),
+            (
+                vision::build_vision_request(IMAGE, &vision::translate_prompt(true)),
+                "",
+            ),
+            (
+                vision::build_vision_request(IMAGE, vision::OCR_VISION_PROMPT),
+                "",
+            ),
+            (vision::build_test_practice_request(IMAGE, "en"), ""),
+            (
+                vision::build_vision_request(IMAGE, "Which line?"),
+                "Which line?",
+            ),
+        ] {
+            let original = serde_json::to_value(&messages).unwrap();
+            let mut state = super::super::ConvoState::new(messages, String::new());
+            for completed in [false, true] {
+                if completed {
+                    state.messages.push(msg("assistant", "answer"));
+                }
+                let retry = prepare_turn(&state, Turn::Retry).unwrap();
+                assert_eq!(serde_json::to_value(&retry.history).unwrap(), original);
+                assert!(crate::contains_image(&retry.history));
+                assert_eq!(retry.question, expected);
+                assert!(retry.prefix.is_empty());
+            }
+        }
     }
 
     #[test]

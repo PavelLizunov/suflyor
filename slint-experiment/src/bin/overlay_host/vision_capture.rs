@@ -4,10 +4,10 @@
 #[cfg(not(target_os = "linux"))]
 use super::{grab_hwnd, set_always_on_top, set_stealth, surface_stealth_unavailable};
 use super::{
-    resolve_route_endpoint, route_needs_mlx, user_turn_markdown, vision, Arc, AskRoute,
-    CaptureOverlay, ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarBridge,
-    OverlayBarWindow, Rc, RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind,
-    TileSpec, TileStream, TileWindow, TileWindows, VecModel, TILE_DISPLAY_SEQ,
+    resolve_route_endpoint, route_needs_mlx, vision, Arc, AskRoute, CaptureOverlay,
+    ComponentHandle, ModelRc, MonitorHint, Ordering, OverlayBarBridge, OverlayBarWindow, Rc,
+    RefCell, RuntimeEvents, SharedSlintRuntime, SharedString, TileKind, TileSpec, TileStream,
+    TileWindow, TileWindows, VecModel, TILE_DISPLAY_SEQ,
 };
 use slint_replay::runtime_state::lock;
 
@@ -753,12 +753,8 @@ fn launch_vision_for_bgra(
         else {
             return;
         };
-        stream.question = messages
-            .iter()
-            .find(|m| m.role == "user")
-            .map(|m| super::message_text(&m.content))
-            .unwrap_or_default();
-        stream.prefix = user_turn_markdown(&stream.question);
+        // Capture instructions belong to the model request only. No question
+        // was typed, so the visible conversation starts with the answer.
         // Prepare the complete image turn before starting MLX. A failed
         // launch is retryable without asking for another screen capture.
         let ep = if mlx_pending {

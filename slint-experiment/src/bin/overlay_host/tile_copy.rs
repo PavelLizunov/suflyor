@@ -1,38 +1,6 @@
-//! 📋-copy / conversation-format LEAF helpers carved out of
-//! `tile_controller.rs` (a later wave of the `overlay_host.rs` modularization —
-//! see `docs/overlay-host-modularization-plan.md` §5.10 and
-//! `docs/overlay-host-current-review.md` §"tile_controller.rs стал новым
-//! мини-монолитом").
-//!
-//! This module owns the pure text-derivation behind the per-tile 📋 copy
-//! button plus the follow-up directive plumbing, with their unit tests:
-//!
-//! - `message_text` — plain text of one chat message (text body, or the text
-//!   Part(s) of a vision turn, NEVER the base64 image);
-//! - `FOLLOWUP_DIRECTIVE` + `strip_followup_directives` — the marker prepended
-//!   to a follow-up's user message (so a weak local model treats it as a DIRECT
-//!   question, not transcript noise) and the helper that strips stale copies off
-//!   prior turns;
-//! - `user_question_for_copy` — peel the `build_request` wrapper off a user turn
-//!   so the 📋 copy shows the real question, never the raw Mic/System dump;
-//! - `convo_copy_text` / `format_convo_copy` — adaptive copy text (single answer
-//!   vs whole labelled 🧑/🤖 thread); `convo_copy_text` reads the
-//!   `OverlayBarBridge` conversation map (that bridge stays in
-//!   `tile_controller.rs`, reached here through the crate-root glob);
-//! - `wire_copy` — wire the 📋 button to write the answer to the Windows
-//!   clipboard + flash ✅ (copy is purely local — no network egress, safe under
-//!   screen-share / stealth);
-//! - the `#[cfg(test)] mod copy_tests` exercising all of the above.
-//!
-//! SECURITY (unchanged by this move): copy never reaches the network, and the
-//! transcript-stripping in `user_question_for_copy` keeps the raw Mic/System
-//! lines out of the clipboard.
-//!
-//! NOTE (§7): this mechanical move imports the parent crate-root via
-//! `use super::*;` (it reaches `ai::*`, `OverlayBarBridge`, the Slint
-//! `TileWindow`, the clipboard helper, and the `vision` prompts through it).
-//! That is intentional for the extraction; the imports get narrowed in a later
-//! pass.
+//! Build clipboard and memory text from visible turns. Input can include
+//! transcript context, capture instructions and encoded images.
+
 use super::{
     ai, vision, Arc, ComponentHandle, Duration, MarkdownBlock, OverlayBarBridge, SharedString,
     TileWindow, Timer, TimerMode, VecModel,
@@ -41,9 +9,6 @@ use slint::Model;
 use std::cell::RefCell;
 #[path = "tile_copy/subscription_tts.rs"]
 pub(crate) mod subscription_tts;
-// `conversations_evict_keys` lives in `tile_controller.rs`; only this module's
-// eviction unit test (`copy_tests`) exercises it, so import it TEST-ONLY — a
-// plain module-level import would be unused in the normal build (clippy -D).
 #[cfg(test)]
 use super::conversations_evict_keys;
 
@@ -140,24 +105,22 @@ pub(crate) fn user_question_for_copy(raw: &str) -> String {
     if let Some(question) = raw.strip_prefix(MARK) {
         return question.trim().to_string();
     }
-    // A vision tile's first user turn is the canned screenshot prompt, not text
-    // the user typed — drop it so a multi-turn vision copy doesn't render
-    // "🧑 Что на этом скриншоте?…" as if the user had asked it.
-    if raw.trim() == vision::DEFAULT_VISION_PROMPT
-        || raw.trim().starts_with(vision::TRANSLATE_VISION_PROMPT)
+    if matches!(
+        raw,
+        vision::DEFAULT_VISION_PROMPT
+            | vision::OCR_VISION_PROMPT
+            | vision::TEST_PRACTICE_VISION_PROMPT
+    ) || raw
+        .strip_prefix(vision::TRANSLATE_VISION_PROMPT)
+        .is_some_and(|suffix| suffix.is_empty() || suffix == vision::TRANSLATE_PHONETICS_SUFFIX)
     {
         return String::new();
     }
-    raw.trim().to_string()
+    raw.to_string()
 }
 
-/// Remove the [`FOLLOWUP_DIRECTIVE`] wrapper from the given user turns. Used when
-/// building a follow-up / regenerate request so that only the CURRENT question
-/// carries the directive. The wrapper is stored verbatim in `conversations`
-/// (`handle_ai_event` Done folds `request_messages`), so without this a 3-turn
-/// thread would send the model TWO "this is THE direct question" instructions on
-/// two different historical turns — and a weak local model then anchors on the
-/// wrong one. Non-user turns are left untouched.
+/// Only the current question should carry a directive. Earlier turns may
+/// still contain one from the request stored for retry.
 pub(crate) fn strip_followup_directives(messages: &mut [ai::ChatMessage]) {
     for m in messages.iter_mut() {
         if m.role != "user" {
@@ -173,16 +136,7 @@ pub(crate) fn strip_followup_directives(messages: &mut [ai::ChatMessage]) {
     }
 }
 
-/// V0.8.3 — text for the 📋 copy button. Adaptive so it fits both uses:
-///
-/// - a single Q→A tile → just the answer (clean paste — the "screenshot →
-///   answer → paste it" case);
-/// - a multi-turn dialog (a branch) → the WHOLE thread, every question +
-///   answer, labelled 🧑 / 🤖 — so a conversation isn't truncated to its last
-///   reply (user: "копируется только последнее сообщение, а не весь чат").
-///
-/// System prompts are skipped; vision turns contribute their text only. Empty
-/// if the tile has no (or an unknown / not-yet-seeded) conversation.
+/// Copy a single answer or the visible dialogue for a multi-turn conversation.
 pub(crate) fn convo_copy_text(bridge: &OverlayBarBridge, convo_id: i32) -> String {
     let convos = bridge
         .conversations
@@ -1410,17 +1364,9 @@ mod copy_tests {
     }
 
     #[test]
-    fn copy_question_drops_canned_vision_prompt() {
-        assert_eq!(user_question_for_copy(vision::DEFAULT_VISION_PROMPT), "");
-    }
-
-    #[test]
-    fn copy_question_drops_translate_vision_prompt() {
-        // Feature #3 — a translate tile's first turn is the canned translate
-        // prompt, not user-typed text → drop it (both phonetics states; the ON
-        // variant is base+suffix, so starts_with the base still matches).
-        assert_eq!(user_question_for_copy(vision::TRANSLATE_VISION_PROMPT), "");
-        assert_eq!(user_question_for_copy(&vision::translate_prompt(true)), "");
+    fn typed_question_that_extends_a_capture_instruction_is_preserved() {
+        let question = format!("{} Why this translation?", vision::TRANSLATE_VISION_PROMPT);
+        assert_eq!(user_question_for_copy(&question), question);
     }
 
     #[test]
@@ -1462,17 +1408,25 @@ mod copy_tests {
 
     #[test]
     fn multi_turn_vision_skips_canned_prompt() {
-        let msgs = vec![
-            parts_msg("user", &[vision::DEFAULT_VISION_PROMPT]),
-            msg("assistant", "на экране код"),
-            msg("user", &format!("{FOLLOWUP_DIRECTIVE}а на каком языке?")),
-            msg("assistant", "на Rust"),
-        ];
-        let out = format_convo_copy(&msgs, "RENDERED");
-        assert_eq!(
-            out,
-            "Assistant: на экране код\n\nYou: а на каком языке?\n\nAssistant: на Rust"
-        );
+        for prompt in [
+            vision::DEFAULT_VISION_PROMPT,
+            vision::TRANSLATE_VISION_PROMPT,
+            &vision::translate_prompt(true),
+            vision::OCR_VISION_PROMPT,
+            vision::TEST_PRACTICE_VISION_PROMPT,
+        ] {
+            let mut msgs =
+                vision::build_vision_request(vision::SYNTHETIC_TEST_IMAGE_DATA_URL, prompt);
+            msgs.extend([
+                msg("assistant", "на экране код"),
+                msg("user", &format!("{FOLLOWUP_DIRECTIVE}а на каком языке?")),
+                msg("assistant", "на Rust"),
+            ]);
+            assert_eq!(
+                format_convo_copy(&msgs, "RENDERED"),
+                "Assistant: на экране код\n\nYou: а на каком языке?\n\nAssistant: на Rust"
+            );
+        }
     }
 
     #[test]
