@@ -10,15 +10,11 @@ use overlay_backend::audio::{AudioChunk, AudioSource};
 use overlay_backend::persistence::{index_all, index_journal_file, Store};
 use overlay_backend::re_transcribe::load_wav_pcm;
 use overlay_backend::recorder::SessionRecorder;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn write_journal(dir: &Path, id: &str, lines: &[&str]) -> PathBuf {
     let p = dir.join(format!("{id}.jsonl"));
-    let mut f = std::fs::File::create(&p).unwrap();
-    for l in lines {
-        writeln!(f, "{l}").unwrap();
-    }
+    std::fs::write(&p, format!("{}\n", lines.join("\n"))).unwrap();
     p
 }
 
@@ -58,10 +54,8 @@ fn recorder_writes_two_decodable_opus_channels() {
 fn journal_is_visible_to_archive_queries() {
     let tmp = tempfile::tempdir().unwrap();
     let id = "2026-06-11_10-00-00_e2e1";
-    let sess_dir = tmp.path().join("sessions");
-    std::fs::create_dir_all(&sess_dir).unwrap();
     let jpath = write_journal(
-        &sess_dir,
+        tmp.path(),
         id,
         &[
             r#"{"kind":"session_start","unix_ms":1779580800000,"ai_model":"gemma"}"#,
@@ -75,8 +69,8 @@ fn journal_is_visible_to_archive_queries() {
     let mut store = Store::open_in_memory().unwrap();
     let sess = index_journal_file(&mut store, &jpath).unwrap().unwrap();
     assert_eq!(sess.status, "completed");
-    assert_eq!(sess.transcript_lines, 2, "счётчик строк НЕ «0»");
-    assert_eq!(sess.ai_turns_count, 1, "счётчик AI НЕ «0»");
+    assert_eq!(sess.transcript_lines, 2);
+    assert_eq!(sess.ai_turns_count, 1);
     assert_eq!(sess.started_at_ms, Some(1_779_580_800_000));
 
     // Запросы списка встреч и содержимого встречи в архиве.

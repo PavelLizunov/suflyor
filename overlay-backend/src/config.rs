@@ -3186,8 +3186,7 @@ mod subscription_stt_tests {
         assert!(!exported.has_selected_stt());
         assert!(!exported.has_subscription_stt_consent());
         assert!(
-            !preserve_local_import_state(offered.clone(), &Config::default())
-                .has_subscription_stt_consent()
+            !preserve_local_import_state(offered.clone(), &current).has_subscription_stt_consent()
         );
         assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
     }

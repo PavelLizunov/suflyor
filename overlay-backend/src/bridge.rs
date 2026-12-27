@@ -627,7 +627,7 @@ mod tests {
 
     #[test]
     fn bridge_health_does_not_need_a_catalog() {
-        let (_, cfg) = scratch();
+        let cfg = crate::config::shared_from(Config::defaults());
         let unavailable = || -> anyhow::Result<Store> { anyhow::bail!("unavailable") };
         for (route, expected) in [("/health", 200), ("/sessions", 500)] {
             let (status, _) = dispatch(

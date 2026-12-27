@@ -1427,12 +1427,6 @@ mod tests {
 
     #[test]
     fn transcript_role_labels_follow_ui_language() {
-        let label = super::tile_copy::transcript_role_label;
-        assert_eq!(label(true, true), "Микрофон");
-        assert_eq!(label(false, true), "Система");
-        assert_eq!(label(true, false), "Microphone");
-        assert_eq!(label(false, false), "System");
-
         let utts: Vec<_> = ["mic", "system"]
             .into_iter()
             .map(|source| Utterance {
@@ -1455,24 +1449,18 @@ mod tests {
             segments: Vec::new(),
             speaker_names: std::collections::BTreeMap::new(),
         };
-        for ru in [true, false] {
+        for (ru, mic, system, user) in [
+            (true, "Микрофон", "Система", "Вы"),
+            (false, "Microphone", "System", "You"),
+        ] {
             apply_role_labels(&model, &utts, ru);
-            assert_eq!(model.row_data(0).unwrap().speaker.as_str(), label(true, ru));
-            assert_eq!(
-                model.row_data(1).unwrap().speaker.as_str(),
-                label(false, ru)
-            );
+            assert_eq!(model.row_data(0).unwrap().speaker.as_str(), mic);
+            assert_eq!(model.row_data(1).unwrap().speaker.as_str(), system);
             apply_voice_labels(&model, &utts, &diar, ru);
-            assert_eq!(
-                model.row_data(0).unwrap().speaker.as_str(),
-                if ru { "Вы" } else { "You" }
-            );
-            assert_eq!(
-                model.row_data(1).unwrap().speaker.as_str(),
-                label(false, ru)
-            );
+            assert_eq!(model.row_data(0).unwrap().speaker.as_str(), user);
+            assert_eq!(model.row_data(1).unwrap().speaker.as_str(), system);
             apply_role_labels(&model, &utts, ru);
-            assert_eq!(model.row_data(0).unwrap().speaker.as_str(), label(true, ru));
+            assert_eq!(model.row_data(0).unwrap().speaker.as_str(), mic);
         }
     }
 

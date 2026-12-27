@@ -685,24 +685,30 @@ fn only_confirmed_profiles_allow_manual_primary_selection() {
 }
 
 #[test]
-fn only_nvidia_discovery_enters_the_confirmed_matrix() {
-    assert_eq!(
-        hardware_profile_from_discovery(Some(8), Some(32)),
-        HardwareModelProfile::Primary26Vram8
-    );
-    assert_eq!(
-        hardware_profile_from_discovery(Some(12), Some(24)),
-        HardwareModelProfile::Primary26Vram12
-    );
-    assert_eq!(
-        hardware_profile_from_discovery(Some(16), Some(32)),
-        HardwareModelProfile::Primary26Vram16
-    );
-    assert_eq!(
-        hardware_profile_from_discovery(None, Some(32)),
-        HardwareModelProfile::Unknown,
-        "AMD/Intel or unreported VRAM must not reuse the NVIDIA matrix"
-    );
+fn discovery_normalizes_near_nominal_nvidia_vram_and_system_ram() {
+    use HardwareModelProfile::*;
+    for (vram, ram, expected) in [
+        (Some(8), 32, Primary26Vram8),
+        (Some(12), 24, Primary26Vram12),
+        (Some(16), 32, Primary26Vram16),
+        (None, 32, Unknown), // No NVIDIA memory reading.
+        // An integrated GPU can reserve 1 GiB of installed RAM.
+        (Some(16), 31, Primary26Vram16),
+        (Some(8), 31, Primary26Vram8),
+        (Some(12), 31, Primary26Vram12),
+        (Some(8), 15, Fallback12B),
+        // A card can report 1 GiB less than its nominal capacity.
+        (Some(15), 32, Primary26Vram16),
+        (Some(11), 32, Primary26Vram12),
+        (Some(7), 16, Fallback12B),
+        (Some(6), 32, Unknown),
+    ] {
+        assert_eq!(
+            hardware_profile_from_discovery(vram, Some(ram)),
+            expected,
+            "vram={vram:?}, ram={ram}"
+        );
+    }
 }
 
 #[test]
@@ -732,77 +738,12 @@ fn normalization_snaps_near_nominal_readings_to_approved_tiers() {
 
 #[test]
 fn normalization_never_promotes_clearly_smaller_hardware() {
-    // 6 GiB VRAM is 2 away from the 8 GiB tier — must stay 6.
-    assert_eq!(normalize_vram_gib(6), 6);
-    assert_eq!(normalize_vram_gib(4), 4);
-    assert_eq!(normalize_vram_gib(10), 10);
-    assert_eq!(normalize_vram_gib(14), 14);
-    assert_eq!(normalize_vram_gib(18), 18);
-
-    // RAM clearly below a tier stays put.
-    assert_eq!(normalize_ram_gib(14), 14);
-    assert_eq!(normalize_ram_gib(22), 22);
-    assert_eq!(normalize_ram_gib(26), 26);
-    assert_eq!(normalize_ram_gib(30), 30);
-    assert_eq!(normalize_ram_gib(34), 34);
-
-    // End-to-end: 6 GiB VRAM + 32 GiB RAM must remain Unknown.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(6), Some(32)),
-        HardwareModelProfile::Unknown,
-        "6 GiB VRAM must never enter the confirmed 26B matrix"
-    );
-}
-
-#[test]
-fn igpu_ram_reservation_snaps_to_existing_profile() {
-    // Owner's machine: 16 GiB NVIDIA + 32 GiB installed, iGPU reserves ~1 GiB
-    // → TotalPhysicalMemory reports 31 GiB usable.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(16), Some(31)),
-        HardwareModelProfile::Primary26Vram16,
-        "16/31 must snap to the 16/32 profile (iGPU reservation)"
-    );
-    // Same for the 8 GiB VRAM tier.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(8), Some(31)),
-        HardwareModelProfile::Primary26Vram8,
-        "8/31 must snap to the 8/32 profile"
-    );
-    // 12 GiB VRAM tier already accepts 24..=32, so 31 matches without
-    // normalization — verify it still works through the pipeline.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(12), Some(31)),
-        HardwareModelProfile::Primary26Vram12
-    );
-    // Fallback tier: 8/15 → 8/16.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(8), Some(15)),
-        HardwareModelProfile::Fallback12B,
-        "8/15 must snap to the 8/16 fallback profile"
-    );
-}
-
-#[test]
-fn near_nominal_vram_snaps_to_existing_profile() {
-    // 15 GiB reported for a 16 GiB card (firmware underreport).
-    assert_eq!(
-        hardware_profile_from_discovery(Some(15), Some(32)),
-        HardwareModelProfile::Primary26Vram16,
-        "15/32 must snap to the 16/32 profile"
-    );
-    // 11 GiB reported for a 12 GiB card.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(11), Some(32)),
-        HardwareModelProfile::Primary26Vram12,
-        "11/32 must snap to the 12/32 profile"
-    );
-    // 7 GiB reported for an 8 GiB card.
-    assert_eq!(
-        hardware_profile_from_discovery(Some(7), Some(16)),
-        HardwareModelProfile::Fallback12B,
-        "7/16 must snap to the 8/16 fallback profile"
-    );
+    for vram in [4, 6, 10, 14, 18] {
+        assert_eq!(normalize_vram_gib(vram), vram);
+    }
+    for ram in [14, 22, 26, 30, 34] {
+        assert_eq!(normalize_ram_gib(ram), ram);
+    }
 }
 
 #[test]
@@ -1178,22 +1119,6 @@ fn strict_readiness_rejects_stale_server_after_new_child_exits() {
     server.join().unwrap();
 }
 
-fn spawn_long_lived_child() -> Child {
-    #[cfg(windows)]
-    let mut command = {
-        let mut command = Command::new("cmd");
-        command.args(["/C", "ping -n 4 127.0.0.1 > NUL"]);
-        command
-    };
-    #[cfg(not(windows))]
-    let mut command = {
-        let mut command = Command::new("sh");
-        command.args(["-c", "sleep 3"]);
-        command
-    };
-    command.spawn().unwrap()
-}
-
 fn spawn_exiting_child() -> Child {
     #[cfg(windows)]
     let mut command = {
@@ -1225,9 +1150,9 @@ fn failed_llama_without_a_listener_is_stopped_without_touching_whisper() {
 }
 
 #[test]
-fn cancel_after_launch_prevents_polling_and_releases_children() {
+fn cancel_after_launch_takes_priority_over_readiness() {
     let mut servers = InstallServerCleanup {
-        llama: Some(spawn_long_lived_child()),
+        llama: Some(long_running_child()),
         whisper: Some(spawn_exiting_child()),
     };
     let cancel = AtomicBool::new(true);
@@ -1284,10 +1209,7 @@ fn rollback_records_the_effective_model_and_original_context() {
     let tmp = tempfile::tempdir().unwrap();
     let llama = tmp.path().join("llama.cpp");
     std::fs::create_dir_all(&llama).unwrap();
-    std::fs::File::create(llama.join(GEMMA_FILE))
-        .unwrap()
-        .set_len(GEMMA_SIZE)
-        .unwrap();
+    make_complete(&llama.join(GEMMA_FILE), GEMMA_SIZE);
     let old = ManagedLlamaChoice::new(true, LocalContextPreset::K32);
     let actual = effective_llama_choice(tmp.path(), &old);
     assert_eq!(
@@ -2076,14 +1998,6 @@ fn low_hardware_profile_is_recommendation_only() {
     assert!(!primary_26b_allowed(profile));
 }
 
-#[test]
-fn unknown_hardware_does_not_block_26b_download_path() {
-    let root = tempfile::tempdir().unwrap();
-    let cancel = AtomicBool::new(true);
-    let error = download_quality_model(root.path(), &cancel, &|_| {}).unwrap_err();
-    assert_eq!(error.to_string(), CANCEL_SENTINEL);
-}
-
 /// Every bundled model button must pull EXACTLY the clicked model from an
 /// immutable Hugging Face revision — never /main, never hardware-redirected —
 /// and verify it against a full LFS SHA-256. Pure metadata assertions (no
@@ -2181,21 +2095,21 @@ fn legacy_presence_uses_the_pinned_4b_size() {
     assert!(legacy_model_present(tmp.path()), "exact size → present");
 }
 
-/// Hardware must never block or redirect ANY model download (4B/12B/26B). Each
-/// call proceeds straight to the (here cancelled) download path — no hardware
-/// rejection. Cancel is set up-front so no network I/O happens.
 #[test]
-fn hardware_never_blocks_any_managed_model_download() {
+fn precancelled_downloads_stop_before_creating_the_model_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(true);
     for model in [
         ManagedModel::Legacy4B,
         ManagedModel::Fallback12B,
         ManagedModel::Primary26B,
     ] {
-        let root = tempfile::tempdir().unwrap();
-        let cancel = std::sync::atomic::AtomicBool::new(true);
         let error = download_managed_model(root.path(), model, &cancel, &|_| {}).unwrap_err();
         assert_eq!(error.to_string(), CANCEL_SENTINEL, "{}", model.spec().label);
     }
+    let error = download_quality_model(root.path(), &cancel, &|_| {}).unwrap_err();
+    assert_eq!(error.to_string(), CANCEL_SENTINEL);
+    assert!(!root.path().join("llama.cpp").exists());
 }
 
 /// Regression: a previous-release 4B file (4 977 169 568 bytes) must remain

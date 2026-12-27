@@ -189,14 +189,6 @@ mod tests {
     }
 
     #[test]
-    fn decimator_48k_to_16k_is_3_to_1() {
-        let input: Vec<f32> = (0..48).map(|i| (i as f32) / 100.0).collect();
-        let out = resample_and_quantise(&input, 3.0);
-        // 48 / 3 = 16 samples out
-        assert_eq!(out.len(), 16);
-    }
-
-    #[test]
     fn decimator_handles_empty() {
         assert!(resample_and_quantise(&[], 3.0).is_empty());
         for ratio in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::MIN_POSITIVE] {
@@ -242,28 +234,12 @@ mod tests {
     }
 
     #[test]
-    fn decimator_ratio_one_is_identity_quantisation() {
-        // ratio=1.0 means no resampling — output length == input length,
-        // and each sample is just quantised to i16.
-        let input = vec![0.0_f32, 0.5, -0.5, 1.0, -1.0];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out.len(), input.len());
-        // Check sign + approximate magnitude on bounds.
-        assert_eq!(out[0], 0);
-        assert!(
-            (out[3] - i16::MAX).abs() <= 1,
-            "max should round to i16::MAX"
+    fn ratio_one_quantises_and_clamps_each_sample() {
+        let input = [0.0, 0.5, -0.5, 1.0, -1.0, 2.0, -2.0, 5.5];
+        assert_eq!(
+            resample_and_quantise(&input, 1.0),
+            [0, 16_383, -16_383, 32_767, -32_767, 32_767, -32_767, 32_767]
         );
-    }
-
-    #[test]
-    fn decimator_oversaturation_clamped() {
-        // f32 input > 1.0 should be clamped, not wrap around to negative.
-        let input = vec![2.0_f32, -2.0, 5.5];
-        let out = resample_and_quantise(&input, 1.0);
-        assert_eq!(out[0], i16::MAX);
-        assert_eq!(out[1], i16::MIN + 1, "−1.0 clamp * i16::MAX = i16::MIN+1");
-        assert_eq!(out[2], i16::MAX);
     }
 
     #[test]

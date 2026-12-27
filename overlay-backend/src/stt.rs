@@ -1728,13 +1728,19 @@ mod tests {
         assert!(build_whisper_prompt("   ", "   ").is_none());
     }
 
-    /// A long user vocabulary alone can overflow the prompt budget.
     #[test]
     fn whisper_prompt_never_exceeds_groq_hard_limit() {
-        let keywords = "расшифровка ".repeat(90);
-        let prompt = build_whisper_prompt(&keywords, "Контекст встречи").unwrap();
-        assert_eq!(prompt.chars().count(), 700);
-        assert!(prompt.contains("Дополнительно: расшифровка"));
+        for (term, context) in [
+            ("расшифровка", "Контекст встречи"),
+            ("term001", ""),
+            ("verylongtermname0001", "context that should be dropped"),
+        ] {
+            let keywords: String = (0..100).map(|i| format!("{term}{i} ")).collect();
+            let prompt = build_whisper_prompt(&keywords, context).unwrap();
+            assert_eq!(prompt.chars().count(), 700);
+            assert!(prompt.contains(&format!("Дополнительно: {term}")));
+            assert!(!prompt.contains("Контекст:"));
+        }
     }
 
     #[test]
@@ -1780,16 +1786,6 @@ mod tests {
     }
 
     #[test]
-    fn whisper_prompt_caps_at_max_chars_for_token_budget() {
-        let keywords: String = (0..200)
-            .map(|i| format!("term{i:03}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let p = build_whisper_prompt(&keywords, "").unwrap();
-        assert_eq!(p.chars().count(), 700);
-    }
-
-    #[test]
     fn whisper_prompt_keywords_only_no_context_section() {
         let p = build_whisper_prompt("kubernetes", "").unwrap();
         assert!(
@@ -1806,21 +1802,6 @@ mod tests {
             "no terms section when keywords empty"
         );
         assert!(p.contains("Interview"));
-    }
-
-    #[test]
-    fn whisper_prompt_skips_context_when_budget_exhausted() {
-        // Keywords fill the entire 700-char budget — context must NOT be appended.
-        let huge_kw: String = (0..500)
-            .map(|i| format!("verylongtermname{i:04}"))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let p = build_whisper_prompt(&huge_kw, "context that should be dropped").unwrap();
-        // The kw budget is full; "Контекст:" should be absent.
-        assert!(
-            !p.contains("Контекст:"),
-            "context must be dropped when keyword budget overflows"
-        );
     }
 
     // ── Anti-hallucination tests ──

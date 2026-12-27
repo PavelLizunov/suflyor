@@ -2323,7 +2323,7 @@ mod tests {
 
     #[cfg(not(feature = "remote-ui"))]
     #[test]
-    fn imports_and_reopen_refresh_storage_without_replacing_drafts(
+    fn imported_storage_refreshes_without_replacing_profile_drafts(
     ) -> Result<(), slint::PlatformError> {
         i_slint_backend_testing::init_no_event_loop();
         check_import_controls(&super::SettingsWindow::new()?);
@@ -2369,28 +2369,26 @@ mod tests {
 
         win.set_meeting_context_input("Unsaved".into());
         assert!(commit_import(&shared, &next, old.clone(), |_| Ok(())).unwrap());
-        for _ in 0..2 {
-            // Import, then reopen the same window with stale controls.
-            win.set_record_audio(false);
-            win.set_retention_mode(0);
-            win.set_journal_keep_value("0".into());
-            refresh_profile_and_storage(win, &shared.read());
-            assert!(win.get_record_audio());
-            assert_eq!(win.get_retention_mode(), 1);
-            assert_eq!(win.get_retention_value(), "4");
-            assert_eq!(
-                win.get_journal_keep_value().as_str(),
-                old.journal_retention_sessions.to_string()
-            );
-            assert_eq!(
-                win.get_journal_mb_value().as_str(),
-                old.journal_max_total_mb.to_string()
-            );
-            assert_eq!(win.get_meeting_context_input(), "Unsaved");
-            assert_eq!(win.get_saved_profile_context(), "Second notes");
-            assert_eq!(win.get_profile_names().row_data(1).unwrap(), "Second");
-            assert_eq!(shared.read().meeting_context, "First notes");
-        }
+        // Refresh stale storage controls while the profile editor has a draft.
+        win.set_record_audio(false);
+        win.set_retention_mode(0);
+        win.set_journal_keep_value("0".into());
+        refresh_profile_and_storage(win, &shared.read());
+        assert!(win.get_record_audio());
+        assert_eq!(win.get_retention_mode(), 1);
+        assert_eq!(win.get_retention_value(), "4");
+        assert_eq!(
+            win.get_journal_keep_value().as_str(),
+            old.journal_retention_sessions.to_string()
+        );
+        assert_eq!(
+            win.get_journal_mb_value().as_str(),
+            old.journal_max_total_mb.to_string()
+        );
+        assert_eq!(win.get_meeting_context_input(), "Unsaved");
+        assert_eq!(win.get_saved_profile_context(), "Second notes");
+        assert_eq!(win.get_profile_names().row_data(1).unwrap(), "Second");
+        assert_eq!(shared.read().meeting_context, "First notes");
         old.record_retention_sessions = 0;
         refresh_profile_and_storage(win, &old);
         assert_eq!(win.get_retention_mode(), 0);

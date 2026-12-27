@@ -100,7 +100,7 @@ fn closing_a_vision_tile_aborts_its_registered_request() {
         .split_once("fn present_answer_tile(")
         .unwrap()
         .1
-        .split_once("fn fire_f9_ask(")
+        .split_once("\n}")
         .unwrap()
         .0;
     assert!(present.contains("wire_tile_drag(tile)"));
@@ -125,9 +125,12 @@ fn closing_a_vision_tile_aborts_its_registered_request() {
         .0;
     assert!(cancel.contains("super::abort_tile_stream(id)"));
     assert!(cancel.contains("super::stop_if_speaking(tile)"));
-    assert!(controller.contains("impl Drop for TileStream"));
     assert!(controller.contains("if self.in_flight.swap(false, Ordering::SeqCst)"));
-    assert!(controller.contains("self.finish_in_flight();"));
+    let (drop, _) = controller
+        .split_once("impl Drop for TileStream")
+        .and_then(|(_, tail)| tail.split_once("\n}"))
+        .unwrap();
+    assert!(drop.contains("self.finish_in_flight();"));
 }
 
 #[test]

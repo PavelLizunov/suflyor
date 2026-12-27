@@ -445,14 +445,12 @@ mod tests {
         let hint_deep = state_hint(true, true, true, true);
         assert_ne!(hint_unlocked, hint_listening);
         assert_ne!(hint_listening, hint_deep);
-        // An externally started Strata can remain alive during deep lock.
+        assert!(!hint_unlocked.is_empty());
         for ru in [true, false] {
+            // An externally started Strata can remain alive during deep lock.
             let word = if ru { "выгруж" } else { "unload" };
             assert!(!state_hint(ru, true, true, true).contains(word));
             assert!(!status_text(ru, LockStatus::Unloaded).contains(word));
-        }
-        assert!(!hint_unlocked.is_empty());
-        for ru in [true, false] {
             assert!(!state_hint(ru, false, false, false).is_empty());
             assert!(!blocked_notice(ru).is_empty());
             assert!(!unlock_failed_notice(ru).is_empty());

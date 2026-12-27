@@ -1053,9 +1053,9 @@ fn responses_without_a_purpose_need_one_unambiguous_legacy_request() {
     events.push(ai_response_line("second"));
     write_jsonl(dir.path(), "session.jsonl", &events);
     assert_eq!(parse_unfinished(&path).unwrap().last_qa, None);
-    assert!(indexed_pairs(&path)
-        .iter()
-        .all(|(q, a)| q.is_empty() || a.is_empty()));
+    let pairs = indexed_pairs(&path);
+    assert_eq!(pairs.len(), 4);
+    assert!(pairs.iter().all(|(q, a)| q.is_empty() || a.is_empty()));
 }
 
 #[test]

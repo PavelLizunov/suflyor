@@ -2400,6 +2400,7 @@ mod tests {
             state.session_gen = 7;
             state.paused = true;
         }
+        let previous = lock(&rt).session_request_scope();
         let aux = try_acquire_system_audio_aux().unwrap();
         assert!(prepare_session_start(&rt, || Ok(()), || Ok(())).is_err());
         drop(aux);
@@ -2428,7 +2429,9 @@ mod tests {
             assert_eq!(state.session_gen, 7);
             assert!(state.paused);
         }
+        assert!(!previous.has_changed().unwrap());
         let (owner, ()) = prepare_session_start(&rt, || Ok(()), || Ok(())).unwrap();
+        assert!(previous.has_changed().is_err());
         let state = lock(&rt);
         assert!(state.transcript.is_empty());
         assert!(state.full_transcript.is_empty());
@@ -2661,10 +2664,19 @@ mod tests {
                 assert!(lock(&rt).last_answer.is_none());
             }
         }
-        assert_eq!(lock(&rt).session_cost_microcents, 100_000_000);
-        assert_eq!(lock(&rt).recent_questions.len(), 1);
-        assert_eq!(lock(&rt).last_question.as_deref(), Some(text));
-        assert!(lock(&rt).last_answer.is_some());
+        let state = lock(&rt);
+        assert_eq!(state.session_cost_microcents, 100_000_000);
+        assert_eq!(state.recent_questions.len(), 1);
+        assert_eq!(state.last_question.as_deref(), Some(text));
+        assert_eq!(state.last_answer.as_deref(), Some("first answer"));
+        let events = recorder.0.lock().unwrap();
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(channel, _)| channel == AUTO_TILE_FILL_CHANNEL)
+                .count(),
+            1
+        );
     }
 
     #[test]
@@ -2953,7 +2965,14 @@ mod tests {
     #[tokio::test]
     async fn blocked_forwarder_rechecks_each_input_and_session_before_send() {
         use AudioSource::{Mic, System};
-        for (source, change) in [(Mic, 0), (System, 0), (System, 1), (System, 2), (System, 3)] {
+        let cases: [(AudioSource, fn(&mut SlintRuntime)); 5] = [
+            (Mic, |s| s.mic_muted = true),
+            (System, |s| s.system_muted = true),
+            (System, |s| s.paused = true),
+            (System, |s| s.capture_stopping = true),
+            (System, |s| s.session_gen += 1),
+        ];
+        for (source, change) in cases {
             let rt = crate::runtime_state::shared_runtime();
             let (tx, rx) = tokio::sync::mpsc::channel(1);
             let mut speech = forward_audio_chunks(rx, rt.clone(), None);
@@ -2965,16 +2984,7 @@ mod tests {
             // The one-slot input has been consumed, but STT has no room yet.
             drop(tx.reserve().await.unwrap());
             drop(tx);
-            {
-                let mut state = lock(&rt);
-                match change {
-                    0 if source == Mic => state.mic_muted = true,
-                    0 => state.system_muted = true,
-                    1 => state.paused = true,
-                    2 => state.capture_stopping = true,
-                    _ => state.session_gen += 1,
-                }
-            }
+            change(&mut lock(&rt));
             for _ in 0..capacity {
                 assert_eq!(speech.recv().await.unwrap().pcm_i16[0], 1);
             }
@@ -3132,34 +3142,34 @@ mod tests {
         );
     }
 
-    /// stop_session on a never-started rt is a no-op (no panics, no
-    /// resource leak — just returns empty transcript).
+    // Stop releases the process-wide audio owner, even on an empty runtime.
+    fn stop_test_session(rt: &SharedSlintRuntime) -> Vec<TranscriptLine> {
+        let _guard = SYSTEM_AUDIO_TEST_LOCK.lock().unwrap();
+        stop_session(rt.clone(), &Default::default())
+    }
+
     #[test]
     fn stop_session_on_empty_rt_returns_empty_snapshot() {
-        use crate::runtime_state::shared_runtime;
-        let rt = shared_runtime();
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let snap = stop_session(rt, &cfg);
-        assert!(snap.is_empty());
+        assert!(stop_test_session(&crate::runtime_state::shared_runtime()).is_empty());
     }
 
     #[tokio::test]
     async fn stop_session_cancels_a_pending_manual_request_without_late_writeback() {
         let rt = crate::runtime_state::shared_runtime();
         let scope = lock(&rt).session_request_scope();
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<String>();
+        let (answer_tx, answer_rx) = tokio::sync::oneshot::channel();
         let writer = rt.clone();
+        let writeback = async move {
+            let answer = answer_rx.await.unwrap();
+            let mut state = lock(&writer);
+            state.last_answer = Some(answer);
+            state.session_cost_microcents += 42;
+        };
         let pending = tokio::spawn(crate::runtime_state::until_session_changes(
-            scope,
-            async move {
-                let answer = answer_rx.await.unwrap();
-                let mut state = lock(&writer);
-                state.last_answer = Some(answer);
-                state.session_cost_microcents += 42;
-            },
+            scope, writeback,
         ));
-        stop_session(rt.clone(), &cfg);
+        tokio::task::yield_now().await;
+        stop_test_session(&rt);
         let _ = answer_tx.send("late answer".into());
         assert_eq!(pending.await.unwrap(), None);
         let state = lock(&rt);
@@ -3188,8 +3198,7 @@ mod tests {
                 );
             }
         }
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let snapshot = stop_session(rt.clone(), &cfg);
+        let snapshot = stop_test_session(&rt);
         assert_eq!(snapshot.len(), limit);
         assert!(snapshot.iter().all(|line| line.source == AudioSource::Mic));
         assert_eq!(snapshot[0].timestamp_ms, 5);
@@ -3214,8 +3223,7 @@ mod tests {
                 );
             }
         }
-        let cfg = overlay_backend::config::shared_from(Default::default());
-        let snapshot = stop_session(rt.clone(), &cfg);
+        let snapshot = stop_test_session(&rt);
         assert_eq!(snapshot.len(), 3, "debrief snapshot must be unchanged");
         let s = lock(&rt);
         assert!(s.transcript.is_empty(), "rolling window clears on stop");

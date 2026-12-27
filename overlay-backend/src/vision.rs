@@ -477,28 +477,15 @@ mod tests {
 
     #[test]
     fn synthetic_test_image_is_a_nontrivial_png_data_url() {
-        // The diagnostics vision live-check sends THIS embedded image, never a
-        // screen capture. Lock its shape so a botched edit can't ship a broken
-        // or oversized asset. Hermetic — no base64 dep, no network.
+        use base64::Engine;
         let b64 = SYNTHETIC_TEST_IMAGE_DATA_URL
             .strip_prefix("data:image/png;base64,")
-            .expect("must be a base64 PNG data URL");
-        assert!(
-            b64.len() > 120 && b64.len() < 4096,
-            "synthetic image base64 should be small but non-trivial (got {})",
-            b64.len()
-        );
-        assert!(
-            b64.bytes()
-                .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/' || c == b'='),
-            "data URL payload must be valid base64"
-        );
-        // Base64 of the 8-byte PNG magic (89 50 4E 47 0D 0A 1A 0A) always starts
-        // the encoded string with this prefix.
-        assert!(
-            b64.starts_with("iVBORw0KGgo"),
-            "payload must be a PNG (magic-byte prefix)"
-        );
+            .unwrap();
+        assert!((121..4096).contains(&b64.len()));
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .unwrap();
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
         let msgs = build_vision_request(SYNTHETIC_TEST_IMAGE_DATA_URL, "Identify colours");
         assert_eq!(msgs.len(), 1);
         assert!(matches!(&msgs[0].content, MessageContent::Parts(parts)

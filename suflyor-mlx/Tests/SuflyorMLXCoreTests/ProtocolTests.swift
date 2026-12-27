@@ -46,9 +46,6 @@ private let lfmTemplateSeam =
         (48...57).contains(byte) || (65...90).contains(byte) || (97...122).contains(byte)
             || byte == 45 || byte == 46 || byte == 95
     })
-    #expect(!token.contains("путь"))
-    #expect(!token.contains("/"))
-    #expect(!token.contains("\n"))
     #expect(sidecarDiagnosticCase(SidecarError.unauthorized) == "unauthorized")
     #expect(sidecarDiagnosticCase(SidecarError.invalidSnapshot) == "invalid_snapshot")
     #expect(sidecarDiagnosticCase(SidecarError.reasoningBoundaryMissing) == "reasoning_boundary_missing")
@@ -57,7 +54,7 @@ private let lfmTemplateSeam =
 }
 
 private func startupData(
-    version: Int = StartupConfiguration.protocolVersion,
+    version: Int = 1,
     bearer: String = validBearer,
     model: String = SupportedModel.lfm.rawValue,
     snapshot: String = "/tmp/suflyor-model"
@@ -80,7 +77,7 @@ private func firstImageData(in request: ChatCompletionRequest) throws -> Data {
 }
 
 @Test func startupIsPinnedToLoopbackEphemeralAndSelectedModel() throws {
-    let startup = try StartupConfiguration(data: startupData(version: 1))
+    let startup = try StartupConfiguration(data: startupData())
     #expect(StartupConfiguration.host == "127.0.0.1")
     #expect(StartupConfiguration.port == 0)
     #expect(startup.bearer == validBearer)
@@ -100,7 +97,7 @@ private func readStartupFixture(_ bytes: Data) throws -> Data {
 }
 
 @Test func startupReaderRequiresLFAndAcceptsTheExactJSONLimit() throws {
-    var full = try startupData(version: 1)
+    var full = try startupData()
     full.append(Data(repeating: 0x20, count: 65_536 - full.count))
     let exact = try readStartupFixture(full + Data([0x0A]))
     #expect(exact == full)

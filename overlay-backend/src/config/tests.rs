@@ -354,11 +354,7 @@ fn apply_server_settings_keeps_local_gigaam_dir() {
 fn import_rejects_unrelated_json_before_any_write_or_preview() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("picked.json");
-    let target = dir.path().join("config.json");
-    let mut local = imported_with_secret_tokens();
-    local.save_active_context("Keep local notes");
-    save_to_path(&target, &local).unwrap();
-    let original = std::fs::read(&target).unwrap();
+    let local = imported_with_secret_tokens();
     for source in [
         "{}",
         "[]",
@@ -374,15 +370,14 @@ fn import_rejects_unrelated_json_before_any_write_or_preview() {
     ] {
         std::fs::write(&input, source).unwrap();
         for kind in [ExportKind::Profile, ExportKind::Servers] {
-            let err =
-                import_with(&input, &local, kind, |cfg| save_to_path(&target, cfg)).unwrap_err();
+            let err = import_with(&input, &local, kind, |_| {
+                panic!("invalid import reached save")
+            })
+            .unwrap_err();
             assert!(!format!("{err:#}").contains("BAD-TOKEN"));
-            assert!(std::fs::read(&target).unwrap() == original);
-            assert!(!target.with_extension("json.bak").exists());
         }
         assert!(preview_server_settings_from(&input, &local).is_err());
     }
-    assert_eq!(local.meeting_context, "Keep local notes");
 }
 
 #[test]
@@ -403,6 +398,8 @@ fn legacy_imports_accept_bom_preserve_unnamed_notes_and_respect_the_selected_sco
     assert_eq!(profile.record_retention_days, 72);
     assert_eq!(profile.journal_retention_sessions, 177);
     profile.add_profile("Second");
+    assert_eq!(profile.context_profiles.len(), 2);
+    assert!(profile.meeting_context.is_empty());
     profile.select_profile(0);
     assert_eq!(profile.active_profile.as_deref(), Some("Main"));
     assert_eq!(profile.meeting_context, "Older notes");
@@ -544,15 +541,13 @@ fn failed_import_save_returns_no_replacement_and_leaves_existing_bytes_untouched
     let original = std::fs::read(&target).unwrap();
     export_to(&input, &imported_with_secret_tokens()).unwrap();
     for kind in [ExportKind::Profile, ExportKind::Servers] {
-        let mut attempted = false;
-        let result = import_with(&input, &local, kind, |cfg| {
-            attempted = true;
-            // A regular file cannot be the parent of a temporary file.
+        // A regular file cannot be the parent of a temporary file.
+        let err = import_with(&input, &local, kind, |cfg| {
             save_to_path(&target.join("config.json"), cfg)
-        });
-        assert!(attempted && result.is_err());
+        })
+        .unwrap_err();
+        assert!(err.is::<std::io::Error>());
         assert!(std::fs::read(&target).unwrap() == original);
-        assert_eq!(local.meeting_context, "Original");
     }
 }
 
@@ -896,16 +891,7 @@ fn parse_error_never_echoes_the_offending_token() {
 
 #[test]
 fn config_with_utf8_bom_is_stripped_not_reset() {
-    // Notepad "UTF-8 with BOM" / a PowerShell JSON round-trip prepend
-    // EF BB BF. load() must strip it and parse, NOT fall back to defaults
-    // (which would silently wipe the user's hand-edited config).
-    let json = br#"{"response_language":"en"}"#;
-    let mut with_bom = vec![0xEF_u8, 0xBB, 0xBF];
-    with_bom.extend_from_slice(json);
-    // Raw BOM bytes WOULD fail to parse (this is the bug being guarded).
-    assert!(serde_json::from_slice::<Config>(&with_bom).is_err());
-    // The load() path strips the BOM first, so it parses to the real value.
-    let cfg = parse_config_bytes(&with_bom).expect("BOM-stripped parses");
+    let cfg = parse_config_bytes("\u{feff}{\"response_language\":\"en\"}".as_bytes()).unwrap();
     assert_eq!(cfg.response_language, "en");
 }
 
@@ -3026,20 +3012,6 @@ fn p100_vision_is_a_separate_explicit_scoped_route() {
     cfg.ai_p100_bearer_url = "https://example.invalid".into();
     cfg.ai_p100_base_url.clone_from(&cfg.ai_p100_bearer_url);
     assert!(cfg.vision_endpoint().is_none());
-}
-
-#[test]
-fn importing_unnamed_notes_preserves_them_before_adding_a_profile() {
-    let mut old = Config::defaults();
-    old.ui_language = "en".into();
-    old.meeting_context = "Keep these notes".into();
-    let mut imported = preserve_local_import_state(old, &Config::default());
-    imported.add_profile("Work");
-    assert_eq!(imported.context_profiles.len(), 2);
-    assert!(imported.meeting_context.is_empty());
-    imported.select_profile(0);
-    assert_eq!(imported.active_profile.as_deref(), Some("Main"));
-    assert_eq!(imported.meeting_context, "Keep these notes");
 }
 
 #[test]

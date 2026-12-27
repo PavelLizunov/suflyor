@@ -6,6 +6,10 @@
 #[test]
 #[ignore]
 fn install_into_scratch_hermes_home() {
+    use overlay_backend::hermes_install::{
+        ensure_api_server, hermes_home, install_plugin, PluginInstalled,
+    };
+
     // Set the variable only in the child. The caller may have a live Hermes
     // profile, an empty override, or no override at all.
     const CHILD: &str = "SUFLYOR_HERMES_FIXTURE";
@@ -36,10 +40,7 @@ fn install_into_scratch_hermes_home() {
     };
     let root = std::path::Path::new(&home);
     assert!(root.is_absolute());
-    assert_eq!(
-        overlay_backend::hermes_install::hermes_home().as_deref(),
-        Some(root)
-    );
+    assert_eq!(hermes_home().as_deref(), Some(root));
     assert_eq!(
         std::fs::read_to_string(root.join(".env")).unwrap(),
         "UNRELATED=keep\n"
@@ -47,13 +48,8 @@ fn install_into_scratch_hermes_home() {
     let initial = std::fs::read_to_string(root.join("config.yaml")).unwrap();
     let preconfigured = initial == format!("{PLUGINS}{READY_API}");
     assert!(preconfigured || initial == PLUGINS);
-    let status =
-        overlay_backend::hermes_install::install_plugin("http://127.0.0.1:8654", "smoke-token-123")
-            .expect("install_plugin failed");
-    assert_eq!(
-        status,
-        overlay_backend::hermes_install::PluginInstalled::Enabled
-    );
+    let install = || install_plugin("http://127.0.0.1:8654", "smoke-token-123").unwrap();
+    assert_eq!(install(), PluginInstalled::Enabled);
 
     let yaml = std::fs::read_to_string(root.join("plugins/suflyor/plugin.yaml"))
         .expect("plugin.yaml written");
@@ -77,20 +73,12 @@ fn install_into_scratch_hermes_home() {
     }
 
     // Second run must be idempotent and report the already-enabled path.
-    let again =
-        overlay_backend::hermes_install::install_plugin("http://127.0.0.1:8654", "smoke-token-123")
-            .expect("re-install failed");
-    assert_eq!(
-        again,
-        overlay_backend::hermes_install::PluginInstalled::Updated
-    );
-
+    assert_eq!(install(), PluginInstalled::Updated);
     assert!(std::fs::read_to_string(root.join(".env")).unwrap() == env);
     assert!(std::fs::read_to_string(root.join("config.yaml")).unwrap() == cfg);
 
     // A fresh profile needs a key. An already enabled server must keep its key.
-    let (key1, changed1) =
-        overlay_backend::hermes_install::ensure_api_server().expect("api setup failed");
+    let (key1, changed1) = ensure_api_server().expect("api setup failed");
     assert_eq!(changed1, !preconfigured);
     let after_setup = std::fs::read_to_string(root.join("config.yaml")).unwrap();
     if preconfigured {
@@ -98,8 +86,7 @@ fn install_into_scratch_hermes_home() {
         assert!(after_setup == cfg);
     }
     assert!(!key1.is_empty());
-    let (key2, changed2) =
-        overlay_backend::hermes_install::ensure_api_server().expect("api re-read failed");
+    let (key2, changed2) = ensure_api_server().expect("api re-read failed");
     assert!(!changed2);
     assert!(key1 == key2);
     let cfg2 = std::fs::read_to_string(root.join("config.yaml")).expect("config re-read");

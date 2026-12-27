@@ -252,8 +252,6 @@ mod tests {
     #[test]
     fn short_terms_match_exactly_not_inside_longer_words() {
         let items = vec![item("Маша — наш тимлид")];
-        // «машина» contains «маша»? It does NOT start with «маша» and the
-        // 4-char term requires an EXACT token → no match.
         assert!(relevant_items(&items, "поговорим про машину и шины").is_empty());
         assert!(relevant_items(&items, "Маша2 придёт позже").is_empty());
         assert_eq!(relevant_items(&items, "Маша придёт позже").len(), 1);

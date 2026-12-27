@@ -363,12 +363,27 @@ mod tests {
     #[tokio::test]
     async fn session_boundary_cancels_independent_requests_but_not_the_next_scope() {
         let mut state = SlintRuntime::default();
+        let generation = state.session_gen;
         let first = state.session_request_scope();
         let second = state.session_request_scope();
-        state.cancel_session_requests();
+        assert!(state.accepts_request(generation));
+        assert!(!state.accepts_request(generation + 1));
+        assert!(!first.has_changed().unwrap());
+        assert!(!second.has_changed().unwrap());
+
+        state.begin_stop();
+        assert_eq!(state.session_gen, generation);
+        assert!(!state.accepts_request(generation));
+        assert!(first.has_changed().is_err());
+        assert!(second.has_changed().is_err());
         // Cancellation wins even if the old provider result is already ready.
         assert_eq!(until_session_changes(first, async { 1 }).await, None);
         assert_eq!(until_session_changes(second, async { 2 }).await, None);
+
+        state.capture_stopping = false;
+        state.session_gen += 1;
+        assert!(!state.accepts_request(generation));
+        assert!(state.accepts_request(generation + 1));
         let next = state.session_request_scope();
         assert_eq!(until_session_changes(next, async { 3 }).await, Some(3));
         let pending = state.session_request_scope();

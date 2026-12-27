@@ -2586,19 +2586,18 @@ mod tests {
 
     #[test]
     fn installed_needs_interpreter_server_and_run_config() {
-        let root = std::env::temp_dir().join(format!("suflyor-strata-test-{}", std::process::id()));
-        let dir = strata_dir(&root);
-        let _ = std::fs::remove_dir_all(&root);
-        assert!(!own_strata_installed(&root));
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = strata_dir(root);
+        assert!(!own_strata_installed(root));
         std::fs::create_dir_all(strata_python(&dir).parent().unwrap()).unwrap();
         std::fs::write(strata_python(&dir), b"").unwrap();
-        assert!(!own_strata_installed(&root));
+        assert!(!own_strata_installed(root));
         std::fs::write(strata_config(&dir), b"{}").unwrap();
-        assert!(!own_strata_installed(&root));
+        assert!(!own_strata_installed(root));
         std::fs::create_dir_all(dir.join("serve")).unwrap();
         std::fs::write(dir.join("serve/server.py"), b"").unwrap();
-        assert!(own_strata_installed(&root));
-        let _ = std::fs::remove_dir_all(&root);
+        assert!(own_strata_installed(root));
     }
 
     #[test]

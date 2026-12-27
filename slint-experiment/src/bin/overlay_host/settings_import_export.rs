@@ -408,17 +408,12 @@ mod tests {
             ..Config::default()
         };
         shared.write().ai_bearer = "rotated".into();
-        let mut attempted = false;
         assert!(!commit_import(
             &shared,
             &before,
             replacement.clone(),
-            |_| {
-                attempted = true;
-                Ok(())
-            }
+            |_| { anyhow::bail!("stale import must not write") }
         )?);
-        assert!(!attempted);
         let current = shared.read().clone();
         assert_eq!(current.ai_bearer, "rotated");
         assert!(commit_import(&shared, &current, replacement.clone(), |_| {

@@ -5190,16 +5190,13 @@ mod mic_guard_tests {
 
     #[test]
     fn installed_local_servers_are_not_selected_by_cloud_or_external_routes() {
-        let mut c = super::config::Config {
-            ai_provider: "local".into(),
-            ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
-            ai_local_ownership: super::config::LocalServerOwnership::Managed,
-            ..Default::default()
-        };
         for port in [8080, 8090] {
-            c.ai_local_base_url = format!("http://127.0.0.1:{port}/v1");
-            c.ai_provider = "local".into();
-            c.ai_local_ownership = super::config::LocalServerOwnership::Managed;
+            let mut c = super::config::Config {
+                ai_provider: "local".into(),
+                ai_local_base_url: format!("http://127.0.0.1:{port}/v1"),
+                ai_local_ownership: super::config::LocalServerOwnership::Managed,
+                ..Default::default()
+            };
             assert_eq!(
                 (super::wants_llama(&c), super::wants_strata(&c)),
                 (port == 8080, port == 8090)
@@ -5218,8 +5215,13 @@ mod mic_guard_tests {
     #[test]
     fn lock_mode_changes_both_flags_only_after_a_successful_save() {
         use overlay_backend::deep_lock::LockMode;
-        for mode in [LockMode::Normal, LockMode::Listening, LockMode::Deep] {
-            for (deep_lock, suppress_tiles) in [(false, false), (false, true), (true, true)] {
+        let modes = [
+            (LockMode::Normal, (false, false)),
+            (LockMode::Listening, (false, true)),
+            (LockMode::Deep, (true, true)),
+        ];
+        for (mode, expected) in modes {
+            for (_, (deep_lock, suppress_tiles)) in modes {
                 let mut cfg = super::config::Config {
                     deep_lock,
                     suppress_tiles,
@@ -5233,14 +5235,10 @@ mod mic_guard_tests {
                     (deep_lock, suppress_tiles)
                 );
                 assert!(super::save_lock_mode(&mut cfg, mode, |next| {
-                    assert_eq!(next.deep_lock, mode == LockMode::Deep);
-                    assert_eq!(next.suppress_tiles, mode != LockMode::Normal);
+                    assert_eq!((next.deep_lock, next.suppress_tiles), expected);
                     Ok(())
                 }));
-                assert_eq!(
-                    (cfg.deep_lock, cfg.suppress_tiles),
-                    (mode == LockMode::Deep, mode != LockMode::Normal)
-                );
+                assert_eq!((cfg.deep_lock, cfg.suppress_tiles), expected);
             }
         }
     }

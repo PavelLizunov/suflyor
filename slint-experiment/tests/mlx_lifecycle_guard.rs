@@ -11,44 +11,35 @@ const AI_STREAM: &str = include_str!("../../overlay-backend/src/ai/stream.rs");
 const AI_COMPLETION: &str = include_str!("../../overlay-backend/src/ai/completion.rs");
 const RUNTIME: &str = include_str!("../../overlay-backend/src/mlx_runtime.rs");
 
+fn function_code(source: &str, signature: &str) -> String {
+    let (body, _) = source
+        .split_once(signature)
+        .and_then(|(_, tail)| tail.split_once("\n}"))
+        .unwrap_or_else(|| panic!("missing function {signature}"));
+    body.split_whitespace().collect()
+}
+
 #[test]
 fn every_ask_family_crosses_the_mlx_route_boundary() {
     assert!(HOST.contains("mod mlx_lifecycle;"));
-    let manual = ASK
-        .split_once("fn run_manual(")
-        .unwrap()
-        .1
-        .split_once("fn nothing_to_reask_copy")
-        .unwrap()
-        .0;
-    assert!(manual.contains("resolve_route_endpoint("));
+    let manual = function_code(ASK, "fn run_manual(");
+    let resolve = manual
+        .find("resolve_route_endpoint(AskRoute::Text,")
+        .unwrap();
     for submit in ["runtime::reask_last(", "runtime::manual_spawn_tile("] {
-        assert!(manual.find("resolve_route_endpoint(").unwrap() < manual.find(submit).unwrap());
+        assert!(resolve < manual.find(submit).unwrap(), "{submit}");
     }
     for (src, entry, route) in [
         (ASK, "fn fire_f9_ask_inner(", "route"),
         (PTT, "fn fire_ptt_ask(", "AskRoute::Text"),
         (FOLLOWUP, "fn start_tile_followup(", "route"),
     ] {
-        let body = src
-            .split_once(entry)
-            .unwrap()
-            .1
-            .split("\n}")
-            .next()
-            .unwrap();
+        let body = function_code(src, entry);
         let resolve = body
             .find(&format!("resolve_route_endpoint({route},"))
             .unwrap();
         assert!(body.find("spawn_blocking(").unwrap() < resolve, "{entry}");
-        assert!(
-            resolve
-                < body
-                    .find(".send(endpoint,")
-                    .or_else(|| body.find(".send(\n"))
-                    .unwrap(),
-            "{entry}"
-        );
+        assert!(resolve < body.find(".send(endpoint,").unwrap(), "{entry}");
     }
     assert!(VISION.contains("resolve_route_endpoint(AskRoute::Vision"));
     assert!(VISION.contains("route_needs_mlx(AskRoute::Vision"));
@@ -104,13 +95,9 @@ fn clean_host_shutdown_stops_the_owned_mlx_child() {
 #[test]
 fn deep_unlock_serializes_the_only_temporary_guard_lowering() {
     assert!(HOST.contains("start_mlx_for_unlock(&cfg_unlock)"));
-    let unlock = LIFECYCLE
-        .find("pub(crate) fn start_mlx_for_unlock")
-        .expect("missing MLX deep-unlock boundary");
-    let body = &LIFECYCLE[unlock..];
+    let body = function_code(LIFECYCLE, "fn start_mlx_for_unlock(");
     let lock = body
-        .find("LIFECYCLE_LOCK")
-        .and_then(|at| body[at..].find(".lock()").map(|offset| at + offset))
+        .find("LIFECYCLE_LOCK.lock()")
         .expect("missing lifecycle lock");
     let lower = body
         .find("set_deep_lock_active(false)")

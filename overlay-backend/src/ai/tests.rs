@@ -82,30 +82,11 @@ async fn queued_stream_stops_when_receiver_is_dropped() {
     wait_for_queue_entry(false).await;
     drop(permits);
 
-    // The queue is process-wide: other tests in this binary queue behind the
-    // two permits held above and may then hold one for several seconds (a
-    // refused local connection costs about two seconds per attempt on Windows).
-    // The deadline covers that; a permit leaked by the dropped stream is never
-    // returned, so the assertion still fails for the defect it guards.
-    let start = std::time::Instant::now();
-    let mut reacquired = false;
-    while start.elapsed() < std::time::Duration::from_secs(30) {
-        if let Ok(Ok(p)) = tokio::time::timeout(
-            std::time::Duration::from_millis(200),
-            acquire_exclusive_ai(),
-        )
+    // Other tests may still hold a slot while their provider times out.
+    let _permits = tokio::time::timeout(std::time::Duration::from_secs(30), acquire_exclusive_ai())
         .await
-        {
-            drop(p);
-            reacquired = true;
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    assert!(
-        reacquired,
-        "a queued stream kept a permit after its receiver was dropped"
-    );
+        .expect("a queued stream kept a permit after its receiver was dropped")
+        .unwrap();
 }
 
 #[tokio::test]
@@ -207,6 +188,13 @@ async fn force_no_think_overrides_global_toggle() {
 
 // ── Regression: P0 bug — UTF-8 split across network chunks must NOT panic ──
 
+fn drain_valid_frames(bytes: &mut Vec<u8>) -> Vec<String> {
+    drain_complete_frames(bytes)
+        .into_iter()
+        .collect::<anyhow::Result<_>>()
+        .unwrap()
+}
+
 #[test]
 fn drain_returns_empty_when_no_complete_frame() {
     let mut b: Vec<u8> = b"data: hello".to_vec();
@@ -218,11 +206,7 @@ fn drain_returns_empty_when_no_complete_frame() {
 #[test]
 fn drain_splits_at_double_newline() {
     let mut b: Vec<u8> = b"data: a\n\ndata: b".to_vec();
-    let s = drain_complete_frames(&mut b);
-    assert_eq!(
-        s.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
-        ["a"]
-    );
+    assert_eq!(drain_valid_frames(&mut b), ["a"]);
     assert_eq!(b, b"data: b"); // unfinished frame stays
 }
 
@@ -251,34 +235,22 @@ fn drain_does_not_panic_when_utf8_split_across_chunks() {
     assert!(s1.is_empty());
 
     b.extend_from_slice(chunk2);
-    let s2 = drain_complete_frames(&mut b);
-    // Now we have a complete frame ending in \n\n. Must decode cleanly.
-    assert_eq!(
-        s2.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
-        ["\"Привет\""]
-    );
+    assert_eq!(drain_valid_frames(&mut b), ["\"Привет\""]);
     assert!(b.is_empty());
 }
 
 #[test]
 fn drain_handles_multiple_frames_in_one_chunk() {
     let mut b: Vec<u8> = b"data: a\n\ndata: b\n\ndata: c".to_vec();
-    let s = drain_complete_frames(&mut b);
-    assert_eq!(
-        s.into_iter().collect::<anyhow::Result<Vec<_>>>().unwrap(),
-        ["a", "b"]
-    );
+    assert_eq!(drain_valid_frames(&mut b), ["a", "b"]);
     assert_eq!(b, b"data: c");
 }
 
 #[test]
 fn drain_normalizes_crlf_sse_frames() {
     let mut bytes = b"event: message\r\ndata: {\"type\":\"response.completed\"}\r\n\r\n".to_vec();
-    let text = drain_complete_frames(&mut bytes);
     assert_eq!(
-        text.into_iter()
-            .collect::<anyhow::Result<Vec<_>>>()
-            .unwrap(),
+        drain_valid_frames(&mut bytes),
         [r#"{"type":"response.completed"}"#]
     );
     assert!(bytes.is_empty());
@@ -718,7 +690,7 @@ struct CapturedRequest {
 }
 
 fn serve_one_capture(
-    response_body: &'static str,
+    response_body: impl Into<String> + Send + 'static,
     content_type: &'static str,
 ) -> (String, std::sync::mpsc::Receiver<CapturedRequest>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
@@ -986,8 +958,7 @@ async fn responses_terminal_snapshot_keeps_buffered_answers_without_duplicating_
             "data: {{\"type\":\"response.created\",\"response\":{{\"id\":\"r1\"}}}}\n\n{delta}\
              data: {{\"type\":\"response.{kind}\",\"response\":{{\"status\":\"{kind}\",\"output\":[{{\"type\":\"message\",\"content\":[{{\"type\":\"output_text\",\"text\":\"{output}\"}}]}}]}}}}\n\n"
         );
-        let (url, _captured) =
-            serve_one_capture(Box::leak(body.into_boxed_str()), "text/event-stream");
+        let (url, _) = serve_one_capture(body, "text/event-stream");
         let mut rx = stream_chat_endpoint_plain(
             AiEndpoint {
                 protocol: AiProtocol::OpenAiResponses,
@@ -1150,7 +1121,7 @@ async fn deep_lock_guard_refuses_every_managed_sender() {
 /// Serves `responses` in order, one per request, and hands back each request
 /// body.
 fn serve_sequence(
-    responses: Vec<(u16, &'static str)>,
+    responses: Vec<(u16, impl Into<String> + Send + 'static)>,
 ) -> (String, std::sync::mpsc::Receiver<String>) {
     let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
     let url = format!("http://{}", server.server_addr());
@@ -1226,17 +1197,16 @@ async fn connection_probes_require_a_completion_but_allow_empty_text() {
             true,
         ),
     ] {
-        let (url, _) = serve_one_capture(body, "application/json");
-        let result = test_connection(url, String::new(), "fixture".into()).await;
+        let result =
+            test_connection(serve_one_completion(body), String::new(), "fixture".into()).await;
         assert_eq!(result.is_ok(), valid);
         if let Err(error) = result {
             assert!(!format!("{error:#}").contains("private details"));
         }
     }
 
-    let (url, _) = serve_one_capture(
+    let url = serve_one_completion(
         r#"{"status":"failed","output":[],"error":{"message":"private details"}}"#,
-        "application/json",
     );
     let endpoint = AiEndpoint {
         protocol: AiProtocol::OpenAiResponses,
@@ -1313,8 +1283,7 @@ async fn only_complete_agent_steps_may_dispatch_tools() {
         ("data: [DONE]\n\n", true),
     ] {
         let body = format!("{call}{tail}");
-        let fixture: &'static str = Box::leak(body.into_boxed_str());
-        let (url, requests) = serve_sequence(vec![(200, fixture), (200, ANSWER)]);
+        let (url, requests) = serve_sequence(vec![(200, body), (200, ANSWER.to_owned())]);
         set_agent_tools(true, false);
         let events = collect(stream_chat_endpoint(local_endpoint(url), Vec::new(), 32)).await;
         set_agent_tools(false, false);

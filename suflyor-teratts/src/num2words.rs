@@ -428,31 +428,27 @@ mod tests {
 
     #[test]
     fn all_integer_groups_and_fractional_numerators_stay_in_range() {
-        assert_eq!(num2words("1000000000000", "ru").unwrap(), "один триллион");
+        for (number, expected) in [
+            ("1000000000000", "один триллион"),
+            ("1000,5", "одна тысяча целых и пять десятых"),
+            (
+                "0,1234",
+                "ноль целых и одна тысяча двести тридцать четыре десятитысячных",
+            ),
+            ("2,21", "две целые и двадцать одна сотая"),
+            ("2,01", "две целые и одна сотая"),
+            ("2,11", "две целые и одиннадцать сотых"),
+        ] {
+            assert_eq!(num2words(number, "ru").unwrap(), expected, "{number}");
+        }
         assert_eq!(num2words("2000000000000", "en").unwrap(), "two trillion");
-        assert!(num2words(&u64::MAX.to_string(), "ru")
+        let max = u64::MAX.to_string();
+        assert!(num2words(&max, "ru")
             .unwrap()
             .starts_with("восемнадцать квинтиллионов"));
-        assert!(num2words(&u64::MAX.to_string(), "en")
+        assert!(num2words(&max, "en")
             .unwrap()
             .starts_with("eighteen quintillion"));
-        assert_eq!(
-            num2words("1000,5", "ru").unwrap(),
-            "одна тысяча целых и пять десятых"
-        );
-        assert_eq!(
-            num2words("0,1234", "ru").unwrap(),
-            "ноль целых и одна тысяча двести тридцать четыре десятитысячных"
-        );
-        assert_eq!(
-            num2words("2,21", "ru").unwrap(),
-            "две целые и двадцать одна сотая"
-        );
-        assert_eq!(num2words("2,01", "ru").unwrap(), "две целые и одна сотая");
-        assert_eq!(
-            num2words("2,11", "ru").unwrap(),
-            "две целые и одиннадцать сотых"
-        );
     }
 
     #[test]

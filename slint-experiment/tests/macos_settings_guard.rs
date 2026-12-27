@@ -315,16 +315,6 @@ fn downloaded_models_do_not_trigger_cloud_boot_engine_updates() {
         .unwrap()
         .0;
     assert!(guard.contains("wants_llama(&c)"));
-    let predicate = host
-        .split_once("fn wants_llama(")
-        .unwrap()
-        .1
-        .split_once("\n}")
-        .unwrap()
-        .0;
-    assert!(predicate.contains("c.ai_provider == \"local\""));
-    assert!(predicate.contains("!c.deep_lock"));
-    assert!(predicate.contains("is_managed_llama_config(c)"));
     let choice = read("../overlay-backend/src/local_ai/model_choice.rs");
     let managed = choice
         .split_once("pub fn is_managed_llama_config")

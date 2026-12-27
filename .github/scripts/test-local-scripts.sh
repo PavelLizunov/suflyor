@@ -106,4 +106,5 @@ echo retained > "$SUFLYOR_PLUGIN_PREFIX/nemotron/user"
 bash scripts/install-omarchy-plugin.sh uninstall
 [[ ! -e "$SUFLYOR_PLUGIN_PREFIX/speech-gpu" && ! -e "$plugin" ]]
 grep -Fxq retained "$SUFLYOR_PLUGIN_PREFIX/nemotron/user"
+grep -Fxq old "$SUFLYOR_PLUGIN_PREFIX/.speech-gpu.new/library"
 echo 'Local hook and installer fixtures passed.'

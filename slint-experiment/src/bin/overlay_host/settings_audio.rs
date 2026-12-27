@@ -440,11 +440,11 @@ mod tests {
         );
         slint::select_bundled_translation("en").unwrap();
         #[cfg(feature = "remote-ui")]
-        super::super::tests::check_import_controls(&win);
-        #[cfg(feature = "remote-ui")]
-        crate::aux_windows::check_remote_archive();
-        #[cfg(feature = "remote-ui")]
-        crate::tile_followup::check_remote_followup();
+        {
+            super::super::tests::check_import_controls(&win);
+            crate::aux_windows::check_remote_archive();
+            crate::tile_followup::check_remote_followup();
+        }
     }
 
     /// Manual MCP audit surface. It never loads or saves the user's config.

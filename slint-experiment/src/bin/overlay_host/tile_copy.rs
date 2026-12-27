@@ -1128,6 +1128,7 @@ mod copy_tests {
     }
 
     #[test]
+    #[allow(clippy::panic)]
     fn approved_note_waits_for_a_successful_write_or_empty_confirmation() {
         let edited = "  revised  line\nnext ";
         assert!(!finish_approved_note(edited, |_| None));
@@ -1135,12 +1136,9 @@ mod copy_tests {
             assert_eq!(note, "revised  line\nnext");
             Some(42)
         }));
-        let mut called = false;
-        assert!(finish_approved_note("    ", |_| {
-            called = true;
-            None
-        }));
-        assert!(!called);
+        assert!(finish_approved_note("    ", |_| panic!(
+            "empty note must not be saved"
+        )));
     }
 
     #[test]
