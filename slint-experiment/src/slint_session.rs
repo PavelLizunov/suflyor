@@ -471,22 +471,17 @@ pub fn start_session_with_recovery(
     start_session_inner(events, cfg, rt, Some(recovered_from))
 }
 
-fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionStartGuard> {
+fn prepare_session_start<T>(
+    rt: &SharedSlintRuntime,
+    open_capture: impl FnOnce() -> Result<T>,
+) -> Result<(SystemAudioSessionStartGuard, T)> {
     // A restart must release its previous capture before claiming ownership.
     let prior_capture = {
         let mut s = lock(rt);
         let capture = s.capture.take();
         if capture.is_some() {
             s.system_audio_collector = None;
-            if let Some(h) = s.transcript_task.take() {
-                h.abort();
-            }
-            if let Some(h) = s.ai_task.take() {
-                h.abort();
-            }
-            if let Some(h) = s.health_task.take() {
-                h.abort();
-            }
+            s.abort_session_tasks();
         }
         capture
     };
@@ -496,10 +491,12 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         stt::reset_gigaam_cache();
     }
     let system_audio_owner = SystemAudioSessionStartGuard::acquire()?;
+    let capture = open_capture()?;
 
     // A rejected start leaves the stopped session's Summary source intact.
     {
         let mut s = lock(rt);
+        anyhow::ensure!(!s.capture_stopping, "Session start cancelled");
         s.system_audio_collector = None;
         s.transcript.clear();
         // v0.12.0 — the Summary accumulator resets at session START (not
@@ -525,15 +522,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
         // New session generation — invalidates any in-flight auto-tile task
         // from a prior session (it bails post-AI-call on the gen mismatch).
         s.session_gen = s.session_gen.wrapping_add(1);
-        if let Some(h) = s.transcript_task.take() {
-            h.abort();
-        }
-        if let Some(h) = s.ai_task.take() {
-            h.abort();
-        }
-        if let Some(h) = s.health_task.take() {
-            h.abort();
-        }
+        s.abort_session_tasks();
         // Reset health atomics so first emit shows "idle" not stale-down.
         s.health.last_audio_frame_ms.store(0, Ordering::Relaxed);
         s.health.last_stt_ok_ms.store(0, Ordering::Relaxed);
@@ -564,7 +553,7 @@ fn prepare_session_start(rt: &SharedSlintRuntime) -> Result<SystemAudioSessionSt
             drop(j);
         }
     }
-    Ok(system_audio_owner)
+    Ok((system_audio_owner, capture))
 }
 
 fn start_session_inner(
@@ -573,14 +562,6 @@ fn start_session_inner(
     rt: SharedSlintRuntime,
     recovered_from: Option<String>,
 ) -> Result<()> {
-    // ===== 1. Stop any prior session + reset state =====
-    let mut system_audio_owner = prepare_session_start(&rt)?;
-
-    // Tell the UI cost is back to zero (chips depending on session_usd
-    // get a chance to reset). Pre-port React side did the same.
-    events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
-
-    // ===== 2. Read cfg fields needed for capture + STT =====
     let (mic_dev, sys_dev, stt_backend, language, whisper_prompt) = {
         let c = cfg.read();
         (
@@ -613,35 +594,29 @@ fn start_session_inner(
             _ => {}
         }
     }
-    // Phase E6 diagnostic — surface device names so we can debug
-    // mic-transcript-not-working complaints. Empty = "default device".
-    log_info(&format!(
-        "audio devices — mic={:?} sys={:?}",
-        mic_dev.as_deref().unwrap_or("<default>"),
-        sys_dev.as_deref().unwrap_or("<default>"),
-    ));
-    // Log the RESOLVED backend (not just cfg.stt_model, which is the Groq model
-    // and is meaningless for the local engines). model= still shown for the
-    // Whisper-family backends where it's the actual model id.
-    let backend_desc = match &stt_backend {
-        SttBackendCfg::Cloud { model, .. } => format!("cloud-groq (model={model})"),
-        SttBackendCfg::Subscription { .. } => "cloud-subscription".into(),
-        SttBackendCfg::Whisper {
-            base_url, model, ..
-        } => {
-            format!("local-whisper (url={base_url} model={model})")
-        }
-        SttBackendCfg::Gigaam { model_dir } => format!("local-gigaam (dir={model_dir})"),
+    // The previous summary and journal survive a rejected configuration,
+    // a busy input or a device that fails to open.
+    let backend = match &stt_backend {
+        SttBackendCfg::Cloud { .. } => "cloud-groq",
+        SttBackendCfg::Subscription { .. } => "cloud-subscription",
+        SttBackendCfg::Whisper { .. } => "whisper",
+        SttBackendCfg::Gigaam { .. } => "gigaam",
     };
-    log_info(&format!(
-        "stt config — backend={backend_desc} language={:?} whisper_prompt={}",
-        language.as_deref().unwrap_or("<auto>"),
-        if cfg.read().trigger_keywords.is_empty() {
-            "<no kw prompt>"
-        } else {
-            "<from trigger_keywords>"
-        }
-    ));
+    log_info(&format!("stt backend={backend}"));
+    enum Input {
+        Replay(tokio::sync::mpsc::Receiver<stt::TranscriptEvent>),
+        Devices(
+            tokio::sync::mpsc::Receiver<AudioChunk>,
+            audio::CaptureHandle,
+        ),
+    }
+    let (mut system_audio_owner, input) = prepare_session_start(&rt, || match qa_rx {
+        Some(rx) => Ok(Input::Replay(rx)),
+        None => audio::start_capture(mic_dev, sys_dev)
+            .context("audio::start_capture failed (check mic / system audio devices in Settings)")
+            .map(|(rx, handle)| Input::Devices(rx, handle)),
+    })?;
+    events.emit("cost:update", serde_json::json!({ "session_usd": 0.0_f64 }));
 
     // ===== 3. Open fresh journal =====
     // v0.15.0 — journal retention from config (was hard-coded 100 / 500 MB):
@@ -693,72 +668,70 @@ fn start_session_inner(
     lock(&rt).current_session_id = Some(session_id.clone());
 
     let health = lock(&rt).health.clone();
-    let stt_rx = if let Some(rx) = qa_rx {
-        log_info("QA transcript replaces audio capture and STT");
-        rx
-    } else {
-        // ===== 4. Spawn audio capture =====
-        let (audio_rx, capture_handle) = audio::start_capture(mic_dev, sys_dev).context(
-            "audio::start_capture failed (check mic / system audio devices in Settings)",
-        )?;
-
-        // ===== 4b. Pause gate + optional raw-audio recorder (v0.13.0) =====
-        // Every chunk now crosses the same pause-aware forwarder before STT,
-        // regardless of whether recording is enabled. The recorder feed is
-        // non-blocking (drops on overflow), and forwarding to STT keeps the same
-        // bounded(128) back-pressure.
-        // One atomic snapshot — the enabled flag + both retention bounds are read
-        // under a SINGLE lock so a concurrent Settings save can't split the
-        // decision across two config states (review v0.15.0).
-        let (record_enabled, keep_sessions, keep_days, max_total_mb) = {
-            let c = cfg.read();
-            (
-                c.record_audio_enabled,
-                c.record_retention_sessions as usize,
-                c.record_retention_days,
-                c.record_max_total_mb,
-            )
-        };
-        let recorder = if record_enabled {
-            // Reuse the session id derived above (the conspect + the recordings dir
-            // share one key, so a re-Summary from the archive lines up with both).
-            match overlay_backend::recorder::SessionRecorder::start(
-                &session_id,
-                keep_sessions,
-                keep_days,
-                max_total_mb,
-            ) {
-                Ok(recorder) => {
-                    log_info("audio recording started");
-                    Some(SessionRecording {
-                        recorder,
-                        events: events.clone(),
-                        ru: cfg.read().ui_is_ru(),
-                    })
+    let stt_rx = match input {
+        Input::Replay(rx) => {
+            log_info("QA transcript replaces audio capture and STT");
+            rx
+        }
+        Input::Devices(audio_rx, capture_handle) => {
+            // ===== 4b. Pause gate + optional raw-audio recorder (v0.13.0) =====
+            // Every chunk now crosses the same pause-aware forwarder before STT,
+            // regardless of whether recording is enabled. The recorder feed is
+            // non-blocking (drops on overflow), and forwarding to STT keeps the same
+            // bounded(128) back-pressure.
+            // One atomic snapshot — the enabled flag + both retention bounds are read
+            // under a SINGLE lock so a concurrent Settings save can't split the
+            // decision across two config states (review v0.15.0).
+            let (record_enabled, keep_sessions, keep_days, max_total_mb) = {
+                let c = cfg.read();
+                (
+                    c.record_audio_enabled,
+                    c.record_retention_sessions as usize,
+                    c.record_retention_days,
+                    c.record_max_total_mb,
+                )
+            };
+            let recorder = if record_enabled {
+                // Reuse the session id derived above (the conspect + the recordings dir
+                // share one key, so a re-Summary from the archive lines up with both).
+                match overlay_backend::recorder::SessionRecorder::start(
+                    &session_id,
+                    keep_sessions,
+                    keep_days,
+                    max_total_mb,
+                ) {
+                    Ok(recorder) => {
+                        log_info("audio recording started");
+                        Some(SessionRecording {
+                            recorder,
+                            events: events.clone(),
+                            ru: cfg.read().ui_is_ru(),
+                        })
+                    }
+                    Err(_) => {
+                        // Recording is best-effort: a failure must NOT abort the session.
+                        log_warn("audio recording unavailable (continuing without it)");
+                        let ru = cfg.read().ui_is_ru();
+                        warn_recording(events.as_ref(), ru, true);
+                        None
+                    }
                 }
-                Err(_) => {
-                    // Recording is best-effort: a failure must NOT abort the session.
-                    log_warn("audio recording unavailable (continuing without it)");
-                    let ru = cfg.read().ui_is_ru();
-                    warn_recording(events.as_ref(), ru, true);
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
+            } else {
+                None
+            };
+            let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
-        // ===== 5. Spawn STT pipeline =====
-        let stt_rx = stt::spawn(
-            stt_audio_rx,
-            stt_backend,
-            language,
-            whisper_prompt,
-            health.clone(),
-        );
-        lock(&rt).capture = Some(capture_handle);
-        stt_rx
+            // ===== 5. Spawn STT pipeline =====
+            let stt_rx = stt::spawn(
+                stt_audio_rx,
+                stt_backend,
+                language,
+                whisper_prompt,
+                health.clone(),
+            );
+            lock(&rt).capture = Some(capture_handle);
+            stt_rx
+        }
     };
     system_audio_owner.disarm();
 
@@ -986,66 +959,49 @@ fn forward_audio_chunks(
     rt: SharedSlintRuntime,
     recorder: Option<SessionRecording>,
 ) -> tokio::sync::mpsc::Receiver<AudioChunk> {
+    let generation = lock(&rt).session_gen;
     let (stt_tx, stt_rx) = tokio::sync::mpsc::channel::<AudioChunk>(128);
     tokio::spawn(async move {
         while let Some(chunk) = src_rx.recv().await {
-            let (paused, mic_muted) = {
+            {
                 let mut state = lock(&rt);
-                let now_ms = now_unix_ms() as u64;
-                // Capture is alive even when pause/mute keeps this chunk away
-                // from STT. Keep the shared signal fresh at this common gate.
+                if state.session_gen != generation || state.capture_stopping {
+                    break;
+                }
+                // Health measures the device, including when its output is muted.
+                let now = now_unix_ms() as u64;
                 state
                     .health
                     .last_audio_frame_ms
-                    .store(now_ms, Ordering::Relaxed);
-                // Suflyor E2 — per-source mic liveness, bumped BEFORE the
-                // mute/pause gates: a muted or paused mic is still ALIVE, and
-                // only a mic that delivers nothing must age into the
-                // degraded/down health state (a failed open/capture otherwise
-                // hid behind the system loopback's shared-signal bumps).
-                if matches!(chunk.source, AudioSource::Mic) {
-                    state
-                        .health
-                        .last_mic_frame_ms
-                        .store(now_ms, Ordering::Relaxed);
+                    .store(now, Ordering::Relaxed);
+                if chunk.source == AudioSource::Mic {
+                    state.health.last_mic_frame_ms.store(now, Ordering::Relaxed);
                 }
+                // A probe or push-to-talk hold is separate from continuous recognition.
                 collect_system_audio(&mut state, &chunk);
-                (
-                    state.paused,
-                    matches!(chunk.source, AudioSource::Mic) && state.mic_muted,
-                )
-            };
-            if paused {
-                continue;
-            }
-            // Suflyor E5 — muted mic audio is dropped at the earliest shared
-            // gate, BEFORE STT submission (previously it was transcribed and
-            // only then discarded) and — unchanged — before the recorder tee
-            // (v0.13.1 mute contract: mic mute drops mic transcript + mic
-            // recording; system audio is unaffected).
-            if mic_muted {
-                continue;
-            }
-            if let Some(recorder) = recorder.as_ref() {
-                // Raw PCM is always recorded. Only direct system-loopback
-                // chunks get text-free app-TTS mask metadata; real microphone
-                // speech remains available during simultaneous read-aloud.
-                recorder.recorder.feed_with_tts_mask(
-                    &chunk,
-                    matches!(chunk.source, AudioSource::System)
-                        && overlay_backend::tts::should_suppress_stt(),
-                );
+                if !state.accepts_audio(chunk.source) {
+                    continue;
+                }
+                if let Some(recorder) = recorder.as_ref() {
+                    recorder.recorder.feed_with_tts_mask(
+                        &chunk,
+                        chunk.source == AudioSource::System
+                            && overlay_backend::tts::should_suppress_stt(),
+                    );
+                }
             }
             let permit = match stt_tx.reserve().await {
                 Ok(permit) => permit,
                 Err(_) => break,
             };
-            // Pause may have been toggled while bounded STT back-pressure held
-            // this chunk. Recheck before it can reach any provider.
-            if lock(&rt).paused {
-                continue;
+            // Mute, pause or stop can race a full recognition queue.
+            let state = lock(&rt);
+            if state.session_gen != generation || state.capture_stopping {
+                break;
             }
-            permit.send(chunk);
+            if state.accepts_audio(chunk.source) {
+                permit.send(chunk);
+            }
         }
         if let Some(recording) = recorder {
             // Join the writer on the blocking pool. The session can end while
@@ -1109,31 +1065,6 @@ async fn transcript_forwarder(
                 continue;
             }
         };
-        // Pause (v0.22.0) — the chunk gate in `forward_audio_chunks` is primary
-        // for both recording modes. This remains belt-and-braces for an STT
-        // request already in flight when pause was pressed. No transcript line,
-        // journal write, or auto-tile fires while paused. Manual F9 still reads
-        // the accumulated transcript, so it keeps working — by design.
-        if lock(&rt).paused {
-            continue;
-        }
-        // Phase E6 diagnostic — log every STT event so we can debug
-        // "mic transcript not working" complaints. COUNT only, never the
-        // recognized text: overlay-host.log is shareable ("Collect logs") and
-        // must not carry the meeting transcript.
-        log_info(&format!(
-            "transcript event: source={:?} ({} chars)",
-            ev.source,
-            ev.text.chars().count()
-        ));
-        // Mic-mute drop — same semantic as src-tauri's check. Suflyor E5 gates
-        // muted mic chunks BEFORE STT submission (in `forward_audio_chunks`),
-        // so this is now belt-and-braces for an utterance already buffered
-        // with pre-mute mic audio when mute was pressed mid-flight.
-        if matches!(ev.source, AudioSource::Mic) && lock(&rt).mic_muted {
-            log_info("  -> dropped (mic muted)");
-            continue;
-        }
         let line = TranscriptLine {
             source: ev.source,
             text: ev.text.clone(),
@@ -1145,7 +1076,7 @@ async fn transcript_forwarder(
             if s.session_gen != session_gen {
                 break;
             }
-            if s.paused || (line.source == AudioSource::Mic && s.mic_muted) {
+            if !s.accepts_audio(line.source) {
                 continue;
             }
             let detect = detector_allows(line.source, c.detector_skip_mic);
@@ -1381,8 +1312,8 @@ fn auto_allowed(c: &overlay_backend::config::Config, source: AudioSource) -> boo
 
 fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, epoch: u64) -> bool {
     s.session_gen == generation
-        && !s.paused
-        && (source != AudioSource::Mic || (!s.mic_muted && !s.semantic_skip_mic))
+        && s.accepts_audio(source)
+        && (source != AudioSource::Mic || !s.semantic_skip_mic)
         && s.active_semantic()
             .is_some_and(|session| session.is_current(epoch))
 }
@@ -1450,8 +1381,7 @@ async fn maybe_spawn_auto_tile(
         let s = lock(&rt);
         auto_allowed(&c, source)
             && s.session_gen == session_gen
-            && !s.paused
-            && !(source == AudioSource::Mic && s.mic_muted)
+            && s.accepts_audio(source)
             && epoch.is_none_or(|epoch| {
                 !c.auto_tile_every_line
                     && s.auto_semantic
@@ -2122,6 +2052,7 @@ pub fn stop_session_with_events(
     ai::local_server::clear_hot_prompt();
     let mut s = lock(&rt);
     let capture = s.capture.take();
+    s.capture_stopping = false;
     #[cfg(target_os = "macos")]
     let system_start_pending = capture
         .as_ref()
@@ -2141,15 +2072,7 @@ pub fn stop_session_with_events(
     // Bump generation so an in-flight auto-tile call from this session
     // discards its result instead of spawning a tile after the stop.
     s.session_gen = s.session_gen.wrapping_add(1);
-    if let Some(h) = s.transcript_task.take() {
-        h.abort();
-    }
-    if let Some(h) = s.ai_task.take() {
-        h.abort();
-    }
-    if let Some(h) = s.health_task.take() {
-        h.abort();
-    }
+    s.abort_session_tasks();
     s.health.last_audio_frame_ms.store(0, Ordering::Relaxed);
     s.health.last_stt_ok_ms.store(0, Ordering::Relaxed);
     s.health.last_ai_ok_ms.store(0, Ordering::Relaxed);
@@ -2496,7 +2419,9 @@ mod tests {
             state.paused = true;
         }
         let aux = try_acquire_system_audio_aux().unwrap();
-        assert!(prepare_session_start(&rt).is_err());
+        assert!(prepare_session_start(&rt, || Ok(())).is_err());
+        drop(aux);
+        assert!(prepare_session_start::<()>(&rt, || anyhow::bail!("no input")).is_err());
         {
             let state = lock(&rt);
             assert_eq!(state.transcript.len(), 1);
@@ -2508,8 +2433,7 @@ mod tests {
             assert_eq!(state.session_gen, 7);
             assert!(state.paused);
         }
-        drop(aux);
-        let owner = prepare_session_start(&rt).unwrap();
+        let (owner, ()) = prepare_session_start(&rt, || Ok(())).unwrap();
         let state = lock(&rt);
         assert!(state.transcript.is_empty());
         assert!(state.full_transcript.is_empty());
@@ -2957,56 +2881,90 @@ mod tests {
         assert!(stt_rx.recv().await.is_none());
     }
 
-    /// Suflyor E5 (recorder half of the v0.13.1 mute contract) — muted mic
-    /// audio is NOT written to the session recording while system audio IS.
-    /// The WAV writer creates each channel file lazily on the first sample,
-    /// so a fully muted-mic stream must leave no `mic.opus` at all.
-    #[tokio::test]
-    async fn audio_forwarder_keeps_muted_mic_out_of_recording() {
-        use crate::runtime_state::{lock, shared_runtime};
+    fn sample(source: AudioSource, value: i16) -> AudioChunk {
+        AudioChunk {
+            source,
+            pcm_i16: vec![value; 320],
+            timestamp_ms: 20,
+        }
+    }
 
-        let dir = std::env::temp_dir().join(format!(
-            "suflyor-e5-test-{}",
-            overlay_backend::journal::now_unix_ms()
-        ));
-        let recorder = overlay_backend::recorder::SessionRecorder::start_in(dir.clone()).unwrap();
-        let rt = shared_runtime();
-        lock(&rt).mic_muted = true;
-        let (source_tx, source_rx) = tokio::sync::mpsc::channel(4);
-        let mut stt_rx = forward_audio_chunks(
-            source_rx,
-            rt,
-            Some(SessionRecording {
-                recorder,
-                events: Arc::new(RecordingEvents::default()),
-                ru: false,
-            }),
-        );
-        source_tx
-            .send(AudioChunk {
-                source: AudioSource::Mic,
-                pcm_i16: vec![7; 320],
-                timestamp_ms: 20,
-            })
-            .await
-            .unwrap();
-        source_tx
-            .send(AudioChunk {
-                source: AudioSource::System,
-                pcm_i16: vec![9; 320],
-                timestamp_ms: 20,
-            })
-            .await
-            .unwrap();
-        drop(source_tx);
-        while stt_rx.recv().await.is_some() {}
-        // The forwarder has joined the writer before closing its STT sender.
-        assert!(dir.join("system.opus").is_file());
-        assert!(
-            !dir.join("mic.opus").exists(),
-            "muted mic must not be recorded"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+    #[tokio::test]
+    async fn muted_channel_never_reaches_the_recorder_or_stt() {
+        use AudioSource::{Mic, System};
+
+        for (muted, live, absent, present) in [
+            (Mic, System, "mic.opus", "system.opus"),
+            (System, Mic, "system.opus", "mic.opus"),
+        ] {
+            let dir = std::env::temp_dir().join(format!(
+                "suflyor-mute-{}-{}-{muted:?}",
+                std::process::id(),
+                now_unix_ms()
+            ));
+            let rt = crate::runtime_state::shared_runtime();
+            lock(&rt).mic_muted = muted == Mic;
+            lock(&rt).system_muted = muted == System;
+            let (tx, rx) = tokio::sync::mpsc::channel(2);
+            let mut speech = forward_audio_chunks(
+                rx,
+                rt.clone(),
+                Some(SessionRecording {
+                    recorder: SessionRecorder::start_in(dir.clone()).unwrap(),
+                    events: Arc::new(RecordingEvents::default()),
+                    ru: false,
+                }),
+            );
+            tx.send(sample(muted, 17)).await.unwrap();
+            tx.send(sample(live, 31)).await.unwrap();
+            drop(tx);
+            let chunk = speech.recv().await.unwrap();
+            assert_eq!(chunk.source, live);
+            assert_eq!(chunk.pcm_i16, vec![31; 320]);
+            assert!(speech.recv().await.is_none());
+            assert!(dir.join(present).is_file());
+            assert!(!dir.join(absent).exists());
+            std::fs::remove_dir_all(dir).unwrap();
+
+            lock(&rt).mic_muted = false;
+            lock(&rt).system_muted = false;
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut speech = forward_audio_chunks(rx, rt, None);
+            tx.send(sample(muted, 42)).await.unwrap();
+            assert_eq!(speech.recv().await.unwrap().pcm_i16, vec![42; 320]);
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_forwarder_rechecks_each_input_and_session_before_send() {
+        use AudioSource::{Mic, System};
+        for (source, change) in [(Mic, 0), (System, 0), (System, 1), (System, 2), (System, 3)] {
+            let rt = crate::runtime_state::shared_runtime();
+            let (tx, rx) = tokio::sync::mpsc::channel(1);
+            let mut speech = forward_audio_chunks(rx, rt.clone(), None);
+            let capacity = speech.max_capacity();
+            for _ in 0..capacity {
+                tx.send(sample(Mic, 1)).await.unwrap();
+            }
+            tx.send(sample(source, 2)).await.unwrap();
+            // The one-slot input has been consumed, but STT has no room yet.
+            drop(tx.reserve().await.unwrap());
+            drop(tx);
+            {
+                let mut state = lock(&rt);
+                match change {
+                    0 if source == Mic => state.mic_muted = true,
+                    0 => state.system_muted = true,
+                    1 => state.paused = true,
+                    2 => state.capture_stopping = true,
+                    _ => state.session_gen += 1,
+                }
+            }
+            for _ in 0..capacity {
+                assert_eq!(speech.recv().await.unwrap().pcm_i16[0], 1);
+            }
+            assert!(speech.recv().await.is_none());
+        }
     }
 
     #[tokio::test]
@@ -3137,14 +3095,6 @@ mod tests {
         );
     }
 
-    // NOTE: a start_session smoke test would need a hermetic
-    // `SharedConfig` (overlay-backend uses parking_lot::RwLock which
-    // isn't a direct dep of slint-experiment). The bail-on-empty-
-    // groq path is verified live whenever the user opens the
-    // overlay without setting the Groq key. For unit-test scope here
-    // we exercise only the meeting-ending phrase matcher + stop_session
-    // safety; integration testing belongs in Phase E6.
-
     /// stop_session on a never-started rt is a no-op (no panics, no
     /// resource leak — just returns empty transcript).
     #[test]
@@ -3162,9 +3112,16 @@ mod tests {
         let scope = lock(&rt).session_request_scope();
         let cfg = overlay_backend::config::shared_from(Default::default());
         let (answer_tx, answer_rx) = tokio::sync::oneshot::channel::<String>();
-        let pending = tokio::spawn(crate::runtime_state::until_session_changes(scope, async {
-            answer_rx.await.unwrap()
-        }));
+        let writer = rt.clone();
+        let pending = tokio::spawn(crate::runtime_state::until_session_changes(
+            scope,
+            async move {
+                let answer = answer_rx.await.unwrap();
+                let mut state = lock(&writer);
+                state.last_answer = Some(answer);
+                state.session_cost_microcents += 42;
+            },
+        ));
         stop_session(rt.clone(), &cfg);
         let _ = answer_tx.send("late answer".into());
         assert_eq!(pending.await.unwrap(), None);

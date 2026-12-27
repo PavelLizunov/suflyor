@@ -1485,9 +1485,9 @@ impl SlintUiBridge for OverlayBarBridge {
             };
             match channel.as_str() {
                 "session:started" => {
-                    o.set_timer_active(true);
-                    o.set_status_text(SharedString::from("recording"));
-                    o.set_status_tone(crate::ui::StatusTone::Ok);
+                    if o.get_timer_active() {
+                        super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
+                    }
                 }
                 "session:stopped" => {
                     o.set_timer_active(false);
@@ -1549,8 +1549,7 @@ impl SlintUiBridge for OverlayBarBridge {
                     } else if cur == AI_DOWN_MARK {
                         // Recovered — restore the session pill we overwrote.
                         if o.get_timer_active() {
-                            o.set_status_text(SharedString::from("recording"));
-                            o.set_status_tone(crate::ui::StatusTone::Ok);
+                            super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
                         } else {
                             o.set_status_text(SharedString::from("idle"));
                             o.set_status_tone(crate::ui::StatusTone::Neutral);

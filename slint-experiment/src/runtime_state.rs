@@ -20,7 +20,7 @@
 //!   `slint::invoke_from_event_loop(...)` because Slint property
 //!   setters must run on the main thread.
 
-use overlay_backend::audio::{CaptureHandle, TranscriptLine};
+use overlay_backend::audio::{AudioSource, CaptureHandle, TranscriptLine};
 use overlay_backend::health::HealthSignals;
 use overlay_backend::journal::Journal;
 use std::collections::{HashMap, VecDeque};
@@ -110,10 +110,11 @@ pub struct SlintRuntime {
     /// on session stop so it doesn't fire against stale state.
     pub health_task: Option<tokio::task::JoinHandle<()>>,
 
-    /// True when the user has muted the mic chip — transcript
-    /// forwarder drops mic-source lines silently while this is set.
-    /// System audio remains unaffected. Toggled by the mic chip.
+    /// User choices survive a session restart and changes of audio device.
     pub mic_muted: bool,
+    pub system_muted: bool,
+    /// Stop takes effect before the background task can finish opening a device.
+    pub capture_stopping: bool,
 
     /// v0.22.0 — true while the session is PAUSED. The audio forwarder + the
     /// transcript forwarder drop their input while set, so nothing is recorded
@@ -193,6 +194,27 @@ pub struct SlintRuntime {
 }
 
 impl SlintRuntime {
+    pub(crate) fn accepts_audio(&self, source: AudioSource) -> bool {
+        !self.paused
+            && !self.capture_stopping
+            && match source {
+                AudioSource::Mic => !self.mic_muted,
+                AudioSource::System => !self.system_muted,
+            }
+    }
+
+    pub(crate) fn abort_session_tasks(&mut self) {
+        for handle in [
+            &mut self.transcript_task,
+            &mut self.ai_task,
+            &mut self.health_task,
+        ] {
+            if let Some(task) = handle.take() {
+                task.abort();
+            }
+        }
+    }
+
     pub fn active_semantic(
         &self,
     ) -> Option<&overlay_backend::semantic_engine::live::LiveSemanticSession> {

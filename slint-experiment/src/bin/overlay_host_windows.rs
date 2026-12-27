@@ -678,11 +678,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let capture_watchdog = Arc::new(std::sync::Mutex::new(
         capture_watchdog::CaptureWatchdog::default(),
     ));
-    #[cfg(target_os = "macos")]
     let session_intent_generation = Arc::new(AtomicU64::new(0));
-    #[cfg(target_os = "macos")]
     let session_lifecycle = Arc::new(tokio::sync::Mutex::new(()));
-    #[cfg(target_os = "macos")]
     let capture_stop_pending = Arc::new(AtomicBool::new(false));
     // Choose the GigaAM ONNX Runtime accelerator (DirectML/Core ML, or CPU)
     // before any model load; the session bakes this choice in.
@@ -954,6 +951,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         use overlay_backend::audio::SystemCaptureState;
                         let system_state = {
                             let runtime = slint_replay::runtime_state::lock(&session_rt_tps);
+                            if runtime.system_muted || runtime.capture_stopping {
+                                last_system_state.set(0);
+                                return;
+                            }
                             runtime
                                 .capture
                                 .as_ref()
@@ -968,12 +969,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             Some(SystemCaptureState::WaitingForOutput) => 4,
                         };
                         if last_system_state.replace(code) != code {
-                            let active = code == 2;
-                            match app_state_tps.lock() {
-                                Ok(mut state) => state.sys_active = active,
-                                Err(poisoned) => poisoned.into_inner().sys_active = active,
-                            }
-                            o.set_sys_active(active);
+                            // The device can recover without changing the user's choice.
+                            let active = get_sys_active(&app_state_tps);
                             match code {
                                 1 => {
                                     o.set_status_text(SharedString::from(if is_ru {
@@ -1633,12 +1630,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // v0.13.1 — the mic is LIVE (not muted) by default; the chip shows it lit.
     overlay.set_mic_active(true);
     overlay.set_mic_muted(false);
+    // Enabling continuous audio must not reserve the device for a startup probe.
+    let system_enabled = std::env::var_os("SLINT_OVERLAY_NO_AUTO_SYS").is_none();
+    slint_replay::runtime_state::lock(&slint_rt).system_muted = !system_enabled;
+    overlay.set_sys_active(system_enabled);
     {
         let mut st = match state.lock() {
             Ok(g) => g,
             Err(p) => p.into_inner(),
         };
         st.mic_active = true;
+        st.sys_active = system_enabled;
     }
 
     apply_overlay_hwnd(&overlay, &state);
@@ -1691,12 +1693,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ===== System (loopback) chip (Phase C: real 3s loopback probe) =====
-    //
-    // Mirror of the mic chip: runs `audio::record_sys_blocking(3000)`
-    // on a tokio blocking task, computes peak dBFS from loopback PCM,
-    // posts result to status pill. Same race-guard + ON-OFF mid-test
-    // handling as the mic chip.
+    // An explicit re-enable can also test the device without opening a second capture.
     {
         let s = state.clone();
         let weak = overlay.as_weak();
@@ -1716,6 +1713,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 (st.sys_active, may)
             };
+            slint_replay::runtime_state::lock(&slint_rt_sys).system_muted = !new_active;
             let Some(o) = weak.upgrade() else { return };
             o.set_sys_active(new_active);
             refresh_status(&o, get_mic_active(&s), new_active);
@@ -1757,21 +1755,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     eprintln!("[overlay-host] sys test 3s — reusing session stream");
                     std::thread::sleep(Duration::from_millis(PROBE_DURATION_MS));
                     slint_session::finish_system_audio_collector(&slint_rt_for_probe)
-                } else if session_active {
-                    eprintln!("[overlay-host] sys test unavailable — session stream is busy");
-                    None
                 } else {
-                    #[cfg(target_os = "macos")]
-                    if sys_device.is_some() {
-                        eprintln!("[overlay-host] sys test 3s — selected output");
-                    } else {
-                        eprintln!("[overlay-host] sys test 3s — system mix");
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    eprintln!(
-                        "[overlay-host] sys test 3s — device={}",
-                        sys_device.as_deref().unwrap_or("default")
-                    );
                     match audio::record_sys_blocking(PROBE_DURATION_MS, sys_device) {
                         Ok(samples) => Some(samples),
                         Err(e) => {
@@ -1906,32 +1890,21 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let rt_handle_for_timer = rt_handle.clone();
         #[cfg(target_os = "macos")]
         let watchdog_for_timer_toggle = capture_watchdog.clone();
-        #[cfg(target_os = "macos")]
         let generation_for_timer_toggle = session_intent_generation.clone();
-        #[cfg(target_os = "macos")]
         let lifecycle_for_timer_toggle = session_lifecycle.clone();
-        #[cfg(target_os = "macos")]
         let stop_pending_for_timer_toggle = capture_stop_pending.clone();
         overlay.on_timer_toggle_clicked(move || {
-            #[cfg(target_os = "macos")]
             if stop_pending_for_timer_toggle.load(Ordering::Acquire) {
                 return;
             }
-            // v0.22.0 — every Start/Stop toggle clears any paused state: a new
-            // session starts recording, and a Stop ends it outright. The audio
-            // pipeline's own flag is reset here too (start_session also resets
-            // it, but a Stop-while-paused must clear it now).
-            slint_replay::runtime_state::lock(&rt_for_timer).paused = false;
             #[cfg(target_os = "macos")]
-            let session_intent = {
-                watchdog_for_timer_toggle
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .reset();
-                generation_for_timer_toggle
-                    .fetch_add(1, Ordering::AcqRel)
-                    .wrapping_add(1)
-            };
+            watchdog_for_timer_toggle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .reset();
+            let session_intent = generation_for_timer_toggle
+                .fetch_add(1, Ordering::AcqRel)
+                .wrapping_add(1);
             // Capture the elapsed session seconds BEFORE the stop-reset below.
             // The debrief snapshot further down used to RE-READ st.session_secs
             // AFTER this handler had already zeroed it on Stop, so every session
@@ -1950,6 +1923,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 (st.timer_active, elapsed_secs)
             };
+            {
+                let mut rt = slint_replay::runtime_state::lock(&rt_for_timer);
+                rt.capture_stopping = !new_active;
+                if new_active {
+                    rt.paused = false;
+                } else {
+                    stop_pending_for_timer_toggle.store(true, Ordering::Release);
+                }
+            }
             if let Some(o) = weak.upgrade() {
                 o.set_timer_active(new_active);
                 o.set_session_paused(false);
@@ -1973,14 +1955,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let rt_c = rt_for_timer.clone();
                 let s_for_revert = s.clone();
                 let weak_revert = weak.clone();
-                #[cfg(target_os = "macos")]
                 let lifecycle_c = lifecycle_for_timer_toggle.clone();
-                #[cfg(target_os = "macos")]
                 let generation_c = generation_for_timer_toggle.clone();
                 rt_handle_for_timer.spawn(async move {
-                    #[cfg(target_os = "macos")]
                     let _lifecycle_guard = lifecycle_c.lock().await;
-                    #[cfg(target_os = "macos")]
                     if generation_c.load(Ordering::Acquire) != session_intent {
                         return;
                     }
@@ -1991,7 +1969,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             status_copy::session_start_failed(ui_is_ru, &format!("{e:#}"));
                         // Revert UI toggle since the pipeline didn't start.
                         let _ = slint::invoke_from_event_loop(move || {
-                            #[cfg(target_os = "macos")]
                             if generation_c.load(Ordering::Acquire) != session_intent {
                                 return;
                             }
@@ -1999,7 +1976,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 Ok(g) => g,
                                 Err(p) => p.into_inner(),
                             };
-                            #[cfg(target_os = "macos")]
                             if !st.timer_active {
                                 return;
                             }
@@ -2025,25 +2001,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 // already 0 here). This gates the debrief's ≥30s check, so a real
                 // session no longer reads as "too short".
                 let session_secs_snapshot = session_secs_at_stop;
-                // D — session id (journal stem) for persisting the debrief. It
-                // survives Stop, but snapshot it now since `rt_c` is moved into
-                // stop_session below. Empty (no session) → the debrief save is
-                // skipped (the live tile still shows).
-                let session_id_snapshot = slint_replay::runtime_state::lock(&rt_for_timer)
-                    .current_session_id
-                    .clone()
-                    .unwrap_or_default();
-                #[cfg(target_os = "macos")]
+                let pending = stop_pending_for_timer_toggle.clone();
                 let lifecycle_c = lifecycle_for_timer_toggle.clone();
-                #[cfg(target_os = "macos")]
-                let generation_c = generation_for_timer_toggle.clone();
                 rt_handle_for_timer.spawn(async move {
-                    #[cfg(target_os = "macos")]
                     let _lifecycle_guard = lifecycle_c.lock().await;
-                    #[cfg(target_os = "macos")]
-                    if generation_c.load(Ordering::Acquire) != session_intent {
-                        return;
-                    }
+                    let session_id_snapshot = slint_replay::runtime_state::lock(&rt_c)
+                        .current_session_id
+                        .clone()
+                        .unwrap_or_default();
                     stop_session_and_maybe_debrief(
                         rt_c,
                         events_c,
@@ -2052,6 +2017,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         session_secs_snapshot,
                         &rt_handle_c,
                     );
+                    // Enqueue the release after the final UI update so an old
+                    // stop can never turn off a newer session's timer.
+                    let _ = slint::invoke_from_event_loop(move || {
+                        pending.store(false, Ordering::Release)
+                    });
                 });
             }
         });
@@ -2119,7 +2089,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let stop_intent = generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                 let session_id_snapshot = {
                     let mut runtime = slint_replay::runtime_state::lock(&runtime);
-                    runtime.paused = false;
+                    runtime.capture_stopping = true;
                     runtime.current_session_id.clone().unwrap_or_default()
                 };
                 let (status, title, body, stealth) = {
@@ -2418,56 +2388,23 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 // unaffected (already computed). Stays true for every non-Summary kind.
                 let mut summary_seed_has_transcript = true;
                 if matches!(req.kind, TileKind::Summary) {
-                    let (is_local, transcript) = {
-                        let is_local = cfg_for_poll.read().ai_endpoint(true).is_local;
-                        let tx = slint_replay::runtime_state::lock(&slint_rt_for_poll)
-                            .full_transcript
-                            .iter()
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        (is_local, tx)
-                    };
-                    // v0.16.0 — same keyword-gated memory LOGIC as the bar
-                    // build. Computed at seed time, so a 🔄/🧠 rebuild uses the
-                    // CURRENT transcript + memory — the v0.12.2 "rebuild" sema:
-                    // the transcript here is also read live, and a fact added
-                    // after the bar press SHOULD shape the rebuild. Small
-                    // read-only catalog query on a user-initiated path (same
-                    // budget class as context_for_meeting, v0.11.2).
-                    // v0.17.0 — for an OVER-BUDGET transcript the bar runs
-                    // map-reduce (runtime.rs); a seeded pair can't replay N map
-                    // calls, so this 🔄 seed falls back to the middle-truncated
-                    // single pass — a documented degraded rebuild. The bar /
-                    // archive button remains the quality path.
+                    let is_local = cfg_for_poll.read().ai_endpoint(true).is_local;
                     let is_ru = response_language == "ru";
-                    // v0.17.1 (мега-аудит) — format ONCE and reuse for both the
-                    // memory_ref gating and the seed (was two full passes over
-                    // a potentially 20k-line transcript on the UI thread).
-                    // ТЗ1-Баг2: for a summary tied to a session (archive-view OR the
-                    // just-saved live one), seed from the PERSISTED transcript that
-                    // built its summary (the conspect part sources) so a follow-up
-                    // answers about THAT session — not the live/empty transcript +
-                    // active profile. Fall back to the live transcript when the
-                    // conspect has no usable sources.
-                    let formatted = req
-                        .spec
-                        .summary_session
-                        .as_deref()
-                        .and_then(overlay_backend::conspect::load)
-                        .map(|c| {
-                            c.parts
+                    let formatted = summary_seed_source(
+                        req.spec.summary_session.as_deref(),
+                        overlay_backend::conspect::load,
+                        || {
+                            let transcript = slint_replay::runtime_state::lock(&slint_rt_for_poll)
+                                .full_transcript
                                 .iter()
-                                .map(|p| p.source.as_str())
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        })
-                        .filter(|s| !s.trim().is_empty())
-                        .unwrap_or_else(|| {
+                                .cloned()
+                                .collect::<Vec<_>>();
                             overlay_backend::runtime::format_transcript_for_summary(
                                 &transcript,
                                 is_ru,
                             )
-                        });
+                        },
+                    );
                     summary_seed_has_transcript = !formatted.trim().is_empty();
                     let memory_ref =
                         overlay_backend::memory::summary_reference_for_transcript(&formatted);
@@ -5239,39 +5176,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // Phase E6 v13 — auto-enable sys (loopback) capture on startup.
-    // User feedback: "почему каждый раз когда ты стартуешь ты не
-    // прокликиваешь sys звук и не включаешь?" — every launch the
-    // user had to click the sys chip manually before audio could
-    // be captured, even though their use-case (interviews, Zoom,
-    // YouTube prep) ALWAYS wants sys capture on. Opt-out via env
-    // var SLINT_OVERLAY_NO_AUTO_SYS=1 if a future caller needs the
-    // old behaviour (e.g. CI smoke runs). macOS only arms the chip here: the
-    // session remains the sole Core Audio owner instead of racing a startup
-    // probe for the same process tap.
-    //
-    if std::env::var("SLINT_OVERLAY_NO_AUTO_SYS").is_err() {
-        let weak = overlay.as_weak();
-        #[cfg(target_os = "macos")]
-        let state_sys = state.clone();
-        Timer::single_shot(Duration::from_millis(400), move || {
-            if let Some(o) = weak.upgrade() {
-                eprintln!("[overlay-host] auto-enabling sys capture on startup");
-                #[cfg(target_os = "macos")]
-                {
-                    match state_sys.lock() {
-                        Ok(mut state) => state.sys_active = true,
-                        Err(poisoned) => poisoned.into_inner().sys_active = true,
-                    }
-                    o.set_sys_active(true);
-                    refresh_status(&o, get_mic_active(&state_sys), true);
-                }
-                #[cfg(not(target_os = "macos"))]
-                o.invoke_sys_toggle_clicked();
-            }
-        });
-    }
-
     // V0.8.4 — Windows first launch (no completed-setup marker): auto-open the
     // setup wizard a beat after the bar is up, so the bar has pinned + realized
     // first. The wizard is created stealth-aware (centred on the picked monitor).
@@ -5625,12 +5529,26 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 // tests can pin the categories table without spinning up the UI.
 use slint_replay::app_state::classify_ai_error;
 
-/// Recompute status pill based on capture flags.
-///
-/// v0.17.1 (мега-аудит) — `mic == false` here means MUTED: the mic chip is
-/// the ONLY writer of `AppState.mic_active` (since v0.13.1 it mirrors
-/// `rt.mic_muted`), so any refresh while the mic is off must keep showing the
-/// Open the settings window. Reuses existing instance if open.
+/// An archive summary may outlive its source file or the session that created it.
+fn summary_seed_source(
+    session: Option<&str>,
+    load: impl FnOnce(&str) -> Option<overlay_backend::conspect::Conspect>,
+    live: impl FnOnce() -> String,
+) -> String {
+    match session {
+        Some(id) => load(id)
+            .map(|c| {
+                c.parts
+                    .into_iter()
+                    .map(|p| p.source)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default(),
+        None => live(),
+    }
+}
+
 fn stop_session_and_maybe_debrief(
     runtime: SharedSlintRuntime,
     events: Arc<dyn RuntimeEvents>,
@@ -5659,6 +5577,25 @@ fn stop_session_and_maybe_debrief(
 mod mic_guard_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test asserts
     use super::try_acquire_mic;
+
+    #[test]
+    fn a_missing_summary_source_never_borrows_the_next_meeting() {
+        use super::summary_seed_source;
+        use overlay_backend::conspect::Conspect;
+        let live = || "meeting B".to_owned();
+        assert_eq!(summary_seed_source(None, |_| None, live), "meeting B");
+        assert_eq!(summary_seed_source(Some("A"), |_| None, live), "");
+        let saved = |id: &str| {
+            Some(Conspect::new(
+                id.to_owned(),
+                true,
+                0,
+                false,
+                vec!["first".into(), "last".into()],
+            ))
+        };
+        assert_eq!(summary_seed_source(Some("A"), saved, live), "first\nlast");
+    }
 
     /// The single-mic latch is shared by all six mic consumers (PTT mic, per-tile
     /// 🎤 voice follow-up, dictation toggle, diagnostics check, wizard mic-test,

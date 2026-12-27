@@ -37,12 +37,10 @@ pub(super) extern "C" fn sync_bar_status_visibility(visible: bool) {
 /// without an icon, hiding the only restore surface would strand the user.
 pub(super) static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
-/// `rt.mic_muted`), so any refresh while the mic is off must keep showing the
-/// amber «mic muted» pill. Before this, a sys-chip click or the sys-probe
-/// revert timer silently overwrote «mic muted» with «sys only»/«idle»,
-/// hiding the privacy-relevant mute state from the user.
 pub(super) fn refresh_status(overlay: &OverlayBarWindow, mic: bool, sys: bool) {
     let (text, tone) = match (mic, sys) {
+        _ if overlay.get_session_paused() => ("paused", crate::ui::StatusTone::Warning),
+        (true, _) if !overlay.get_timer_active() => ("idle", crate::ui::StatusTone::Neutral),
         (true, true) => ("recording", crate::ui::StatusTone::Ok),
         (true, false) => ("mic only", crate::ui::StatusTone::Ok),
         (false, _) => ("mic muted", crate::ui::StatusTone::Warning),
