@@ -647,13 +647,7 @@ pub(crate) struct OverlayBarBridge {
     pub(crate) tile_seq: AtomicU64,
     pub(crate) spawn_generation: AtomicU64,
     pub(crate) auto_requests: Arc<std::sync::Mutex<std::collections::HashMap<String, i32>>>,
-    /// Phase E6 v18 — last time we pushed a transcript:line update
-    /// to the bar UI. Throttle to MIN_TRANSCRIPT_PUSH_INTERVAL so
-    /// fast STT chunks (one every ~200ms in aggressive Whisper mode)
-    /// don't flood invoke_from_event_loop and saturate the UI
-    /// thread. Drops the IN-BETWEEN updates — user only ever cares
-    /// about the LATEST transcript text anyway.
-    pub(crate) last_transcript_push: std::sync::Mutex<std::time::Instant>,
+    pub(crate) transcript_preview: Arc<TranscriptPreview>,
     /// Phase E3 slice 2 — weak handle to the in-flight streaming
     /// tile plus per-tile accumulator. F9 ask handler synchronously
     /// creates a placeholder TileWindow, registers its weak here,
@@ -1393,6 +1387,50 @@ impl OverlayBarBridge {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct TranscriptPreview(std::sync::Mutex<Option<(String, &'static str)>>);
+
+impl TranscriptPreview {
+    fn push(&self, line: (String, &'static str)) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(line)
+            .is_none()
+    }
+
+    fn take(&self) -> Option<(String, &'static str)> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
+}
+
+fn transcript_preview(payload: &serde_json::Value) -> (String, &'static str) {
+    let source = match payload["source"].as_str() {
+        Some("mic" | "Mic") => "mic",
+        Some("system" | "System") => "sys",
+        _ => "",
+    };
+    let text = payload["text"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(120)
+        .collect();
+    (text, source)
+}
+
+fn health_tone(down: bool, degraded: bool, paused: bool, mic: bool) -> crate::ui::StatusTone {
+    use crate::ui::StatusTone;
+    if down {
+        StatusTone::Danger
+    } else if degraded || paused || !mic {
+        StatusTone::Warning
+    } else {
+        StatusTone::Ok
+    }
+}
+
 impl SlintUiBridge for OverlayBarBridge {
     fn tile_request_open(&self, label: &str) -> bool {
         self.auto_requests
@@ -1408,24 +1446,27 @@ impl SlintUiBridge for OverlayBarBridge {
             self.handle_ai_event(payload);
             return;
         }
-        // Phase E6 v18 — transcript:line throttle. STT in aggressive
-        // Whisper mode produces ~5 events/sec; each schedules an
-        // invoke_from_event_loop which the UI thread has to drain.
-        // After 30s of streaming the queue is hundreds deep and the
-        // bar (+ chip click handlers) becomes unresponsive. Drop
-        // events that arrive within 200ms of the previous push —
-        // user only ever sees the LATEST line anyway.
-        if channel == "transcript:line" {
-            const MIN_INTERVAL: std::time::Duration = std::time::Duration::from_millis(200);
-            let now = std::time::Instant::now();
-            let mut last = match self.last_transcript_push.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
+        // Only one callback needs to wait on the UI. A burst replaces the
+        // pending text, including the last line before a pause in speech.
+        if channel == "transcript:line" || channel == "session:started" {
+            let line = if channel == "session:started" {
+                (String::new(), "")
+            } else {
+                transcript_preview(&payload)
             };
-            if now.duration_since(*last) < MIN_INTERVAL {
+            if self.transcript_preview.push(line) {
+                let preview = self.transcript_preview.clone();
+                let weak = self.overlay_weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let (Some((text, source)), Some(o)) = (preview.take(), weak.upgrade()) {
+                        o.set_last_transcript_line(text.into());
+                        o.set_last_transcript_source(source.into());
+                    }
+                });
+            }
+            if channel == "transcript:line" {
                 return;
             }
-            *last = now;
         }
         if channel == slint_replay::slint_session::AUTO_TILE_STREAM_CHANNEL {
             self.handle_auto_tile_stream(payload);
@@ -1507,56 +1548,22 @@ impl SlintUiBridge for OverlayBarBridge {
                     let any_degraded = matches!(st("audio"), Some("degraded"))
                         || matches!(st("stt"), Some("degraded"))
                         || matches!(st("ai"), Some("degraded"));
-                    // v0.8.2 (C1 fix, cont.) — gate the down/degraded COLOR on an
-                    // active session too (mirrors the TEXT guard below). Else a
-                    // stale post-stop {ai:down} tick (queued before the emitter was
-                    // aborted) repaints the idle bar red until the next
-                    // session:started, leaving "idle" text inside a red pill.
-                    if o.get_timer_active() {
-                        if any_down {
-                            o.set_status_tone(crate::ui::StatusTone::Danger);
-                        } else if any_degraded {
-                            o.set_status_tone(crate::ui::StatusTone::Warning);
-                        } else {
-                            // All-clear during a session → restore the green
-                            // recording pill. A degraded→ok episode only ever set
-                            // the COLOR (never the AI_DOWN_MARK text), so the
-                            // text-recovery branch below can't restore it and the
-                            // pill would otherwise stay amber until the next
-                            // session start/stop.
-                            o.set_status_tone(crate::ui::StatusTone::Ok);
-                        }
+                    if !o.get_timer_active() {
+                        return;
                     }
-                    // V0.8.0 (Поток A) — surface AI-down in the bar TEXT, not just
-                    // color, so the user knows WHY auto-tiles stopped (the
-                    // reported pain). The marker is set/cleared only by this arm,
-                    // so we restore the session pill on recovery without
-                    // clobbering session:started/stopped's own text.
                     const AI_DOWN_MARK: &str = "AI unavailable";
-                    let cur = o.get_status_text();
-                    // v0.8.2 (C1 fix) — only SET the mark while a session is
-                    // active (timer_active). Without this guard a stale
-                    // health:update{ai:down} that the aborted emitter queued just
-                    // before stop_session could land AFTER session:stopped set
-                    // "idle"; with the emitter now dead nothing would ever clear
-                    // it, stranding the bar on "AI недоступен" over an idle
-                    // session — exactly when the user stops to go fix the bridge.
-                    // The clear branch stays unguarded so it can still tidy up.
-                    if ai_down && o.get_timer_active() {
-                        if cur != AI_DOWN_MARK {
-                            o.set_status_text(SharedString::from(AI_DOWN_MARK));
-                        }
-                    } else if cur == AI_DOWN_MARK {
-                        // Recovered — restore the session pill we overwrote.
-                        if o.get_timer_active() {
-                            super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
-                        } else {
-                            o.set_status_text(SharedString::from("idle"));
-                            o.set_status_tone(crate::ui::StatusTone::Neutral);
-                        }
+                    if ai_down {
+                        o.set_status_text(AI_DOWN_MARK.into());
+                    } else if o.get_status_text() == AI_DOWN_MARK {
+                        super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
                     }
-                    // ok / idle leaves the prior color alone
-                    // (set by session:started / session:stopped).
+                    // Recovering AI must not clear a continuing audio fault.
+                    o.set_status_tone(health_tone(
+                        any_down,
+                        any_degraded,
+                        o.get_session_paused(),
+                        o.get_mic_active(),
+                    ));
                 }
                 "meeting:ending" => {
                     // UI-audit 2026-06-13: dropped the 🏁 flag emoji — the rest
@@ -1564,30 +1571,6 @@ impl SlintUiBridge for OverlayBarBridge {
                     // word at display (`localized-status` in overlay_bar.slint).
                     o.set_status_text(SharedString::from("wrapping up"));
                 }
-                "transcript:line" => {
-                    // Phase E6 v11 — surface latest STT on bar.
-                    // (Throttle handled UPSTREAM in forward_event
-                    // before invoke_from_event_loop is scheduled —
-                    // see the early return in forward_event.)
-                    let text = payload
-                        .get("text")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    let source = payload
-                        .get("source")
-                        .and_then(|v| v.as_str())
-                        .map(|s| match s {
-                            "Mic" => "mic",
-                            "System" => "sys",
-                            _ => "",
-                        })
-                        .unwrap_or("");
-                    let truncated: String = text.chars().take(120).collect();
-                    o.set_last_transcript_line(SharedString::from(truncated));
-                    o.set_last_transcript_source(SharedString::from(source));
-                }
-                // These remaining channels have no toast UI yet.
                 "tile:error" | "tile:rate-limited" | "speech:coach" => {
                     eprintln!("[overlay-bridge] {channel}: {payload}");
                 }
@@ -1637,6 +1620,36 @@ impl SlintUiBridge for OverlayBarBridge {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn transcript_burst_keeps_the_last_serialized_line_and_the_correct_source() {
+        use overlay_backend::audio::{AudioSource, TranscriptLine};
+        let line = |source, text: &str| {
+            transcript_preview(&serde_json::json!(TranscriptLine {
+                source,
+                text: text.to_owned(),
+                timestamp_ms: 10,
+            }))
+        };
+        let pending = TranscriptPreview::default();
+        assert_eq!(line(AudioSource::Mic, " один "), ("один".into(), "mic"));
+        assert!(pending.push(line(AudioSource::Mic, "first")));
+        assert!(!pending.push(line(AudioSource::System, "last")));
+        assert_eq!(pending.take(), Some(("last".into(), "sys")));
+        assert!(pending.push(line(AudioSource::System, "previous")));
+        assert!(!pending.push((String::new(), "")));
+        assert_eq!(pending.take(), Some((String::new(), "")));
+    }
+
+    #[test]
+    fn recovery_tone_respects_other_devices_and_session_state() {
+        use crate::ui::StatusTone;
+        assert_eq!(health_tone(true, false, false, true), StatusTone::Danger);
+        assert_eq!(health_tone(false, true, false, true), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, true, true), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, false, false), StatusTone::Warning);
+        assert_eq!(health_tone(false, false, false, true), StatusTone::Ok);
+    }
 
     #[test]
     fn question_queue_rejects_images_even_before_later_text_turns() {

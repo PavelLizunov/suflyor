@@ -757,9 +757,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         conversations: std::sync::Mutex::new(std::collections::HashMap::new()),
         semantic_tiles: std::sync::Mutex::new(None),
         stream_gen: Arc::new(AtomicU64::new(0)),
-        last_transcript_push: std::sync::Mutex::new(
-            std::time::Instant::now() - std::time::Duration::from_secs(1),
-        ),
+        transcript_preview: Default::default(),
         // Backdate so the first cap hit is visible immediately.
         last_cap_notice: std::sync::Mutex::new(
             std::time::Instant::now() - std::time::Duration::from_secs(20),

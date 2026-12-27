@@ -568,6 +568,8 @@ fn prepare_session_start<T>(
         s.meeting_ending_emitted = false;
         s.recent_questions.clear();
         s.qa_cache.clear();
+        s.last_question = None;
+        s.last_answer = None;
         if let Some(j) = s.journal.take() {
             // Drop the prior session's journal — drops the Arc<mpsc::Tx>
             // which closes the writer task gracefully. (src-tauri side
@@ -879,6 +881,12 @@ fn start_session_inner(
     let rt_for_fwd = rt.clone();
     let journal_for_fwd = journal.clone();
     let cfg_for_fwd = cfg.clone();
+    // Reset the preview before the forwarder can deliver the first line.
+    events.emit(
+        "session:started",
+        serde_json::json!({ "unix_ms": now_unix_ms() }),
+    );
+
     let forwarder = tokio::spawn(transcript_forwarder(
         stt_rx,
         decisions,
@@ -891,12 +899,6 @@ fn start_session_inner(
     lock(&rt).transcript_task = Some(forwarder);
 
     prime_live_prompt(&cfg);
-
-    // ===== 8. Signal session start =====
-    events.emit(
-        "session:started",
-        serde_json::json!({ "unix_ms": now_unix_ms() }),
-    );
 
     Ok(())
 }
@@ -1191,6 +1193,10 @@ async fn transcript_forwarder(
                     TileKind::Error,
                 );
             }
+        }
+        // The journal can suspend long enough for the meeting to change.
+        if lock(&rt).session_gen != session_gen {
+            break;
         }
         let payload = serde_json::to_value(&line).unwrap_or(serde_json::Value::Null);
         events.emit("transcript:line", payload);
@@ -2378,6 +2384,8 @@ mod tests {
             state.full_transcript.push_back(line);
             state.full_transcript_truncated = true;
             state.session_name = Some("Previous session".into());
+            state.last_question = Some("Previous question".into());
+            state.last_answer = Some("Previous answer".into());
             state.session_cost_microcents = 42;
             state.session_gen = 7;
             state.paused = true;
@@ -2404,6 +2412,8 @@ mod tests {
             assert_eq!(state.full_transcript[0].text, "Previous session transcript");
             assert!(state.full_transcript_truncated);
             assert_eq!(state.session_name.as_deref(), Some("Previous session"));
+            assert_eq!(state.last_question.as_deref(), Some("Previous question"));
+            assert_eq!(state.last_answer.as_deref(), Some("Previous answer"));
             assert_eq!(state.session_cost_microcents, 42);
             assert_eq!(state.session_gen, 7);
             assert!(state.paused);
@@ -2415,6 +2425,8 @@ mod tests {
         assert!(!state.full_transcript_truncated);
         assert_eq!(state.session_cost_microcents, 0);
         assert_eq!(state.session_gen, 8);
+        assert!(state.last_question.is_none());
+        assert!(state.last_answer.is_none());
         assert!(!state.paused);
         drop(state);
         drop(owner);
