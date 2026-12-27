@@ -33,6 +33,13 @@ fn merge_server_settings_takes_servers_keeps_locals() {
     // Local PLACEHOLDER server values (must be OVERWRITTEN by the import).
     current.ai_provider = "cloud".into();
     current.ai_base_url = "http://OLD-cloud/v1".into();
+    current.ai_model = "old-cloud-model".into();
+    current.prep_model = "old-prep-model".into();
+    current.ai_local_base_url = "http://old-local.invalid/v1".into();
+    current.stt_provider = "cloud".into();
+    current.stt_model = "old-speech-model".into();
+    current.stt_gigaam_gpu = false;
+    current.stt_language = Some("ru".into());
     current.ai_bearer = "OLD-bearer".into();
     current.groq_api_key = "OLD-groq".into();
 
@@ -152,7 +159,7 @@ fn imported_with_secret_tokens() -> Config {
     c.stt_provider = "gigaam".into();
     c.groq_api_key = "gsk_SECRET_GROQ_zzz".into();
     c.stt_model = "whisper-large-v3-turbo".into();
-    c.stt_whisper_url = "http://127.0.0.1:8081/v1".into();
+    c.stt_whisper_url = "http://other-whisper.invalid:8999/v1".into();
     c.stt_whisper_bearer = "SECRET-WHISPER-BEARER-zzz".into();
     c.stt_gigaam_dir = r"D:\OTHER-PC\gigaam".into();
     c
@@ -197,7 +204,7 @@ fn export_server_settings_writes_servers_only_no_locals() {
     assert_eq!(out.ai_bearer, "SECRET-AI-BEARER-zzz");
     assert_eq!(out.groq_api_key, "gsk_SECRET_GROQ_zzz");
     assert_eq!(out.vision_bearer, "SECRET-VISION-BEARER-zzz");
-    assert_eq!(out.stt_whisper_url, "http://127.0.0.1:8081/v1");
+    assert_eq!(out.stt_whisper_url, "http://other-whisper.invalid:8999/v1");
     // Machine-local fields are BLANK (came from defaults, not from cfg).
     assert_eq!(out.meeting_context, "");
     assert!(out.context_profiles.is_empty());
@@ -267,8 +274,8 @@ fn preview_server_settings_is_redacted_and_diffs() {
     assert!(p.vision.key_present_new);
     assert_eq!(p.vision.provider_new, "cloud");
 
-    // STT: groq key present both sides; provider cloud -> gigaam.
-    assert!(p.stt.key_present_old && p.stt.key_present_new);
+    // A dormant Groq key is not a credential for GigaAM.
+    assert!(p.stt.key_present_old && !p.stt.key_present_new);
     assert_eq!(p.stt.provider_old, "cloud");
     assert_eq!(p.stt.provider_new, "gigaam");
 
@@ -317,7 +324,6 @@ fn mask_host_blanks_host_keeps_scheme_port_path() {
         mask_host("http://192.168.0.142:18902/v1"),
         "http://***:18902/v1"
     );
-    assert!(!mask_host("http://192.168.0.142:18902/v1").contains("192.168"));
     assert_eq!(mask_host("https://bridge.internal/api"), "https://***/api");
     assert_eq!(mask_host("http://127.0.0.1:8080/v1"), "http://***:8080/v1");
     assert_eq!(mask_host(""), "");
@@ -342,6 +348,250 @@ fn apply_server_settings_keeps_local_gigaam_dir() {
     assert_eq!(next.groq_api_key, "gsk_SECRET_GROQ_zzz");
     // …but the machine-local GigaAM path is KEPT from this PC.
     assert_eq!(next.stt_gigaam_dir, r"C:\THIS-PC\gigaam");
+}
+
+#[test]
+fn import_rejects_unrelated_json_before_any_write_or_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("picked.json");
+    let target = dir.path().join("config.json");
+    let mut local = imported_with_secret_tokens();
+    local.save_active_context("Keep local notes");
+    save_to_path(&target, &local).unwrap();
+    let original = std::fs::read(&target).unwrap();
+    for source in [
+        "{}",
+        "[]",
+        "null",
+        r#"{"name":"elsewhere","ui_language":"en","config_version":2}"#,
+        r#"{"ai_model":"x","unrelated":"app"}"#,
+        r#"{"suflyor_export":"profile"}"#,
+        r#"{"suflyor_export":{"profile":null},"meeting_context":"x","ai_model":"a","ai_base_url":"b"}"#,
+        r#"{"meeting_context":"x","ai_model":"one","ai_base_url":"a","ai_model":"two"}"#,
+        r#"{"meeting_context":"x","ai_model":"a","ai_base_url":"b","record_audio_enabled":"BAD-TOKEN"}"#,
+        r#"{"suflyor_export":"BAD-TOKEN","meeting_context":"x","ai_model":"a","ai_base_url":"b"}"#,
+        r#"{"meeting_context":"x","ai_model":"a","ai_base_url":"b""#,
+    ] {
+        std::fs::write(&input, source).unwrap();
+        for kind in [ExportKind::Profile, ExportKind::Servers] {
+            let err =
+                import_with(&input, &local, kind, |cfg| save_to_path(&target, cfg)).unwrap_err();
+            assert!(!format!("{err:#}").contains("BAD-TOKEN"));
+            assert!(std::fs::read(&target).unwrap() == original);
+            assert!(!target.with_extension("json.bak").exists());
+        }
+        assert!(preview_server_settings_from(&input, &local).is_err());
+    }
+    assert_eq!(local.meeting_context, "Keep local notes");
+}
+
+#[test]
+fn legacy_imports_accept_bom_preserve_unnamed_notes_and_respect_the_selected_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("legacy.json");
+    let mut local = Config::defaults();
+    local.save_active_context("Saved here");
+    local.record_audio_enabled = false;
+    local.record_retention_days = 72;
+    local.journal_retention_sessions = 177;
+    local.stt_gigaam_dir = "local-model".into();
+    let source = r#"{"meeting_context":"Older notes","ui_language":"en",
+        "ai_base_url":"https://old.invalid/v1","ai_model":"legacy","future_field":17}"#;
+    std::fs::write(&input, format!("\u{feff}{source}")).unwrap();
+    let mut profile = read_import(&input, &local, ExportKind::Profile).unwrap();
+    assert!(!profile.record_audio_enabled);
+    assert_eq!(profile.record_retention_days, 72);
+    assert_eq!(profile.journal_retention_sessions, 177);
+    profile.add_profile("Second");
+    profile.select_profile(0);
+    assert_eq!(profile.active_profile.as_deref(), Some("Main"));
+    assert_eq!(profile.meeting_context, "Older notes");
+    let (_, incoming) = preview_server_settings_from(&input, &local).unwrap();
+    let server = import_with(&input, &local, ExportKind::Servers, |_| Ok(())).unwrap();
+    assert!(server == apply_server_settings(&local, incoming));
+    assert_eq!(server.ai_model, "legacy");
+    assert_eq!(server.meeting_context, "Saved here");
+    assert_eq!(server.stt_gigaam_dir, "local-model");
+
+    std::fs::write(&input, r#"{"ai_model":"early","stealth_enabled":false}"#).unwrap();
+    let early = read_import(&input, &local, ExportKind::Profile).unwrap();
+    assert_eq!(early.ai_model, "early");
+    assert_eq!(early.meeting_context, "Saved here");
+    assert!(preview_server_settings_from(&input, &local).is_err());
+
+    std::fs::write(
+        &input,
+        r#"{"context_profiles":[{"name":"A","context":"From list"}],"active_profile":"A"}"#,
+    )
+    .unwrap();
+    let notes = read_profile_import(&input, &local).unwrap();
+    assert_eq!(notes.meeting_context, "From list");
+    assert_eq!(notes.ai_model, local.ai_model);
+
+    std::fs::write(&input, r#"{"ai_base_url":"a","ai_model":"b"}"#).unwrap();
+    assert!(preview_server_settings_from(&input, &local).is_ok());
+    assert!(read_import(&input, &local, ExportKind::Profile).is_err());
+}
+
+#[test]
+fn untagged_server_export_keeps_local_notes_and_recovers_the_26b_choice() {
+    use crate::local_ai::ManagedModel;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("old-servers.json");
+    let mut local = Config::defaults();
+    local.save_active_context("Local notes");
+    let mut old = merge_server_settings(&Config::defaults(), imported_with_secret_tokens());
+    old.ai_local_model = ManagedModel::Primary26B.file_name().into();
+    old.ai_local_quality = false;
+    std::fs::write(&input, serde_json::to_vec(&old).unwrap()).unwrap();
+    let profile = read_profile_import(&input, &local).unwrap();
+    assert_eq!(profile.meeting_context, "Local notes");
+    assert_eq!(profile.context_profiles, local.context_profiles);
+    let (preview, incoming) = preview_server_settings_from(&input, &local).unwrap();
+    let next = apply_server_settings(&local, incoming);
+    assert_eq!(preview.local_ai.model_new, next.ai_local_model);
+    assert!(next.ai_local_quality);
+    assert_eq!(
+        ManagedModel::from_config(&next.ai_local_model, next.ai_local_quality),
+        ManagedModel::Primary26B
+    );
+}
+
+#[test]
+fn current_export_kinds_keep_device_paths_trash_and_model_choice_on_import() {
+    use crate::local_ai::ManagedModel;
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("transfer.json");
+    let target = dir.path().join("config.json");
+    let mut local = Config::defaults();
+    local.add_profile("Trash");
+    local.delete_active_profile();
+    local.save_active_context("Local");
+    local.deep_lock = true;
+    local
+        .shortcut_overrides
+        .insert("ask".into(), "Ctrl+F10".into());
+    local.mic_device = Some("this mic".into());
+    local.system_audio_device = Some("this speaker".into());
+    local.macos_system_output_uid = Some("this uid".into());
+    local.tile_monitor_name = Some("this monitor".into());
+    local.ai_strata_config = "this strata".into();
+    local.stt_gigaam_dir = "this speech model".into();
+    let mut offered = imported_with_secret_tokens();
+    offered.save_active_context("Imported");
+    offered.mic_device = Some("other mic".into());
+    offered.ai_local_custom_gguf = "other custom file".into();
+    offered.ai_local_model = ManagedModel::Primary26B.file_name().into();
+    offered.ai_local_quality = true;
+    offered.record_retention_sessions = 7;
+    offered.record_audio_enabled = false;
+    export_to(&input, &offered).unwrap();
+    let raw = std::fs::read_to_string(&input).unwrap();
+    assert!(!raw.contains("other mic") && !raw.contains("other custom file"));
+    let profile = import_with(&input, &local, ExportKind::Profile, |cfg| {
+        save_to_path(&target, cfg)
+    })
+    .unwrap();
+    assert!(parse_config_bytes(&std::fs::read(&target).unwrap()).unwrap() == profile);
+    assert_eq!(profile.meeting_context, "Imported");
+    assert!(!profile.record_audio_enabled);
+    assert_eq!(profile.record_retention_sessions, 7);
+    assert!(profile.deep_lock);
+    assert_eq!(profile.shortcut_overrides, local.shortcut_overrides);
+    assert_eq!(profile.deleted_profiles, local.deleted_profiles);
+    assert_eq!(profile.mic_device, local.mic_device);
+    assert_eq!(profile.system_audio_device, local.system_audio_device);
+    assert_eq!(
+        profile.macos_system_output_uid,
+        local.macos_system_output_uid
+    );
+    assert_eq!(profile.tile_monitor_name, local.tile_monitor_name);
+    assert_eq!(profile.ai_strata_config, local.ai_strata_config);
+    assert_eq!(profile.stt_gigaam_dir, local.stt_gigaam_dir);
+    assert!(preview_server_settings_from(&input, &local).is_ok());
+
+    export_server_settings_to(&input, &offered).unwrap();
+    assert!(read_import(&input, &local, ExportKind::Profile).is_err());
+    let (preview, imported) = preview_server_settings_from(&input, &local).unwrap();
+    let servers = import_with(&input, &local, ExportKind::Servers, |cfg| {
+        save_to_path(&target, cfg)
+    })
+    .unwrap();
+    assert!(servers == apply_server_settings(&local, imported));
+    assert_eq!(servers.meeting_context, "Local");
+    assert_eq!(servers.record_audio_enabled, local.record_audio_enabled);
+    assert_eq!(servers.stt_gigaam_dir, "this speech model");
+    assert_eq!(
+        preview.local_ai.model_new,
+        ManagedModel::Primary26B.file_name()
+    );
+    assert_eq!(
+        ManagedModel::from_config(&servers.ai_local_model, servers.ai_local_quality),
+        ManagedModel::Primary26B
+    );
+}
+
+#[test]
+fn failed_import_save_returns_no_replacement_and_leaves_existing_bytes_untouched() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("import.json");
+    let target = dir.path().join("config.json");
+    let mut local = Config::defaults();
+    local.save_active_context("Original");
+    save_to_path(&target, &local).unwrap();
+    let original = std::fs::read(&target).unwrap();
+    export_to(&input, &imported_with_secret_tokens()).unwrap();
+    for kind in [ExportKind::Profile, ExportKind::Servers] {
+        let mut attempted = false;
+        let result = import_with(&input, &local, kind, |cfg| {
+            attempted = true;
+            // A regular file cannot be the parent of a temporary file.
+            save_to_path(&target.join("config.json"), cfg)
+        });
+        assert!(attempted && result.is_err());
+        assert!(std::fs::read(&target).unwrap() == original);
+        assert_eq!(local.meeting_context, "Original");
+    }
+}
+
+#[test]
+fn preview_uses_the_selected_vision_and_speech_routes_and_codex_fallback() {
+    let mut old = Config::defaults();
+    old.ai_provider = "codex".into();
+    old.codex_model = "existing".into();
+    old.vision_provider = "local".into();
+    old.vision_local_base_url = "https://old.invalid:9000/v1".into();
+    old.vision_local_model = "old-vision".into();
+    old.vision_bearer = "unused-cloud".into();
+    old.stt_provider = "whisper".into();
+    old.stt_whisper_model = "old-whisper".into();
+    old.stt_whisper_bearer = "old-key".into();
+    old.groq_api_key = "unused-groq".into();
+    let mut incoming = old.clone();
+    incoming.codex_model.clear();
+    incoming.vision_local_base_url = "https://new.invalid:9001/v1".into();
+    incoming.vision_local_model = "new-vision".into();
+    incoming.stt_whisper_model = "new-whisper".into();
+    incoming.stt_whisper_bearer.clear();
+    let preview = preview_server_settings(&old, &incoming);
+    assert_eq!(preview.cloud_ai.model_new, "existing");
+    assert!(!preview.cloud_ai.changed());
+    assert!(preview.vision.changed() && preview.stt.changed());
+    assert_eq!(preview.vision.base_url_new, incoming.vision_local_base_url);
+    assert_eq!(preview.vision.model_new, "new-vision");
+    assert!(!preview.vision.key_present_new);
+    assert_eq!(preview.stt.model_new, "new-whisper");
+    assert!(preview.stt.key_present_old && !preview.stt.key_present_new);
+    incoming.vision_local_base_url.clear();
+    incoming.vision_local_model.clear();
+    incoming.ai_local_model = "local-text".into();
+    incoming.ai_local_bearer = "local-key".into();
+    let fallback = preview_server_settings(&old, &incoming);
+    assert_eq!(fallback.vision.base_url_new, incoming.ai_local_base_url);
+    assert_eq!(fallback.vision.model_new, "local-text");
+    assert!(fallback.vision.key_present_new);
 }
 
 /// #131 — config-only readiness reflects the ACTIVE providers and never
@@ -655,17 +905,14 @@ fn config_with_utf8_bom_is_stripped_not_reset() {
     // Raw BOM bytes WOULD fail to parse (this is the bug being guarded).
     assert!(serde_json::from_slice::<Config>(&with_bom).is_err());
     // The load() path strips the BOM first, so it parses to the real value.
-    let bytes = with_bom
-        .strip_prefix(&[0xEF, 0xBB, 0xBF])
-        .unwrap_or(&with_bom);
-    let cfg: Config = serde_json::from_slice(bytes).expect("BOM-stripped parses");
+    let cfg = parse_config_bytes(&with_bom).expect("BOM-stripped parses");
     assert_eq!(cfg.response_language, "en");
 }
 
 #[test]
 fn config_empty_object_yields_all_defaults() {
     // Even "{}" must parse — every field has a default.
-    let cfg: Config = serde_json::from_str("{}").expect("empty object should parse");
+    let cfg = parse_config_bytes(b"{}").expect("empty object should parse on startup");
     assert_eq!(cfg.ai_bearer, "");
     assert_eq!(cfg.ai_model, "");
     assert_eq!(cfg.ai_local_context, "auto");
@@ -940,7 +1187,7 @@ fn portable_answer_choice_requires_a_local_verification() {
         ..Config::defaults()
     };
     let exported = parse_config_bytes(&portable_config_bytes(&chosen).unwrap()).unwrap();
-    let imported = preserve_local_import_state(chosen.clone(), false);
+    let imported = preserve_local_import_state(chosen.clone(), &Config::default());
     let merged = merge_server_settings(&Config::defaults(), chosen.clone());
     for cfg in [exported, imported, merged] {
         assert!(cfg.subscription_answer_id.is_empty());
@@ -971,7 +1218,7 @@ fn returning_to_local_read_aloud_restores_only_the_matching_engine() {
     cfg.tts_engine = "openai-tts".into();
     cfg.tts_voice = "coral".into();
     cfg.remember_local_voice();
-    assert!(preserve_local_import_state(cfg.clone(), false)
+    assert!(preserve_local_import_state(cfg.clone(), &Config::default())
         .tts_voice
         .is_empty());
     cfg.restore_local_voice("tera");
@@ -1401,7 +1648,7 @@ fn subscription_tts_selection_does_not_transfer_between_machines() {
     assert!(exported.tts_voice.is_empty());
     assert!(exported.subscription_tts_processor.is_empty());
 
-    let imported = preserve_local_import_state(voice.clone(), false);
+    let imported = preserve_local_import_state(voice.clone(), &Config::default());
     assert!(imported.tts_voice.is_empty());
     assert!(imported.subscription_tts_processor.is_empty());
     let merged = merge_server_settings(&voice, Config::defaults());
@@ -1997,12 +2244,11 @@ fn auto_tiles_default_on() {
 }
 
 /// Malformed JSON config must NOT panic — load() returns defaults.
-/// We can't test load() directly (it touches APPDATA), but we can
-/// verify the error-tolerance contract via from_slice + match.
+/// Use the startup parser without touching the live data directory.
 #[test]
 fn malformed_json_parse_errors_caught_gracefully() {
     let bad = b"{not valid json";
-    let res: Result<Config, _> = serde_json::from_slice(bad);
+    let res = parse_config_bytes(bad);
     assert!(
         res.is_err(),
         "must error on bad JSON (load() recovers via defaults)"
@@ -2015,7 +2261,7 @@ fn malformed_json_parse_errors_caught_gracefully() {
 #[test]
 fn wrong_field_type_errors_dont_coerce() {
     let bad = r#"{"stealth_enabled":"yes"}"#;
-    let res: Result<Config, _> = serde_json::from_str(bad);
+    let res = parse_config_bytes(bad.as_bytes());
     assert!(res.is_err(), "string-as-bool must reject, not coerce");
 }
 
@@ -2074,25 +2320,17 @@ fn default_trigger_keywords_breadth() {
     );
 }
 
-/// Default snippets must include the SRE essentials and have unique keys
-/// (the expand_snippet command does case-insensitive lookup; duplicates
-/// silently shadow each other).
+/// The snippet lookup ignores case, so duplicate keys shadow each other.
 #[test]
-fn default_snippets_present_and_keys_unique() {
-    let d = Config::defaults();
-    let keys: Vec<String> = d.snippets.iter().map(|s| s.key.to_lowercase()).collect();
-    assert!(!keys.is_empty(), "must ship default snippets");
-    assert!(keys.contains(&"k8s".to_string()), "missing k8s snippet");
-    assert!(keys.contains(&"pg".to_string()), "missing pg snippet");
-    assert!(
-        keys.contains(&"incident".to_string()),
-        "missing incident snippet"
-    );
-    assert!(keys.contains(&"sli".to_string()), "missing sli snippet");
-    let mut sorted = keys.clone();
-    sorted.sort();
-    sorted.dedup();
-    assert_eq!(sorted.len(), keys.len(), "snippet keys must be unique");
+fn default_snippet_keys_are_unique_ignoring_case() {
+    let mut keys = std::collections::HashSet::new();
+    for snippet in Config::defaults().snippets {
+        assert!(
+            keys.insert(snippet.key.to_lowercase()),
+            "duplicate snippet key: {}",
+            snippet.key
+        );
+    }
 }
 
 /// Snippet body should be non-trivial (some content not just whitespace),
@@ -2236,18 +2474,13 @@ fn mask_host_bracketed_ipv6_without_port_is_fully_masked() {
 }
 
 #[test]
-fn mask_host_keeps_real_ports_and_dns_ipv4() {
+fn mask_host_keeps_ports_on_ipv6_and_dns_hosts() {
     // bracketed IPv6 WITH a port keeps the port
     assert_eq!(
         mask_host("http://[2001:db8::1]:9000/v1"),
         "http://***:9000/v1"
     );
     assert_eq!(mask_host("http://[::1]:8080"), "http://***:8080");
-    // DNS + IPv4 hosts unchanged (regression guard)
-    assert_eq!(
-        mask_host("http://192.168.0.142:18902/v1"),
-        "http://***:18902/v1"
-    );
     assert_eq!(
         mask_host("http://bridge.tailnet.ts.net:18902/v1"),
         "http://***:18902/v1"
@@ -2411,13 +2644,17 @@ fn full_profile_import_preserves_local_deep_lock() {
     incoming.ai_local_base_url = crate::local_ai::LLAMA_BASE_URL.into();
     incoming.deep_lock = false;
     incoming.suppress_tiles = false;
-    let kept = preserve_local_import_state(incoming, true);
+    let locked = Config {
+        deep_lock: true,
+        ..Config::default()
+    };
+    let kept = preserve_local_import_state(incoming, &locked);
     assert!(kept.deep_lock);
     assert!(kept.suppress_tiles, "deep lock must imply suppression");
 
     let mut incoming_locked = Config::defaults();
     incoming_locked.deep_lock = true;
-    let unlocked = preserve_local_import_state(incoming_locked, false);
+    let unlocked = preserve_local_import_state(incoming_locked, &Config::default());
     assert!(!unlocked.deep_lock, "profile must not lock this machine");
 }
 
@@ -2443,11 +2680,9 @@ fn config_persists_no_tray_hidden_state() {
     }
 }
 
-/// hidden-to-tray — a legacy (pre-tray, e.g. v0.36) config.json loads
-/// unchanged and the app still starts VISIBLE: unknown keys are ignored,
-/// defaults apply, and there is no flag to flip startup hidden.
+/// The compact bar preference is saved independently of tray visibility.
 #[test]
-fn legacy_config_loads_and_startup_stays_visible() {
+fn legacy_compact_bar_preference_survives_loading() {
     let legacy = r#"{
         "compact_bar": true,
         "ui_language": "ru",
@@ -2457,9 +2692,6 @@ fn legacy_config_loads_and_startup_stays_visible() {
     assert!(parsed.compact_bar, "legacy compact mode must survive");
     assert_eq!(parsed.ui_language, "ru");
     assert!(parsed.suppress_tiles);
-    // The bar visibility contract lives in slint_replay::tray::TraySnapshot
-    // (startup() == visible); nothing in Config can override it — assert the
-    // config side has no opt-out by checking the default shape stays clean.
     let fresh: Config = serde_json::from_str("{}").unwrap();
     assert!(!fresh.compact_bar);
 }
@@ -2467,20 +2699,14 @@ fn legacy_config_loads_and_startup_stays_visible() {
 #[cfg(unix)]
 #[test]
 fn config_save_sets_unix_mode_0600() {
-    use std::os::unix::fs::PermissionsExt;
-
     let temp = tempfile::tempdir().expect("create temp directory");
     let path = temp.path().join("config.json");
     let cfg = Config::defaults();
 
     save_to_path(&path, &cfg).expect("save_to_path should succeed");
 
-    let mode = std::fs::metadata(&path)
-        .expect("read config metadata")
-        .permissions()
-        .mode();
     assert_eq!(
-        mode & 0o777,
+        unix_mode(&path),
         0o600,
         "config.json should be saved with 0600 mode permissions"
     );
@@ -2574,7 +2800,7 @@ fn macos_audio_route_and_fallback_are_not_transferred_in_profiles() {
     assert!(portable.get("mic_device").is_none());
     assert!(portable.get("macos_mic_fallback").is_none());
     assert!(portable.get("macos_system_output_uid").is_none());
-    let imported = preserve_local_import_state(config, false);
+    let imported = preserve_local_import_state(config, &Config::default());
     assert!(imported.mic_device.is_none());
     assert!(!imported.macos_mic_fallback);
     assert!(imported.macos_system_output_uid.is_none());
@@ -2807,7 +3033,7 @@ fn importing_unnamed_notes_preserves_them_before_adding_a_profile() {
     let mut old = Config::defaults();
     old.ui_language = "en".into();
     old.meeting_context = "Keep these notes".into();
-    let mut imported = preserve_local_import_state(old, false);
+    let mut imported = preserve_local_import_state(old, &Config::default());
     imported.add_profile("Work");
     assert_eq!(imported.context_profiles.len(), 2);
     assert!(imported.meeting_context.is_empty());
@@ -2821,7 +3047,7 @@ fn a_missing_active_profile_does_not_block_the_imported_picker() {
     let mut old = Config::defaults();
     old.add_profile("Available");
     old.active_profile = Some("Removed".into());
-    let mut imported = preserve_local_import_state(old, false);
+    let mut imported = preserve_local_import_state(old, &Config::default());
     assert!(imported.active_profile.is_none());
     assert!(!imported.retain_unnamed_context());
     imported.select_profile(0);

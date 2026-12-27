@@ -480,7 +480,7 @@ pub(crate) fn wire_vision_settings(
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            if w.get_ocr_installing() {
+            if w.get_ocr_installing() || super::settings_controller::inline_install_running(&w, 4) {
                 return;
             }
             w.set_ocr_installing(true);

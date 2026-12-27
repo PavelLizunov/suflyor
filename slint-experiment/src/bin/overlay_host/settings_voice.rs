@@ -393,6 +393,10 @@ pub(crate) fn wire_voice_settings(
                 return;
             };
             if w.get_tts_installing()
+                || super::settings_controller::inline_install_running(
+                    &w,
+                    super::settings_controller::VOICES_ROW,
+                )
                 || subscription::is_open()
                 || byo::selected(&w)
                 || zonos::is_draft()

@@ -439,6 +439,10 @@ mod tests {
             Some("A50 Stream Out")
         );
         slint::select_bundled_translation("en").unwrap();
+        #[cfg(feature = "remote-ui")]
+        super::super::tests::check_import_controls(&win);
+        #[cfg(feature = "remote-ui")]
+        crate::aux_windows::check_remote_archive();
     }
 
     /// Manual MCP audit surface. It never loads or saves the user's config.

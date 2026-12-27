@@ -67,9 +67,6 @@ fn cp1252_char_to_byte(c: char) -> Option<u8> {
 /// high byte is invalid UTF-8, so reconstruction fails / gains no Cyrillic) both
 /// return `None`.
 pub(super) fn repair_cp1252_mojibake(s: &str) -> Option<String> {
-    if s.is_empty() {
-        return None;
-    }
     let has_high = s.chars().any(|c| c as u32 >= 0x80);
     let has_cyrillic = s.chars().any(|c| matches!(c as u32, 0x0400..=0x04FF));
     if !has_high || has_cyrillic {

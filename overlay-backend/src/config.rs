@@ -11,11 +11,8 @@ pub use crate::ai::AiEndpoint;
 use crate::ai::AiProtocol;
 use crate::credentials::SecretSlot;
 
-/// The curated `/key` snippet pack (the ~1000-line default data literal) lives
-/// in its own file to keep this module navigable; `default_snippets` is the
-/// only item it exposes. Unit tests live in `config/tests.rs` (declared at the
-/// bottom of this file).
 mod repair;
+/// The curated `/key` snippet pack.
 mod snippets;
 use snippets::default_snippets;
 
@@ -51,14 +48,13 @@ pub enum LocalServerOwnership {
     External,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Config {
     /// On-disk schema version (see [`CURRENT_CONFIG_VERSION`]). 0 = a file
     /// written before versioning existed; [`load`] stamps it to the current
     /// number on first read. Serialized first so it's visible at the top of
     /// config.json.
-    #[serde(default)]
     pub config_version: u32,
 
     /// Pre-meeting context (system prompt prefix), free-form.
@@ -87,14 +83,12 @@ pub struct Config {
     pub ai_base_url: String, // e.g. "http://192.168.0.142:18902/v1"
     pub ai_bearer: String, // BRIDGE_SECRET
     /// A completed, unauthenticated bridge probe applies only to this API base.
-    #[serde(default)]
     pub ai_keyless_bridge_url: String,
     pub ai_model: String,   // Live answers — fast, default claude-haiku-4-5
-    pub prep_model: String, // Pre-meeting context structuring — smart, default claude-sonnet-4-5
+    pub prep_model: String, // Pre-meeting context structuring.
     /// Explicit declaration (verified by synthetic image probe) that the cloud
     /// OpenAI-compatible bridge model accepts screenshot images. Default OFF
     /// (fail-closed) so text-only bridges never claim image support implicitly.
-    #[serde(default)]
     pub ai_cloud_vision: bool,
 
     /// EXPERIMENTAL — when true, the system prompt is sent with Anthropic
@@ -102,7 +96,6 @@ pub struct Config {
     /// it (faster repeat/follow-up asks). Default OFF: some OpenAI-compat
     /// bridges reject the unknown field, so enable + test against YOUR
     /// bridge. `#[serde(default)]` keeps old config.json files loading.
-    #[serde(default)]
     pub ai_prompt_cache: bool,
 
     /// AI provider for live answers: "cloud" (default — the bridge above),
@@ -116,7 +109,6 @@ pub struct Config {
     #[serde(default = "default_ai_provider")]
     pub ai_provider: String,
     /// Explicit answer alias from the subscription catalogue, not a credential or URL.
-    #[serde(default)]
     pub subscription_answer_id: String,
     /// Direct OpenAI Responses API profile. The API key is intentionally not
     /// serialized; it lives in Windows Credential Manager.
@@ -128,9 +120,7 @@ pub struct Config {
     /// (`reasoning_effort`) and to the OpenAI Responses profile
     /// (`reasoning.effort`): `none`, `minimal`, `low`, `medium`, `high`.
     /// Empty sends nothing and keeps the model's own default.
-    #[serde(default)]
     pub ai_reasoning_effort: String,
-    #[serde(default)]
     pub openai_reasoning_effort: String,
     /// Direct Anthropic Messages API profile. The API key is intentionally not
     /// serialized; it lives in Windows Credential Manager.
@@ -140,14 +130,11 @@ pub struct Config {
     pub anthropic_model: String,
     /// Exact account-managed model id selected from the official Codex
     /// app-server catalog. No credential or endpoint is persisted alongside it.
-    #[serde(default)]
     pub codex_model: String,
     /// Empty means the selected model's app-server default.
-    #[serde(default)]
     pub codex_reasoning_effort: String,
     /// Image-capable Codex model selected independently for F8. The Settings
     /// picker fills this only from catalog entries advertising `image` input.
-    #[serde(default)]
     pub codex_vision_model: String,
     /// Managed macOS MLX text model. Runtime endpoint/token are process-local.
     #[serde(default = "default_ai_mlx_model")]
@@ -161,11 +148,9 @@ pub struct Config {
     #[serde(default = "default_ai_local_base_url")]
     pub ai_local_base_url: String,
     /// Bearer for the local server (Ollama ignores it; some servers want one).
-    #[serde(default)]
     pub ai_local_bearer: String,
     /// Local model id for live answers, e.g. "qwen2.5:7b-instruct". Empty
     /// until the user sets it.
-    #[serde(default)]
     pub ai_local_model: String,
     /// Explicit ownership of the local server (`auto`, `managed`, `external`).
     /// When `external`, Suflyor never kills, restarts, or replaces the server
@@ -174,28 +159,23 @@ pub struct Config {
     pub ai_local_ownership: LocalServerOwnership,
     /// User-selected GGUF file for Suflyor's managed llama.cpp server.
     /// Empty keeps the pinned 4B/12B/26B profiles. This path is machine-local.
-    #[serde(default)]
     pub ai_local_custom_gguf: String,
     /// Local model for prep/structuring; empty → falls back to ai_local_model.
-    #[serde(default)]
     pub ai_local_prep_model: String,
     /// True if the local model can accept screenshots (a vision model). When
     /// false, screenshots are dropped for local asks (a text model would error).
-    #[serde(default)]
     pub ai_local_vision: bool,
     /// When the LOCAL AI model is a hybrid "thinking" model (e.g. Gemma 4
     /// E4B), `false` (default) makes us send `chat_template_kwargs.enable_thinking
     /// = false` so it answers directly instead of emitting long hidden
     /// reasoning (≈5× faster for interview answers). Set `true` to allow the
     /// model to think. Only affects the LOCAL provider.
-    #[serde(default)]
     pub ai_local_thinking: bool,
     /// Selected catalog recipe ID for the local provider (e.g.
     /// `"basalt-swift-qwen4-35b-a3b"`). Absent in legacy configs.
     #[serde(default)]
     pub ai_local_recipe: Option<String>,
     /// Machine-local data file chosen from the detected Basalt packs.
-    #[serde(default)]
     pub ai_local_basalt_file: String,
     /// Explicit local reasoning override (`auto`, `off`, `on`). Absent in legacy
     /// configs, preserving historical `ai_local_thinking` semantics until a
@@ -209,19 +189,15 @@ pub struct Config {
     pub ai_agent_tools: bool,
     /// With `ai_agent_tools`: web search (DuckDuckGo) and page reading. The
     /// model's queries leave the PC, so this is a separate opt-in.
-    #[serde(default)]
     pub ai_web_search: bool,
     /// A Strata folder the user installed before Suflyor, and the run config
     /// in it to start (`strata-<model>.json`). Empty: Suflyor's own install.
-    #[serde(default)]
     pub ai_strata_dir: String,
-    #[serde(default)]
     pub ai_strata_config: String,
     /// Backwards-compatible 26B flag for the bundled local LLM. `true` selects
     /// the owner-approved Gemma 4 26B-A4B primary; `false` uses the explicit
     /// 4B/12B filename in `ai_local_model`. A missing or invalid target falls
     /// back to an installed managed model.
-    #[serde(default)]
     pub ai_local_quality: bool,
     /// Managed llama.cpp context preset: "auto", "8k", "16k", "32k",
     /// "64k", or "96k". Auto uses a compact 16K context (8K on unknown
@@ -237,18 +213,14 @@ pub struct Config {
     /// fixed [`P100_RELEASE_BASE_URL`] (plus the debug fixture under
     /// `setup-ui-test`) is ever used; any other address resolves to an empty,
     /// fail-closed endpoint.
-    #[serde(default)]
     pub ai_p100_base_url: String,
-    #[serde(default)]
     pub ai_p100_model: String,
     /// Personal gateway access token. [`Config::ai_endpoint`] attaches it only
     /// while [`Self::ai_p100_base_url`] is still EXACTLY the address the token
     /// was issued for (`ai_p100_bearer_url`); editing or importing a different
     /// address withholds the credential instead of forwarding it there.
-    #[serde(default)]
     pub ai_p100_bearer: String,
     /// The exact base URL the P100 token belongs to. Not a secret by itself.
-    #[serde(default)]
     pub ai_p100_bearer_url: String,
 
     /// Screenshot/vision channel — resolved INDEPENDENTLY of the text AI (via
@@ -262,27 +234,20 @@ pub struct Config {
     /// Cloud vision endpoint. Empty `base_url`/`bearer` fall back to the text
     /// bridge (`ai_base_url`/`ai_bearer`); empty `model` falls back to Sonnet
     /// (`DEFAULT_VISION_MODEL`).
-    #[serde(default)]
     pub vision_base_url: String,
-    #[serde(default)]
     pub vision_bearer: String,
-    #[serde(default)]
     pub vision_model: String,
     /// Local vision endpoint — a 2nd OpenAI-compatible server running a vision
     /// model (e.g. Qwen2-VL on another port) while text stays on the primary
     /// local model. Empty fields fall back to the text-local ones (`ai_local_*`).
-    #[serde(default)]
     pub vision_local_base_url: String,
-    #[serde(default)]
     pub vision_local_bearer: String,
-    #[serde(default)]
     pub vision_local_model: String,
 
     /// Feature #4 — append an IPA transcription to each non-trivial word in the
     /// F8 TRANSLATE-mode output (e.g. schedule [ˈʃedjuːl]). OFF by default: it's a
     /// power feature and keeps short subtitles clean. Only affects translate-mode
     /// captures, never the normal describe prompt.
-    #[serde(default)]
     pub vision_phonetics: bool,
 
     /// Test Practice mode for the F8 capture (v0.11.0). When ON, plain F8 (NOT
@@ -290,7 +255,6 @@ pub struct Config {
     /// question and returns the answer + a short explanation, for study /
     /// self-check. OFF by default = F8 keeps the normal Describe behaviour. A
     /// deliberate, persisted, non-hidden opt-in (it is NOT for graded exams).
-    #[serde(default)]
     pub vision_test_practice: bool,
 
     /// Read-aloud (TTS, read-aloud feature): the voice to speak with, as a
@@ -300,23 +264,18 @@ pub struct Config {
     /// within the selected engine. A machine-local OUTPUT preference (like
     /// `vision_phonetics`) — deliberately NOT transferred on a server-settings
     /// import.
-    #[serde(default)]
     pub tts_voice: String,
 
-    #[serde(default)]
     pub tts_previous_local_voice: String,
 
-    /// Read-aloud engine: local "piper" or "tera", or explicit "subscription".
-    /// Diarization always stays on the Piper sidecar. Machine-local.
-    #[serde(default)]
+    /// Local read-aloud defaults to Tera. Legacy unknown engines fall back to
+    /// Piper. Diarization always stays on the separate Piper sidecar.
     pub tts_engine: String,
 
     /// Confirmed processor for the subscription voice. Machine-local; never inferred.
-    #[serde(default)]
     pub subscription_tts_processor: String,
 
     /// Read-aloud speech rate (range −10…+10, 0 = normal). Machine-local.
-    #[serde(default)]
     pub tts_rate: i32,
 
     /// Language tag (ISO 639-1) the assistant should ALWAYS respond in.
@@ -339,9 +298,7 @@ pub struct Config {
     pub stt_provider: String,
 
     /// Public catalogue grant and processor confirmed for subscription speech.
-    #[serde(default)]
     pub subscription_stt_id: String,
-    #[serde(default)]
     pub subscription_stt_processor: String,
     /// Directory holding the selected local GigaAM ONNX package.
     /// Defaults to the same `~/suflyor-local-ai/gigaam-v3` path the installer uses.
@@ -361,7 +318,6 @@ pub struct Config {
     #[serde(default = "default_stt_whisper_url")]
     pub stt_whisper_url: String,
     /// Bearer for the local whisper server (usually empty; whisper.cpp ignores it).
-    #[serde(default)]
     pub stt_whisper_bearer: String,
     /// Model id sent to the local whisper server. whisper.cpp serves the loaded
     /// model regardless of this, but OpenAI-compat clients require the field.
@@ -407,7 +363,6 @@ pub struct Config {
     /// (no filler words, confident/assertive, short) so the user can voice them
     /// verbatim during a call. Independent of `post_meeting_debrief_enabled`.
     /// Default OFF — opt-in via the Coaching tab (Фича1).
-    #[serde(default)]
     pub live_coaching_tiles_enabled: bool,
 
     /// v0.13.0 — record the raw session audio (mic + system, separate 16 kHz
@@ -432,7 +387,6 @@ pub struct Config {
     /// dirs older than this many days are pruned at session start. 0 = no age
     /// limit (default — old configs behave exactly as before). Combines with
     /// `record_retention_sessions`: when both are non-zero BOTH bounds apply.
-    #[serde(default)]
     pub record_retention_days: u32,
 
     /// v0.15.0 — how many session JOURNALS (`sessions\*.jsonl` — the
@@ -476,7 +430,6 @@ pub struct Config {
     /// without thinking enable it once and forget. Failure to write is
     /// logged but never blocks the quit (avoids "I want to leave but
     /// the app won't let me" UX nightmares).
-    #[serde(default)]
     pub auto_export_on_quit: bool,
 
     /// Soft budget hint per session, in USD. When session cost crosses
@@ -486,9 +439,7 @@ pub struct Config {
     /// it). The rate-limit (15 auto-tiles/min) already prevents real
     /// runaway-spend scenarios.
     ///
-    /// Set to 0 to disable the warning entirely.
-    /// Default 1.00 USD ≈ 200 Haiku tile spawns. Counter resets on
-    /// start_session.
+    /// The default (0) disables the warning. The counter resets on start_session.
     ///
     /// Live regression 2026-05-25: original v0.0.2 design was a HARD
     /// block, which user rightfully called "странное решение" — pivoted
@@ -525,7 +476,6 @@ pub struct Config {
     /// 15 to 60 so the rate-limiter doesn't strangle aggressive mode.
     ///
     /// Default OFF — out of the box behaviour stays the same.
-    #[serde(default)]
     pub auto_tile_every_line: bool,
 
     /// Fast answers for calls and interviews: auto tiles use a short prompt
@@ -541,7 +491,6 @@ pub struct Config {
     /// the user can record + just listen without tiles popping up. Manual asks
     /// (F6/F9/PTT), KB/snippets, summaries, and error tiles are NOT affected.
     /// Default OFF.
-    #[serde(default)]
     pub suppress_tiles: bool,
 
     /// Deep lock — the bar lock chip's third state, ONLY for the app-managed
@@ -552,14 +501,12 @@ pub struct Config {
     /// Machine-local runtime state — deliberately NOT carried by server-settings
     /// import/export (see [`merge_server_settings`]), like `tts_voice`.
     /// Default OFF.
-    #[serde(default)]
     pub deep_lock: bool,
 
     /// Collapse the wide (~1200px) overlay bar to a compact read-aloud pill
     /// (read-aloud status + Stop + Expand). For using the app purely as a
     /// text-to-speech reader. Persisted so the bar reopens in the chosen size.
     /// Default OFF (full bar).
-    #[serde(default)]
     pub compact_bar: bool,
 
     // NOTE: the legacy `hotkey_*` (F9/F10/F11/F12) and `manual_ask_mode` and
@@ -573,9 +520,7 @@ pub struct Config {
     /// Supported: "ru" (default, current primary), "en". Anything else
     /// falls back to "ru" at the t() lookup level.
     ///
-    /// Stored in config.json. Loaded once per window mount; switching
-    /// re-renders via React state. The tray context menu (RC4, Rust-side
-    /// `slint_replay::tray`) reads this field for its RU/EN labels.
+    /// The tray context menu also reads this field for its RU/EN labels.
     /// NOTE: the hidden-to-tray STATE is deliberately NOT a config field —
     /// it is explicit-only, process-local, and never persisted.
     #[serde(default = "default_ui_language")]
@@ -614,7 +559,6 @@ pub struct Config {
     /// Light Frost (daytime light mode). Out-of-range values clamp to 0
     /// at the `Theme.scheme` set site. `#[serde(default)]` → old configs
     /// land on Glacier. v0.1.2.
-    #[serde(default)]
     pub color_scheme: i32,
 
     /// Machine-local overrides only. Missing actions use the platform defaults.
@@ -622,9 +566,6 @@ pub struct Config {
     pub shortcut_overrides: std::collections::BTreeMap<String, String>,
 
     /// Tile body font size in px. Default 12. Reasonable range 11-18.
-    /// Stored here (not localStorage) because tile windows can't read
-    /// localStorage from the overlay window — has to be passed via
-    /// URL param (`&fs=14`) at spawn time. v0.0.55.
     #[serde(default = "default_tile_font_size")]
     pub tile_font_size: u32,
 
@@ -650,7 +591,7 @@ pub struct Config {
     pub omarchy_tile_idle_seconds: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct Snippet {
     /// Short trigger key, case-insensitive (e.g. "k8s", "pg-tune").
     pub key: String,
@@ -660,7 +601,7 @@ pub struct Snippet {
     pub body: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContextProfile {
     pub name: String,
     pub context: String,
@@ -1343,12 +1284,6 @@ impl Config {
         }
     }
 
-    /// Resolve which AI endpoint to use. `prep=true` selects the structuring
-    /// model, else the live-answer model. Provider `"local"` uses the
-    /// `ai_local_*` fields (a local prep model falls back to the local live
-    /// model), `"p100"` the verified gateway fields, and `"subscription"`
-    /// a catalogue alias for live text only. Unknown providers keep using
-    /// the legacy bridge fields.
     fn resolve_local_policy(
         &self,
         model: &str,
@@ -1371,6 +1306,8 @@ impl Config {
         policy
     }
 
+    /// Resolve the structuring model for `prep=true`, otherwise the live model.
+    /// An empty local prep model falls back to the local live model.
     #[must_use]
     pub fn ai_endpoint(&self, prep: bool) -> AiEndpoint {
         match self.ai_provider.as_str() {
@@ -1540,11 +1477,7 @@ impl Config {
         }
     }
 
-    /// Resolve the SEPARATE vision endpoint, or `None` when vision is "off".
-    /// "Same" reuses the text endpoint only when image input was explicitly
-    /// declared. Bridge/local fields fall back to their corresponding text
-    /// fields; direct providers reuse their protected profiles. Cloud model
-    /// falls back to [`DEFAULT_VISION_MODEL`].
+    /// Can the configured text route also accept images in "same" mode?
     #[must_use]
     pub fn same_text_model_accepts_images_declared(&self) -> bool {
         match self.ai_provider.as_str() {
@@ -1601,6 +1534,8 @@ impl Config {
                     .is_ok_and(|base| base == self.ai_keyless_bridge_url))
     }
 
+    /// Resolve the F8 route. Cloud and local fields fall back to their
+    /// respective text endpoints. The cloud model defaults to [`DEFAULT_VISION_MODEL`].
     #[must_use]
     pub fn vision_endpoint(&self) -> Option<AiEndpoint> {
         let mut endpoint = self.resolve_vision_endpoint()?;
@@ -1998,8 +1933,7 @@ fn default_anthropic_model() -> String {
 fn protected_provider_secret(slot: SecretSlot) -> String {
     match crate::credentials::read(slot) {
         Ok(Some(secret)) => secret,
-        Ok(None) => String::new(),
-        Err(_) => String::new(),
+        Ok(None) | Err(_) => String::new(),
     }
 }
 
@@ -2225,6 +2159,10 @@ fn config_path_in(dir: &std::path::Path) -> Result<PathBuf> {
 /// devices / keys). Shared by load() AND both import paths so a BOM-prefixed
 /// export imports identically (audit: import_* used to reject what load() took).
 fn parse_config_bytes(raw: &[u8]) -> Result<Config> {
+    parse_json_bytes(raw)
+}
+
+fn parse_json_bytes<T: serde::de::DeserializeOwned>(raw: &[u8]) -> Result<T> {
     let bytes = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(raw);
     serde_json::from_slice(bytes).map_err(|e| {
         // SECURITY: do NOT surface serde_json's Display — on an `invalid type` /
@@ -2361,11 +2299,7 @@ pub fn load() -> Config {
     // Apple Silicon. Migrate the former implicit-on default once; users can
     // still opt back in through Settings after this version is stamped.
     dirty |= migrate_macos_gigaam_cpu_default(&mut cfg);
-    // P1.3 — schema-versioning anchor. Stamp the file with the current schema
-    // version so a FUTURE release can detect an older layout (config_version <
-    // CURRENT) and run a one-time, number-keyed migration right here. Every
-    // field today is additive (serde fills missing ones from defaults), so the
-    // only action now is to stamp; the hook exists for the first breaking change.
+    // Stamp after all migrations have had a chance to see the old version.
     if cfg.config_version < CURRENT_CONFIG_VERSION {
         cfg.config_version = CURRENT_CONFIG_VERSION;
         dirty = true;
@@ -2548,27 +2482,40 @@ fn secret_redacted(cfg: &Config) -> Config {
 /// file contains secrets.
 pub fn export_to(path: &std::path::Path, cfg: &Config) -> Result<()> {
     let bytes = portable_config_bytes(cfg).context("serialize config")?;
-    crate::paths::write_private(path, &bytes).context("write export")?;
+    crate::paths::replace_private(path, &bytes).context("write export")?;
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ExportKind {
+    Profile,
+    Servers,
+}
+
 fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
+    export_bytes(cfg, ExportKind::Profile)
+}
+
+fn export_bytes(cfg: &Config, kind: ExportKind) -> Result<Vec<u8>> {
     let mut value = serde_json::to_value(cfg).context("serialize config value")?;
     if let Some(fields) = value.as_object_mut() {
+        // Older readers ignore the tag. New readers can distinguish server
+        // exports, which historically looked like a profile with empty notes.
+        fields.insert("suflyor_export".into(), serde_json::to_value(kind)?);
         fields.remove("deep_lock");
         fields.remove("shortcut_overrides");
         fields.remove("deleted_profiles");
+        fields.remove("mic_device");
+        fields.remove("system_audio_device");
         fields.remove("macos_mic_fallback");
         fields.remove("macos_system_output_uid");
+        fields.remove("tile_monitor_name");
+        fields.remove("text_ask_pos");
+        fields.remove("stt_gigaam_dir");
         fields.remove("stt_gigaam_v3_custom_dir");
-        if cfg
-            .mic_device
-            .as_deref()
-            .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
-        {
-            fields.remove("mic_device");
-        }
-        // Folders on this PC: another PC has its own Strata, or none.
+        fields.remove("ai_local_custom_gguf");
+        fields.remove("ai_local_basalt_file");
         fields.remove("ai_strata_dir");
         fields.remove("ai_strata_config");
         fields.remove("subscription_tts_processor");
@@ -2583,40 +2530,166 @@ fn portable_config_bytes(cfg: &Config) -> Result<Vec<u8>> {
     serde_json::to_vec_pretty(&value).context("serialize portable config")
 }
 
-/// Phase E6 v28 — import a config from an arbitrary path, validate by
-/// deserializing into `Config` (unknown fields ignored, missing fields
-/// filled by serde defaults), then persist to the canonical location.
-/// Returns the imported Config so the caller can re-apply live state.
-/// The current machine's deep lock and system output survive portable import.
-pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
+// Normal startup deliberately accepts {}. A user-picked file must identify
+// itself before Serde fills in missing fields. Early exports had no version
+// or kind and a server transfer could also use a full settings backup.
+fn read_import(path: &std::path::Path, local: &Config, kind: ExportKind) -> Result<Config> {
     let bytes = std::fs::read(path).context("read import file")?;
-    let cfg: Config = parse_config_bytes(&bytes).context("parse import JSON")?;
-    let mut cfg = preserve_local_import_state(cfg, local.deep_lock);
-    cfg.shortcut_overrides.clone_from(&local.shortcut_overrides);
-    cfg.macos_system_output_uid
-        .clone_from(&local.macos_system_output_uid);
-    cfg.stt_gigaam_v3_custom_dir
-        .clone_from(&local.stt_gigaam_v3_custom_dir);
-    save(&cfg).context("persist imported config")?;
-    Ok(cfg)
+    let fields: serde_json::Map<String, serde_json::Value> = parse_json_bytes(&bytes)?;
+    let tag = fields
+        .get("suflyor_export")
+        .map(|value| {
+            anyhow::ensure!(value.is_string(), "invalid settings export marker");
+            ExportKind::deserialize(value).map_err(|_| anyhow::anyhow!("unknown settings export"))
+        })
+        .transpose()?;
+    let has = |key: &str| fields.contains_key(key);
+    let server_keys = [
+        "ai_provider",
+        "ai_model",
+        "ai_base_url",
+        "ai_bearer",
+        "prep_model",
+        "ai_local_base_url",
+        "ai_local_model",
+        "openai_model",
+        "anthropic_model",
+        "codex_model",
+        "vision_provider",
+        "vision_base_url",
+        "vision_model",
+        "vision_local_base_url",
+        "vision_local_model",
+        "stt_provider",
+        "stt_model",
+        "stt_whisper_url",
+        "stt_whisper_model",
+        "groq_api_key",
+    ]
+    .into_iter()
+    .filter(|key| has(key))
+    .count();
+    let notes = has("meeting_context") || has("context_profiles");
+    let profile = notes
+        && (server_keys > 0
+            || has("active_profile")
+            || has("config_version")
+            || has("ui_language")
+            || has("meeting_context") && has("context_profiles"))
+        || has("ai_model") && has("stealth_enabled");
+    let valid = match kind {
+        ExportKind::Profile => tag != Some(ExportKind::Servers) && profile,
+        ExportKind::Servers => server_keys >= 2,
+    };
+    anyhow::ensure!(valid, "not a matching Suflyor settings export");
+
+    // Parse the original bytes so duplicate known fields and incorrect types
+    // still fail. Neither parse includes a field value in the error chain.
+    let mut cfg = parse_config_bytes(&bytes)?;
+    if kind == ExportKind::Servers {
+        // Old server exports copied the selected filename but always wrote
+        // the default false flag, which made 26B restart as 12B.
+        if tag.is_none()
+            && cfg
+                .ai_local_model
+                .eq_ignore_ascii_case(crate::local_ai::ManagedModel::Primary26B.file_name())
+        {
+            cfg.ai_local_quality = true;
+        }
+        return Ok(cfg);
+    }
+    // Old server-only backups were full Config values with empty profile
+    // fields. They must not erase existing notes even in the profile picker.
+    if !notes
+        || (tag.is_none() && cfg.meeting_context.is_empty() && cfg.context_profiles.is_empty())
+    {
+        cfg.context_profiles.clone_from(&local.context_profiles);
+        cfg.active_profile.clone_from(&local.active_profile);
+        cfg.meeting_context.clone_from(&local.meeting_context);
+    } else if !has("meeting_context") {
+        if let Some(index) = cfg.active_profile_index() {
+            cfg.select_profile(index);
+        }
+    }
+    if server_keys == 0 {
+        cfg = merge_server_settings(&cfg, local.clone());
+    }
+    // An older profile can predate recording and retention. Missing fields
+    // must not silently turn recording on or schedule deletion on this PC.
+    if !has("record_audio_enabled") {
+        cfg.record_audio_enabled = local.record_audio_enabled;
+    }
+    if !has("record_retention_days") && !has("record_retention_sessions") {
+        cfg.record_retention_days = local.record_retention_days;
+        cfg.record_retention_sessions = local.record_retention_sessions;
+    }
+    if !has("record_max_total_mb") {
+        cfg.record_max_total_mb = local.record_max_total_mb;
+    }
+    if !has("journal_retention_sessions") {
+        cfg.journal_retention_sessions = local.journal_retention_sessions;
+    }
+    if !has("journal_max_total_mb") {
+        cfg.journal_max_total_mb = local.journal_max_total_mb;
+    }
+    if !has("snippets") {
+        cfg.snippets.clone_from(&local.snippets);
+    }
+    Ok(preserve_local_import_state(cfg, local))
 }
 
-fn preserve_local_import_state(mut cfg: Config, local_deep_lock: bool) -> Config {
+fn import_with(
+    path: &std::path::Path,
+    local: &Config,
+    kind: ExportKind,
+    persist: impl FnOnce(&Config) -> Result<()>,
+) -> Result<Config> {
+    let imported = read_import(path, local, kind)?;
+    let next = match kind {
+        ExportKind::Profile => imported,
+        ExportKind::Servers => apply_server_settings(local, imported),
+    };
+    persist(&next).context("persist imported settings")?;
+    Ok(next)
+}
+
+/// Restore a full portable profile and keep this computer's local state.
+pub fn import_from(path: &std::path::Path, local: &Config) -> Result<Config> {
+    import_with(path, local, ExportKind::Profile, save)
+}
+
+/// Validate a profile from a picker before taking the live configuration's
+/// write lock. The caller checks that `local` is still current before saving.
+pub fn read_profile_import(path: &std::path::Path, local: &Config) -> Result<Config> {
+    read_import(path, local, ExportKind::Profile)
+}
+
+fn preserve_local_import_state(mut cfg: Config, local: &Config) -> Config {
     // A full import is already live before the next startup migration.
     cfg.retain_unnamed_context();
     // Deep lock is machine-local runtime state (the managed server on THIS PC
     // being unloaded) — a transferred profile must neither lock nor unlock
     // this machine. Local persistence (load/save) still carries it.
-    cfg.deep_lock = local_deep_lock;
-    cfg.macos_mic_fallback = false;
-    cfg.macos_system_output_uid = None;
-    if cfg
-        .mic_device
-        .as_deref()
-        .is_some_and(|device| device.starts_with(MACOS_MIC_UID_PREFIX))
-    {
-        cfg.mic_device = None;
-    }
+    cfg.deep_lock = local.deep_lock;
+    cfg.deleted_profiles.clone_from(&local.deleted_profiles);
+    cfg.shortcut_overrides.clone_from(&local.shortcut_overrides);
+    cfg.mic_device.clone_from(&local.mic_device);
+    cfg.system_audio_device
+        .clone_from(&local.system_audio_device);
+    cfg.macos_mic_fallback = local.macos_mic_fallback;
+    cfg.macos_system_output_uid
+        .clone_from(&local.macos_system_output_uid);
+    cfg.tile_monitor_name.clone_from(&local.tile_monitor_name);
+    cfg.text_ask_pos = local.text_ask_pos;
+    cfg.stt_gigaam_dir.clone_from(&local.stt_gigaam_dir);
+    cfg.stt_gigaam_v3_custom_dir
+        .clone_from(&local.stt_gigaam_v3_custom_dir);
+    cfg.ai_local_custom_gguf
+        .clone_from(&local.ai_local_custom_gguf);
+    cfg.ai_local_basalt_file
+        .clone_from(&local.ai_local_basalt_file);
+    cfg.ai_strata_dir.clone_from(&local.ai_strata_dir);
+    cfg.ai_strata_config.clone_from(&local.ai_strata_config);
     cfg.subscription_answer_id.clear();
     cfg.tts_previous_local_voice.clear();
     cfg.subscription_tts_processor.clear();
@@ -2674,6 +2747,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.ai_local_base_url = imported.ai_local_base_url;
     next.ai_local_bearer = imported.ai_local_bearer;
     next.ai_local_model = imported.ai_local_model;
+    next.ai_local_quality = imported.ai_local_quality;
     next.ai_local_ownership = imported.ai_local_ownership;
     next.ai_local_prep_model = imported.ai_local_prep_model;
     next.ai_local_vision = imported.ai_local_vision;
@@ -2701,7 +2775,7 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next.vision_local_model = imported.vision_local_model;
     // NOTE: vision_phonetics is deliberately NOT transferred — it's a per-user
     // OUTPUT preference (append IPA to a translation), not a server endpoint, so it
-    // stays machine-local like response_language / stt_language / ui_language. Do not
+    // stays machine-local like response_language / ui_language. Do not
     // add it here: an import would then overwrite the local user's phonetics choice.
     // NOTE: deep_lock is deliberately NOT transferred — it is machine-local runtime
     // state (the managed server on THIS PC is unloaded), not a server endpoint. An
@@ -2726,19 +2800,10 @@ pub fn merge_server_settings(current: &Config, imported: Config) -> Config {
     next
 }
 
-/// Server-only import from a user-picked file (#125). Reads + validates the
-/// JSON (full `Config` shape — unknown fields ignored, missing filled by serde
-/// defaults), merges ONLY the AI/STT server fields onto `current` via
-/// [`merge_server_settings`], persists, and returns the merged Config. Lets a
-/// user carry their AI/STT server setup to another PC WITHOUT clobbering that
-/// PC's local profiles, devices, UI, hotkeys, or snippets — unlike the full
-/// [`import_from`], which replaces the whole config.
+/// Server transfer without a UI preview, with the same validation and local
+/// path preservation as [`preview_server_settings_from`] and Apply.
 pub fn import_server_settings_from(path: &std::path::Path, current: &Config) -> Result<Config> {
-    let bytes = std::fs::read(path).context("read server settings import file")?;
-    let imported: Config = parse_config_bytes(&bytes).context("parse server settings JSON")?;
-    let next = merge_server_settings(current, imported);
-    save(&next).context("persist imported server settings")?;
-    Ok(next)
+    import_with(path, current, ExportKind::Servers, save)
 }
 
 // ---------------------------------------------------------------------------
@@ -2764,8 +2829,9 @@ pub fn export_server_settings_to(path: &std::path::Path, cfg: &Config) -> Result
     // live config as `imported` → a Config whose ONLY non-default fields are the
     // server ones. Single source of truth for "what is a server field".
     let server_only = merge_server_settings(&Config::defaults(), cfg.clone());
-    let bytes = portable_config_bytes(&server_only).context("serialize server settings")?;
-    crate::paths::write_private(path, &bytes).context("write server-settings export")?;
+    let bytes =
+        export_bytes(&server_only, ExportKind::Servers).context("serialize server settings")?;
+    crate::paths::replace_private(path, &bytes).context("write server-settings export")?;
     Ok(())
 }
 
@@ -2929,101 +2995,108 @@ pub fn mask_host(url: &str) -> String {
 /// guard test asserts no secret value appears in any produced string.
 #[must_use]
 pub fn preview_server_settings(current: &Config, imported: &Config) -> ServerSettingsPreview {
-    let present = |s: &str| !s.trim().is_empty();
-    let ai_profile = |cfg: &Config| match cfg.ai_provider.as_str() {
-        "openai" => (
-            cfg.openai_base_url.clone(),
-            cfg.openai_model.clone(),
-            false,
-            false,
-        ),
+    // Preview what Apply will actually use, including the fallback to an
+    // existing Codex selection when the exporting version had none.
+    let next = apply_server_settings(current, imported.clone());
+    let present = |s: &str| Some(!s.trim().is_empty());
+    let ai = |cfg: &Config, provider: &str| match provider {
+        "openai" => (cfg.openai_base_url.clone(), cfg.openai_model.clone(), None),
         "anthropic" => (
             cfg.anthropic_base_url.clone(),
             cfg.anthropic_model.clone(),
-            false,
-            false,
+            None,
         ),
-        "codex" => (String::new(), cfg.codex_model.clone(), false, false),
-        "subscription" => (
-            String::new(),
-            cfg.subscription_answer_id.clone(),
-            false,
-            false,
-        ),
+        "codex" => (String::new(), cfg.codex_model.clone(), None),
+        "subscription" => (String::new(), cfg.subscription_answer_id.clone(), None),
         P100_PROVIDER => (
             cfg.ai_p100_base_url.clone(),
             cfg.ai_p100_model.clone(),
             present(&cfg.ai_p100_bearer),
-            true,
         ),
         _ => (
             cfg.ai_base_url.clone(),
             cfg.ai_model.clone(),
             present(&cfg.ai_bearer),
-            true,
         ),
     };
-    let (ai_url_old, ai_model_old, ai_key_old, ai_has_key_old) = ai_profile(current);
-    let (ai_url_new, ai_model_new, ai_key_new, ai_has_key_new) = ai_profile(imported);
+    let local = |cfg: &Config| {
+        (
+            cfg.ai_local_base_url.clone(),
+            cfg.ai_local_model.clone(),
+            present(&cfg.ai_local_bearer),
+        )
+    };
+    let vision = |cfg: &Config| match cfg.vision_provider.as_str() {
+        // Do not read OS credentials or expose session-local MLX endpoints.
+        provider @ ("openai" | "anthropic") => ai(cfg, provider),
+        "mlx" => (String::new(), cfg.vision_mlx_model.clone(), None),
+        "same" if !cfg.same_text_model_accepts_images_declared() => Default::default(),
+        "same" if cfg.ai_provider == "mlx" => (String::new(), cfg.ai_mlx_model.clone(), None),
+        "same" if cfg.ai_provider == "local" => local(cfg),
+        "same" => ai(cfg, &cfg.ai_provider),
+        _ => cfg
+            .resolve_vision_endpoint()
+            .map_or_else(Default::default, |ep| {
+                let key = (cfg.vision_provider != "codex").then(|| !ep.bearer.trim().is_empty());
+                (ep.base_url, ep.model, key)
+            }),
+    };
+    let speech = |cfg: &Config| match cfg.stt_backend() {
+        SttBackendCfg::Cloud { api_key, model } => (String::new(), model, present(&api_key)),
+        SttBackendCfg::Whisper {
+            base_url,
+            model,
+            bearer,
+        } => (base_url, model, present(&bearer)),
+        SttBackendCfg::Subscription { id, .. } => (String::new(), id, None),
+        SttBackendCfg::Gigaam { .. } => Default::default(),
+    };
+    let group =
+        |label: &str,
+         old: &str,
+         new: &str,
+         (base_url_old, model_old, old_key): (String, String, Option<bool>),
+         (base_url_new, model_new, new_key): (String, String, Option<bool>)| PreviewGroup {
+            label: label.into(),
+            provider_old: old.into(),
+            provider_new: new.into(),
+            base_url_old,
+            base_url_new,
+            model_old,
+            model_new,
+            key_present_old: old_key.unwrap_or(false),
+            key_present_new: new_key.unwrap_or(false),
+            has_key_field: old_key.is_some() || new_key.is_some(),
+        };
     ServerSettingsPreview {
-        cloud_ai: PreviewGroup {
-            label: "Cloud AI".into(),
-            provider_old: current.ai_provider.clone(),
-            provider_new: imported.ai_provider.clone(),
-            base_url_old: ai_url_old,
-            base_url_new: ai_url_new,
-            model_old: ai_model_old,
-            model_new: ai_model_new,
-            key_present_old: ai_key_old,
-            key_present_new: ai_key_new,
-            has_key_field: ai_has_key_old || ai_has_key_new,
-        },
-        local_ai: PreviewGroup {
-            label: "Local AI".into(),
-            provider_old: current.ai_provider.clone(),
-            provider_new: imported.ai_provider.clone(),
-            base_url_old: current.ai_local_base_url.clone(),
-            base_url_new: imported.ai_local_base_url.clone(),
-            model_old: current.ai_local_model.clone(),
-            model_new: imported.ai_local_model.clone(),
-            key_present_old: present(&current.ai_local_bearer),
-            key_present_new: present(&imported.ai_local_bearer),
-            has_key_field: true,
-        },
-        vision: PreviewGroup {
-            label: "Vision".into(),
-            provider_old: current.vision_provider.clone(),
-            provider_new: imported.vision_provider.clone(),
-            // Show the cloud vision URL/model by default; the local vision
-            // fields fall back to it in vision_endpoint(), and showing both
-            // would crowd the preview. The provider line tells the user which
-            // one is active.
-            base_url_old: current.vision_base_url.clone(),
-            base_url_new: imported.vision_base_url.clone(),
-            model_old: current.vision_model.clone(),
-            model_new: imported.vision_model.clone(),
-            key_present_old: present(&current.vision_bearer)
-                || present(&current.vision_local_bearer),
-            key_present_new: present(&imported.vision_bearer)
-                || present(&imported.vision_local_bearer),
-            has_key_field: true,
-        },
-        stt: PreviewGroup {
-            label: "STT".into(),
-            provider_old: current.stt_provider.clone(),
-            provider_new: imported.stt_provider.clone(),
-            // For STT the "base URL" that matters for a server transfer is the
-            // local whisper server; Groq cloud has no user URL. Show whisper.
-            base_url_old: current.stt_whisper_url.clone(),
-            base_url_new: imported.stt_whisper_url.clone(),
-            model_old: current.stt_model.clone(),
-            model_new: imported.stt_model.clone(),
-            // STT credentials: Groq API key OR the local whisper bearer.
-            key_present_old: present(&current.groq_api_key) || present(&current.stt_whisper_bearer),
-            key_present_new: present(&imported.groq_api_key)
-                || present(&imported.stt_whisper_bearer),
-            has_key_field: true,
-        },
+        cloud_ai: group(
+            "Cloud AI",
+            &current.ai_provider,
+            &next.ai_provider,
+            ai(current, &current.ai_provider),
+            ai(&next, &next.ai_provider),
+        ),
+        local_ai: group(
+            "Local AI",
+            &current.ai_provider,
+            &next.ai_provider,
+            local(current),
+            local(&next),
+        ),
+        vision: group(
+            "Vision",
+            &current.vision_provider,
+            &next.vision_provider,
+            vision(current),
+            vision(&next),
+        ),
+        stt: group(
+            "STT",
+            &current.stt_provider,
+            &next.stt_provider,
+            speech(current),
+            speech(&next),
+        ),
         gigaam_dir_current: current.stt_gigaam_dir.clone(),
         gigaam_dir_incoming: imported.stt_gigaam_dir.clone(),
     }
@@ -3039,8 +3112,7 @@ pub fn preview_server_settings_from(
     path: &std::path::Path,
     current: &Config,
 ) -> Result<(ServerSettingsPreview, Config)> {
-    let bytes = std::fs::read(path).context("read server settings file")?;
-    let imported: Config = parse_config_bytes(&bytes).context("parse server settings JSON")?;
+    let imported = read_import(path, current, ExportKind::Servers)?;
     let preview = preview_server_settings(current, &imported);
     Ok((preview, imported))
 }
@@ -3113,7 +3185,10 @@ mod subscription_stt_tests {
         let exported = parse_config_bytes(&portable_config_bytes(&offered).unwrap()).unwrap();
         assert!(!exported.has_selected_stt());
         assert!(!exported.has_subscription_stt_consent());
-        assert!(!preserve_local_import_state(offered.clone(), false).has_subscription_stt_consent());
+        assert!(
+            !preserve_local_import_state(offered.clone(), &Config::default())
+                .has_subscription_stt_consent()
+        );
         assert!(!merge_server_settings(&current, offered).has_subscription_stt_consent());
     }
 
