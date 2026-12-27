@@ -196,8 +196,7 @@ fn acquire_local_lifecycle(
     overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle)
 }
 
-#[cfg(any(windows, target_os = "linux"))]
-fn configured_llama(
+pub(super) fn configured_llama(
     c: &overlay_backend::config::Config,
 ) -> overlay_backend::local_ai::ManagedLlamaChoice {
     use overlay_backend::local_ai as ai;

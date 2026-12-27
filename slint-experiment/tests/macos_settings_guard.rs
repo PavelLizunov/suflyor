@@ -263,12 +263,25 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
             .count(),
         2
     );
-    assert_eq!(
-        launch
-            .matches("if !opts.download_only && !opts.skip_whisper")
-            .count(),
-        2
-    );
+    let whisper = launch
+        .split_once("if !opts.download_only && !opts.skip_whisper {")
+        .expect("download-only must skip the Whisper launch")
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    assert!(whisper.contains("let child = launch_whisper("));
+    assert!(whisper.contains("servers.whisper = Some(child)"));
+    assert_eq!(launch.matches("launch_whisper(").count(), 1);
+    let wait = launch
+        .split_once("if let Some(whisper) = servers.whisper.as_mut() {")
+        .expect("readiness requires a launched child")
+        .1
+        .split_once("\n    }")
+        .unwrap()
+        .0;
+    assert!(wait.contains("wait_whisper_ready(whisper,"));
+    assert_eq!(launch.matches("wait_whisper_ready(").count(), 1);
     let apply = backend
         .split_once("pub fn apply_download_result")
         .unwrap()
@@ -301,9 +314,17 @@ fn downloaded_models_do_not_trigger_cloud_boot_engine_updates() {
         .split_once("if update_active_engine")
         .unwrap()
         .0;
-    assert!(guard.contains("c.ai_provider == \"local\""));
-    assert!(guard.contains("!c.deep_lock"));
-    assert!(guard.contains("is_managed_llama_config(&c)"));
+    assert!(guard.contains("wants_llama(&c)"));
+    let predicate = host
+        .split_once("fn wants_llama(")
+        .unwrap()
+        .1
+        .split_once("\n}")
+        .unwrap()
+        .0;
+    assert!(predicate.contains("c.ai_provider == \"local\""));
+    assert!(predicate.contains("!c.deep_lock"));
+    assert!(predicate.contains("is_managed_llama_config(c)"));
     let choice = read("../overlay-backend/src/local_ai/model_choice.rs");
     let managed = choice
         .split_once("pub fn is_managed_llama_config")

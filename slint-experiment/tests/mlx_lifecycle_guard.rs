@@ -76,7 +76,8 @@ fn deep_unlock_serializes_the_only_temporary_guard_lowering() {
         .expect("missing MLX deep-unlock boundary");
     let body = &LIFECYCLE[unlock..];
     let lock = body
-        .find("lifecycle_lock()")
+        .find("LIFECYCLE_LOCK")
+        .and_then(|at| body[at..].find(".lock()").map(|offset| at + offset))
         .expect("missing lifecycle lock");
     let lower = body
         .find("set_deep_lock_active(false)")

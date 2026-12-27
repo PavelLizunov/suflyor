@@ -2378,14 +2378,23 @@ pub fn llama_reachable() -> bool {
 /// Whisper is managed separately.
 #[must_use]
 pub fn ensure_llama_serving(root: &Path, choice: ManagedLlamaChoice) -> (ModelSwitch, Vec<Child>) {
+    let (outcome, children, _) = ensure_llama_serving_with_choice(root, choice);
+    (outcome, children)
+}
+
+/// A running server is left alone. Only our own verified launch returns a choice.
+#[must_use]
+pub fn ensure_llama_serving_with_choice(
+    root: &Path,
+    choice: ManagedLlamaChoice,
+) -> (ModelSwitch, Vec<Child>, Option<ManagedLlamaChoice>) {
     if !crate::deep_lock::lifecycle_launch_allowed(crate::deep_lock::deep_lock_active(), false) {
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     if llama_reachable() {
-        // Alive (serving or cold-loading) — do not disturb.
-        return (ModelSwitch::Switched, Vec::new());
+        return (ModelSwitch::Switched, Vec::new(), None);
     }
-    restart_llama_server(root, choice)
+    restart_llama_with_choice(root, choice, false, false)
 }
 
 /// Cold-start or reinstall recovery: reclaim only a managed listener, launch
@@ -2424,20 +2433,35 @@ pub(crate) fn restart_llama_server_for_route_inner(
     prep: bool,
     allow_deep_locked_launch: bool,
 ) -> (ModelSwitch, Vec<Child>) {
+    let (outcome, children, _) =
+        restart_llama_with_choice(root, choice, prep, allow_deep_locked_launch);
+    (outcome, children)
+}
+
+/// Return the exact model that passed readiness, even if the requested file
+/// is valid but the server could not load it. Only explicit unlock may start
+/// a server while deep lock is still active.
+#[must_use]
+pub fn restart_llama_with_choice(
+    root: &Path,
+    choice: ManagedLlamaChoice,
+    prep: bool,
+    allow_deep_locked_launch: bool,
+) -> (ModelSwitch, Vec<Child>, Option<ManagedLlamaChoice>) {
     if !crate::deep_lock::lifecycle_launch_allowed(
         crate::deep_lock::deep_lock_active(),
         allow_deep_locked_launch,
     ) {
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     let had_llama = llama_reachable();
     let used_vram = had_llama.then(|| llama_vram_before_stop(root)).flatten();
     if !free_llama_port(root) {
-        return (ModelSwitch::PortBusy, Vec::new());
+        return (ModelSwitch::PortBusy, Vec::new(), None);
     }
     if had_llama && !wait_for_nvidia_vram_release(used_vram, Duration::from_secs(10)) {
         log::warn!("local AI: VRAM did not release after stopping llama-server");
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     let baseline_vram = detect_nvidia_memory_mib().map(|(used, _)| used);
     std::thread::sleep(Duration::from_millis(800));
@@ -2462,17 +2486,18 @@ pub(crate) fn restart_llama_server_for_route_inner(
                 ModelSwitch::Switched
             },
             started,
+            Some(effective_choice),
         );
     }
     terminate_servers(started);
     if !wait_for_nvidia_vram_baseline(baseline_vram, Duration::from_secs(10)) {
         log::warn!("local AI: VRAM did not return to baseline before fallback");
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     if (!effective_choice.is_custom() && effective_choice.model != ManagedModel::Primary26B)
         || !free_llama_port(root)
     {
-        return (ModelSwitch::FailedToStart, Vec::new());
+        return (ModelSwitch::FailedToStart, Vec::new(), None);
     }
     std::thread::sleep(Duration::from_millis(800));
     let fallback_model = effective_verified_managed_model(root, ManagedModel::Fallback12B);
@@ -2482,17 +2507,21 @@ pub(crate) fn restart_llama_server_for_route_inner(
         root,
         true,
         false,
-        fallback_choice,
+        fallback_choice.clone(),
         prep,
         allow_deep_locked_launch,
     );
     if fallback.first_mut().is_some_and(|llama| {
         wait_for_expected_llama(&fallback_expected, STRICT_LLAMA_READY_BUDGET, llama)
     }) {
-        (ModelSwitch::FallbackStarted, fallback)
+        (
+            ModelSwitch::FallbackStarted,
+            fallback,
+            Some(fallback_choice),
+        )
     } else {
         terminate_servers(fallback);
-        (ModelSwitch::FailedToStart, Vec::new())
+        (ModelSwitch::FailedToStart, Vec::new(), None)
     }
 }
 

@@ -371,6 +371,66 @@ fn main() -> Result<(), slint::PlatformError> {
     run_overlay_host().or_else(app_bootstrap::recover_renderer_initialization)
 }
 
+fn wants_llama(c: &config::Config) -> bool {
+    c.ai_provider == "local"
+        && !c.deep_lock
+        && overlay_backend::local_ai::is_managed_llama_config(c)
+}
+
+fn wants_strata(c: &config::Config) -> bool {
+    c.ai_provider == "local"
+        && !c.deep_lock
+        && overlay_backend::local_ai::is_managed_strata_config(c)
+}
+
+fn same_model_selection(c: &config::Config, before: &config::Config) -> bool {
+    c.same_local_route(before)
+        && c.ai_local_custom_gguf == before.ai_local_custom_gguf
+        && c.ai_local_context == before.ai_local_context
+        && c.ai_local_quality == before.ai_local_quality
+        && c.ai_local_recipe == before.ai_local_recipe
+}
+
+// A valid file is not proof that it loaded. A failed launch can leave an
+// intact 26B or custom GGUF on disk while the server is answering with 12B.
+fn sync_serving_model(
+    c: &mut config::Config,
+    root: &std::path::Path,
+    serving: &overlay_backend::local_ai::ManagedLlamaChoice,
+) -> bool {
+    if configured_llama(c) != *serving {
+        overlay_backend::local_ai::apply_llama_choice(c, root, serving);
+        c.ai_local_context = serving.context.as_config().to_owned();
+        return true;
+    }
+    overlay_backend::local_ai::repair_managed_model_state_after_verification(c, root)
+}
+
+fn save_lock_mode(
+    current: &mut config::Config,
+    mode: overlay_backend::deep_lock::LockMode,
+    save: impl FnOnce(&config::Config) -> anyhow::Result<()>,
+) -> bool {
+    use overlay_backend::deep_lock::LockMode;
+    let mut next = current.clone();
+    next.deep_lock = mode == LockMode::Deep;
+    next.suppress_tiles = mode != LockMode::Normal;
+    if save(&next).is_err() {
+        eprintln!("[overlay-host] could not save lock mode");
+        return false;
+    }
+    *current = next;
+    true
+}
+
+fn lock_save_error(ru: bool) -> &'static str {
+    if ru {
+        "Не удалось сохранить режим"
+    } else {
+        "Could not save lock mode"
+    }
+}
+
 fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(target_os = "linux")]
     {
@@ -404,8 +464,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let rt_handle = tokio_rt.handle().clone();
     let first_run = bootstrap.first_run;
 
-    // Phase C — load config once at startup. SharedConfig (Arc<RwLock>)
-    // because Settings tab will eventually mutate it.
+    // Settings and the running session share the same live configuration.
     let cfg = config::shared();
     tile_copy::subscription_tts::init(cfg.clone(), rt_handle.clone());
 
@@ -1051,9 +1110,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let c = cfg_w.read();
                     // A persisted deep lock survives restart: the managed
                     // server stays unloaded until the user clicks the chip.
-                    c.ai_provider == "local"
-                        && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_llama_config(&c)
+                    wants_llama(&c)
                 };
                 if want_llama {
                     let lifecycle_lock = {
@@ -1069,10 +1126,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     // switch to an External server is never clobbered.
                     let boot_snapshot = {
                         let mut c = cfg_w.write();
-                        if c.ai_provider != "local"
-                            || c.deep_lock
-                            || !overlay_backend::local_ai::is_managed_llama_config(&c)
-                        {
+                        if !wants_llama(&c) {
                             None
                         } else {
                             if overlay_backend::local_ai::repair_managed_model_state(&mut c, &root)
@@ -1083,24 +1137,19 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     );
                                 }
                             }
-                            let choice = overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                                &c.ai_local_model,
-                                c.ai_local_quality,
-                                &c.ai_local_custom_gguf,
-                                overlay_backend::local_ai::LocalContextPreset::from_config(
-                                    &c.ai_local_context,
-                                ),
-                            );
+                            let choice = configured_llama(&c);
                             Some((c.clone(), choice))
                         }
                     };
                     if let Some((before, choice)) = boot_snapshot {
-                        let (outcome, started) =
-                            overlay_backend::local_ai::restart_llama_server(&root, choice);
+                        let (outcome, started, serving) =
+                            overlay_backend::local_ai::restart_llama_with_choice(
+                                &root, choice, false, false,
+                            );
                         drop(guard);
                         let route_still_same = {
                             let c = cfg_w.read();
-                            !c.deep_lock && c.same_local_route(&before)
+                            !c.deep_lock && same_model_selection(&c, &before)
                         };
                         if !route_still_same {
                             overlay_backend::local_ai::terminate_servers(started);
@@ -1111,20 +1160,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     | overlay_backend::local_ai::ModelSwitch::FallbackStarted
                             ) {
                                 let mut c = cfg_w.write();
-                                if !c.deep_lock && c.same_local_route(&before) {
-                                    if outcome
-                                        == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                if !c.deep_lock && same_model_selection(&c, &before) {
+                                    if serving.as_ref().is_some_and(|model| {
+                                        sync_serving_model(&mut c, &root, model)
+                                    }) && config::save(&c).is_err()
                                     {
-                                        c.ai_local_quality = false;
-                                    }
-                                    if overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                        &mut c, &root,
-                                    ) {
-                                        if let Err(e) = overlay_backend::config::save(&c) {
-                                            eprintln!(
-                                                "[overlay-host] verified local AI state repair save failed: {e:#}"
-                                            );
-                                        }
+                                        eprintln!(
+                                            "[overlay-host] could not save the running model"
+                                        );
                                     }
                                     let label = active_stack_label(&c);
                                     let overlay_for_refresh = overlay_w.clone();
@@ -1153,9 +1196,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             {
                 let want_strata = {
                     let c = cfg_w.read();
-                    c.ai_provider == "local"
-                        && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_config(&c)
+                    wants_strata(&c)
                 };
                 if want_strata {
                     let lifecycle_lock = {
@@ -1168,16 +1209,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         return;
                     };
                     let before = cfg_w.read().clone();
-                    let still_wanted = before.ai_provider == "local"
-                        && !before.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_config(&before);
+                    let still_wanted = wants_strata(&before);
                     if still_wanted {
                         let no_cancel = std::sync::atomic::AtomicBool::new(false);
                         let outcome =
                             overlay_backend::local_ai::start_strata(&root, &no_cancel, &|_| {});
                         let changed = {
                             let c = cfg_w.read();
-                            c.deep_lock || !c.same_local_route(&before)
+                            c.deep_lock || !same_model_selection(&c, &before)
                         };
                         if changed && outcome == overlay_backend::local_ai::StrataStart::Ready {
                             overlay_backend::local_ai::stop_strata();
@@ -1203,9 +1242,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // holds the GPU. The first boot on the built-in engine catches up.
             let update_active_engine = {
                 let c = cfg_w.read();
-                c.ai_provider == "local"
-                    && !c.deep_lock
-                    && overlay_backend::local_ai::is_managed_llama_config(&c)
+                wants_llama(&c)
             };
             if update_active_engine && overlay_backend::local_ai::should_check_engine_update(&root)
             {
@@ -1220,19 +1257,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 };
                 let update_choice = {
                     let c = cfg_w.read();
-                    (c.ai_provider == "local"
-                        && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_llama_config(&c))
-                    .then(|| {
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        )
-                    })
+                    wants_llama(&c).then(|| configured_llama(&c))
                 };
                 let mut checked_update = false;
                 if let Some(update_choice) = update_choice {
@@ -1251,9 +1276,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         Ok((outcome, started)) => {
                             let still_managed_llama = {
                                 let c = cfg_w.read();
-                                c.ai_provider == "local"
-                                    && !c.deep_lock
-                                    && overlay_backend::local_ai::is_managed_llama_config(&c)
+                                wants_llama(&c)
                             };
                             if !still_managed_llama {
                                 overlay_backend::local_ai::terminate_servers(started);
@@ -1286,24 +1309,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             let mut watchdog = WatchdogState::default();
             let mut strata_watchdog = WatchdogState::default();
             loop {
-                let (want_llama, choice) = {
-                    let c = cfg_w.read();
-                    (
-                        // A deep lock means the user WANTS :8080 empty — the
-                        // watchdog must not resurrect the server behind them.
-                        c.ai_provider == "local"
-                            && !c.deep_lock
-                            && overlay_backend::local_ai::is_managed_llama_config(&c),
-                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                            &c.ai_local_model,
-                            c.ai_local_quality,
-                            &c.ai_local_custom_gguf,
-                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                &c.ai_local_context,
-                            ),
-                        ),
-                    )
-                };
+                let want_llama = wants_llama(&cfg_w.read());
                 if want_llama {
                     if overlay_backend::local_ai::llama_reachable() {
                         // Alive (serving or cold-loading) — re-arm the fail cap
@@ -1333,21 +1339,20 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 // brought :8080 up between our probe and the lock,
                                 // or switched the local engine to Strata.
                                 let before = cfg_w.read().clone();
-                                let still_wanted = before.ai_provider == "local"
-                                    && !before.deep_lock
-                                    && overlay_backend::local_ai::is_managed_llama_config(&before);
+                                let still_wanted = wants_llama(&before);
                                 if still_wanted && !overlay_backend::local_ai::llama_reachable() {
                                     diag!(
                                         "local AI :8080 not answering — auto-(re)starting llama-server"
                                     );
-                                    let (outcome, started) =
-                                        overlay_backend::local_ai::ensure_llama_serving(
-                                            &root, choice,
+                                    let (outcome, started, serving) =
+                                        overlay_backend::local_ai::ensure_llama_serving_with_choice(
+                                            &root,
+                                            configured_llama(&before),
                                         );
                                     let attempt_now = std::time::Instant::now();
                                     let route_changed = {
                                         let c = cfg_w.read();
-                                        c.deep_lock || !c.same_local_route(&before)
+                                        c.deep_lock || !same_model_selection(&c, &before)
                                     };
                                     if route_changed {
                                         overlay_backend::local_ai::terminate_servers(started);
@@ -1367,22 +1372,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                                 }
                                                 let label = {
                                                     let mut c = cfg_w.write();
-                                                    if !c.deep_lock && c.same_local_route(&before) {
-                                                        if outcome
-                                                            == overlay_backend::local_ai::ModelSwitch::FallbackStarted
+                                                    if !c.deep_lock && same_model_selection(&c, &before) {
+                                                        if serving.as_ref().is_some_and(|model| sync_serving_model(&mut c, &root, model))
+                                                            && config::save(&c).is_err()
                                                         {
-                                                            c.ai_local_quality = false;
-                                                        }
-                                                        overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                                            &mut c,
-                                                            &root,
-                                                        );
-                                                        if let Err(e) =
-                                                            overlay_backend::config::save(&c)
-                                                        {
-                                                            eprintln!(
-                                                                "[overlay-host] local AI watchdog save failed: {e:#}"
-                                                            );
+                                                            eprintln!("[overlay-host] could not save the restarted model");
                                                         }
                                                     }
                                                     active_stack_label(&c)
@@ -1446,9 +1440,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 let want_strata = {
                     let c = cfg_w.read();
-                    c.ai_provider == "local"
-                        && !c.deep_lock
-                        && overlay_backend::local_ai::is_managed_strata_config(&c)
+                    wants_strata(&c)
                 };
                 if want_strata {
                     if overlay_backend::local_ai::strata_reachable() {
@@ -1467,9 +1459,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // Re-check under the lock: a Settings switch may have
                             // moved the local engine away from managed Strata meanwhile.
                             let before = cfg_w.read().clone();
-                            let still_wanted = before.ai_provider == "local"
-                                && !before.deep_lock
-                                && overlay_backend::local_ai::is_managed_strata_config(&before);
+                            let still_wanted = wants_strata(&before);
                             if still_wanted && !overlay_backend::local_ai::strata_reachable() {
                                 diag!("Strata :8090 not answering — restarting it");
                                 let no_cancel = std::sync::atomic::AtomicBool::new(false);
@@ -1480,7 +1470,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                 );
                                 let changed = {
                                     let c = cfg_w.read();
-                                    c.deep_lock || !c.same_local_route(&before)
+                                    c.deep_lock || !same_model_selection(&c, &before)
                                 };
                                 if changed
                                     && outcome == overlay_backend::local_ai::StrataStart::Ready
@@ -1509,7 +1499,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // v0.13.1 — the mic is LIVE (not muted) by default; the chip shows it lit.
     overlay.set_mic_active(true);
     overlay.set_mic_muted(false);
-    // Enabling continuous audio must not reserve the device for a startup probe.
+    // Use the normal session capture. A separate startup probe could reserve
+    // the device or trigger an unexpected macOS permission prompt.
     let system_enabled = std::env::var_os("SLINT_OVERLAY_NO_AUTO_SYS").is_none();
     slint_replay::runtime_state::lock(&slint_rt).system_muted = !system_enabled;
     overlay.set_sys_active(system_enabled);
@@ -1687,19 +1678,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ===== Session timer (Phase E3: real session start/stop) =====
-    //
-    // Clicking the timer chip now starts or stops the real audio +
-    // STT pipeline via slint_session::start_session/stop_session. On
-    // start failure (e.g. groq_api_key empty), the chip stays off and
-    // the diagnostic appears via the bridge's tile:error path
-    // (currently logged; UI toast comes in a follow-up).
-    //
-    // ── Pause / Resume (v0.22.0) — the bar chip next to the timer. Toggles
-    // SlintRuntime.paused (the flag the audio + transcript forwarders gate on),
-    // mirrors it into AppState for the timer-freeze, and flips the chip icon +
-    // status pill. The chip is only shown while a session runs, so this fires
-    // only mid-session. Resume keeps the SAME session (same recording + id).
+    // Pause keeps the same recording and meeting. Keyboard commands can also
+    // reach this action while the button is hidden. Startup errors appear on the bar.
     {
         let s = state.clone();
         let weak = overlay.as_weak();
@@ -2071,9 +2051,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     let tiles_for_poll = tiles.clone();
     let cfg_for_poll = cfg.clone();
     let weak_overlay_poll = overlay.as_weak();
-    // V5 — auto-tiles carry a COMPLETE answer (not a stream); to give them the
-    // same follow-up / 🔄 / 🎤 as F9 we seed the conversation here, which needs
-    // the bridge (conversations map), events, runtime, and tokio handle.
+    // Completed answers delivered through this queue need conversation history.
     let bridge_for_poll = bridge.clone();
     let events_for_poll = events.clone();
     let slint_rt_for_poll = slint_rt.clone();
@@ -2223,11 +2201,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             // new auto-tiles inherit the user's last slider setting.
             tile.set_body_opacity(cfg_for_poll.read().tile_body_opacity);
             wire_answer_close(&tile, &bridge_for_poll, &tiles_for_poll);
-            // V5 — auto-tiles (auto-detector / F3 reask / F6 manual) carry a
-            // COMPLETE answer, not a stream, so seed the conversation manually
-            // so follow-up + 🔄 + 🎤 work exactly like F9. Only AI-answer kinds
-            // get a dialog — KB / snippet / translate / reload aren't
-            // conversational, and Vision goes through launch_vision_for_bgra.
+            // Streaming tiles build their own history. Seed only completed
+            // conversational answers here, leaving static cards without a dialog.
             let is_conversational = matches!(
                 req.kind,
                 TileKind::Ai
@@ -3227,11 +3202,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ===== Close all tiles (#110) =====
-    // User: "не хватает кнопки закрыть все тайлы когда их много". Bulk-close
-    // every open tile window in one click. Resets the spawn counter to 0,
-    // which also hides the bar's "close all" chip again (it's gated on
-    // tiles-spawned > 0).
+    // Close all is visible while at least one tile is open.
     {
         let tiles_ref = tiles.clone();
         let s = state.clone();
@@ -3466,7 +3437,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
             // An explicit managed-local deep lock takes precedence over all
             // transcript/config preconditions; the placeholder already says
-            // that the local AI is unloaded. Empty transcript keeps its prior
+            // that local AI is locked. Empty transcript keeps its prior
             // hint for cloud and external providers.
             if deep_locked || !has_tx {
                 if let Some(t) = weak_for_ai.upgrade() {
@@ -3805,12 +3776,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // ===== Aggressive auto-tile toggle =====
-    // Phase E6 v10 — surface backend's cfg.auto_tile_every_line as a
-    // bar-level switch. Reads current value into chip state at startup,
-    // then toggles on click + persists to config.json. The backend
-    // detector pipeline in slint_session already honours this flag
-    // (every_line=true → MAX_TILES_PER_MIN_AGGRESSIVE=20).
+    // The session detector applies its own per-minute limit in either mode.
     {
         let cfg_for_agg = cfg.clone();
         let weak_for_agg = overlay.as_weak();
@@ -3832,19 +3798,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // 🔒 Lock tiles (listening mode) + DEEP LOCK (v0.37, managed-local only).
-    // The bar lock chip mirrors config.suppress_tiles — the SAME field the
-    // Settings "listening mode" checkbox and slint_session::maybe_spawn_auto_tile
-    // read, so toggling here suppresses/resumes auto AI tiles live (no restart,
-    // no extra flag). The chip trembles while active so their absence reads as
-    // deliberate.
-    //
-    // For the app-managed llama-server the SAME chip is three-state (see
-    // overlay_backend::deep_lock): listening mode -> deep lock (unload the
-    // app-owned :8080 server owner-aware to free RAM/VRAM) -> the next click
-    // starts the selected model back up and only a CONFIRMED ready releases
-    // the lock. Cloud / external Ollama keep the legacy two-state toggle —
-    // external processes are never stopped.
+    // The menu selects a mode directly. Deep lock blocks requests and stops
+    // app-owned models only. Unlock waits for confirmed readiness.
     {
         // The menu must be its own native window: PopupWindow is clipped by the
         // intentionally 64px-high overlay bar on winit/Win32.
@@ -4284,86 +4239,28 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         refresh_lock_chip(&o, &cfg_for_lock);
                     }
                 }
-                LockAction::ToggleSuppress => {
-                    let new_state = {
-                        let mut c = cfg_for_lock.write();
-                        c.suppress_tiles = false;
-                        let _ = overlay_backend::config::save(&c);
-                        c.suppress_tiles
+                LockAction::ToggleSuppress | LockAction::EnableListening | LockAction::ReleaseStaleLock => {
+                    let mode = if requested == LockMode::Normal {
+                        LockMode::Normal
+                    } else {
+                        // External providers can listen but cannot be unloaded.
+                        LockMode::Listening
                     };
-                    eprintln!("[overlay-host] suppress-tiles (listening mode) -> {new_state}");
+                    let saved = save_lock_mode(&mut cfg_for_lock.write(), mode, config::save);
+                    if saved && action == LockAction::ReleaseStaleLock {
+                        overlay_backend::deep_lock::set_deep_lock_active(false);
+                    }
                     if let Some(o) = weak_for_lock.upgrade() {
                         refresh_lock_chip(&o, &cfg_for_lock);
                         let ru = cfg_for_lock.read().ui_is_ru();
-                        o.set_status_text(SharedString::from(
-                            overlay_backend::deep_lock::status_text(
-                                ru,
-                                if new_state {
-                                    LockStatus::ListeningOn
-                                } else {
-                                    LockStatus::ListeningOff
-                                },
-                            ),
-                        ));
-                    }
-                }
-                LockAction::ReleaseStaleLock => {
-                    let new_state = requested != LockMode::Normal;
-                    let saved = {
-                        let mut c = cfg_for_lock.write();
-                        let previous_suppress_tiles = c.suppress_tiles;
-                        c.deep_lock = false;
-                        c.suppress_tiles = new_state;
-                        match overlay_backend::config::save(&c) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                c.deep_lock = true;
-                                c.suppress_tiles = previous_suppress_tiles;
-                                eprintln!(
-                                    "[overlay-host] stale deep lock release save failed; lock kept: {e:#}"
-                                );
-                                false
-                            }
-                        }
-                    };
-                    if !saved {
-                        if let Some(o) = weak_for_lock.upgrade() {
-                            refresh_lock_chip(&o, &cfg_for_lock);
-                        }
-                        return;
-                    }
-                    overlay_backend::deep_lock::set_deep_lock_active(false);
-                    eprintln!(
-                        "[overlay-host] stale deep lock released (endpoint is not app-managed)"
-                    );
-                    if let Some(o) = weak_for_lock.upgrade() {
-                        refresh_lock_chip(&o, &cfg_for_lock);
-                        let ru = cfg_for_lock.read().ui_is_ru();
-                        o.set_status_text(SharedString::from(
-                            overlay_backend::deep_lock::status_text(
-                                ru,
-                                if new_state {
-                                    LockStatus::ListeningOn
-                                } else {
-                                    LockStatus::ListeningOff
-                                },
-                            ),
-                        ));
-                    }
-                }
-                LockAction::EnableListening => {
-                    {
-                        let mut c = cfg_for_lock.write();
-                        c.suppress_tiles = true;
-                        let _ = overlay_backend::config::save(&c);
-                    }
-                    eprintln!("[overlay-host] listening mode on (one more click deep-locks)");
-                    if let Some(o) = weak_for_lock.upgrade() {
-                        refresh_lock_chip(&o, &cfg_for_lock);
-                        let ru = cfg_for_lock.read().ui_is_ru();
-                        o.set_status_text(SharedString::from(
-                            overlay_backend::deep_lock::status_text(ru, LockStatus::ListeningOn),
-                        ));
+                        let status = if !saved {
+                            lock_save_error(ru)
+                        } else if mode == LockMode::Listening {
+                            overlay_backend::deep_lock::status_text(ru, LockStatus::ListeningOn)
+                        } else {
+                            overlay_backend::deep_lock::status_text(ru, LockStatus::ListeningOff)
+                        };
+                        o.set_status_text(SharedString::from(status));
                     }
                 }
                 LockAction::EnterDeepLock => {
@@ -4378,37 +4275,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     {
                         return;
                     }
-                    // RECORD the lock before the lifecycle lock so a racing
-                    // boot/watchdog sees it; the runtime guard flips right away
-                    // so managed requests fail instead of hitting a dying server.
-                    let saved = {
-                        let mut c = cfg_for_lock.write();
-                        c.deep_lock = true;
-                        c.suppress_tiles = true;
-                        match overlay_backend::config::save(&c) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                // Listening mode was already on. If the durable
-                                // lock cannot be recorded, do not unload the
-                                // server and leave the two states consistent.
-                                c.deep_lock = false;
-                                eprintln!(
-                                    "[overlay-host] deep lock save failed; server left running: {e:#}"
-                                );
-                                false
-                            }
-                        }
-                    };
-                    if !saved {
+                    // Record the lock before the worker waits for a concurrent launch.
+                    if !save_lock_mode(&mut cfg_for_lock.write(), LockMode::Deep, config::save) {
                         busy_for_lock.store(false, std::sync::atomic::Ordering::Release);
                         if let Some(o) = weak_for_lock.upgrade() {
                             refresh_lock_chip(&o, &cfg_for_lock);
+                            o.set_status_text(lock_save_error(cfg_for_lock.read().ui_is_ru()).into());
                         }
                         return;
                     }
                     overlay_backend::deep_lock::set_deep_lock_active(true);
                     eprintln!(
-                        "[overlay-host] deep lock engaged — unloading the managed llama-server"
+                        "[overlay-host] deep lock engaged"
                     );
                     if let Some(o) = weak_for_lock.upgrade() {
                         refresh_lock_chip(&o, &cfg_for_lock);
@@ -4419,6 +4297,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     }
                     let state_stop = state_for_lock.clone();
                     let cfg_stop = cfg_for_lock.clone();
+                    let locked_route = cfg_stop.read().clone();
                     let weak_stop = weak_for_lock.clone();
                     let busy_stop = busy_for_lock.clone();
                     std::thread::spawn(move || {
@@ -4434,9 +4313,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             // Stop ONLY a llama-server that Suflyor itself owns
                             // (verified PID + creation time) when managed llama is active.
                             // External servers and Whisper :8081 stay untouched.
-                            let stop_managed_llama = overlay_backend::local_ai::is_managed_llama_config(
-                                &cfg_stop.read(),
-                            );
+                            let stop_managed_llama = overlay_backend::local_ai::is_managed_llama_config(&locked_route);
                             if stop_managed_llama
                                 && !overlay_backend::local_ai::stop_owned_llama_only(&root)
                             {
@@ -4458,9 +4335,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             .unwrap_or_else(|p| p.into_inner())
                             .local_ai_servers
                             .retain_mut(|c| !matches!(c.try_wait(), Ok(Some(_))));
-                        let ru = cfg_stop.read().ui_is_ru();
                         busy_stop.store(false, std::sync::atomic::Ordering::Release);
                         let _ = slint::invoke_from_event_loop(move || {
+                            let c = cfg_stop.read();
+                            if !c.deep_lock || !c.same_local_route(&locked_route) {
+                                return;
+                            }
+                            let ru = c.ui_is_ru();
+                            drop(c);
                             if let Some(o) = weak_stop.upgrade() {
                                 o.set_status_text(SharedString::from(
                                     overlay_backend::deep_lock::status_text(
@@ -4581,10 +4463,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         };
                         let lifecycle_guard =
                             overlay_backend::local_ai::blocking_acquire_lifecycle(&lifecycle_lock);
+                        let mut serving_llama = None;
                         let (catalog_engine, started_owned_strata, outcome, started) =
                             if let Some(_guard) = lifecycle_guard.as_ref() {
                                 let snap = cfg_unlock.read().clone();
-                                if !snap.deep_lock || !snap.same_local_route(&before) {
+                                if !snap.deep_lock || !same_model_selection(&snap, &before) {
                                     (
                                         false,
                                         false,
@@ -4662,19 +4545,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                         &mut repair_probe,
                                         &root,
                                     );
-                                    let choice =
-                                        overlay_backend::local_ai::ManagedLlamaChoice::from_config(
-                                            &repair_probe.ai_local_model,
-                                            repair_probe.ai_local_quality,
-                                            &repair_probe.ai_local_custom_gguf,
-                                            overlay_backend::local_ai::LocalContextPreset::from_config(
-                                                &repair_probe.ai_local_context,
-                                            ),
-                                        );
-                                    let (res, children) =
-                                        overlay_backend::local_ai::restart_llama_server_for_unlock(
-                                            &root, choice,
-                                        );
+                                    let (res, children, serving) = overlay_backend::local_ai::restart_llama_with_choice(
+                                        &root, configured_llama(&repair_probe), false, true,
+                                    );
+                                    serving_llama = serving;
                                     (false, false, res, children)
                                 } else {
                                     (
@@ -4700,18 +4574,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         // stop every just-started server and keep the lock intact.
                         let ready = if success {
                             let mut c = cfg_unlock.write();
-                            if !c.deep_lock || !c.same_local_route(&before) {
+                            if !c.deep_lock || !same_model_selection(&c, &before) {
                                 None
                             } else {
                                 let mut next = c.clone();
-                                if overlay_backend::local_ai::is_managed_llama_config(&next) {
-                                    let _ = overlay_backend::local_ai::repair_managed_model_state(
-                                        &mut next, &root,
-                                    );
+                                if let Some(serving) = &serving_llama {
+                                    sync_serving_model(&mut next, &root, serving);
                                 }
-                                overlay_backend::local_ai::repair_managed_model_state_after_verification(
-                                    &mut next, &root,
-                                );
                                 next.deep_lock = false;
                                 next.suppress_tiles = target_listening;
                                 match overlay_backend::config::save(&next) {
@@ -5275,12 +5144,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         &overlay_backend::local_ai::default_root(),
         local_ai_servers,
     );
-    // Tokio MT-runtime drop cancels spawned tasks at their next .await
-    // (NOT graceful — they don't get to finish their HTTP response).
-    // shutdown_timeout gives in-flight tasks a budgeted window to wrap
-    // up; UI still exits promptly if they take too long. Comment fix
-    // per review-agent finding 2026-05-27 (previous comment claimed
-    // unconditional graceful drop, which is wrong).
+    // Async tasks are cancelled at a yield point. Bound the wait for runtime
+    // threads, including blocking work that cannot be interrupted.
     tokio_rt.shutdown_timeout(Duration::from_secs(2));
     result
 }
@@ -5337,6 +5202,90 @@ fn stop_session_and_maybe_debrief(
 mod mic_guard_tests {
     #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)] // test asserts
     use super::try_acquire_mic;
+
+    #[test]
+    fn installed_local_servers_are_not_selected_by_cloud_or_external_routes() {
+        let mut c = super::config::Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+            ai_local_ownership: super::config::LocalServerOwnership::Managed,
+            ..Default::default()
+        };
+        for port in [8080, 8090] {
+            c.ai_local_base_url = format!("http://127.0.0.1:{port}/v1");
+            c.ai_provider = "local".into();
+            c.ai_local_ownership = super::config::LocalServerOwnership::Managed;
+            assert_eq!(
+                (super::wants_llama(&c), super::wants_strata(&c)),
+                (port == 8080, port == 8090)
+            );
+            c.deep_lock = true;
+            assert!(!super::wants_llama(&c) && !super::wants_strata(&c));
+            c.deep_lock = false;
+            c.ai_provider = "cloud".into();
+            assert!(!super::wants_llama(&c) && !super::wants_strata(&c));
+            c.ai_provider = "local".into();
+            c.ai_local_ownership = super::config::LocalServerOwnership::External;
+            assert!(!super::wants_llama(&c) && !super::wants_strata(&c));
+        }
+    }
+
+    #[test]
+    fn lock_mode_changes_both_flags_only_after_a_successful_save() {
+        use overlay_backend::deep_lock::LockMode;
+        for mode in [LockMode::Normal, LockMode::Listening, LockMode::Deep] {
+            for (deep_lock, suppress_tiles) in [(false, false), (false, true), (true, true)] {
+                let mut cfg = super::config::Config {
+                    deep_lock,
+                    suppress_tiles,
+                    ..Default::default()
+                };
+                assert!(!super::save_lock_mode(&mut cfg, mode, |_| anyhow::bail!(
+                    "test failure"
+                )));
+                assert_eq!(
+                    (cfg.deep_lock, cfg.suppress_tiles),
+                    (deep_lock, suppress_tiles)
+                );
+                assert!(super::save_lock_mode(&mut cfg, mode, |next| {
+                    assert_eq!(next.deep_lock, mode == LockMode::Deep);
+                    assert_eq!(next.suppress_tiles, mode != LockMode::Normal);
+                    Ok(())
+                }));
+                assert_eq!(
+                    (cfg.deep_lock, cfg.suppress_tiles),
+                    (mode == LockMode::Deep, mode != LockMode::Normal)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_ready_fallback_replaces_the_primary_and_custom_selection() {
+        use overlay_backend::local_ai::{LocalContextPreset, ManagedLlamaChoice, ManagedModel};
+        let fallback =
+            ManagedLlamaChoice::for_model(ManagedModel::Fallback12B, LocalContextPreset::Auto);
+        for custom in ["", "custom.gguf"] {
+            let mut cfg = super::config::Config {
+                ai_provider: "local".into(),
+                ai_local_model: ManagedModel::Primary26B.file_name().into(),
+                ai_local_quality: true,
+                ai_local_custom_gguf: custom.into(),
+                ..Default::default()
+            };
+            let before = cfg.clone();
+            assert!(super::sync_serving_model(
+                &mut cfg,
+                std::path::Path::new("nonexistent-test-root"),
+                &fallback
+            ));
+            assert_eq!(super::configured_llama(&cfg), fallback);
+            assert!(!cfg.ai_local_quality);
+            assert!(cfg.ai_local_custom_gguf.is_empty());
+            assert!(!super::same_model_selection(&cfg, &before));
+            assert!(super::active_stack_label(&cfg).contains("12B"));
+        }
+    }
 
     #[test]
     fn a_missing_summary_source_never_borrows_the_next_meeting() {

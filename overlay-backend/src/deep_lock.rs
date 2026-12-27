@@ -205,34 +205,13 @@ pub fn next_lock_action(
 /// the discoverable per-state copy. No hidden gestures.
 #[must_use]
 pub fn state_hint(ru: bool, managed: bool, suppress_tiles: bool, deep_lock: bool) -> &'static str {
-    if !managed {
-        return match (ru, suppress_tiles) {
-            (true, false) => "Блокировка тайлов — режим прослушивания (без всплывающих окон)",
-            (true, true) => "Режим прослушивания включён — нажмите, чтобы снять блокировку",
-            (false, false) => "Lock tiles — stop pop-ups (listening mode)",
-            (false, true) => "Listening mode on — press to unlock",
-        };
-    }
-    match (ru, deep_lock, suppress_tiles) {
-        (_, true, _) => {
-            if ru {
-                "Глубокая блокировка: локальный AI выгружен. Нажмите, чтобы запустить модель и снять блокировку"
-            } else {
-                "Deep lock: local AI is unloaded. Press to start the model and unlock"
-            }
-        }
-        (true, false, true) => {
-            "Режим прослушивания включён. Нажмите ещё раз для глубокой блокировки (локальный AI будет выгружен)"
-        }
-        (false, false, true) => {
-            "Listening mode on. Press again to deep-lock (the local AI will be unloaded)"
-        }
-        (true, false, false) => {
-            "Блокировка тайлов: первое нажатие — режим прослушивания, второе — глубокая блокировка с выгрузкой локального AI"
-        }
-        (false, false, false) => {
-            "Lock tiles: first press enables listening mode, second press deep-locks and unloads the local AI"
-        }
+    match (ru, managed && deep_lock, suppress_tiles) {
+        (true, true, _) => "Локальный AI заблокирован. Выберите режим, чтобы возобновить ответы",
+        (false, true, _) => "Local AI is locked. Choose a mode to resume answers",
+        (true, false, true) => "Режим прослушивания включён. Выбрать режим подсказок",
+        (false, false, true) => "Listening mode is on. Choose a suggestion mode",
+        (true, false, false) => "Автоматические подсказки включены. Выбрать режим подсказок",
+        (false, false, false) => "Automatic suggestions are on. Choose a suggestion mode",
     }
 }
 
@@ -255,10 +234,10 @@ pub fn status_text(ru: bool, status: LockStatus) -> &'static str {
         (false, LockStatus::ListeningOn) => "listening",
         (true, LockStatus::ListeningOff) => "разблокировано",
         (false, LockStatus::ListeningOff) => "unlocked",
-        (true, LockStatus::Unloading) => "выгрузка AI…",
-        (false, LockStatus::Unloading) => "unloading AI…",
-        (true, LockStatus::Unloaded) => "AI выгружен",
-        (false, LockStatus::Unloaded) => "AI unloaded",
+        (true, LockStatus::Unloading) => "блокировка AI…",
+        (false, LockStatus::Unloading) => "locking AI…",
+        (true, LockStatus::Unloaded) => "AI заблокирован",
+        (false, LockStatus::Unloaded) => "AI locked",
         (true, LockStatus::Unlocking) => "запуск модели…",
         (false, LockStatus::Unlocking) => "starting model…",
         (true, LockStatus::UnlockReady) => "AI готов",
@@ -478,6 +457,12 @@ mod tests {
         let hint_deep = state_hint(true, true, true, true);
         assert_ne!(hint_unlocked, hint_listening);
         assert_ne!(hint_listening, hint_deep);
+        // An externally started Strata can remain alive during deep lock.
+        for ru in [true, false] {
+            let word = if ru { "выгруж" } else { "unload" };
+            assert!(!state_hint(ru, true, true, true).contains(word));
+            assert!(!status_text(ru, LockStatus::Unloaded).contains(word));
+        }
         assert!(!hint_unlocked.is_empty());
         for ru in [true, false] {
             assert!(!state_hint(ru, false, false, false).is_empty());
