@@ -4203,7 +4203,7 @@ fn pick_llama_linux_with_cuda(
 
 /// Parse the CUDA version from a whisper cuBLAS asset name, e.g.
 /// `whisper-cublas-12.4.0-bin-x64.zip` -> `(12, 4, 0)`.
-#[cfg(any(not(target_os = "linux"), test))]
+#[cfg(any(not(any(target_os = "linux", target_os = "macos")), test))]
 fn whisper_cublas_version_of(name: &str) -> Option<(u32, u32, u32)> {
     // Old name "whisper-cublas-12.4.0-bin-x64.zip"; since October 2026
     // "whisper-bin-win-cuda-12.4.0-x64.zip". Both are x64 builds with the CUDA
