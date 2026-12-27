@@ -7,6 +7,7 @@ use super::{
     SharedSlintRuntime, SharedString, SlintUiBridge, TileKind, TileSpec, TileWindow, TileWindows,
     VecModel,
 };
+use overlay_backend::events::TileScope;
 use overlay_backend::semantic_engine::OpenTileSummary;
 use slint_replay::runtime_state::lock;
 
@@ -577,7 +578,7 @@ pub(crate) struct OverlayBarBridge {
     pub(crate) spawn_tx: tokio_mpsc::UnboundedSender<SpawnTileRequest>,
     pub(crate) tile_seq: AtomicU64,
     pub(crate) spawn_generation: AtomicU64,
-    pub(crate) auto_requests: Arc<std::sync::Mutex<std::collections::HashMap<String, i32>>>,
+    pub(crate) auto_requests: Arc<std::sync::Mutex<std::collections::HashMap<String, AutoRequest>>>,
     pub(crate) transcript_preview: Arc<TranscriptPreview>,
     /// Phase E6 v11 — count of in-flight AI streams (auto-tiles run
     /// in parallel even though F9 is exclusive). Bar's ai-streaming
@@ -596,8 +597,9 @@ pub(crate) struct OverlayBarBridge {
 pub(crate) fn completed_tile_body(
     kind: TileKind,
     original: &str,
+    fast: bool,
 ) -> (std::borrow::Cow<'_, str>, Vec<String>) {
-    if kind == TileKind::Auto {
+    if kind == TileKind::Auto && fast {
         let (shown, terms) = overlay_backend::runtime::split_fast_answer(original);
         (std::borrow::Cow::Owned(shown), terms)
     } else {
@@ -836,6 +838,17 @@ thread_local! {
 /// Most early answers kept for tiles not created yet.
 const AUTO_STREAM_EARLY_MAX: usize = 8;
 
+pub(crate) struct AutoRequest {
+    tile_id: i32,
+    scope: Option<TileScope>,
+}
+
+impl AutoRequest {
+    fn is_current(&self) -> bool {
+        self.scope.as_ref().is_none_or(TileScope::is_current)
+    }
+}
+
 /// Tile-spawn request sent from the bridge (any thread) to the UI
 /// poll-Timer running on the Slint main thread. Carries everything
 /// needed to construct a TileWindow + render the markdown body.
@@ -843,7 +856,7 @@ pub(crate) struct SpawnTileRequest {
     pub(crate) label: String,
     pub(crate) tile_id: i32,
     generation: u64,
-    session: Option<tokio::sync::watch::Receiver<()>>,
+    pub(super) scope: Option<TileScope>,
     /// New tile, or the end of a streaming auto tile with this label.
     pub(crate) action: SpawnAction,
     pub(crate) spec: TileSpec,
@@ -853,11 +866,11 @@ pub(crate) struct SpawnTileRequest {
 
 impl SpawnTileRequest {
     pub(super) fn is_current(&self, generation: u64) -> bool {
-        self.generation == generation
-            && self
-                .session
-                .as_ref()
-                .is_none_or(|scope| matches!(scope.has_changed(), Ok(false)))
+        self.generation == generation && self.scope.as_ref().is_none_or(TileScope::is_current)
+    }
+
+    pub(super) fn fast_auto(&self) -> bool {
+        self.kind == TileKind::Auto && self.scope.as_ref().is_some_and(|scope| scope.fast)
     }
 }
 
@@ -865,13 +878,13 @@ impl SpawnTileRequest {
 /// meeting alive only as receivers, so Stop or Close all can discard a queued tile.
 struct ManualEvents {
     bridge: Arc<OverlayBarBridge>,
-    session: tokio::sync::watch::Receiver<()>,
+    scope: TileScope,
     generation: u64,
 }
 
 impl RuntimeEvents for ManualEvents {
     fn emit(&self, channel: &str, payload: serde_json::Value) {
-        if matches!(self.session.has_changed(), Ok(false)) {
+        if self.scope.is_current() {
             self.bridge.forward_event(channel.to_string(), payload);
         }
     }
@@ -883,7 +896,13 @@ impl RuntimeEvents for ManualEvents {
         stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
-        self.bridge.enqueue_tile(spec, stealth, kind, Some(self))
+        self.bridge.enqueue_tile(
+            spec,
+            stealth,
+            kind,
+            Some(self.generation),
+            Some(self.scope.clone()),
+        )
     }
 }
 
@@ -894,7 +913,10 @@ impl OverlayBarBridge {
     ) -> Arc<dyn RuntimeEvents> {
         Arc::new(ManualEvents {
             bridge: self.clone(),
-            session,
+            scope: TileScope {
+                session,
+                fast: false,
+            },
             generation: self.spawn_generation.load(Ordering::SeqCst),
         })
     }
@@ -911,7 +933,7 @@ impl OverlayBarBridge {
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .retain(|_, owner| *owner != id);
+            .retain(|_, owner| owner.tile_id != id);
         AUTO_STREAM_TILES.with(|m| {
             m.borrow_mut()
                 .retain(|_, weak| weak.upgrade().is_some_and(|t| t.get_tile_id() != id))
@@ -1007,18 +1029,23 @@ impl OverlayBarBridge {
         };
         let requests = self.auto_requests.clone();
         let _ = slint::invoke_from_event_loop(move || {
-            if !requests
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .contains_key(&label)
-            {
-                return;
-            }
+            let fast = {
+                let requests = requests.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(request) = requests.get(&label).filter(|request| request.is_current())
+                else {
+                    return;
+                };
+                request.scope.as_ref().is_some_and(|scope| scope.fast)
+            };
+            let text = if fast {
+                overlay_backend::runtime::streaming_answer_text(&text).to_owned()
+            } else {
+                text
+            };
             let tile = AUTO_STREAM_TILES.with(|m| m.borrow().get(&label).map(slint::Weak::upgrade));
             match tile {
                 Some(Some(t)) => {
-                    let shown = overlay_backend::runtime::streaming_answer_text(&text);
-                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(shown))));
+                    t.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&text))));
                 }
                 // Closed by the user: nothing to draw.
                 Some(None) => {}
@@ -1059,18 +1086,18 @@ impl OverlayBarBridge {
             })
             .unwrap_or_default();
         let label = text("label");
-        let (tile_id, generation) = {
-            let requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(tile_id) = requests.get(&label).copied() else {
+        let (owner, generation) = {
+            let mut requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(owner) = requests.remove(&label) else {
                 return;
             };
-            (tile_id, self.spawn_generation.load(Ordering::SeqCst))
+            (owner, self.spawn_generation.load(Ordering::SeqCst))
         };
         let req = SpawnTileRequest {
             label,
-            tile_id,
+            tile_id: owner.tile_id,
             generation,
-            session: None,
+            scope: owner.scope,
             action,
             spec: TileSpec {
                 question: text("question"),
@@ -1170,7 +1197,8 @@ impl SlintUiBridge for OverlayBarBridge {
         self.auto_requests
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .contains_key(label)
+            .get(label)
+            .is_some_and(AutoRequest::is_current)
     }
 
     fn forward_event(&self, channel: String, payload: serde_json::Value) {
@@ -1280,7 +1308,18 @@ impl SlintUiBridge for OverlayBarBridge {
         stealth: bool,
         kind: TileKind,
     ) -> Result<String, String> {
-        self.enqueue_tile(spec, stealth, kind, None)
+        self.enqueue_tile(spec, stealth, kind, None, None)
+    }
+
+    fn schedule_session_tile(
+        &self,
+        spec: TileSpec,
+        _monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        self.enqueue_tile(spec, stealth, kind, None, Some(scope))
     }
 }
 
@@ -1290,18 +1329,28 @@ impl OverlayBarBridge {
         spec: TileSpec,
         stealth: bool,
         kind: TileKind,
-        manual: Option<&ManualEvents>,
+        generation: Option<u64>,
+        scope: Option<TileScope>,
     ) -> Result<String, String> {
+        if scope.as_ref().is_some_and(|s| !s.is_current()) {
+            return Err("meeting has ended".into());
+        }
         let n = self.tile_seq.fetch_add(1, Ordering::Relaxed);
         let label = format!("slint-tile-{n}");
         let tile_id = super::next_tile_id();
-        let generation = if let Some(owner) = manual {
-            owner.generation
+        let generation = if let Some(generation) = generation {
+            generation
         } else {
             let mut requests = self.auto_requests.lock().unwrap_or_else(|p| p.into_inner());
             let generation = self.spawn_generation.load(Ordering::SeqCst);
             if spec.source == slint_replay::slint_session::AUTO_TILE_STREAM_SOURCE {
-                requests.insert(label.clone(), tile_id);
+                requests.insert(
+                    label.clone(),
+                    AutoRequest {
+                        tile_id,
+                        scope: scope.clone(),
+                    },
+                );
             }
             generation
         };
@@ -1309,7 +1358,7 @@ impl OverlayBarBridge {
             label: label.clone(),
             tile_id,
             generation,
-            session: manual.map(|owner| owner.session.clone()),
+            scope,
             action: SpawnAction::New,
             spec,
             stealth,
@@ -1384,7 +1433,10 @@ mod tests {
             label: "f6".into(),
             tile_id: 5,
             generation: 7,
-            session: Some(state.session_request_scope()),
+            scope: Some(TileScope {
+                session: state.session_request_scope(),
+                fast: false,
+            }),
             action: SpawnAction::New,
             spec: TileSpec::default(),
             stealth: true,
@@ -1392,9 +1444,53 @@ mod tests {
         };
         assert!(request.is_current(7));
         assert!(!request.is_current(8));
-        state.cancel_session_requests();
+        state.begin_stop();
+        assert!(state.capture_stopping);
+        assert!(!request.is_current(7));
         let _new_session = state.session_request_scope();
         assert!(!request.is_current(7));
+    }
+
+    #[test]
+    fn queued_auto_fill_keeps_its_format_and_expires_with_its_stream() {
+        let mut state = slint_replay::runtime_state::SlintRuntime::default();
+        let original = TileScope {
+            session: state.session_request_scope(),
+            fast: true,
+        };
+        let stream = AutoRequest {
+            tile_id: 41,
+            scope: Some(original.clone()),
+        };
+        let fill = SpawnTileRequest {
+            label: "auto".into(),
+            tile_id: stream.tile_id,
+            generation: 1,
+            scope: Some(original),
+            action: SpawnAction::Fill,
+            spec: TileSpec {
+                answer: "Short.\nTerms: DDL".into(),
+                ..TileSpec::default()
+            },
+            stealth: true,
+            kind: TileKind::Auto,
+        };
+        assert!(stream.is_current());
+        assert!(fill.is_current(1));
+        assert!(fill.fast_auto());
+        assert_eq!(
+            completed_tile_body(fill.kind, &fill.spec.answer, fill.fast_auto()).0,
+            "Short."
+        );
+        state.begin_stop();
+        assert!(!stream.is_current());
+        assert!(!fill.is_current(1));
+        let next = TileScope {
+            session: state.session_request_scope(),
+            fast: false,
+        };
+        assert!(next.is_current());
+        assert!(!fill.is_current(1));
     }
 
     #[test]
@@ -1454,11 +1550,16 @@ mod tests {
     #[test]
     fn completed_auto_tile_separates_terms_from_the_visible_answer() {
         let original = "Answer.\r\n**Terms:** etcd, Raft\r\n".to_string();
-        let (shown, terms) = completed_tile_body(TileKind::Auto, &original);
+        let (shown, terms) = completed_tile_body(TileKind::Auto, &original, true);
         assert_eq!(shown.into_owned(), "Answer.");
         assert_eq!(terms, ["etcd", "Raft"]);
-        for kind in [TileKind::Manual, TileKind::Summary, TileKind::Snippet] {
-            let (shown, terms) = completed_tile_body(kind, &original);
+        for (kind, fast) in [
+            (TileKind::Auto, false),
+            (TileKind::Manual, true),
+            (TileKind::Summary, true),
+            (TileKind::Snippet, true),
+        ] {
+            let (shown, terms) = completed_tile_body(kind, &original, fast);
             assert_eq!(shown, "Answer.\r\n**Terms:** etcd, Raft\r\n");
             assert!(terms.is_empty());
         }

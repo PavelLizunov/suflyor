@@ -128,7 +128,7 @@ async fn stream_auto_tile_answer(
 ) -> Result<(String, String)> {
     let mut attempt = 1;
     loop {
-        if lock(rt).session_gen != session_gen
+        if !lock(rt).accepts_request(session_gen)
             || label.is_some_and(|label| !events.tile_request_open(label))
         {
             return Ok((String::new(), "cancelled".into()));
@@ -159,7 +159,7 @@ async fn stream_auto_tile_answer(
             let next = match tokio::time::timeout(AUTO_TILE_STREAM_PUSH * 5, frames.recv()).await {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
-                    if lock(rt).session_gen != session_gen {
+                    if !lock(rt).accepts_request(session_gen) {
                         break Ok("cancelled".to_string());
                     }
                     if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
@@ -171,7 +171,7 @@ async fn stream_auto_tile_answer(
                     continue;
                 }
                 Ok(None) => None,
-                Err(_) if lock(rt).session_gen != session_gen => {
+                Err(_) if !lock(rt).accepts_request(session_gen) => {
                     break Ok("cancelled".to_string());
                 }
                 Err(_) => continue,
@@ -179,7 +179,7 @@ async fn stream_auto_tile_answer(
             match next {
                 Some(ai::AiEvent::Delta { text }) => {
                     answer.push_str(&text);
-                    if lock(rt).session_gen != session_gen {
+                    if !lock(rt).accepts_request(session_gen) {
                         break Ok("cancelled".to_string());
                     }
                 }
@@ -218,7 +218,7 @@ async fn stream_auto_tile_answer(
                 let retry = answer.is_empty()
                     && attempt < AUTO_TILE_AI_ATTEMPTS
                     && !ai::is_permanent_ai_error(&message)
-                    && lock(rt).session_gen == session_gen
+                    && lock(rt).accepts_request(session_gen)
                     && label.is_none_or(|label| events.tile_request_open(label));
                 if !retry {
                     return Err(anyhow::anyhow!(message));
@@ -1389,19 +1389,15 @@ fn admit_question(state: &mut SlintRuntime, key: &str, now: Instant, cap: usize)
     Admission::Accepted
 }
 
-/// Phase E4 — Slint-side auto-tile detector + AI ask pipeline.
-///
-/// Faithful port of src-tauri's `maybe_spawn_tile` (deferred from
-/// Phase B2 ports #7/#8 as binary-specific orchestrator). Same
-/// guardrails: cfg-disable / no-bearer bail, detector trigger,
-/// dedup, rate-limit, QA cache, AI ask, tile spawn.
-///
-/// Differences from src-tauri version:
-/// - Spawns the tile via `events.spawn_tile_full` (trait) instead of
-///   direct `tile::spawn_tile_with_stealth`. Adapter routes to the
-///   Slint binary's `SpawnTileRequest` channel + poll Timer.
-/// - Managed MLX auto-tiles use the backend prompt builder's bounded embedded-KB
-///   grounding; standard non-MLX prompts preserve the original behavior.
+fn visible_auto_answer(answer: &str, fast: bool) -> std::borrow::Cow<'_, str> {
+    if fast {
+        std::borrow::Cow::Owned(backend_runtime::split_fast_answer(answer).0)
+    } else {
+        std::borrow::Cow::Borrowed(answer)
+    }
+}
+
+/// Reject stale work both here and at the host's asynchronous display queue.
 async fn maybe_spawn_auto_tile(
     events: Arc<dyn RuntimeEvents>,
     cfg: SharedConfig,
@@ -1571,13 +1567,27 @@ async fn maybe_spawn_auto_tile(
         s.qa_cache.get(&cache_key).map(|(a, _)| a.clone())
     };
 
+    let tile_scope = {
+        let mut state = lock(&rt);
+        if !state.accepts_request(session_gen) {
+            return;
+        }
+        overlay_backend::events::TileScope {
+            session: state.session_request_scope(),
+            fast,
+        }
+    };
+    let spawn = |spec, monitor, kind| {
+        events.spawn_session_tile(spec, monitor, stealth, kind, tile_scope.clone())
+    };
     let monitor_hint = preferred_monitor
         .filter(|name| !name.is_empty())
         .map_or(MonitorHint::Auto, MonitorHint::Named);
     let question_label = shown_question(&trigger, &text);
     let highlights_for_spec = trigger_highlights(&trigger);
     if let Some(cached_answer) = cache_hit {
-        if !allowed() {
+        let visible = visible_auto_answer(&cached_answer, fast);
+        if visible.trim().is_empty() || !allowed() {
             return;
         }
         {
@@ -1586,9 +1596,9 @@ async fn maybe_spawn_auto_tile(
                 return;
             }
             s.last_question = Some(question_label.clone());
-            s.last_answer = Some(cached_answer.clone());
+            s.last_answer = Some(visible.into_owned());
         }
-        let _ = events.spawn_tile_full(
+        let _ = spawn(
             TileSpec {
                 question: question_label,
                 answer: cached_answer,
@@ -1598,7 +1608,6 @@ async fn maybe_spawn_auto_tile(
                 summary_session: None,
             },
             monitor_hint,
-            stealth,
             TileKind::Auto,
         );
         return;
@@ -1703,7 +1712,7 @@ async fn maybe_spawn_auto_tile(
     // Open the tile now and stream the answer into it: on a call the first
     // words must show in a second or two, not after the whole answer is
     // written (about 10 s for 500 tokens on a local model).
-    let stream_label = match events.spawn_tile_full(
+    let stream_label = match spawn(
         TileSpec {
             question: question_label.clone(),
             answer: String::new(),
@@ -1713,7 +1722,6 @@ async fn maybe_spawn_auto_tile(
             summary_session: None,
         },
         monitor_hint.clone(),
-        stealth,
         TileKind::Auto,
     ) {
         Ok(label) => Some(label),
@@ -1803,7 +1811,7 @@ async fn maybe_spawn_auto_tile(
                 // notice so the absence of answers reads as deliberate.
                 let ui_is_ru = cfg.read().ui_is_ru();
                 if let Some(rate_limit) = e.downcast_ref::<overlay_backend::RateLimit>() {
-                    let _ = events.spawn_tile_full(
+                    let _ = spawn(
                         TileSpec {
                             question: if ui_is_ru {
                                 "AI: лимит запросов"
@@ -1818,13 +1826,12 @@ async fn maybe_spawn_auto_tile(
                             summary_session: None,
                         },
                         MonitorHint::Auto,
-                        stealth,
                         TileKind::Error,
                     );
                     return;
                 }
                 if overlay_backend::deep_lock::is_blocked_error(&chain) {
-                    let _ = events.spawn_tile_full(
+                    let _ = spawn(
                         TileSpec {
                             question: if ui_is_ru {
                                 "Локальный AI заблокирован".into()
@@ -1838,7 +1845,6 @@ async fn maybe_spawn_auto_tile(
                             summary_session: None,
                         },
                         MonitorHint::Auto,
-                        stealth,
                         TileKind::Error,
                     );
                     return;
@@ -1847,27 +1853,31 @@ async fn maybe_spawn_auto_tile(
                     crate::app_state::classify_ai_error(&chain),
                     ui_is_ru,
                 );
-                let _ = events.spawn_tile_full(
-                        TileSpec {
-                            question: if ui_is_ru { "AI недоступен" } else { "AI unavailable" }.into(),
-                            answer: if ui_is_ru {
-                                format!(
+                let _ = spawn(
+                    TileSpec {
+                        question: if ui_is_ru {
+                            "AI недоступен"
+                        } else {
+                            "AI unavailable"
+                        }
+                        .into(),
+                        answer: if ui_is_ru {
+                            format!(
                                     "**Не получаю ответ от AI:** {reason}\n\nАвто-подсказки приостановлены, пока AI не ответит. Проверьте локальный AI-сервер или AI-мост (Настройки -> AI-провайдеры). Можно перезапустить приложение значком «Аварийный перезапуск» на панели."
                                 )
-                            } else {
-                                format!(
+                        } else {
+                            format!(
                                     "**No answer from the AI:** {reason}\n\nAuto hints are paused until the AI answers. Check the local AI server or the AI bridge (Settings -> AI providers). You can restart the app using the 'Emergency restart' icon on the bar."
                                 )
-                            },
-                            source: "ai_error".into(),
-                            is_translation: false,
-                            highlights: vec!["AI error".into()],
-                            summary_session: None,
                         },
-                        MonitorHint::Auto,
-                        stealth,
-                        TileKind::Error,
-                    );
+                        source: "ai_error".into(),
+                        is_translation: false,
+                        highlights: vec!["AI error".into()],
+                        summary_session: None,
+                    },
+                    MonitorHint::Auto,
+                    TileKind::Error,
+                );
             }
             return;
         }
@@ -1877,9 +1887,10 @@ async fn maybe_spawn_auto_tile(
     let output_tokens_est = (answer.chars().count() as u64) / 4;
     let micro = endpoint.billed_microcents(input_tokens_est, output_tokens_est);
     // Check the generation under the same lock as all the writebacks.
+    let visible = visible_auto_answer(&answer, fast);
     let (total_usd, show_answer) = {
         let mut s = lock(&rt);
-        if s.session_gen != session_gen {
+        if !s.accepts_request(session_gen) {
             drop(s);
             drop_placeholder(&events);
             return;
@@ -1888,10 +1899,10 @@ async fn maybe_spawn_auto_tile(
             .last_ai_ok_ms
             .store(now_unix_ms() as u64, Ordering::Relaxed);
         s.session_cost_microcents = s.session_cost_microcents.saturating_add(micro);
-        let show_answer = !answer.is_empty() && s.accepts_audio(source);
+        let show_answer = !visible.trim().is_empty() && s.accepts_audio(source);
         if show_answer {
             s.last_question = Some(question_label.clone());
-            s.last_answer = Some(answer.clone());
+            s.last_answer = Some(visible.into_owned());
         }
         if show_answer && finish_reason != "eof" {
             if s.qa_cache.len() >= QA_CACHE_MAX_ENTRIES {
@@ -1955,7 +1966,7 @@ async fn maybe_spawn_auto_tile(
             );
             Ok(label.clone())
         }
-        None => events.spawn_tile_full(
+        None => spawn(
             TileSpec {
                 question: question_label.clone(),
                 answer,
@@ -1965,7 +1976,6 @@ async fn maybe_spawn_auto_tile(
                 summary_session: None,
             },
             monitor_hint,
-            stealth,
             TileKind::Auto,
         ),
     };
@@ -2464,6 +2474,16 @@ mod tests {
             Accepted
         );
         assert_eq!(s.recent_questions.len(), 1);
+    }
+
+    #[test]
+    fn only_fast_auto_replies_treat_the_last_label_as_metadata() {
+        for text in ["Terms:", "**Terms:** Raft", "Термины:  "] {
+            assert!(visible_auto_answer(text, true).is_empty());
+            assert_eq!(visible_auto_answer(text, false), text);
+        }
+        assert_eq!(visible_auto_answer("Text.\nTerms: DDL", true), "Text.");
+        assert_eq!(visible_auto_answer("Text.\nTerms:", false), "Text.\nTerms:");
     }
 
     #[tokio::test]

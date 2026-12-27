@@ -1764,10 +1764,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             };
             {
                 let mut rt = slint_replay::runtime_state::lock(&rt_for_timer);
-                rt.capture_stopping = !new_active;
                 if new_active {
+                    rt.capture_stopping = false;
                     rt.paused = false;
                 } else {
+                    rt.begin_stop();
                     stop_pending_for_timer_toggle.store(true, Ordering::Release);
                 }
             }
@@ -1954,7 +1955,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let stop_intent = generation.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
                 let session_id_snapshot = {
                     let mut runtime = slint_replay::runtime_state::lock(&runtime);
-                    runtime.capture_stopping = true;
+                    runtime.begin_stop();
                     runtime.current_session_id.clone().unwrap_or_default()
                 };
                 let (status, title, body, stealth) = {
@@ -2098,14 +2099,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 break;
             };
             processed += 1;
-            if !req.is_current(bridge_for_poll.spawn_generation.load(Ordering::SeqCst)) {
-                continue;
-            }
-            // Auto tiles show terms as separate buttons, just like F9 and PTT.
-            let (display_answer, answer_terms) = completed_tile_body(req.kind, &req.spec.answer);
-            // The end of a streaming auto tile reuses its window. A tile the
-            // user already closed (or the cap evicted) stays closed.
-            let reused = if req.action == SpawnAction::New {
+            let current = req.is_current(bridge_for_poll.spawn_generation.load(Ordering::SeqCst));
+            // A cancelled Fill still owns the job of closing the pending window.
+            let reused = if current && req.action == SpawnAction::New {
                 None
             } else {
                 AUTO_STREAM_EARLY.with(|m| m.borrow_mut().remove(&req.label));
@@ -2115,12 +2111,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 else {
                     continue;
                 };
-                if req.action == SpawnAction::Drop {
+                if !current || req.action == SpawnAction::Drop {
                     tile.invoke_close_clicked();
                     continue;
                 }
                 Some(tile)
             };
+            let fast_auto = req.fast_auto();
+            let (display_answer, answer_terms) =
+                completed_tile_body(req.kind, &req.spec.answer, fast_auto);
             // Drop oldest tile if we're at the cap. Slint releases
             // the native window when the Strong refcount hits 0.
             if reused.is_none() {
@@ -2223,7 +2222,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     (
                         c.meeting_context.clone(),
                         c.response_language.clone(),
-                        AskRoute::Text.fast_answers(&c),
+                        if req.kind == TileKind::Auto {
+                            fast_auto
+                        } else {
+                            AskRoute::Text.fast_answers(&c)
+                        },
                     )
                 };
                 let question = req.spec.question.clone();
@@ -2288,11 +2291,17 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     let bridge_seed = bridge_for_poll.clone();
                     let weak_seed = tile.as_weak();
                     let rendered = display_answer.into_owned();
+                    let scope = req.scope.clone();
                     let transcript_context = if matches!(
                         req.kind,
                         TileKind::Auto | TileKind::Manual | TileKind::System | TileKind::Mic
                     ) {
                         let runtime = slint_replay::runtime_state::lock(&slint_rt_for_poll);
+                        if scope.as_ref().is_some_and(|s| !s.is_current()) {
+                            drop(runtime);
+                            tile.invoke_close_clicked();
+                            continue;
+                        }
                         select_recent_labeled(&runtime.transcript, 8)
                     } else {
                         Vec::new()
@@ -2321,6 +2330,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             if let Some(t) = weak_seed.upgrade().filter(|t| {
                                 t.get_convo_id() == convo_id && tile_request_open(t.get_tile_id())
                             }) {
+                                if scope.as_ref().is_some_and(|s| !s.is_current()) {
+                                    t.invoke_close_clicked();
+                                    return;
+                                }
                                 bridge_seed.store_conversation(
                                     convo_id,
                                     ConvoState::new(messages, rendered),
@@ -2399,7 +2412,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let is_ru = cfg_for_poll.read().ui_is_ru();
                 let early = AUTO_STREAM_EARLY.with(|m| m.borrow_mut().remove(&req.label));
                 let body = early.unwrap_or_else(|| tile_text::asking_body(is_ru).to_string());
-                let body = overlay_backend::runtime::hide_terms_line_while_streaming(&body);
                 tile.set_blocks(ModelRc::new(VecModel::from(to_md_blocks_streaming(&body))));
                 tile.set_source_label(SharedString::from(tile_text::asking_label(is_ru)));
                 tile.set_followup_busy(true);

@@ -243,6 +243,13 @@ impl SlintRuntime {
             .subscribe()
     }
 
+    /// Cancel at the UI boundary, before the background stop can wait
+    /// for capture startup, device cleanup or a journal flush.
+    pub fn begin_stop(&mut self) {
+        self.capture_stopping = true;
+        self.cancel_session_requests();
+    }
+
     pub fn cancel_session_requests(&mut self) {
         self.session_requests = None;
     }

@@ -1,7 +1,7 @@
 //! The host bridge posts property changes to the Slint event loop and queues
 //! tile requests separately. The UI timer creates each tile from that queue.
 
-use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileSpec};
+use overlay_backend::events::{MonitorHint, RuntimeEvents, TileKind, TileScope, TileSpec};
 use std::sync::Arc;
 
 /// Implementations receive calls from both the UI thread and worker tasks.
@@ -13,6 +13,20 @@ pub trait SlintUiBridge: Send + Sync {
 
     fn tile_request_open(&self, _label: &str) -> bool {
         true
+    }
+
+    fn schedule_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        if !scope.is_current() {
+            return Err("meeting has ended".into());
+        }
+        self.schedule_spawn_tile(spec, monitor, stealth, kind)
     }
 
     /// Return the label when accepted into the queue. The window may not
@@ -47,6 +61,18 @@ impl RuntimeEvents for SlintEvents {
 
     fn tile_request_open(&self, label: &str) -> bool {
         self.bridge.tile_request_open(label)
+    }
+
+    fn spawn_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        self.bridge
+            .schedule_session_tile(spec, monitor, stealth, kind, scope)
     }
 
     fn spawn_tile_full(

@@ -55,7 +55,7 @@ fn cached(key: &DefinitionKey) -> Option<(String, Vec<String>)> {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     cache
         .iter()
-        .find(|(k, _, _)| *k == key)
+        .find(|(k, _, _)| k == key)
         .map(|(_, text, terms)| (text.clone(), terms.clone()))
 }
 

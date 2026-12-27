@@ -13,6 +13,21 @@
 
 use std::sync::Arc;
 
+/// Origin of a queued session reply. The receiver closes on Stop or the
+/// next successful Start. The answer format belongs to the original request.
+#[derive(Clone)]
+pub struct TileScope {
+    pub session: tokio::sync::watch::Receiver<()>,
+    pub fast: bool,
+}
+
+impl TileScope {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        matches!(self.session.has_changed(), Ok(false))
+    }
+}
+
 /// Sink for events the backend pipeline emits during a session.
 /// Channel names are stable string identifiers (e.g.
 /// `"transcript:line"`, `"health:update"`). The Slint-side
@@ -34,6 +49,22 @@ pub trait RuntimeEvents: Send + Sync {
     /// their existing behavior.
     fn tile_request_open(&self, _label: &str) -> bool {
         true
+    }
+
+    /// Queue-aware hosts also check the scope when delivering the reply.
+    /// Synchronous consumers can use the existing tile callback.
+    fn spawn_session_tile(
+        &self,
+        spec: TileSpec,
+        monitor: MonitorHint,
+        stealth: bool,
+        kind: TileKind,
+        scope: TileScope,
+    ) -> Result<String, String> {
+        if !scope.is_current() {
+            return Err("meeting has ended".into());
+        }
+        self.spawn_tile_full(spec, monitor, stealth, kind)
     }
 
     /// Spawn a tile window with the full set of placement fields.
