@@ -19,7 +19,8 @@ QtObject {
     "Open or close the session archive",
     "Hold to record a microphone question; release to send it to AI",
     "Hold to record system audio; release to send it to AI",
-    "Show the panel"
+    "Show the panel",
+    "Pause or resume the current session"
   ]
   function label(index) {
     return service && names[index] ? service.tr(names[index], []) : ""

@@ -150,7 +150,11 @@ RowLayout {
       visible: root.view.p("can-speak", false)
       iconText: root.view.p("speak-active", false) ? "\uf04d" : "\uf028"
       foreground: root.view.p("speak-active", false) ? Commons.Color.urgent : Commons.Color.foreground
-      label: root.view.service.tr(root.view.p("speak-active", false) ? "Stop reading aloud" : "Read aloud", [])
+      readonly property bool definitionOpen: root.view.p("term-path", []).length > 0 && !root.view.selecting
+      enabled: root.view.p("speak-active", false) || (definitionOpen
+        ? root.view.p("term-ready", false) : !root.view.p("followup-busy", false))
+      label: root.view.service.tr(root.view.p("speak-active", false) ? "Stop reading aloud"
+        : definitionOpen ? "Read the definition aloud" : "Read aloud", [])
       onClicked: root.view.call("speak-clicked")
     }
     ActionButton {

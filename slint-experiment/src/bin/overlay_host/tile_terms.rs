@@ -127,6 +127,7 @@ pub(crate) fn wire_terms(
     tile.set_term_definition(SharedString::new());
     tile.set_term_subterms(rows_model(&[]));
     tile.set_term_busy(false);
+    tile.set_term_ready(false);
     if terms.is_empty() {
         return;
     }
@@ -158,6 +159,7 @@ pub(crate) fn wire_terms(
             };
             crate::abort_tile_term_stream(tile_id);
             let term = term.clone();
+            tile.set_term_ready(false);
             tile.set_term_path(ModelRc::new(VecModel::from(
                 path.iter().map(SharedString::from).collect::<Vec<_>>(),
             )));
@@ -173,6 +175,7 @@ pub(crate) fn wire_terms(
             if let Some((text, terms)) = cached(&key) {
                 tile.set_term_busy(false);
                 tile.set_term_definition(SharedString::from(text));
+                tile.set_term_ready(true);
                 tile.set_term_subterms(rows_model(&new_terms(terms, &path)));
                 return;
             }
@@ -291,6 +294,7 @@ pub(crate) fn wire_terms(
                         remember(key, &body, &terms);
                         let path = path_of(&t);
                         t.set_term_definition(SharedString::from(body));
+                        t.set_term_ready(true);
                         t.set_term_subterms(rows_model(&new_terms(terms, &path)));
                     } else {
                         t.set_term_definition(SharedString::from(error_text(is_ru)));
@@ -332,6 +336,7 @@ pub(crate) fn wire_terms(
         tile.on_term_closed(move || {
             let Some(tile) = weak.upgrade() else { return };
             crate::abort_tile_term_stream(tile.get_tile_id());
+            tile.set_term_ready(false);
             tile.set_term_path(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             tile.set_term_definition(SharedString::new());
             tile.set_term_subterms(rows_model(&[]));

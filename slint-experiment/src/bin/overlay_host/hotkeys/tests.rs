@@ -42,7 +42,7 @@ fn setup() -> (Vec<Binding>, Mock) {
 #[test]
 fn defaults_are_unique_and_every_action_can_be_replaced_and_restored() {
     let (mut rows, os) = setup();
-    assert_eq!(rows.len(), if cfg!(target_os = "linux") { 16 } else { 13 });
+    assert_eq!(rows.len(), if cfg!(target_os = "linux") { 17 } else { 13 });
     assert_eq!(rows.len(), ACTIONS.len());
     let mut saved = Overrides::from([("future-action".into(), "F21".into())]);
     for i in 0..rows.len() {

@@ -1,7 +1,7 @@
 import { Theme } from "theme.slint";
 import { Metrics } from "metrics.slint";
 
-// Same order as hotkeys/bindings.rs. The host supplies 13 or 16 labels.
+// Same order as hotkeys/bindings.rs. The host supplies 13 or 17 labels.
 export global ShortcutText {
     // Visual line breaks belong after a separator. Keep the actual chord
     // unchanged for registration, persistence and accessibility.
@@ -26,6 +26,7 @@ export global ShortcutText {
         @tr("Hold to record a microphone question; release to send it to AI"),
         @tr("Hold to record system audio; release to send it to AI"),
         @tr("Show the panel"),
+        @tr("Pause or resume the current session"),
     ];
 }
 

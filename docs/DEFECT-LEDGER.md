@@ -8,6 +8,50 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-235 Hour-long lectures lose seconds on the Omarchy play button   Severity: P2   Status: Candidate
+
+On 53906ad6 a recorded transcript line at 5,025 seconds shows `1:23…`.
+The 76-pixel column includes the play icon and its padding. Reserve space
+for hours while keeping the speaker and text columns aligned across rows.
+
+### D-234 Transcript controls crowd out the lecture on Omarchy   Severity: P2   Status: Candidate
+
+On 4255d950 a session with one recorded speaker shows a model picker and
+download controls before search. The playback label is clipped in Russian,
+long transcript rows are capped at 120 pixels, and even an empty session
+offers transcript and title actions. Keep speaker tools available on demand.
+
+### D-233 Help advertises inactive shortcuts   Severity: P2   Status: Candidate
+
+At 5569adc8 the editor shows a conflict, but Help still displays the same
+combination twice when an existing binding occupies the new pause shortcut.
+
+### D-232 A delayed archive click can refer to a different row   Severity: P1   Status: Candidate
+
+At 5569adc8 a remote click contains only an index. A search can replace
+the results before the title request arrives. Validate the displayed
+session id and provider before requesting a title and the id and text
+before saving it. Missing or stale click data must have no effect.
+
+### D-231 Archive cannot suggest a title with Ninitux selected   Severity: **P1**   Status: Candidate
+
+At `7611e1af` the manual title action rejects the configured Ninitux route
+before issuing any request. The existing local action writes its response
+directly into the archive. On Omarchy the prominent Generate action creates
+a summary, and the small speech bubble opens the existing transcript.
+
+### D-230 Scrolling a definition hides its title and close button   Severity: P2   Status: Candidate
+
+At `7611e1af` the Omarchy panel scrolls the whole definition card. In a
+460 × 360 tile scrolling down to the related terms moves the heading and
+close action out of reach. Long definitions in the native tile are elided.
+
+### D-229 Reading an open definition plays the main answer   Severity: **P1**   Status: Candidate
+
+With Stateless open at `7611e1af`, the speech input was the shopping-cart
+answer in both languages on the Wayland plugin and the native tile. The
+read action only inspected the conversation, never the visible definition.
+
 ### D-228 Advanced model settings can open an empty section on Windows   Severity: P2   Status: Candidate
 
 At `4efd18ae` with cloud answers selected, opening the advanced controls on

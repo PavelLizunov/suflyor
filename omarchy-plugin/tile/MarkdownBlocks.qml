@@ -9,6 +9,19 @@ Column {
   required property var view
   spacing: Commons.Style.spacing.sm
 
+  component PartSpeaker: ActionButton {
+    required property int blockIndex
+    required property string bodyText
+    visible: root.view.p("can-speak", false) && !root.view.p("plain-notice", false) && bodyText !== ""
+    implicitWidth: Commons.Style.space(24)
+    implicitHeight: Commons.Style.space(24)
+    Layout.alignment: Qt.AlignTop
+    iconText: "\uf028"
+    foreground: hot ? Commons.Color.accent : Commons.Color.muted
+    label: root.view.service.tr("Read this part aloud", [])
+    onClicked: root.view.call("speak-part-clicked", [blockIndex, bodyText])
+  }
+
   component MarkButton: Item {
     id: mark
     required property int blockIndex
@@ -95,6 +108,7 @@ Column {
               foreground: copied ? Commons.Color.accent : Commons.Color.muted
               onClicked: root.view.call("copy-block-clicked", [block.index, block.modelData.text])
             }
+            PartSpeaker { blockIndex: block.index; bodyText: block.modelData.text }
             MarkButton { blockIndex: block.index; marked: !!block.modelData.marked }
           }
           RowLayout {
@@ -122,6 +136,11 @@ Column {
                 : block.code || block.kind === 7 ? Commons.Style.font.bodySmall : Commons.Style.font.body
               font.bold: block.kind >= 1 && block.kind <= 3
               onCapture: function(anchor, cursor) { root.view.call("capture-selection", [block.index, anchor, cursor]) }
+            }
+            PartSpeaker {
+              // The code header has its own speaker. A prompt is not an answer.
+              blockIndex: block.index
+              bodyText: block.kind === 5 || block.kind === 6 ? "" : block.modelData.text
             }
             MarkButton {
               visible: (block.kind === 0 || block.kind === 4) && !root.view.p("plain-notice", false)

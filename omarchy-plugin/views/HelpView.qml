@@ -73,8 +73,18 @@ Item {
         Item { implicitHeight: Commons.Style.spacing.lg }
         Tile.Label { Layout.fillWidth: true; text: root.tr("How it works"); font.bold: true; color: Commons.Color.accent; }
         Tile.Label { Layout.fillWidth: true; text: root.tr("1) Start capture — press start on the bar. The mic records you; system audio records the other side."); }
-        Tile.Label { Layout.fillWidth: true; text: root.tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles.", [root.labels[0]]); }
+        Tile.Label {
+          Layout.fillWidth: true
+          text: root.labels[0] === root.tr("Unavailable")
+            ? root.tr("2) Hold ask to ask by voice or grab to send the other person's last words to AI.")
+            : root.tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles.", [root.labels[0]])
+        }
         Tile.Label { Layout.fillWidth: true; text: root.tr("3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries.", [root.labels[12]]); }
+        Tile.Label {
+          Layout.fillWidth: true
+          visible: root.labels.length > 16 && root.labels[16] !== root.tr("Unavailable")
+          text: visible ? root.tr("Taking a break? {} pauses and resumes the same session. Pause the video separately.", [root.labels[16]]) : ""
+        }
         Item { implicitHeight: Commons.Style.spacing.lg }
         Tile.Label { Layout.fillWidth: true; text: root.tr("Bar icons"); font.bold: true; color: Commons.Color.accent; }
         Small.ReferenceRow { Layout.fillWidth: true; header: true; glyph: root.tr("Icon"); description: root.tr("What it does") }

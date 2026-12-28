@@ -17,7 +17,7 @@ Item {
   property bool autoClosePaused: false
   property real idleSecondsRemaining: 0
   readonly property bool idleHeld: interactionPoint.active || dragging || openMenus > 0
-    || answerScrollBar.pressed || selectionScrollBar.pressed
+    || answerScrollBar.pressed || selectionScrollBar.pressed || definition.holdingScroll
   function interact() { if (root.win) root.win.interacted() }
 
   // Passive handlers observe activity without stealing clicks, selection or scrolling.
@@ -112,7 +112,7 @@ Item {
         }
       }
       Row {
-        visible: root.p("trigger-label", "") !== "" && root.p("trigger-label", "").toLowerCase() !== root.p("tile-title", "Untitled tile").toLowerCase()
+        visible: !definition.visible && root.p("trigger-label", "") !== "" && root.p("trigger-label", "").toLowerCase() !== root.p("tile-title", "Untitled tile").toLowerCase()
         Layout.fillWidth: true
         Rectangle {
           width: Math.min(trigger.implicitWidth + Commons.Style.spacing.lg * 2, parent.width)
@@ -151,9 +151,11 @@ Item {
         }
       }
       Tile.TermPanel {
+        id: definition
         visible: root.p("term-path", []).length > 0 && !root.selecting
         Layout.fillWidth: true
-        Layout.maximumHeight: Math.min(Commons.Style.space(180), root.height * 0.35)
+        Layout.minimumHeight: Commons.Style.space(68)
+        Layout.maximumHeight: Math.min(Commons.Style.space(200), root.height * (root.p("speak-active", false) ? 0.35 : 0.5))
         view: root
       }
       Flickable {

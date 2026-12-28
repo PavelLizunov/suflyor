@@ -119,6 +119,34 @@ component TileMenuRow inherits Rectangle {
     }
 }
 
+// An explicit click selects one visible fragment, even while another is playing.
+// Stop, pause and seek remain on the shared player.
+component PartSpeaker inherits Rectangle {
+    in property <string> a11y: @tr("Read this part aloud");
+    callback clicked();
+    width: 24px;
+    height: 24px;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.a11y;
+    accessible-action-default => { root.clicked(); }
+    border-radius: Metrics.radius-field;
+    background: hit.has-hover ? Theme.bg-surface : transparent;
+    Image {
+        width: 14px;
+        height: 14px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        image-fit: contain;
+        source: @image-url("../assets/icons/voice.svg");
+        colorize: hit.has-hover ? Theme.accent : Theme.text-muted;
+    }
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
 component TilePlayerButton inherits Rectangle {
     in property <image> icon;
     in property <string> label: "";
@@ -246,6 +274,9 @@ export component TileWindow inherits Window {
     in-out property <string> term-definition: "";
     in-out property <[TermRow]> term-subterms: [];
     in-out property <bool> term-busy: false;
+    // A failed request also has text. Only a completed definition is speakable.
+    in-out property <bool> term-ready: false;
+    private property <bool> definition-open: root.term-path.length > 0 && !root.select-mode;
     // A term clicked under the answer (false) or inside the open definition (true).
     callback term-opened(string, bool);
     // Back to the definition at this place in term-path.
@@ -459,6 +490,8 @@ export component TileWindow inherits Window {
     callback retry-clicked();
     // Read-aloud — speak the tile's text aloud / toggle pause-resume.
     callback speak-clicked();
+    // Block index (-1 for the definition) and the text visible at click time.
+    callback speak-part-clicked(int, string);
     callback speak-pause-clicked();
     callback speak-seek-clicked(int);
     callback speak-speed-next-clicked();
@@ -724,8 +757,11 @@ export component TileWindow inherits Window {
                     border-width: 1px;
                     border-color: Theme.border-strong;
                     accessible-role: button;
-                    accessible-label: root.speak-active ? @tr("Stop reading aloud") : @tr("Read aloud");
+                    accessible-label: root.speak-active ? @tr("Stop reading aloud")
+                        : root.definition-open ? @tr("Read the definition aloud") : @tr("Read aloud");
+                    opacity: speak-touch.enabled ? 1 : 0.45;
                     speak-touch := TouchArea {
+                        enabled: root.speak-active || (root.definition-open ? root.term-ready : !root.followup-busy);
                         clicked => { root.speak-clicked(); }
                     }
                     Image {
@@ -815,7 +851,7 @@ export component TileWindow inherits Window {
             // detector trigger spawned this tile (Keyword "docker",
             // Question "...", every-line). Hidden when trigger-label
             // is empty (manual F9 ask or F6 spawn) or just repeats the title.
-            if root.trigger-label != ""
+            if !root.definition-open && root.trigger-label != ""
                 && root.trigger-label.to-lowercase() != root.tile-title.to-lowercase() : Rectangle {
                 height: 22px;
                 horizontal-stretch: 1;
@@ -878,15 +914,22 @@ export component TileWindow inherits Window {
                     for block[i] in root.blocks: VerticalLayout {
 
                         // H1 to H3 share selection and capture behaviour.
-                        if block.kind >= 1 && block.kind <= 3 : SelectableText {
-                            text: block.display-text;
-                            source-text: block.text;
-                            font-size: block.kind == 1 ? Metrics.font-heading : block.kind == 2 ? 15px : 13px;
-                            font-weight: 700;
-                            text-color: block.kind == 1 ? Theme.text-primary : Theme.text-secondary;
-                            wrap: word-wrap;
-                            capture(a, c) => { root.capture-selection(i, a, c); }
-                            selection-changed(selected) => { root.body-selection-changed(i, selected); }
+                        if block.kind >= 1 && block.kind <= 3 : HorizontalLayout {
+                            spacing: Metrics.space-xs;
+                            SelectableText {
+                                horizontal-stretch: 1;
+                                text: block.display-text;
+                                source-text: block.text;
+                                font-size: block.kind == 1 ? Metrics.font-heading : block.kind == 2 ? 15px : 13px;
+                                font-weight: 700;
+                                text-color: block.kind == 1 ? Theme.text-primary : Theme.text-secondary;
+                                wrap: word-wrap;
+                                capture(a, c) => { root.capture-selection(i, a, c); }
+                                selection-changed(selected) => { root.body-selection-changed(i, selected); }
+                            }
+                            if root.can-speak && !root.plain-notice && block.text != "" : PartSpeaker {
+                                clicked => { root.speak-part-clicked(i, block.text); }
+                            }
                         }
                         // Paragraph (+ A2 star gutter on the right)
                         if block.kind == 0 : HorizontalLayout {
@@ -900,6 +943,9 @@ export component TileWindow inherits Window {
                                 horizontal-stretch: 1;
                                 capture(a, c) => { root.capture-selection(i, a, c); }
                                 selection-changed(selected) => { root.body-selection-changed(i, selected); }
+                            }
+                            if root.can-speak && !root.plain-notice && block.text != "" : PartSpeaker {
+                                clicked => { root.speak-part-clicked(i, block.text); }
                             }
                             if !root.plain-notice : StarMark {
                                 marked: block.marked;
@@ -925,6 +971,9 @@ export component TileWindow inherits Window {
                                 horizontal-stretch: 1;
                                 capture(a, c) => { root.capture-selection(i, a, c); }
                                 selection-changed(selected) => { root.body-selection-changed(i, selected); }
+                            }
+                            if root.can-speak && !root.plain-notice && block.text != "" : PartSpeaker {
+                                clicked => { root.speak-part-clicked(i, block.text); }
                             }
                             if !root.plain-notice : StarMark {
                                 marked: block.marked;
@@ -1007,6 +1056,9 @@ export component TileWindow inherits Window {
                                             y: (parent.height - self.height) / 2;
                                         }
                                     }
+                                    if root.can-speak && !root.plain-notice && block.text != "" : PartSpeaker {
+                                        clicked => { root.speak-part-clicked(i, block.text); }
+                                    }
                                     StarMark {
                                         marked: block.marked;
                                         clicked(shift) => { root.toggle-block-marked(i, shift); }
@@ -1045,9 +1097,12 @@ export component TileWindow inherits Window {
                             border-radius: 4px;
                             border-width: 1px;
                             border-color: Theme.border;
-                            VerticalLayout {
+                            HorizontalLayout {
                                 padding: Metrics.space-sm;
+                                spacing: Metrics.space-xs;
                                 SelectableText {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
                                     text: block.display-text;
                                     source-text: block.text;
                                     font-size: Metrics.font-label;
@@ -1056,6 +1111,9 @@ export component TileWindow inherits Window {
                                     wrap: no-wrap;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
                                     selection-changed(selected) => { root.body-selection-changed(i, selected); }
+                                }
+                                if root.can-speak && !root.plain-notice && block.text != "" : PartSpeaker {
+                                    clicked => { root.speak-part-clicked(i, block.text); }
                                 }
                             }
                         }
@@ -1082,10 +1140,10 @@ export component TileWindow inherits Window {
             // ===== Definition of the open term =====
             // Stays in view under the answer; its own terms go one level deeper,
             // the path above goes back.
-            if root.term-path.length > 0 && !root.select-mode : Rectangle {
-                // Half of a default tile at most; a fixed size (not the
-                // window's height) so the window layout does not depend on itself.
-                height: min(card-layout.preferred-height, 180px);
+            if root.definition-open : Rectangle {
+                preferred-height: min(card-layout.preferred-height, 180px);
+                max-height: 180px;
+                min-height: 68px;
                 vertical-stretch: 0;
                 background: Theme.bg-elevated;
                 border-radius: Metrics.radius-field;
@@ -1129,23 +1187,38 @@ export component TileWindow inherits Window {
                                 }
                             }
                         }
+                        if root.can-speak && root.term-ready : PartSpeaker {
+                            a11y: @tr("Read the definition aloud");
+                            clicked => { root.speak-part-clicked(-1, root.term-definition); }
+                        }
                         CloseButton {
-                            box: 22px;
+                            box: 24px;
                             glyph: 12px;
                             a11y: @tr("Close the definition");
                             clicked => { root.term-closed(); }
                         }
                     }
-                    Text {
-                        text: root.term-definition != "" ? root.term-definition : root.term-busy ? "…" : "";
-                        font-size: Metrics.font-body;
-                        color: Theme.text-secondary;
-                        wrap: word-wrap;
-                        overflow: elide;
-                    }
-                    if root.term-subterms.length > 0 && !root.term-busy : TermRows {
-                        rows: root.term-subterms;
-                        picked(term) => { root.term-opened(term, true); }
+                    ScrollView {
+                        min-height: 0px;
+                        preferred-height: definition-content.preferred-height;
+                        vertical-stretch: 1;
+                        content-width: self.width;
+                        private property <[string]> path: root.term-path;
+                        changed path => { self.content-y = 0px; }
+                        definition-content := VerticalLayout {
+                            padding-right: root.content-gutter;
+                            spacing: Metrics.space-xs;
+                            Text {
+                                text: root.term-definition != "" ? root.term-definition : root.term-busy ? "…" : "";
+                                font-size: Metrics.font-body;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            if root.term-subterms.length > 0 && !root.term-busy : TermRows {
+                                rows: root.term-subterms;
+                                picked(term) => { root.term-opened(term, true); }
+                            }
+                        }
                     }
                 }
             }

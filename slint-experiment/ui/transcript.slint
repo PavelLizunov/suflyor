@@ -572,7 +572,7 @@ export component TranscriptWindow inherits Window {
                     LineEdit {
                         horizontal-stretch: 1;
                         text <=> root.search-query;
-                        placeholder-text: @tr("Search in transcript");
+                        placeholder-text: root.has-audio ? @tr("Search the transcript. Press Enter to play a match.") : @tr("Search in transcript");
                         font-size: Metrics.font-label;
                         edited(t) => { root.search-edited(t); }
                         accepted => { root.search-jump(1); }

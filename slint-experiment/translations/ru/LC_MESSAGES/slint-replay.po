@@ -161,13 +161,13 @@ msgid "Delete session?"
 msgstr "Удалить сессию?"
 
 msgid "Irreversible — transcript, audio and summary are erased."
-msgstr "Безвозвратно — стенограмма, аудио и сводка будут стёрты."
+msgstr "Стенограмма, запись и конспект будут удалены безвозвратно."
 
 msgid "Recreate summary?"
-msgstr "Пересоздать сводку?"
+msgstr "Пересоздать конспект?"
 
 msgid "A summary already exists — recreate it?"
-msgstr "Сводка уже есть — пересоздать?"
+msgstr "Новый конспект заменит сохранённый."
 
 msgid "Recreate"
 msgstr "Пересоздать"
@@ -2095,8 +2095,8 @@ msgstr "Проверить модель скриншотов"
 msgid "Search transcripts and AI answers…"
 msgstr "Поиск по стенограммам и ответам AI…"
 
-msgid "Generate sends the saved audio of a session to cloud speech recognition."
-msgstr "«Сформировать» отправляет сохранённое аудио сессии в облачное распознавание речи."
+msgid "Creating a summary sends saved audio to cloud speech recognition."
+msgstr "При создании конспекта сохранённая запись отправляется в облако для распознавания."
 
 msgid "Suflyor — screenshot"
 msgstr "Суфлёр — скриншот"
@@ -3163,6 +3163,15 @@ msgstr "Открыть или закрыть справку"
 msgid "Open or close the session archive"
 msgstr "Открыть или закрыть архив сессий"
 
+msgid "Pause or resume the current session"
+msgstr "Приостановить или продолжить текущую сессию"
+
+msgid "Read this part aloud"
+msgstr "Озвучить этот фрагмент"
+
+msgid "Read the definition aloud"
+msgstr "Озвучить пояснение"
+
 msgid "Show the panel"
 msgstr "Показать панель"
 
@@ -3212,7 +3221,7 @@ msgid "2) Get help — hold ask to ask by voice, hold grab to send the other sid
 msgstr "2) Получите помощь: удерживайте «спросить», чтобы спросить голосом, или «захватить», чтобы отправить AI последние слова собеседника, либо нажмите {}. Ответы появляются в тайлах."
 
 msgid "3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries."
-msgstr "3) Завершите сессию и просмотрите итоги — нажмите таймер со значком остановки («Остановить сессию»), затем откройте архив сессий ({}) со стенограммами и сводками."
+msgstr "3) Чтобы завершить сессию, нажмите таймер со значком остановки. Стенограмма и конспект доступны в архиве ({})."
 
 msgid "{} sends the selected area to Ninitux AI. Text answers are configured separately."
 msgstr "По {} выделенная область отправляется в Ninitux AI. Модель для текстовых ответов выбирается отдельно."
@@ -3282,3 +3291,30 @@ msgstr "На этом ПК нет моделей для ответов. Выбе
 
 msgid "Show connection templates"
 msgstr "Показать шаблоны подключения"
+
+msgid "Name via Ninitux"
+msgstr "Название через Ninitux"
+
+msgid "Suggest name"
+msgstr "Предложить название"
+
+msgid "Suggest name sends transcript excerpts to Ninitux."
+msgstr "При запросе названия Ninitux получит отрывки стенограммы."
+
+msgid "Suggesting a name…"
+msgstr "Подбираю название…"
+
+msgid "Open summary"
+msgstr "Открыть конспект"
+
+msgid "Create summary"
+msgstr "Создать конспект"
+
+msgid "Search the transcript. Press Enter to play a match."
+msgstr "Введите слово и нажмите Enter для воспроизведения"
+
+msgid "2) Hold ask to ask by voice or grab to send the other person's last words to AI."
+msgstr "2) Чтобы задать вопрос голосом, удерживайте «Спросить». Чтобы отправить последние слова собеседника, удерживайте «Захватить»."
+
+msgid "Taking a break? {} pauses and resumes the same session. Pause the video separately."
+msgstr "Для перерыва нажмите {}. Повторное нажатие продолжит ту же сессию. Видео поставьте на паузу отдельно."

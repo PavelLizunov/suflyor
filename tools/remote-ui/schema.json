@@ -420,6 +420,9 @@
         "has-summary": {
           "prim": "bool"
         },
+        "has-transcript": {
+          "prim": "bool"
+        },
         "id": {
           "prim": "string"
         },
@@ -809,6 +812,18 @@
               "type": {
                 "prim": "int"
               }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
             }
           ],
           "ret": {
@@ -827,6 +842,18 @@
               "name": "",
               "type": {
                 "prim": "int"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
               }
             }
           ],
@@ -1018,6 +1045,20 @@
           "dir": "in-out",
           "type": {
             "prim": "string"
+          }
+        },
+        "name-pending": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "name-via-ninitux": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "notice": {
@@ -7412,6 +7453,25 @@
             "prim": "void"
           }
         },
+        "speak-part-clicked": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "speak-pause-clicked": {
           "args": [],
           "ret": {
@@ -7763,6 +7823,13 @@
             "array": {
               "prim": "string"
             }
+          }
+        },
+        "term-ready": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "term-subterms": {

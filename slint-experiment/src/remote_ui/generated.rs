@@ -19,6 +19,7 @@ pub struct ArchiveRow {
     pub has_debrief: bool,
     pub has_recordings: bool,
     pub has_summary: bool,
+    pub has_transcript: bool,
     pub id: slint::SharedString,
     pub meta: slint::SharedString,
     pub name: slint::SharedString,
@@ -36,6 +37,7 @@ impl RemoteValue for ArchiveRow {
         m.insert("has-debrief".into(), self.has_debrief.to_json());
         m.insert("has-recordings".into(), self.has_recordings.to_json());
         m.insert("has-summary".into(), self.has_summary.to_json());
+        m.insert("has-transcript".into(), self.has_transcript.to_json());
         m.insert("id".into(), self.id.to_json());
         m.insert("meta".into(), self.meta.to_json());
         m.insert("name".into(), self.name.to_json());
@@ -64,6 +66,10 @@ impl RemoteValue for ArchiveRow {
                 .unwrap_or_default(),
             has_summary: o
                 .get("has-summary")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            has_transcript: o
+                .get("has-transcript")
                 .and_then(<bool>::from_json)
                 .unwrap_or_default(),
             id: o
@@ -780,6 +786,8 @@ struct ArchiveWindowProps {
     confirm_delete_title: slint::SharedString,
     confirm_resummary_index: i32,
     confirm_resummary_title: slint::SharedString,
+    name_pending: bool,
+    name_via_ninitux: bool,
     notice: slint::SharedString,
     query: slint::SharedString,
     rename_text: slint::SharedString,
@@ -810,6 +818,8 @@ impl Default for ArchiveWindowProps {
             confirm_resummary_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             confirm_resummary_title: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            name_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            name_via_ninitux: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             notice: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             query: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             rename_text: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -847,9 +857,9 @@ struct ArchiveWindowCallbacks {
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     play_recording_requested: Handler<dyn FnMut(i32) -> ()>,
     query_changed: Handler<dyn FnMut(slint::SharedString) -> ()>,
-    regen_name_requested: Handler<dyn FnMut(i32) -> ()>,
+    regen_name_requested: Handler<dyn FnMut(i32, slint::SharedString, bool) -> ()>,
     rename_cancelled: Handler<dyn FnMut() -> ()>,
-    rename_confirmed: Handler<dyn FnMut(i32) -> ()>,
+    rename_confirmed: Handler<dyn FnMut(i32, slint::SharedString, slint::SharedString) -> ()>,
     rename_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     result_activated: Handler<dyn FnMut(i32) -> ()>,
     resummary_cancelled: Handler<dyn FnMut() -> ()>,
@@ -919,6 +929,20 @@ impl ArchiveWindow {
     }
     pub fn get_confirm_resummary_title(&self) -> slint::SharedString {
         self.0.props.borrow().confirm_resummary_title.clone()
+    }
+    pub fn set_name_pending(&self, value: bool) {
+        self.0.base.send_prop("name-pending", value.to_json());
+        self.0.props.borrow_mut().name_pending = value;
+    }
+    pub fn get_name_pending(&self) -> bool {
+        self.0.props.borrow().name_pending.clone()
+    }
+    pub fn set_name_via_ninitux(&self, value: bool) {
+        self.0.base.send_prop("name-via-ninitux", value.to_json());
+        self.0.props.borrow_mut().name_via_ninitux = value;
+    }
+    pub fn get_name_via_ninitux(&self) -> bool {
+        self.0.props.borrow().name_via_ninitux.clone()
     }
     pub fn set_notice(&self, value: slint::SharedString) {
         self.0.base.send_prop("notice", value.to_json());
@@ -1168,18 +1192,28 @@ impl ArchiveWindow {
             .send_invoke("query-changed", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_regen_name_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_regen_name_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString, bool) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString, bool) -> ()>> =
+            Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().regen_name_requested = Handler(Some(f));
     }
-    pub fn invoke_regen_name_requested(&self, arg0: i32) -> () {
+    pub fn invoke_regen_name_requested(
+        &self,
+        arg0: i32,
+        arg1: slint::SharedString,
+        arg2: bool,
+    ) -> () {
         let handler = self.0.callbacks.borrow().regen_name_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("regen-name-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "regen-name-requested",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
         Default::default()
     }
     pub fn on_rename_cancelled(&self, f: impl FnMut() -> () + 'static) {
@@ -1194,18 +1228,28 @@ impl ArchiveWindow {
         self.0.base.send_invoke("rename-cancelled", vec![]);
         Default::default()
     }
-    pub fn on_rename_confirmed(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_rename_confirmed(
+        &self,
+        f: impl FnMut(i32, slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString, slint::SharedString) -> ()>> =
+            Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().rename_confirmed = Handler(Some(f));
     }
-    pub fn invoke_rename_confirmed(&self, arg0: i32) -> () {
+    pub fn invoke_rename_confirmed(
+        &self,
+        arg0: i32,
+        arg1: slint::SharedString,
+        arg2: slint::SharedString,
+    ) -> () {
         let handler = self.0.callbacks.borrow().rename_confirmed.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("rename-confirmed", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "rename-confirmed",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
         Default::default()
     }
     pub fn on_rename_requested(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
@@ -1388,6 +1432,8 @@ impl RemoteObject for ArchiveWindowInner {
             "confirm-resummary-title".into(),
             p.confirm_resummary_title.to_json(),
         );
+        m.insert("name-pending".into(), p.name_pending.to_json());
+        m.insert("name-via-ninitux".into(), p.name_via_ninitux.to_json());
         m.insert("notice".into(), p.notice.to_json());
         m.insert("query".into(), p.query.to_json());
         m.insert("rename-text".into(), p.rename_text.to_json());
@@ -1432,6 +1478,10 @@ impl RemoteObject for ArchiveWindowInner {
             "confirm-resummary-title" => {
                 p.confirm_resummary_title =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "name-pending" => p.name_pending = <bool>::from_json(value).ok_or("bad value")?,
+            "name-via-ninitux" => {
+                p.name_via_ninitux = <bool>::from_json(value).ok_or("bad value")?
             }
             "notice" => p.notice = <slint::SharedString>::from_json(value).ok_or("bad value")?,
             "query" => p.query = <slint::SharedString>::from_json(value).ok_or("bad value")?,
@@ -1547,11 +1597,17 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "regen-name-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1, a2) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <bool>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
                 let handler = self.callbacks.borrow().regen_name_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1, a2))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1563,11 +1619,17 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "rename-confirmed" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1, a2) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <slint::SharedString>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
                 let handler = self.callbacks.borrow().rename_confirmed.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1, a2))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -15599,6 +15661,7 @@ struct TileWindowProps {
     term_busy: bool,
     term_definition: slint::SharedString,
     term_path: slint::ModelRc<slint::SharedString>,
+    term_ready: bool,
     term_subterms: slint::ModelRc<TermRow>,
     tile_id: i32,
     tile_maximized: bool,
@@ -15653,6 +15716,7 @@ impl Default for TileWindowProps {
                 .unwrap_or_default(),
             term_path: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
+            term_ready: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             term_subterms: <slint::ModelRc<TermRow>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
             tile_id: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
@@ -15687,6 +15751,7 @@ struct TileWindowCallbacks {
     save_capture: Handler<dyn FnMut() -> ()>,
     save_marked: Handler<dyn FnMut() -> ()>,
     speak_clicked: Handler<dyn FnMut() -> ()>,
+    speak_part_clicked: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     speak_pause_clicked: Handler<dyn FnMut() -> ()>,
     speak_seek_clicked: Handler<dyn FnMut(i32) -> ()>,
     speak_speed_next_clicked: Handler<dyn FnMut() -> ()>,
@@ -15960,6 +16025,13 @@ impl TileWindow {
     }
     pub fn get_term_path(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().term_path.clone()
+    }
+    pub fn set_term_ready(&self, value: bool) {
+        self.0.base.send_prop("term-ready", value.to_json());
+        self.0.props.borrow_mut().term_ready = value;
+    }
+    pub fn get_term_ready(&self) -> bool {
+        self.0.props.borrow().term_ready.clone()
     }
     pub fn set_term_subterms(&self, value: slint::ModelRc<TermRow>) {
         self.0.base.send_prop("term-subterms", value.to_json());
@@ -16245,6 +16317,20 @@ impl TileWindow {
         self.0.base.send_invoke("speak-clicked", vec![]);
         Default::default()
     }
+    pub fn on_speak_part_clicked(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().speak_part_clicked = Handler(Some(f));
+    }
+    pub fn invoke_speak_part_clicked(&self, arg0: i32, arg1: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().speak_part_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("speak-part-clicked", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
     pub fn on_speak_pause_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().speak_pause_clicked = Handler(Some(f));
@@ -16402,6 +16488,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("term-busy".into(), p.term_busy.to_json());
         m.insert("term-definition".into(), p.term_definition.to_json());
         m.insert("term-path".into(), p.term_path.to_json());
+        m.insert("term-ready".into(), p.term_ready.to_json());
         m.insert("term-subterms".into(), p.term_subterms.to_json());
         m.insert("tile-id".into(), p.tile_id.to_json());
         m.insert("tile-maximized".into(), p.tile_maximized.to_json());
@@ -16475,6 +16562,7 @@ impl RemoteObject for TileWindowInner {
                 p.term_path =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
             }
+            "term-ready" => p.term_ready = <bool>::from_json(value).ok_or("bad value")?,
             "term-subterms" => {
                 p.term_subterms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?
             }
@@ -16642,6 +16730,19 @@ impl RemoteObject for TileWindowInner {
                 let handler = self.callbacks.borrow().speak_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "speak-part-clicked" => {
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().speak_part_clicked.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

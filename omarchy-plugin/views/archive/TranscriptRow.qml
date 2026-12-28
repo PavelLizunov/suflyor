@@ -10,7 +10,7 @@ Rectangle {
   required property var line
   required property int lineIndex
   width: ListView.view ? ListView.view.width : 0
-  height: Math.min(Commons.Style.space(120), content.implicitHeight + Commons.Style.spacing.sm * 2)
+  height: content.implicitHeight + Commons.Style.spacing.sm * 2
   clip: true
   radius: Commons.Style.cornerRadius
   color: lineIndex === view.p("active-line", -1) ? Commons.Style.selectedAccentFill
@@ -32,13 +32,18 @@ Rectangle {
       label: root.view.service ? root.view.service.tr("Copy selected", []) : ""
       onClicked: root.view.call("toggle-line", [root.lineIndex])
     }
-    Tile.Label {
+    Tile.ActionButton {
       visible: root.line["offset-label"] !== ""
+      enabled: root.view.p("has-audio", false)
       Layout.alignment: Qt.AlignTop
-      Layout.preferredWidth: Commons.Style.space(52)
+      // Keep the play icon and hh:mm:ss visible without shifting later rows.
+      implicitWidth: Commons.Style.space(104)
+      implicitHeight: Commons.Style.space(24)
       text: root.line["offset-label"]
-      font.pixelSize: Commons.Style.font.caption
-      color: Commons.Color.muted
+      iconText: enabled ? "\uf04b" : ""
+      foreground: enabled ? Commons.Color.accent : Commons.Color.foreground
+      label: enabled && root.view.service ? root.view.service.tr("Play recording", []) + " " + text : text
+      onClicked: root.view.call("play-line", [root.lineIndex])
     }
     Tile.Label {
       Layout.alignment: Qt.AlignTop
