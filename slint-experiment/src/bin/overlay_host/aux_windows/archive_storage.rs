@@ -95,7 +95,13 @@ impl Selection {
         w.set_storage_count(n as i32);
     }
 }
-pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintRuntime, ru: bool) {
+pub(super) fn wire(
+    win: &ArchiveWindow,
+    store: StoreSlot,
+    slint_rt: SharedSlintRuntime,
+    transcript: Rc<RefCell<Option<TranscriptWindow>>>,
+    ru: bool,
+) {
     let selection = Rc::new(RefCell::new(Selection::default()));
     let (weak, list, rt_sel) = (win.as_weak(), selection.clone(), slint_rt.clone());
     win.on_storage_select(move |index| {
@@ -217,7 +223,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
         };
         if action != 1 {
             // Stop any open transcript player before moving or removing live WAVs.
-            transcript_player::reset();
+            super::super::transcript::unload_for_storage(&transcript);
         }
         w.set_storage_busy(true);
         let (weak, store, rt_work) = (w.as_weak(), store.clone(), slint_rt.clone());

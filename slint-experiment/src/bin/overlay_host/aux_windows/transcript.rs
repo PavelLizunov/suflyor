@@ -369,6 +369,23 @@ fn refresh_player(w: &TranscriptWindow, model: &VecModel<TranscriptLine>) {
     transcript_player::set_poll_running(playing);
 }
 
+fn reset_player_controls(win: &TranscriptWindow) {
+    win.set_playing(false);
+    win.set_progress(0.0);
+    win.set_time_text(SharedString::default());
+    win.set_playback_status(SharedString::default());
+    win.set_active_line(-1);
+    win.set_speed_index(0);
+    win.set_volume(1.0);
+}
+
+pub(super) fn unload_for_storage(slot: &RefCell<Option<TranscriptWindow>>) {
+    transcript_player::unload();
+    if let Some(win) = slot.borrow().as_ref() {
+        reset_player_controls(win);
+    }
+}
+
 /// Wire the ТЗ2b mini-player: play/pause, click-line → seek+play, seek-bar, and a
 /// 200 ms poll pushing position / active-line / play-state into the window.
 /// Re-wired on EVERY open with the current session id + model (the window is
@@ -385,16 +402,7 @@ fn wire_transcript_player(
     win.set_audio_archived(
         !has_audio && overlay_backend::recording_storage::session_has_archive(session_id),
     );
-    win.set_playing(false);
-    win.set_progress(0.0);
-    win.set_time_text(SharedString::default());
-    win.set_playback_status(SharedString::default());
-    win.set_active_line(-1);
-    // Reused window — reset the speed ComboBox (index 0 = 1×) + volume slider (1×) so
-    // the UI matches the fresh player (reset() above dropped any prior session's
-    // player, which starts at 1×/1×).
-    win.set_speed_index(0);
-    win.set_volume(1.0);
+    reset_player_controls(win);
     if !has_audio {
         // Reused window: replace any prior session's player callbacks with no-ops
         // so neither Archive's Play action nor search-jump can play stale audio.

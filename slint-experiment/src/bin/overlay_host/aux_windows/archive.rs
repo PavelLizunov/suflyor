@@ -107,7 +107,13 @@ pub(in super::super) fn open_archive(
     // other per-open snapshots; a language switch applies on the next open).
     let ru = cfg.read().ui_language == "ru";
 
-    storage::wire(&win, store.clone(), slint_rt.clone(), ru);
+    storage::wire(
+        &win,
+        store.clone(),
+        slint_rt.clone(),
+        transcript_slot.clone(),
+        ru,
+    );
 
     // Баг5-class guard: the archive results render in an UN-VIRTUALIZED 50px-row
     // `for` inside a ScrollView (archive.slint:299), so cap the DISPLAYED rows —
@@ -280,8 +286,9 @@ pub(in super::super) fn open_archive(
     let delete_session = {
         let store_d = store.clone();
         let cfg_n = cfg.clone();
+        let transcript = transcript_slot.clone();
         move |p: &ArchiveWindow, sid: String| {
-            transcript_player::reset();
+            super::transcript::unload_for_storage(&transcript);
             // CRITICAL: drop the store lock BEFORE rebuilding. invoke_query_changed
             // dispatches the search handler SYNCHRONOUSLY (Slint callbacks run inline)
             // and that handler locks the SAME slot — holding the guard across it

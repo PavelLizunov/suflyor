@@ -423,8 +423,15 @@ thread_local! {
 /// Stop playback + polling and drop the loaded audio. Called on the transcript
 /// window's close and before (re)loading a different session.
 pub(crate) fn reset() {
-    PLAYER.with(|p| *p.borrow_mut() = None);
+    unload();
     POLL_TIMER.with(|t| *t.borrow_mut() = None);
+}
+
+/// File operations can retire the audio while the transcript stays open.
+/// Keep its stopped timer available for the next successful Play.
+pub(crate) fn unload() {
+    set_poll_running(false);
+    PLAYER.with(|p| *p.borrow_mut() = None);
 }
 
 /// Lazily load the player for `session_id`'s mixed recording. Returns false when
@@ -571,6 +578,10 @@ mod tests {
         assert_eq!(calls.get(), 0);
         for n in 1..=2 {
             set_poll_running(true);
+            unload();
+            mock_elapsed_time(tick);
+            assert_eq!(calls.get(), n - 1);
+            set_poll_running(true);
             mock_elapsed_time(tick / 2);
             set_poll_running(true);
             mock_elapsed_time(tick / 2);
@@ -579,6 +590,7 @@ mod tests {
         }
         set_poll_running(true);
         reset();
+        set_poll_running(true);
         mock_elapsed_time(tick);
         assert_eq!(calls.get(), 2);
     }

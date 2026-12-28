@@ -201,9 +201,11 @@ impl Store {
     }
 
     pub fn session_count(&self) -> Result<usize> {
-        self.conn
+        let count: i64 = self
+            .conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
-            .context("count sessions")
+            .context("count sessions")?;
+        usize::try_from(count).context("session count out of range")
     }
 
     /// Revalidate a displayed row against the current order before acting on it.
