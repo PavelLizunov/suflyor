@@ -15,6 +15,8 @@ QtObject {
   // suflyord asked for keyboard focus (follow-up input, palette search).
   signal focusRequested()
   signal interacted()
+  signal dragStarted()
+  signal moveBy(real dx, real dy)
 
   function prop(name, fallback) {
     var _ = win.rev

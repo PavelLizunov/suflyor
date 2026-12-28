@@ -3,13 +3,14 @@ import QtQuick
 import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import qs.Commons as Commons
+import ".." as Plugin
 import "../icons" as Icons
 
 RowLayout {
   id: root
   objectName: "tile-header"
   required property var view
-  signal moveBy(real dx, real dy)
+  readonly property alias dragging: handle.dragging
   spacing: Commons.Style.spacing.sm
 
   Item {
@@ -32,25 +33,12 @@ RowLayout {
       elide: Text.ElideRight
       wrapMode: Text.NoWrap
     }
-    MouseArea {
+    Plugin.WindowDrag {
+      id: handle
       anchors.fill: parent
-      acceptedButtons: Qt.LeftButton
-      cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
-      preventStealing: true
-      property point lastGlobal
-      onPressed: function(mouse) {
-        root.view.dragging = true
-        root.view.interact()
-        lastGlobal = mapToGlobal(mouse.x, mouse.y)
-      }
-      onReleased: { root.view.dragging = false; root.view.interact() }
-      onCanceled: { root.view.dragging = false; root.view.interact() }
-      onPositionChanged: function(mouse) {
-        if (!pressed) return
-        var now = mapToGlobal(mouse.x, mouse.y)
-        root.moveBy(now.x - lastGlobal.x, now.y - lastGlobal.y)
-        lastGlobal = now
-      }
+      win: root.view.win
+      service: root.view.service
+      onDraggingChanged: root.view.interact()
     }
   }
   Rectangle {

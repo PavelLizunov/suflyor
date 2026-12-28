@@ -4,7 +4,6 @@ import Quickshell.Wayland
 import qs.Commons
 
 // A capture-excluded layer must fit its card, not a full-screen input mask.
-// WindowDrag asks the host for compositor-space pointer deltas.
 PanelWindow {
   id: surface
   required property var modelData
@@ -45,16 +44,13 @@ PanelWindow {
   Connections {
     target: surface.win
     function onFocusRequested() { surface.targetScreen = surface.service.focusedScreen() }
-  }
-  Connections {
-    target: surface.service ? surface.service.client : null
-    function onMoveRequested(winId, dx, dy) {
-      if (winId !== surface.win.winId || !surface.screen) return
+    function onMoveBy(dx, dy) {
+      if (!surface.shown || !surface.screen) return
       var x = Math.max(0, Math.min(surface.screen.width - surface.cardWidth, surface.cardX + dx))
       var y = Math.max(0, Math.min(surface.screen.height - surface.cardHeight, surface.cardY + dy))
       surface.offsetX = x - surface.centeredX
       surface.offsetY = y - surface.centeredY
-      surface.service.client.reportGeometry(winId, {
+      surface.service.client.reportGeometry(surface.win.winId, {
         x: Math.round(surface.screen.x + x), y: Math.round(surface.screen.y + y),
         width: surface.cardWidth, height: surface.cardHeight
       })
