@@ -1924,7 +1924,6 @@ pub(crate) fn wire_ai_settings(
     {
         let weak = win.as_weak();
         let cfg_c = cfg.clone();
-        let overlay = overlay_weak.clone();
         win.on_codex_model_selected(move |index| {
             let Some(window) = weak.upgrade() else {
                 return;
@@ -1944,112 +1943,53 @@ pub(crate) fn wire_ai_settings(
                         .row_data(row)
                         .is_some_and(|candidate| candidate.as_str() == model.as_str())
                 });
-            #[cfg(not(feature = "remote-ui"))]
-            {
-                let _ = &overlay;
-                let (is_ru, suggested_vision) = {
-                    let c = cfg_c.read();
-                    (
-                        c.ui_is_ru(),
-                        codex_suggested_vision(&c, &model, catalog_verified, accepts_images),
-                    )
-                };
-                let (reasoning_ids, reasoning_labels, reasoning_selected) = {
-                    let cached = CODEX_ACCOUNT_MODELS
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner());
-                    let matched = cached.iter().find(|m| m.id == model);
-                    build_codex_reasoning_options(matched, "", is_ru)
-                };
-                let reasoning_ids: Vec<SharedString> =
-                    reasoning_ids.into_iter().map(SharedString::from).collect();
-                let reasoning_labels: Vec<SharedString> = reasoning_labels
-                    .into_iter()
-                    .map(SharedString::from)
-                    .collect();
-                window.set_codex_reasoning_ids(ModelRc::new(VecModel::from(reasoning_ids)));
-                window.set_codex_reasoning_labels(ModelRc::new(VecModel::from(reasoning_labels)));
-                window.set_codex_reasoning_index(reasoning_selected as i32);
-                window.set_codex_model_accepts_images(accepts_images);
-                window.set_codex_use_for_vision(suggested_vision);
-                window.set_codex_draft_dirty(true);
-                window.set_direct_apply_status(SharedString::default());
-            }
-            #[cfg(feature = "remote-ui")]
-            {
-                invalidate_codex_snapshot_ui();
-                let mut c = cfg_c.write();
-                let active_codex = c.ai_provider == "codex";
-                let mut next = c.clone();
-                next.codex_model.clone_from(&model);
-                next.codex_reasoning_effort.clear();
-                let same_forced_off = if active_codex && next.vision_provider == "same" {
-                    if accepts_images {
-                        next.codex_vision_model.clone_from(&model);
-                        false
-                    } else {
-                        next.vision_provider = "off".into();
-                        next.codex_vision_model.clear();
-                        true
-                    }
-                } else {
-                    false
-                };
-                if overlay_backend::config::save(&next).is_err() {
-                    eprintln!("[overlay-host] Codex model save failed");
-                    return;
-                }
-                let suggested_vision =
-                    codex_suggested_vision(&next, &model, catalog_verified, accepts_images);
-                let active_stack = active_stack_label(&next);
-                *c = next;
-                drop(c);
-                window.set_codex_model_accepts_images(accepts_images);
-                window.set_codex_use_for_vision(suggested_vision);
-                window.set_codex_draft_dirty(true);
-                if active_codex {
-                    window.set_vision_same_available(accepts_images);
-                    if same_forced_off {
-                        window.set_vision_provider_index(0);
-                    }
-                }
-                if let Some(bar) = overlay.upgrade() {
-                    bar.set_active_stack(SharedString::from(active_stack));
-                }
-                refresh_codex_account_status(window.as_weak(), cfg_c.clone());
-            }
+            // Both native and Omarchy pickers are drafts. In particular, a
+            // text-only selection must not turn off F8 until Apply succeeds.
+            let (is_ru, suggested_vision) = {
+                let c = cfg_c.read();
+                (
+                    c.ui_is_ru(),
+                    codex_suggested_vision(&c, &model, catalog_verified, accepts_images),
+                )
+            };
+            let (reasoning_ids, reasoning_labels, reasoning_selected) = {
+                let cached = CODEX_ACCOUNT_MODELS
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner());
+                let matched = cached.iter().find(|m| m.id == model);
+                build_codex_reasoning_options(matched, "", is_ru)
+            };
+            let reasoning_ids: Vec<SharedString> =
+                reasoning_ids.into_iter().map(SharedString::from).collect();
+            let reasoning_labels: Vec<SharedString> = reasoning_labels
+                .into_iter()
+                .map(SharedString::from)
+                .collect();
+            window.set_codex_reasoning_ids(ModelRc::new(VecModel::from(reasoning_ids)));
+            window.set_codex_reasoning_labels(ModelRc::new(VecModel::from(reasoning_labels)));
+            window.set_codex_reasoning_index(reasoning_selected as i32);
+            window.set_codex_model_accepts_images(accepts_images);
+            window.set_codex_use_for_vision(suggested_vision);
+            window.set_codex_draft_dirty(true);
+            window.set_direct_apply_status(SharedString::default());
         });
     }
     {
         let weak = win.as_weak();
-        let cfg_c = cfg.clone();
         win.on_codex_reasoning_selected(move |index| {
             let Some(window) = weak.upgrade() else {
                 return;
             };
-            if index < 0 {
+            if index < 0
+                || window
+                    .get_codex_reasoning_ids()
+                    .row_data(index as usize)
+                    .is_none()
+            {
                 return;
             }
-            let Some(effort) = window.get_codex_reasoning_ids().row_data(index as usize) else {
-                return;
-            };
-            #[cfg(not(feature = "remote-ui"))]
-            {
-                let _ = (&cfg_c, effort);
-                window.set_codex_draft_dirty(true);
-                window.set_direct_apply_status(SharedString::default());
-            }
-            #[cfg(feature = "remote-ui")]
-            {
-                let mut c = cfg_c.write();
-                let mut next = c.clone();
-                next.codex_reasoning_effort = effort.to_string();
-                if overlay_backend::config::save(&next).is_err() {
-                    eprintln!("[overlay-host] Codex reasoning save failed");
-                    return;
-                }
-                *c = next;
-            }
+            window.set_codex_draft_dirty(true);
+            window.set_direct_apply_status(SharedString::default());
         });
     }
     {

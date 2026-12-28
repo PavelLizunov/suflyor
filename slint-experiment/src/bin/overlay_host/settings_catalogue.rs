@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 enum Action {
     Catalog(Pick),
     Engine,
+    Setup,
     Bootstrap,
     Profile(ManagedModel, bool),
     Vision,
@@ -510,10 +511,9 @@ impl EngineRow {
         let manual =
             matches!(self.engine, EngineId::PolyStrata | EngineId::Strata) && !self.installed;
         if external {
+            // This is a connection template on every machine. It never
+            // offers a download, regardless of the hardware recommendation.
             r.group = 4;
-            if !self.compatible {
-                r.group = 3;
-            }
             r.title = r
                 .title
                 .replace(" (external)", "")
@@ -684,8 +684,8 @@ fn start_job(
             .into(),
             Err(e) => super::local_ai_stop_copy(&e, ru, ("Скачать модель", "Download model")),
             Ok(()) if pick.download => tr(
-                "Downloaded. Select Start to test the model.",
-                "Модель скачана. Нажмите «Запустить» для проверки.",
+                "Downloaded. Select Start under On this PC to test the model.",
+                "Модель скачана. Для проверки откройте «На этом ПК» и нажмите «Запустить».",
             )
             .into(),
             Ok(()) => match catalog::desktop::run(
@@ -769,13 +769,10 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     w.set_basalt_quarantine_size(format_quarantine_size(quarantined_bytes, ru).into());
     if !w.get_llama_installed() || (w.get_local_ai_installing() && !catalog_busy) {
         let mut row = Row::new(
+            tr("Gemma 4 12B", "Gemma 4 12B"),
             tr(
-                "Built-in engine + Gemma 4 12B",
-                "Встроенный движок + Gemma 4 12B",
-            ),
-            tr(
-                "llama.cpp · about 7 GB with speech components",
-                "llama.cpp · около 7 ГБ с речевыми компонентами",
+                "Includes the built-in engine · about 7 GB",
+                "Вместе со встроенным движком · около 7 ГБ",
             ),
             false,
             Action::Engine,
@@ -849,11 +846,8 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             || (w.get_strata_busy() && w.get_local_strata_job() == 0 && i.installing.is_none());
         if show_bootstrap {
             let mut row = Row::new(
-                tr("Managed Strata model", "Модель Strata"),
-                tr(
-                    "Inkling 2 Mini · SQ-10 or SQ-15 for this computer",
-                    "Inkling 2 Mini · SQ-10 или SQ-15 для этого ПК",
-                ),
+                "Inkling 2 Mini",
+                tr("Includes the Strata engine", "Вместе с движком Strata"),
                 false,
                 Action::Bootstrap,
             );
@@ -898,8 +892,9 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             let mut row = Row::new(title, detail, true, Action::File(path.clone()));
             row.active = managed && path == &chosen;
             if !w.get_llama_installed() {
-                row.action = Action::None;
-                row.button = tr("Needs llama.cpp", "Нужен llama.cpp").into();
+                row.detail.push_str(tr(" · needs the built-in engine", " · нужен встроенный движок"));
+                row.action = Action::Setup;
+                row.button = tr("Setup options", "К установке").into();
             }
             rows.push(row);
         }
@@ -1122,6 +1117,7 @@ pub(super) fn wire(
             Action::None => {}
             Action::Catalog(pick) => start_job(&w, &shared, &row_state, &overlay, pick),
             Action::Engine => w.invoke_install_local_ai_clicked(),
+            Action::Setup => w.invoke_model_source_browse(3),
             Action::Bootstrap => w.invoke_strata_install_clicked(),
             Action::Vision => w.invoke_download_vision12b_clicked(),
             Action::Profile(model, false) => w.invoke_download_model_clicked(model.index()),
@@ -1442,6 +1438,20 @@ mod tests {
         };
         INVENTORY.with_borrow_mut(|i| {
             i.disk.ggufs = vec![PathBuf::from("chat.gguf")];
+            i.engines = vec![EngineRow {
+                pick: Pick {
+                    id: "maya".into(),
+                    file: None,
+                    download: false,
+                },
+                engine: EngineId::Maya,
+                title: "Maya".into(),
+                compatible: false,
+                installed: false,
+                bytes: 0,
+                port: Some(9096),
+                missing_bytes: 0,
+            }];
             i.applied_server = Some(ServerList {
                 address: cfg.ai_local_base_url.clone(),
                 cloud: false,
@@ -1464,7 +1474,10 @@ mod tests {
         assert!(servers[0].detail.contains("Models listed: 2"));
         assert!(INVENTORY.with_borrow(|i| matches!(i.actions.as_slice(),
             [Action::Server { id, .. }] if id == "chosen")));
+        win.set_show_unavailable_models(true);
+        assert!(page(4).iter().any(|row| row.title == "Maya"));
         let downloads = page(3);
+        assert!(!downloads.iter().any(|row| row.title == "Maya"));
         assert!(!downloads.is_empty());
         assert!(downloads.iter().all(|row| !row.installed && !row.active));
         assert!(page(1).is_empty() && page(2).is_empty());
@@ -1518,7 +1531,8 @@ mod tests {
                 .iter()
                 .any(|row| row.title.contains("Catalogue fixture") && !row.enabled)
         };
-        assert!(win.get_unavailable_model_count() >= 1);
+        // Both the hardware-gated bootstrap and the upstream fixture.
+        assert_eq!(win.get_unavailable_model_count(), 2);
         assert!(!visible());
         win.set_show_unavailable_models(true);
         render(&win, &cfg);

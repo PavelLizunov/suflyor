@@ -806,6 +806,10 @@ pub(super) fn wire(
     let shared = cfg.clone();
     win.on_model_source_browse(move |page| {
         if let Some(w) = weak.upgrade() {
+            // Guided setup and the voice settings can jump here even when
+            // the connection editor is hidden behind Omarchy's tools page.
+            #[cfg(feature = "remote-ui")]
+            w.set_model_advanced_open(false);
             if (0..=4).contains(&page) && page != w.get_model_source_page() {
                 open_server_form(&w, &shared.read(), page);
             }

@@ -23,7 +23,9 @@ Column {
   readonly property bool modelSwitching: p("model-switching", false)
   readonly property bool visionDownloading: p("vision12b-downloading", false)
   readonly property bool engineUpdating: p("engine-updating", false)
-  readonly property bool builtinBusy: installing || qualityDownloading || modelSwitching || visionDownloading || engineUpdating || p("model-speed-running", false)
+  readonly property bool measuring: p("model-speed-running", false)
+  readonly property bool strataUpdating: p("strata-update-job", 0) !== 0
+  readonly property bool builtinBusy: installing || qualityDownloading || modelSwitching || visionDownloading || engineUpdating || measuring
   readonly property bool strataBusy: p("strata-busy", false)
   readonly property bool idle: !builtinBusy && !strataBusy
   readonly property var catalogueRows: p("catalogue-rows", [])
@@ -184,9 +186,23 @@ Column {
     C.StatusLine { visible: root.canCheck && text !== ""; text: root.p("ai-local-test-result", "") }
     C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
     C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
+    C.SettingsFieldRow {
+      // Jobs must remain cancellable after leaving their settings.
+      visible: root.engineUpdating || (!root.advanced && (root.measuring || root.strataUpdating))
+      C.StatusLine {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        text: root.p(root.measuring ? "model-speed-status" : root.strataUpdating ? "strata-update-status" : "engine-update-status", "")
+      }
+      C.SettingsButton {
+        compact: true
+        text: root.tr("Cancel")
+        onClicked: root.call(root.measuring ? "cancel-model-speed" : "cancel-local-ai-clicked")
+      }
+    }
     C.SettingsButtonsRow {
       C.SettingsButton {
-        text: root.tr("Ninitux AI")
+        text: root.tr("Connect Ninitux AI")
         enabled: root.idle && !root.p("server-busy", false)
         onClicked: root.openP100()
       }
@@ -545,7 +561,7 @@ Column {
         }
         C.SettingsButtonsRow {
           C.SettingsButton { text: root.tr("Measure model speed"); enabled: root.idle; onClicked: root.call("measure-model-speed") }
-          C.SettingsButton { visible: root.p("model-speed-running", false); text: root.tr("Cancel"); onClicked: root.call("cancel-model-speed") }
+          C.SettingsButton { visible: root.measuring; text: root.tr("Cancel"); onClicked: root.call("cancel-model-speed") }
         }
         C.StatusLine { text: root.p("model-speed-status", "") }
         C.SettingsCaption { text: root.p("model-speed-result", ""); color: Commons.Color.foreground }
@@ -575,7 +591,7 @@ Column {
           C.SettingsButtonsRow {
             C.SettingsButton { text: root.tr("Check engine updates"); enabled: root.idle; onClicked: root.call("strata-engine-check") }
             C.SettingsButton { text: root.tr("Update Strata engine"); enabled: root.idle; onClicked: root.call("strata-engine-update") }
-            C.SettingsButton { visible: root.p("strata-update-job", 0) !== 0; text: root.tr("Cancel"); onClicked: root.call("cancel-local-ai-clicked") }
+            C.SettingsButton { visible: root.strataUpdating; text: root.tr("Cancel"); onClicked: root.call("cancel-local-ai-clicked") }
           }
           C.StatusLine { text: root.p("strata-update-status", "") }
         }

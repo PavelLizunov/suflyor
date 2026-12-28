@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-226 Model browsing can change the active route or hide ongoing work   Severity: P2   Status: Candidate
+
+During the D-225 review at `4cad3ba1`, editing Codex options in the Linux
+client saved them immediately. A built-in installation could also replace an
+external server because both use the local provider. Leaving advanced settings
+hid the controls for stopping a speed test or engine update. Incompatible
+connection templates could appear as downloads.
+
 ### D-225 The local answer model picker lists unrelated files and server aliases   Severity: **P1**   Status: Candidate
 
 In 0.42.0 on Omarchy, the installed-only list included two voices, a diarizer,

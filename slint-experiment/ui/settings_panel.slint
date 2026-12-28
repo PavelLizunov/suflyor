@@ -2953,9 +2953,21 @@ export component SettingsWindow inherits Window {
                             if (root.ai-provider-index == 1 || root.ai-provider-index == 5) && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
                             if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
                         }
+                        if !Platform.is-macos && (root.engine-updating || (!root.model-advanced-open && root.strata-update-job != 0)) : HorizontalLayout {
+                            spacing: Metrics.space-sm;
+                            Text {
+                                text: root.engine-updating ? root.engine-update-status : root.strata-update-status;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
+                            Button { text: @tr("Cancel"); clicked => { root.cancel-local-ai-clicked(); } }
+                        }
                         if !Platform.is-macos : SettingsComboBox {
                             accessible-label: @tr("Choose a model source");
-                            model: [@tr("This computer"), @tr("Servers"), @tr("Cloud services"), @tr("Download models")];
+                            model: [@tr("On this PC"), @tr("Servers"), @tr("Cloud services"), @tr("Download models")];
                             private property <int> page: root.model-source-page == 4 ? 1 : root.model-source-page;
                             current-index: self.page;
                             changed page => { self.current-index = self.page; }

@@ -96,6 +96,8 @@ Item {
     target: root.service
     function onModelCatalogueRequested() {
       if (!root.win || !root.win.visible) return
+      if (root.win.prop("model-advanced-open", false) && root.service)
+        root.service.client.set(root.win.winId, "model-advanced-open", false)
       if (root.activeTab !== 11) root.choose(11)
       const flickable = scroll.contentItem as Flickable
       if (flickable) flickable.contentY = 0
