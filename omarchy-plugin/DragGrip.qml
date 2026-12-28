@@ -18,5 +18,5 @@ Item {
     width: Commons.Style.space(13)
     height: width
   }
-  WindowDrag { anchors.fill: parent; win: root.win }
+  WindowDrag { anchors.fill: parent; win: root.win; service: root.service }
 }

@@ -1,57 +1,48 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-// Wayland gives the pointer position relative to the moving surface. The
-// distance from the original grip is the correction still needed, not a delta
-// to add for every event. Keep just the last sample for each rendered frame.
+// The layer moves under the pointer, so local coordinates are only reliable
+// until the first move. Use the compositor's deltas for the rest of the drag.
 MouseArea {
   id: root
   property var win: null
-  property point grip
-  property point correction
-  property bool pending: false
-  property bool dragging: false
+  property var service: null
+  property var gesture: null
+  readonly property bool dragging: !!gesture
   readonly property bool available: enabled && visible && !!win && win.visible
-    && !!Window.window && Window.window.visible
+    && !!service && !!Window.window && Window.window.visible
   acceptedButtons: Qt.LeftButton
   cursorShape: dragging ? Qt.ClosedHandCursor : Qt.OpenHandCursor
   preventStealing: true
 
-  function applyMotion() {
-    if (!dragging || !pending || !available) return
-    pending = false
-    if (correction.x || correction.y) win.moveBy(correction.x, correction.y)
-  }
   function finish() {
-    pending = false
-    dragging = false
+    const current = gesture
+    if (!current) return
+    gesture = null
+    current.client.endDrag(current)
   }
   onAvailableChanged: if (!available) finish()
   onWinChanged: finish()
+  onServiceChanged: finish()
   onPressed: function(mouse) {
     mouse.accepted = available
     if (!available) return
-    grip = Qt.point(mouse.x, mouse.y)
-    pending = false
-    dragging = true
+    gesture = service.client.beginDrag(win, mouse.x, mouse.y)
   }
   onPositionChanged: function(mouse) {
-    if (!dragging) return
+    if (!gesture) return
     if (!pressed || !(mouse.buttons & Qt.LeftButton)) {
       finish()
       return
     }
-    correction = Qt.point(Math.round(mouse.x - grip.x), Math.round(mouse.y - grip.y))
-    pending = true
+    gesture.client.updateDrag(gesture, mouse.x, mouse.y)
   }
   onReleased: {
-    applyMotion()
+    const current = gesture
     finish()
+    // A quick flick may finish before the first compositor reply.
+    if (current && !current.moved && available && (current.dx || current.dy))
+      win.moveBy(current.dx, current.dy)
   }
   onCanceled: finish()
-
-  FrameAnimation {
-    running: root.dragging && root.pending
-    onTriggered: root.applyMotion()
-  }
 }

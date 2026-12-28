@@ -27,7 +27,7 @@ RowLayout {
     font.pixelSize: Commons.Style.font.subtitle
     wrapMode: Text.NoWrap
     elide: Text.ElideRight
-    Plugin.WindowDrag { anchors.fill: parent; win: root.view.win }
+    Plugin.WindowDrag { anchors.fill: parent; win: root.view.win; service: root.view.service }
   }
   Tile.Label {
     visible: root.note !== ""

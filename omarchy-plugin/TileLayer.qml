@@ -147,6 +147,12 @@ PanelWindow {
 
   Connections {
     target: surface.win
+    // Host geometry may still have zero size while the layer uses its defaults.
+    function onDragStarted() {
+      surface.service.client.reportGeometry(surface.win.winId, {
+        width: surface.tileWidth, height: surface.tileHeight
+      })
+    }
     function onMoveBy(dx, dy) {
       if (!surface.shown || !surface.screen) return
       var x = Math.round(surface.originX + surface.margins.left + dx)

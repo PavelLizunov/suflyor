@@ -78,7 +78,7 @@ FocusScope {
           text: root.title
           font.pixelSize: Commons.Style.font.title
           font.bold: true
-          Plugin.WindowDrag { anchors.fill: parent; win: root.view.win }
+          Plugin.WindowDrag { anchors.fill: parent; win: root.view.win; service: root.view.service }
         }
         Tile.Label {
           visible: root.note !== ""

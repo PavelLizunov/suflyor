@@ -37,6 +37,7 @@ RowLayout {
       id: handle
       anchors.fill: parent
       win: root.view.win
+      service: root.view.service
       onDraggingChanged: root.view.interact()
     }
   }
