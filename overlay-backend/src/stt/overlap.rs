@@ -345,10 +345,13 @@ impl Work {
                 let f32s = float_samples(&audio);
                 let mut m = model.lock().unwrap_or_else(|p| p.into_inner());
                 match &mut *m {
-                    gigaam_shim::Model::V3(v3) => v3
-                        .transcribe_prepared(&f32s, prefix)
-                        .map(|out| out.text)
-                        .map_err(Into::into),
+                    gigaam_shim::Model::V3(v3) => match v3.transcribe_prepared(&f32s, prefix) {
+                        Ok(out) => Ok(out.text),
+                        Err(_) => {
+                            log::warn!("live-bench preparation failed, retry full buffer");
+                            m.transcribe_f32(&f32s)
+                        }
+                    },
                     _ => m.transcribe_f32(&f32s),
                 }
             } else {

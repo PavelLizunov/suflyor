@@ -166,7 +166,13 @@ impl GigaAMModel {
 
         // 2. Prepare input tensors: features [1, n_mels, time], feature_lengths [1]
         // ONNX model expects [1, mels, time], so transpose then add batch dim
-        let features = mel.t().to_owned().insert_axis(ndarray::Axis(0)); // [1, 64, T]
+        // ndarray::append may make time the major axis. TensorRef needs a
+        // contiguous row-major view *after* transpose in either case.
+        let features = mel
+            .t()
+            .as_standard_layout()
+            .into_owned()
+            .insert_axis(ndarray::Axis(0)); // [1, 64, T]
         let features_dyn = features.into_dyn();
         let feature_lengths = ndarray::arr1(&[time_steps as i64]).into_dyn();
 
@@ -244,6 +250,9 @@ mod prefix_tests {
             let prefix = PreparedPrefix::new(audio[..boundary].to_vec());
             let joined = prefix.complete(&audio, &config());
             assert_eq!(reference, joined, "boundary {boundary}");
+            let features = joined.t().as_standard_layout().into_owned();
+            assert!(features.is_standard_layout());
+            assert_eq!(features, reference.t());
         }
         let prefix = PreparedPrefix::new(vec![0.1; 5000]);
         assert_eq!(prefix.complete(&audio, &config()), reference);
