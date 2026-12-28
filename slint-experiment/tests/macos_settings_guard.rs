@@ -176,9 +176,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .unwrap()
         .1;
     let card = providers
-        .split_once(
-            "if !Platform.is-macos && (root.model-source-page == 0 || root.model-source-page >= 3",
-        )
+        .split_once("if !Platform.is-macos && (root.show-model-catalogue ||")
         .expect("the PC catalogue is available regardless of the selected provider")
         .1
         .split_once("if Platform.is-macos || root.model-source-page")

@@ -2237,6 +2237,7 @@ fn select_strata_folder(
                 show_found_models(&win, &cfg.read());
                 win.invoke_strata_choose(false);
             } else {
+                win.set_model_advanced_open(false);
                 win.set_model_source_page(0);
                 win.set_strata_status(
                     if cfg.read().ui_is_ru() {

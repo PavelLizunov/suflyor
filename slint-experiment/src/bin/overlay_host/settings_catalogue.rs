@@ -1006,10 +1006,16 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         .count();
     w.set_unavailable_model_count(unavailable as i32);
     let show_more = w.get_show_unavailable_models();
+    // The native tools view replaces the list. Keep the original job rows
+    // and their action indices together. Omarchy handles this in its delegate.
+    let tools_open = !cfg!(feature = "remote-ui") && w.get_model_advanced_open();
     rows.retain(|r| {
         // Keep the job and its own Cancel action reachable on every page.
         if r.job != 0 {
             return true;
+        }
+        if tools_open {
+            return false;
         }
         let in_page = match page {
             0 => r.installed,
@@ -1544,6 +1550,18 @@ mod tests {
         win.set_model_search("fixture".into());
         render(&win, &cfg);
         assert!(visible());
+        #[cfg(not(feature = "remote-ui"))]
+        {
+            win.set_model_advanced_open(true);
+            win.set_local_ai_installing(true);
+            render(&win, &cfg);
+            assert!(!visible());
+            assert!(win.get_catalogue_rows().iter().any(|row| row.job == 1));
+            win.set_model_advanced_open(false);
+            win.set_local_ai_installing(false);
+            render(&win, &cfg);
+            assert!(visible());
+        }
         win.set_model_source_page(0);
         win.set_local_ai_installing(true);
         render(&win, &cfg);

@@ -547,6 +547,7 @@ export component SettingsWindow inherits Window {
     in-out property <string> local-choice-status: "";
     callback builtin-model-use(int);
     in-out property <[CatalogueRow]> catalogue-rows: [];
+    private property <bool> show-model-catalogue: !root.model-advanced-open && (root.model-source-page == 0 || root.model-source-page >= 3);
     in-out property <string> catalogue-note;
     in-out property <string> basalt-quarantine-size: "";
     in-out property <int> unavailable-model-count;
@@ -585,6 +586,10 @@ export component SettingsWindow inherits Window {
     changed show-unavailable-models => { root.catalogue-state-changed(); }
     changed model-search => { root.catalogue-state-changed(); }
     changed model-source-page => { root.catalogue-state-changed(); }
+    changed model-advanced-open => {
+        if (root.basalt-quarantine-pending) { root.basalt-quarantine-confirm(false); }
+        root.catalogue-state-changed();
+    }
     changed ai-provider-index => { root.catalogue-state-changed(); }
     changed ai-local-model-profile-index => { root.catalogue-state-changed(); }
     changed llama-installed => { root.catalogue-state-changed(); }
@@ -2972,6 +2977,7 @@ export component SettingsWindow inherits Window {
                             current-index: self.page;
                             changed page => { self.current-index = self.page; }
                             selected => {
+                                root.model-advanced-open = false;
                                 root.model-source-browse(self.current-index == 1 ? 4 : self.current-index);
                             }
                         }
@@ -2983,27 +2989,21 @@ export component SettingsWindow inherits Window {
                             text: @tr("Advanced model settings");
                             checked <=> root.model-advanced-open;
                         }
-                        if !Platform.is-macos && (root.model-source-page == 0 || root.model-source-page >= 3 || (root.catalogue-rows.length > 0 && root.catalogue-rows[0].job != 0)) : SettingsCard {
-                            title: root.model-source-page == 0 ? @tr("Models on this PC")
+                        if !Platform.is-macos && (root.show-model-catalogue || (root.catalogue-rows.length > 0 && root.catalogue-rows[0].job != 0)) : SettingsCard {
+                            title: !root.show-model-catalogue ? "" : root.model-source-page == 0 ? @tr("Models on this PC")
                                 : root.model-source-page == 4 ? @tr("Servers")
                                 : root.model-source-page == 3 ? @tr("Available to download") : "";
-                            if root.model-source-page == 4 : Button {
+                            if root.show-model-catalogue && root.model-source-page == 4 : Button {
                                 text: @tr("Connect by address…");
                                 enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.model-source-browse(1); }
                             }
-                            if root.model-source-page == 3 : Button {
+                            if root.show-model-catalogue && root.model-source-page == 3 : Button {
                                 text: @tr("Set up this computer");
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-wizard-clicked(); }
                             }
-                            if root.model-source-page == 3 && root.model-advanced-open : Text {
-                                text: root.local-hardware-line;
-                                font-size: Metrics.font-caption;
-                                color: Theme.text-muted;
-                                wrap: word-wrap;
-                            }
-                            if root.model-source-page == 0 || root.model-source-page == 4 : HorizontalLayout {
+                            if root.show-model-catalogue && (root.model-source-page == 0 || root.model-source-page == 4) : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 alignment: start;
                                 Button {
@@ -3016,7 +3016,7 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.found-models-cancel(); }
                                 }
                             }
-                            if root.catalogue-rows.length > 4 || root.model-search != "" : HorizontalLayout {
+                            if root.show-model-catalogue && (root.catalogue-rows.length > 4 || root.model-search != "") : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 SettingsLineEdit { min-width: 0px; horizontal-stretch: 1; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
                                 if root.model-search != "" : Button {
@@ -3024,13 +3024,13 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.model-search = ""; }
                                 }
                             }
-                            if root.model-source-page == 3 && root.hub-search-available : Button {
+                            if root.show-model-catalogue && root.model-source-page == 3 && root.hub-search-available : Button {
                                 text: @tr("Find a specific local model");
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-model-search(root.model-search); }
                             }
                             if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
-                            if root.model-source-page == 3 && root.basalt-quarantine-size != "" : HorizontalLayout {
+                            if root.show-model-catalogue && root.model-source-page == 3 && root.basalt-quarantine-size != "" : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Rejected Basalt downloads take {}.", root.basalt-quarantine-size);
@@ -3046,7 +3046,7 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.basalt-quarantine-clear(); }
                                 }
                             }
-                            if root.basalt-quarantine-pending : VerticalLayout {
+                            if root.show-model-catalogue && root.basalt-quarantine-pending : VerticalLayout {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Permanently delete rejected Basalt downloads? Installed models will stay.");
@@ -3067,8 +3067,8 @@ export component SettingsWindow inherits Window {
                                     }
                                 }
                             }
-                            if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            if root.catalogue-rows.length == 0 && !root.found-models-searching : Text {
+                            if root.show-model-catalogue && root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.show-model-catalogue && root.catalogue-rows.length == 0 && !root.found-models-searching : Text {
                                 text: root.model-search != "" ? @tr("No models match this filter.")
                                     : root.model-source-page == 4 ? @tr("No model servers found.")
                                     : root.model-source-page == 3 ? @tr("No downloads available for this computer.")
@@ -3095,16 +3095,16 @@ export component SettingsWindow inherits Window {
                                     cancel-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                             }
-                            if root.model-source-page == 3 && root.unavailable-model-count > 0 && root.model-search == "" : DarkCheck {
+                            if root.show-model-catalogue && root.model-source-page == 3 && root.unavailable-model-count > 0 && root.model-search == "" : DarkCheck {
                                 text: @tr("Show unavailable models ({})", root.unavailable-model-count);
                                 checked <=> root.show-unavailable-models;
                             }
-                            if root.model-source-page == 4 && root.model-advanced-open : DarkCheck {
+                            if root.show-model-catalogue && root.model-source-page == 4 : DarkCheck {
                                 text: @tr("Show connection templates");
                                 checked <=> root.show-unavailable-models;
                             }
                         }
-                        if Platform.is-macos || root.model-source-page == 1 || root.model-source-page == 2 || root.ai-provider-index == 1 : SettingsCard {
+                        if Platform.is-macos || root.model-source-page == 1 || root.model-source-page == 2 || root.model-advanced-open || root.model-speed-running : SettingsCard {
                         frameless: !Platform.is-macos;
                         if Platform.is-macos : Text {
                             text: @tr("Where answers come from");
@@ -3802,6 +3802,12 @@ export component SettingsWindow inherits Window {
                         }
                         if !Platform.is-macos && root.model-advanced-open : SettingsCard {
                             title: @tr("Model files and engines");
+                            if root.local-hardware-line != "" : Text {
+                                text: root.local-hardware-line;
+                                font-size: Metrics.font-caption;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
                             HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 alignment: start;

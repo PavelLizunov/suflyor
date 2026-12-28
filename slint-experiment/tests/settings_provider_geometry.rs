@@ -130,6 +130,18 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
             assert!(local[0][0].absolute_position().y < local[1][0].absolute_position().y);
             assert!(local[1][0].absolute_position().y < local[2][0].absolute_position().y);
             assert!(local[3].is_empty());
+            let storage = tr("Model storage", "Папка моделей");
+            let engines = tr("Model files and engines", "Файлы моделей и движки");
+            win.set_model_advanced_open(true);
+            for page in [0, 3, 4] {
+                win.set_model_source_page(page);
+                let tools = page_matches(&win, width, &[storage, engines, catalogue, address]);
+                assert_eq!(tools[0].len(), 1);
+                assert_eq!(tools[1].len(), 1);
+                assert!(tools[2].is_empty() && tools[3].is_empty());
+                assert_eq!(win.get_ai_provider_index(), 2);
+            }
+            win.set_model_advanced_open(false);
             for page in [1, 2] {
                 win.set_model_source_page(page);
                 win.set_server_status("".into());
@@ -206,6 +218,10 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         let finding = page_matches(&win, 480.0, &[none, "Fixture GGUF", cancel]);
         assert!(finding[0].is_empty());
         assert!(!finding[1].is_empty() && !finding[2].is_empty());
+        win.set_model_advanced_open(true);
+        let busy = page_matches(&win, 480.0, &["Fixture GGUF", cancel, catalogue]);
+        assert!(!busy[0].is_empty() && !busy[1].is_empty() && busy[2].is_empty());
+        win.set_model_advanced_open(false);
         win.set_model_source_page(1);
         win.set_server_index(1);
         let selected = page_matches(&win, 480.0, &[list]);

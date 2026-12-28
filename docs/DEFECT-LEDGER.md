@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-228 Advanced model settings can open an empty section on Windows   Severity: P2   Status: Candidate
+
+At `4efd18ae` with cloud answers selected, opening the advanced controls on
+the PC page changed the switch without showing model storage or engines.
+The surrounding card was conditional on the active provider. With a long
+catalogue the list could also push those controls below all the results.
+
 ### D-227 An old Strata profile makes a placeholder look installed   Severity: P2   Status: Candidate
 
 On Windows at `ff95d6b1` a Strata profile appeared in an empty library. Its
