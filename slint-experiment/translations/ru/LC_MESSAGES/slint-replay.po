@@ -3163,6 +3163,15 @@ msgstr "Открыть или закрыть справку"
 msgid "Open or close the session archive"
 msgstr "Открыть или закрыть архив сессий"
 
+msgid "Pause or resume the current session"
+msgstr "Приостановить или продолжить текущую сессию"
+
+msgid "Read this part aloud"
+msgstr "Озвучить этот фрагмент"
+
+msgid "Read the definition aloud"
+msgstr "Озвучить пояснение"
+
 msgid "Show the panel"
 msgstr "Показать панель"
 

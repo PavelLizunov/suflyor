@@ -48,6 +48,8 @@ pub(super) const ACTIONS: &[Action] = &[
     },
     #[cfg(target_os = "linux")]
     action("show-bar", "show", "Super+F10"),
+    #[cfg(target_os = "linux")]
+    action("pause-session", "pause", "Super+Shift+F2"),
 ];
 
 pub(super) type Overrides = BTreeMap<String, String>;
@@ -178,10 +180,13 @@ pub(super) fn load(saved: &Overrides) -> Vec<Binding> {
         let mut changed = false;
         for i in 0..rows.len() {
             if rows[i].chord.text != rows[i].action.default
-                && rows
-                    .iter()
-                    .enumerate()
-                    .any(|(j, r)| j != i && r.chord == rows[i].chord)
+                && rows.iter().enumerate().any(|(j, r)| {
+                    // A saved shortcut from before session pause existed wins
+                    // over its new default. Wayland leaves pause unregistered.
+                    let new_default =
+                        r.action.name == "pause-session" && r.chord.text == r.action.default;
+                    j != i && !new_default && r.chord == rows[i].chord
+                })
             {
                 if let Some(default) = Chord::parse(rows[i].action.default) {
                     rows[i].chord = default;

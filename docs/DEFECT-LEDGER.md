@@ -8,6 +8,18 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-230 Scrolling a definition hides its title and close button   Severity: P2   Status: Candidate
+
+At `7611e1af` the Omarchy panel scrolls the whole definition card. In a
+460 × 360 tile scrolling down to the related terms moves the heading and
+close action out of reach. Long definitions in the native tile are elided.
+
+### D-229 Reading an open definition plays the main answer   Severity: **P1**   Status: Candidate
+
+With Stateless open at `7611e1af`, the speech input was the shopping-cart
+answer in both languages on the Wayland plugin and the native tile. The
+read action only inspected the conversation, never the visible definition.
+
 ### D-228 Advanced model settings can open an empty section on Windows   Severity: P2   Status: Candidate
 
 At `4efd18ae` with cloud answers selected, opening the advanced controls on

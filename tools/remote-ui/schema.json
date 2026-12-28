@@ -7412,6 +7412,25 @@
             "prim": "void"
           }
         },
+        "speak-part-clicked": {
+          "args": [
+            {
+              "name": "",
+              "type": {
+                "prim": "int"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            }
+          ],
+          "ret": {
+            "prim": "void"
+          }
+        },
         "speak-pause-clicked": {
           "args": [],
           "ret": {
@@ -7763,6 +7782,13 @@
             "array": {
               "prim": "string"
             }
+          }
+        },
+        "term-ready": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
           }
         },
         "term-subterms": {

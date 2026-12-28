@@ -15599,6 +15599,7 @@ struct TileWindowProps {
     term_busy: bool,
     term_definition: slint::SharedString,
     term_path: slint::ModelRc<slint::SharedString>,
+    term_ready: bool,
     term_subterms: slint::ModelRc<TermRow>,
     tile_id: i32,
     tile_maximized: bool,
@@ -15653,6 +15654,7 @@ impl Default for TileWindowProps {
                 .unwrap_or_default(),
             term_path: <slint::ModelRc<slint::SharedString>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
+            term_ready: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             term_subterms: <slint::ModelRc<TermRow>>::from_json(&serde_json::json!([]))
                 .unwrap_or_default(),
             tile_id: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
@@ -15687,6 +15689,7 @@ struct TileWindowCallbacks {
     save_capture: Handler<dyn FnMut() -> ()>,
     save_marked: Handler<dyn FnMut() -> ()>,
     speak_clicked: Handler<dyn FnMut() -> ()>,
+    speak_part_clicked: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     speak_pause_clicked: Handler<dyn FnMut() -> ()>,
     speak_seek_clicked: Handler<dyn FnMut(i32) -> ()>,
     speak_speed_next_clicked: Handler<dyn FnMut() -> ()>,
@@ -15960,6 +15963,13 @@ impl TileWindow {
     }
     pub fn get_term_path(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().term_path.clone()
+    }
+    pub fn set_term_ready(&self, value: bool) {
+        self.0.base.send_prop("term-ready", value.to_json());
+        self.0.props.borrow_mut().term_ready = value;
+    }
+    pub fn get_term_ready(&self) -> bool {
+        self.0.props.borrow().term_ready.clone()
     }
     pub fn set_term_subterms(&self, value: slint::ModelRc<TermRow>) {
         self.0.base.send_prop("term-subterms", value.to_json());
@@ -16245,6 +16255,20 @@ impl TileWindow {
         self.0.base.send_invoke("speak-clicked", vec![]);
         Default::default()
     }
+    pub fn on_speak_part_clicked(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString) -> ()>> = Rc::new(RefCell::new(f));
+        self.0.callbacks.borrow_mut().speak_part_clicked = Handler(Some(f));
+    }
+    pub fn invoke_speak_part_clicked(&self, arg0: i32, arg1: slint::SharedString) -> () {
+        let handler = self.0.callbacks.borrow().speak_part_clicked.clone();
+        if handler.is_set() {
+            return handler.call(|f| f(arg0, arg1)).unwrap_or_default();
+        }
+        self.0
+            .base
+            .send_invoke("speak-part-clicked", vec![arg0.to_json(), arg1.to_json()]);
+        Default::default()
+    }
     pub fn on_speak_pause_clicked(&self, f: impl FnMut() -> () + 'static) {
         let f: Rc<RefCell<dyn FnMut() -> ()>> = Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().speak_pause_clicked = Handler(Some(f));
@@ -16402,6 +16426,7 @@ impl RemoteObject for TileWindowInner {
         m.insert("term-busy".into(), p.term_busy.to_json());
         m.insert("term-definition".into(), p.term_definition.to_json());
         m.insert("term-path".into(), p.term_path.to_json());
+        m.insert("term-ready".into(), p.term_ready.to_json());
         m.insert("term-subterms".into(), p.term_subterms.to_json());
         m.insert("tile-id".into(), p.tile_id.to_json());
         m.insert("tile-maximized".into(), p.tile_maximized.to_json());
@@ -16475,6 +16500,7 @@ impl RemoteObject for TileWindowInner {
                 p.term_path =
                     <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
             }
+            "term-ready" => p.term_ready = <bool>::from_json(value).ok_or("bad value")?,
             "term-subterms" => {
                 p.term_subterms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?
             }
@@ -16642,6 +16668,19 @@ impl RemoteObject for TileWindowInner {
                 let handler = self.callbacks.borrow().speak_clicked.clone();
                 Ok(handler
                     .call(|f| f())
+                    .map(|v| v.to_json())
+                    .unwrap_or(Value::Null))
+            }
+            "speak-part-clicked" => {
+                let (a0, a1) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                );
+                let handler = self.callbacks.borrow().speak_part_clicked.clone();
+                Ok(handler
+                    .call(|f| f(a0, a1))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

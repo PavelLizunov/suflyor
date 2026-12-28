@@ -30,7 +30,12 @@ fn renew_registrations(rows: &mut [Binding]) {
 
 fn specs(rows: &[Binding]) -> Vec<(String, String)> {
     let mut keys = Vec::new();
-    for row in rows {
+    for (index, row) in rows.iter().enumerate() {
+        // The editor can resolve an old override of the new pause default.
+        // Never send two commands on one press.
+        if rows[..index].iter().any(|other| other.chord == row.chord) {
+            continue;
+        }
         let spec = row.chord.hyprland();
         let prefix = format!("key-{}-{}", row.registration, row.chord.key.id());
         keys.push((spec.clone(), format!("{prefix}-{}", row.action.command)));
@@ -158,7 +163,7 @@ impl<'a> KeyEvent<'a> {
 fn route(command: String) -> Option<&'static str> {
     let event = KeyEvent::parse(&command)?;
     let name = event.name;
-    if name == "show" && event.source.is_none() {
+    if matches!(name, "show" | "pause") && event.source.is_none() {
         queue(command); // tray action
         return None;
     }
@@ -194,7 +199,7 @@ fn route(command: String) -> Option<&'static str> {
         if HOLD.with_borrow_mut(|h| h.down(release, Instant::now())) {
             queue(action.into());
         }
-    } else if action == "show" {
+    } else if matches!(action, "show" | "pause") {
         queue(action.into());
     } else {
         return Some(action);
@@ -242,6 +247,32 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::super::bindings;
     use super::*;
+
+    #[test]
+    fn session_pause_is_one_press_and_preserves_an_older_binding() {
+        let chord = "Super+Shift+F2";
+        let defaults = bindings::load(&bindings::Overrides::new());
+        let pause = defaults
+            .iter()
+            .find(|r| r.action.command == "pause")
+            .unwrap();
+        assert_eq!(pause.chord.text, chord);
+        assert_eq!(specs(&defaults).len(), 19);
+        assert!(pause.action.release.is_none());
+        assert!(route("pause".into()).is_none());
+        assert_eq!(take_actions(), ["pause"]);
+
+        let saved = bindings::Overrides::from([("help".into(), chord.into())]);
+        let rows = bindings::load(&saved);
+        let keys = specs(&rows);
+        let occupied: Vec<_> = keys
+            .iter()
+            .filter(|(key, _)| key == "SUPER + SHIFT + F2")
+            .collect();
+        assert_eq!(occupied.len(), 1);
+        assert!(occupied[0].1.ends_with("-f1"));
+        assert!(!keys.iter().any(|(_, cmd)| cmd.ends_with("-pause")));
+    }
 
     #[test]
     fn reload_drops_an_undelivered_press_without_dropping_other_commands() {

@@ -40,6 +40,7 @@ Ui.BarWidget {
   TransformWatcher { id: markWatcher; a: root.hostWindow ? root.hostWindow.contentItem : null; b: root }
 
   readonly property bool sessionActive: running && p("timer-active", false)
+  readonly property bool sessionPaused: sessionActive && p("session-paused", false)
   readonly property bool recording: running && (p("mic-recording", false) || p("sys-recording", false))
   readonly property string tone: running ? p("status-tone", "neutral") : "neutral"
 
@@ -183,7 +184,7 @@ Ui.BarWidget {
       Text {
         visible: !root.vertical && root.sessionActive
         textFormat: Text.PlainText
-        text: root.p("timer-label", "")
+        text: (root.sessionPaused ? root.tr("Paused") + " " : "") + root.p("timer-label", "")
         color: root.ink
         font.family: Style.font.family
         font.pixelSize: Style.font.caption

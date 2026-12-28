@@ -922,8 +922,8 @@ pub(crate) fn reset_pause() {
 }
 
 /// Read-aloud — wire a tile's 🔊 «Озвучить» + ⏯ pause/resume controls to the
-/// configured read-aloud engine. Speaks ONLY the latest answer (never the
-/// prompts / earlier turns). An online request starts only on a click.
+/// configured read-aloud engine. Default to the open definition or the latest
+/// answer. An online request starts only on an explicit click.
 pub(crate) fn wire_speak(tile: &TileWindow, convo_id: i32, bridge: &Arc<OverlayBarBridge>) {
     let bridge = bridge.clone();
     wire_speak_source(tile, convo_id, move || convo_speak_text(&bridge, convo_id));
@@ -951,21 +951,18 @@ fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String
                 stop_read_aloud();
                 return;
             }
-            let text = text();
-            if text.trim().is_empty() {
-                return;
+            let Some(t) = weak.upgrade() else { return };
+            if let Some(body) = tile_speech(&t, None, &text) {
+                play_tile_text(&t, convo_id, body);
             }
-            let started = if subscription_tts::selected() {
-                start_online_read(&text, convo_id, None, |_| {})
-            } else {
-                speak_explicit(&text, convo_id)
-            };
-            if !started {
-                diag!("[overlay-host] read-aloud unavailable");
-                return;
-            }
-            if let Some(t) = weak.upgrade() {
-                t.set_speak_paused(false);
+        });
+    }
+    {
+        let weak = tile.as_weak();
+        tile.on_speak_part_clicked(move |index, shown| {
+            let Some(t) = weak.upgrade() else { return };
+            if let Some(body) = tile_speech(&t, Some((index, shown.as_str())), String::new) {
+                play_tile_text(&t, convo_id, body);
             }
         });
     }
@@ -1005,6 +1002,63 @@ fn wire_speak_source(tile: &TileWindow, convo_id: i32, text: impl Fn() -> String
     });
 }
 
+/// A stale click must not read a replacement block or fall back to an earlier
+/// answer. Resolve the text from the host model, never from the client payload.
+fn tile_speech(
+    tile: &TileWindow,
+    part: Option<(i32, &str)>,
+    answer: impl FnOnce() -> String,
+) -> Option<String> {
+    if !tile.get_can_speak() {
+        return None;
+    }
+    let definition_open = !tile.get_select_mode() && tile.get_term_path().row_count() > 0;
+    let body = match part {
+        Some((-1, shown)) => {
+            let text = tile.get_term_definition();
+            if !definition_open || !tile.get_term_ready() || text.as_str() != shown {
+                return None;
+            }
+            text.to_string()
+        }
+        Some((index, shown)) => {
+            if tile.get_select_mode() || tile.get_plain_notice() {
+                return None;
+            }
+            let block = tile.get_blocks().row_data(usize::try_from(index).ok()?)?;
+            if block.text.as_str() != shown
+                || !(matches!(block.kind, 0..=4 | 7)
+                    || (block.kind == 5 && block.lang.as_str() != "user"))
+            {
+                return None;
+            }
+            block.text.to_string()
+        }
+        None if definition_open => {
+            if !tile.get_term_ready() {
+                return None;
+            }
+            tile.get_term_definition().to_string()
+        }
+        None if tile.get_followup_busy() => return None,
+        None => answer(),
+    };
+    (!body.trim().is_empty()).then_some(body)
+}
+
+fn play_tile_text(tile: &TileWindow, convo_id: i32, text: String) {
+    let started = if subscription_tts::selected() {
+        start_online_read(&text, convo_id, None, |_| {})
+    } else {
+        speak_explicit(&text, convo_id)
+    };
+    if started {
+        tile.set_speak_paused(false);
+    } else {
+        diag!("[overlay-host] read-aloud unavailable");
+    }
+}
+
 #[cfg(test)]
 mod copy_tests {
     //! Locks the 📋-copy text derivation — the exact area the user hit live:
@@ -1028,6 +1082,75 @@ mod copy_tests {
         stop_if_speaking(&tile);
         assert_eq!(current_speaking_convo(), -1);
         assert!(!tile.get_speak_active());
+        Ok(())
+    }
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn read_open_definition_or_exact_visible_block() -> Result<(), slint::PlatformError> {
+        i_slint_backend_testing::init_no_event_loop();
+        let tile = TileWindow::new()?;
+        tile.set_can_speak(true);
+        let latest = || "main answer".to_owned();
+        assert_eq!(
+            tile_speech(&tile, None, latest).as_deref(),
+            Some("main answer")
+        );
+        tile.set_term_path(slint::ModelRc::new(VecModel::from(vec!["Term".into()])));
+        tile.set_term_definition("loading or error".into());
+        assert_eq!(tile_speech(&tile, None, latest), None);
+        assert_eq!(
+            tile_speech(&tile, Some((-1, "loading or error")), latest),
+            None
+        );
+        tile.set_term_definition("пояснение".into());
+        tile.set_term_ready(true);
+        assert_eq!(
+            tile_speech(&tile, None, latest).as_deref(),
+            Some("пояснение")
+        );
+        assert_eq!(
+            tile_speech(&tile, Some((-1, "пояснение")), latest).as_deref(),
+            Some("пояснение")
+        );
+        assert_eq!(tile_speech(&tile, Some((-1, "previous")), latest), None);
+        let block = |kind, lang: &str, text: &str| MarkdownBlock {
+            kind,
+            lang: lang.into(),
+            text: text.into(),
+            ..Default::default()
+        };
+        tile.set_blocks(slint::ModelRc::new(VecModel::from(vec![
+            block(5, "user", "question"),
+            block(0, "", "paragraph"),
+            block(4, "", "bullet"),
+            block(6, "", "rule"),
+        ])));
+        for bad in [
+            (0, "question"),
+            (1, "stale"),
+            (3, "rule"),
+            (4, ""),
+            (-2, ""),
+        ] {
+            assert_eq!(tile_speech(&tile, Some(bad), latest), None);
+        }
+        for good in [(1, "paragraph"), (2, "bullet")] {
+            assert_eq!(
+                tile_speech(&tile, Some(good), latest).as_deref(),
+                Some(good.1)
+            );
+        }
+        tile.set_term_path(Default::default());
+        assert_eq!(tile_speech(&tile, Some((-1, "пояснение")), latest), None);
+        assert_eq!(
+            tile_speech(&tile, None, latest).as_deref(),
+            Some("main answer")
+        );
+        tile.set_followup_busy(true);
+        assert_eq!(tile_speech(&tile, None, latest), None);
+        tile.set_can_speak(false);
+        assert_eq!(tile_speech(&tile, Some((1, "paragraph")), latest), None);
         Ok(())
     }
 

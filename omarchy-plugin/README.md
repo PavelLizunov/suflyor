@@ -67,6 +67,13 @@ seconds use the theme urgency color. Hidden/concealed tiles do not expire. Expir
 cancellation, conversation cleanup and live-tile removal; it does not merely hide
 a QML card.
 
+## Pause a session
+
+Press Super+Shift+F2 during a session to pause both audio sources and the
+timer. Press again to continue in the same session. This does nothing when
+idle. The timer button and right click on the widget still end the session.
+Help and Settings > Hotkeys show the current binding.
+
 ## Hold-to-ask shortcuts
 
 Hold **Super+F9** to record a microphone question, or **Super+Shift+F9** to
