@@ -2578,6 +2578,91 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
     configure_native_tile_idle(&cfg, &capture_overlay);
 
+    // Hold one source at a time. Each completed recording wakes the UI
+    // once, and the stop flag also identifies its original press.
+    struct PttRec {
+        is_mic: bool,
+        stop: Arc<AtomicBool>,
+    }
+    let ptt_state: Rc<RefCell<Option<PttRec>>> = Rc::new(RefCell::new(None));
+
+    // Only next_event() fills this queue. Drain it once after processing the
+    // whole socket batch, so a compositor reload can still cancel a queued
+    // press before recording starts. No separate wake-up or extra key delay.
+    #[cfg(target_os = "linux")]
+    let dispatch_wayland_actions = {
+        let ptt_state = ptt_state.clone();
+        let weak = overlay.as_weak();
+        #[cfg(feature = "remote-ui")]
+        let (stealth_state, stealth_registry) = (state.clone(), registry.clone());
+        move || {
+            let actions = hotkeys::take_actions();
+            if actions.is_empty() {
+                return;
+            }
+            if let Some(bar) = weak.upgrade() {
+                for action in actions {
+                    match action.as_str() {
+                        #[cfg(feature = "remote-ui")]
+                        "config-reloaded" => {
+                            let on = global_stealth();
+                            apply_bar_stealth(&bar, &stealth_state, on);
+                            stealth_registry.apply_stealth(on);
+                        }
+                        "ptt-mic-down" | "ptt-sys-down" => {
+                            if ptt_state.borrow().is_some() {
+                                continue;
+                            }
+                            if action == "ptt-mic-down" {
+                                bar.invoke_ptt_mic_pressed();
+                            } else {
+                                bar.invoke_ptt_sys_pressed();
+                            }
+                            if let Some(rec) = ptt_state.borrow().as_ref() {
+                                hotkeys::HOLD.with_borrow_mut(|h| h.started(&rec.stop));
+                            }
+                        }
+                        "ptt-mic-up" | "ptt-sys-up" => {
+                            let mic = action == "ptt-mic-up";
+                            let ours = ptt_state.borrow().as_ref().is_some_and(|rec| {
+                                rec.is_mic == mic
+                                    && hotkeys::HOLD
+                                        .with_borrow_mut(|h| h.accept_release(&rec.stop))
+                            });
+                            if ours {
+                                if mic {
+                                    bar.invoke_ptt_mic_released();
+                                } else {
+                                    bar.invoke_ptt_sys_released();
+                                }
+                            }
+                        }
+                        "ptt-cancel" => hotkeys::HOLD.with_borrow_mut(|h| h.cancel()),
+                        "show" => restore_bar_from_tray(&weak),
+                        "hide" => bar.invoke_hide_to_tray_clicked(),
+                        "tray-online" | "tray-offline" => {
+                            let available = action == "tray-online";
+                            TRAY_AVAILABLE.store(available, Ordering::Relaxed);
+                            bar.set_tray_available(available);
+                            if !available && BAR_TRAY_HIDDEN.load(Ordering::Relaxed) {
+                                restore_bar_from_tray(&weak);
+                            }
+                        }
+                        "settings" => bar.invoke_open_settings_clicked(),
+                        "mic" => bar.invoke_mic_toggle_clicked(),
+                        "system" => bar.invoke_sys_toggle_clicked(),
+                        "session" => bar.invoke_timer_toggle_clicked(),
+                        "pause" => bar.invoke_pause_toggle_clicked(),
+                        "quit" => {
+                            let _ = slint::quit_event_loop();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    };
+
     register_hotkeys(&cfg);
     let hotkey_poll = Timer::default();
     #[cfg(target_os = "macos")]
@@ -2894,18 +2979,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            dispatch_wayland_actions();
         },
     );
 
     // ===== Phase E6 v42 — push-to-record (hold mic/sys → STT → AI tile) =====
-    //
-    // Hold one source at a time. Each completed recording wakes the UI
-    // once, and the stop flag also identifies its original press.
-    struct PttRec {
-        is_mic: bool,
-        stop: Arc<AtomicBool>,
-    }
-    let ptt_state: Rc<RefCell<Option<PttRec>>> = Rc::new(RefCell::new(None));
     let (ptt_pcm_tx, mut ptt_pcm_rx) = tokio_mpsc::unbounded_channel::<(
         audio::AudioSource,
         Arc<AtomicBool>,
@@ -5016,77 +5095,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             diag!("{error}");
             None
         }
-    };
-
-    #[cfg(target_os = "linux")]
-    let _command_timer = {
-        let weak = overlay.as_weak();
-        #[cfg(feature = "remote-ui")]
-        let (stealth_state, stealth_registry) = (state.clone(), registry.clone());
-        let timer = Timer::default();
-        timer.start(TimerMode::Repeated, Duration::from_millis(30), move || {
-            if let Some(bar) = weak.upgrade() {
-                for action in hotkeys::take_actions() {
-                    match action.as_str() {
-                        #[cfg(feature = "remote-ui")]
-                        "config-reloaded" => {
-                            let on = global_stealth();
-                            apply_bar_stealth(&bar, &stealth_state, on);
-                            stealth_registry.apply_stealth(on);
-                        }
-                        "ptt-mic-down" | "ptt-sys-down" => {
-                            if ptt_state.borrow().is_some() {
-                                continue;
-                            }
-                            if action == "ptt-mic-down" {
-                                bar.invoke_ptt_mic_pressed();
-                            } else {
-                                bar.invoke_ptt_sys_pressed();
-                            }
-                            if let Some(rec) = ptt_state.borrow().as_ref() {
-                                hotkeys::HOLD.with_borrow_mut(|h| h.started(&rec.stop));
-                            }
-                        }
-                        "ptt-mic-up" | "ptt-sys-up" => {
-                            let mic = action == "ptt-mic-up";
-                            let ours = ptt_state.borrow().as_ref().is_some_and(|rec| {
-                                rec.is_mic == mic
-                                    && hotkeys::HOLD
-                                        .with_borrow_mut(|h| h.accept_release(&rec.stop))
-                            });
-                            if ours {
-                                if mic {
-                                    bar.invoke_ptt_mic_released();
-                                } else {
-                                    bar.invoke_ptt_sys_released();
-                                }
-                            }
-                        }
-                        "ptt-cancel" => hotkeys::HOLD.with_borrow_mut(|h| h.cancel()),
-                        "show" => restore_bar_from_tray(&weak),
-                        "hide" => bar.invoke_hide_to_tray_clicked(),
-                        "tray-online" | "tray-offline" => {
-                            let available = action == "tray-online";
-                            TRAY_AVAILABLE.store(available, Ordering::Relaxed);
-                            bar.set_tray_available(available);
-                            if !available && BAR_TRAY_HIDDEN.load(Ordering::Relaxed) {
-                                restore_bar_from_tray(&weak);
-                            }
-                        }
-                        "settings" => bar.invoke_open_settings_clicked(),
-                        "mic" => bar.invoke_mic_toggle_clicked(),
-                        "system" => bar.invoke_sys_toggle_clicked(),
-                        "session" => bar.invoke_timer_toggle_clicked(),
-                        "pause" => bar.invoke_pause_toggle_clicked(),
-                        "quit" => {
-                            let _ = slint::quit_event_loop();
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        });
-        timer
     };
 
     // `ComponentHandle::run()` exits as soon as the last Slint window is

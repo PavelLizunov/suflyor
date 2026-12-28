@@ -209,7 +209,7 @@ fn route(command: String) -> Option<&'static str> {
 
 fn cancel_interrupted_hold() {
     // Do this synchronously, before the recorder can finish and submit a
-    // partial question. The panel timer may not have started a queued press.
+    // partial question. The panel may not have started a queued press yet.
     if HOLD.with_borrow_mut(Hold::on_reload) {
         ACTIONS.with_borrow_mut(|actions| {
             actions.retain(|cmd| !is_hold_edge(cmd));
