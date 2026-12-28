@@ -370,6 +370,10 @@ pub(super) mod tests {
         let cfg = Default::default();
         w.set_renaming_index(0);
         w.set_rename_text("  draft  ".into());
+        w.set_name_pending(true);
+        submit_rename(&w, &cfg, &store, 0, |_, _| panic!("pending draft saved"));
+        assert_eq!(w.get_renaming_index(), 0);
+        w.set_name_pending(false);
         submit_rename(&w, &cfg, &store, 0, |_, _| {
             Err(std::io::Error::other("synthetic"))
         });

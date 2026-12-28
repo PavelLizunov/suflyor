@@ -112,7 +112,7 @@ Item {
         }
       }
       Row {
-        visible: root.p("trigger-label", "") !== "" && root.p("trigger-label", "").toLowerCase() !== root.p("tile-title", "Untitled tile").toLowerCase()
+        visible: !definition.visible && root.p("trigger-label", "") !== "" && root.p("trigger-label", "").toLowerCase() !== root.p("tile-title", "Untitled tile").toLowerCase()
         Layout.fillWidth: true
         Rectangle {
           width: Math.min(trigger.implicitWidth + Commons.Style.spacing.lg * 2, parent.width)

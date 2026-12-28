@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-231 Archive cannot suggest a title with Ninitux selected   Severity: **P1**   Status: Candidate
+
+At `7611e1af` the manual title action rejects the configured Ninitux route
+before issuing any request. The existing local action writes its response
+directly into the archive. On Omarchy the prominent Generate action creates
+a summary, and the small speech bubble opens the existing transcript.
+
 ### D-230 Scrolling a definition hides its title and close button   Severity: P2   Status: Candidate
 
 At `7611e1af` the Omarchy panel scrolls the whole definition card. In a

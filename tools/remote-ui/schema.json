@@ -1020,6 +1020,20 @@
             "prim": "string"
           }
         },
+        "name-pending": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
+        "name-via-ninitux": {
+          "default": false,
+          "dir": "in-out",
+          "type": {
+            "prim": "bool"
+          }
+        },
         "notice": {
           "default": "",
           "dir": "in-out",

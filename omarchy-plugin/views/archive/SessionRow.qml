@@ -11,6 +11,8 @@ Rectangle {
   required property var row
   required property int rowIndex
   readonly property bool renaming: view.p("renaming-index", -1) === rowIndex
+  readonly property bool pending: renaming && view.p("name-pending", false)
+  readonly property bool canRename: view.renamingIndex < 0
   readonly property bool selected: view.managing ? !!view.p("storage-marks", [])[rowIndex] : view.p("selected-index", 0) === rowIndex
   implicitHeight: content.implicitHeight + Commons.Style.spacing.lg * 2
   color: selected ? Commons.Style.selectedAccentFill : "transparent"
@@ -27,27 +29,35 @@ Rectangle {
     RowLayout {
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
+      Tile.Label {
+        visible: root.pending
+        Layout.fillWidth: true
+        color: Commons.Color.accent
+        text: root.view.tr("Suggesting a name…")
+      }
       Ui.TextField {
         id: rename
-        visible: root.renaming
+        visible: root.renaming && !root.pending
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         text: root.view.p("rename-text", "")
         placeholderText: root.view.service ? root.view.service.tr("Session name", []) : ""
         onTextEdited: root.view.set("rename-text", text)
         onAccepted: root.view.call("rename-confirmed", [root.rowIndex])
-        onVisibleChanged: if (visible) Qt.callLater(function() { rename.forceActiveFocus() })
+        onVisibleChanged: if (visible) Qt.callLater(function() { if (rename.visible) rename.forceActiveFocus() })
       }
-      Tile.ActionButton {
-        visible: root.renaming
+      Ui.Button {
+        visible: root.renaming && !root.pending
         iconText: "\uf00c"
-        label: root.view.service ? root.view.service.tr("Save name", []) : ""
+        text: root.view.tr("Save name")
+        bordered: true
         onClicked: root.view.call("rename-confirmed", [root.rowIndex])
       }
-      Tile.ActionButton {
+      Ui.Button {
         visible: root.renaming
         iconText: "\uf00d"
-        label: root.view.service ? root.view.service.tr("Cancel rename", []) : ""
+        text: root.view.tr("Cancel")
+        bordered: true
         onClicked: root.view.call("rename-cancelled")
       }
       Tile.Label {
@@ -82,27 +92,29 @@ Rectangle {
       visible: !root.view.managing && !root.renaming
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
-      Item { Layout.fillWidth: true }
       Action {
         visible: !!root.row["has-recordings"]
         iconText: "\uf04b"
         text: root.view.service ? root.view.service.tr("Play recording", []) : ""
         onClicked: root.view.call("play-recording-requested", [root.rowIndex])
       }
-      IconAction {
+      Action {
         iconText: "\uf075"
-        label: root.view.service ? root.view.service.tr("View transcript", []) : ""
+        text: root.view.tr("Transcript")
         onClicked: root.view.call("transcript-requested", [root.rowIndex])
       }
-      IconAction {
-        iconText: "\uf040"
-        label: root.view.service ? root.view.service.tr("Rename session", []) : ""
-        onClicked: root.view.call("rename-requested", [root.rowIndex, root.row.name])
+      Action {
+        visible: root.canRename
+        iconText: "\uf0d0"
+        text: root.view.tr(root.view.p("name-via-ninitux", false) ? "Name via Ninitux" : "Suggest name")
+        tooltipText: root.view.p("name-via-ninitux", false) ? root.view.tr("Suggest name sends transcript excerpts to Ninitux.") : root.view.tr("Regenerate name from transcript")
+        onClicked: root.view.call("regen-name-requested", [root.rowIndex])
       }
       IconAction {
-        iconText: "\uf0d0"
-        label: root.view.service ? root.view.service.tr("Regenerate name from transcript", []) : ""
-        onClicked: root.view.call("regen-name-requested", [root.rowIndex])
+        visible: root.canRename
+        iconText: "\uf040"
+        label: root.view.tr("Rename session")
+        onClicked: root.view.call("rename-requested", [root.rowIndex, root.row.name])
       }
       // A gap before the destructive action, as in archive.slint.
       Item { implicitWidth: Commons.Style.spacing.sm }
@@ -114,12 +126,12 @@ Rectangle {
       }
     }
     RowLayout {
-      visible: !root.view.managing && !root.view.p("retranscribe-busy", false) && !!root.row["has-data"]
+      visible: !root.view.managing && !root.renaming && !root.view.p("retranscribe-busy", false) && !!root.row["has-data"]
       Layout.fillWidth: true
       spacing: Commons.Style.spacing.sm
       Action {
         iconText: root.row["has-summary"] ? "\uf15c" : "\uf021"
-        text: root.view.service ? root.view.service.tr(root.row["has-summary"] ? "View" : "Generate", []) : ""
+        text: root.view.service ? root.view.service.tr(root.row["has-summary"] ? "Open summary" : "Create summary", []) : ""
         foreground: Commons.Color.accent
         onClicked: root.view.call(root.row["has-summary"] ? "view-summary-requested" : "retranscribe-requested", [root.rowIndex])
       }

@@ -3291,3 +3291,24 @@ msgstr "На этом ПК нет моделей для ответов. Выбе
 
 msgid "Show connection templates"
 msgstr "Показать шаблоны подключения"
+
+msgid "Name via Ninitux"
+msgstr "Название через Ninitux"
+
+msgid "Suggest name"
+msgstr "Предложить название"
+
+msgid "Suggest name sends transcript excerpts to Ninitux."
+msgstr "При запросе названия Ninitux получит отрывки стенограммы."
+
+msgid "Suggesting a name…"
+msgstr "Подбираю название…"
+
+msgid "Open summary"
+msgstr "Открыть конспект"
+
+msgid "Create summary"
+msgstr "Создать конспект"
+
+msgid "Search the transcript. Press Enter to play a match."
+msgstr "Введите слово и нажмите Enter для воспроизведения"

@@ -851,7 +851,7 @@ export component TileWindow inherits Window {
             // detector trigger spawned this tile (Keyword "docker",
             // Question "...", every-line). Hidden when trigger-label
             // is empty (manual F9 ask or F6 spawn) or just repeats the title.
-            if root.trigger-label != ""
+            if !root.definition-open && root.trigger-label != ""
                 && root.trigger-label.to-lowercase() != root.tile-title.to-lowercase() : Rectangle {
                 height: 22px;
                 horizontal-stretch: 1;

@@ -113,6 +113,8 @@ export component ArchiveWindow inherits Window {
     // the row's `name` when ✎ is clicked).
     in-out property <int> renaming-index: -1;
     in-out property <string> rename-text: "";
+    in-out property <bool> name-pending: false;
+    in-out property <bool> name-via-ninitux: false;
 
     in-out property <bool> storage-open;
     in-out property <bool> storage-busy;
@@ -136,7 +138,7 @@ export component ArchiveWindow inherits Window {
     callback view-debrief-requested(int);
     // v0.22.0 — rename: ✎ opens the field (Rust sets renaming-index + rename-text
     // from the current name); ✓ / Enter confirms; ✗ cancels. Regen re-asks the
-    // local model for a fresh title from the saved transcript.
+    // displayed provider for a suggestion, never saving it automatically.
     callback rename-requested(int, string);
     callback rename-confirmed(int);
     callback rename-cancelled();
@@ -242,7 +244,7 @@ export component ArchiveWindow inherits Window {
                         enabled: !root.storage-busy && !root.retranscribe-busy && root.storage-confirmation == "";
                         clicked => {
                             root.storage-open = !root.storage-open;
-                            root.renaming-index = -1;
+                            root.rename-cancelled();
                             root.notice = "";
                             root.storage-select(-1);
                         }
@@ -319,6 +321,14 @@ export component ArchiveWindow inherits Window {
                     wrap: word-wrap;
                 }
 
+                if root.name-via-ninitux && !root.storage-open && !root.unavailable : Text {
+                    text: @tr("Suggest name sends transcript excerpts to Ninitux.");
+                    font-size: Metrics.font-caption;
+                    color: Theme.text-secondary;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                }
+
                 // ── Results list ──
                 if !root.unavailable : ScrollView {
                     vertical-stretch: 1;
@@ -365,13 +375,20 @@ export component ArchiveWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: Metrics.space-sm;
                                         // ── Inline rename (v0.22.0): field + ✓ / ✗ for THIS row ──
-                                        if root.renaming-index == i : LineEdit {
+                                        if root.renaming-index == i && root.name-pending : Text {
+                                            text: @tr("Suggesting a name…");
+                                            color: Theme.accent;
+                                            vertical-alignment: center;
+                                            horizontal-stretch: 1;
+                                        }
+                                        if root.renaming-index == i && !root.name-pending : LineEdit {
+                                            init => { self.focus(); }
                                             text <=> root.rename-text;
                                             placeholder-text: @tr("Session name");
                                             horizontal-stretch: 1;
                                             accepted => { root.rename-confirmed(i); }
                                         }
-                                        if root.renaming-index == i : RowIcon {
+                                        if root.renaming-index == i && !root.name-pending : RowIcon {
                                             icon: @image-url("../assets/icons/check.svg");
                                             a11y: @tr("Save name");
                                             clicked => { root.rename-confirmed(i); }
@@ -422,14 +439,14 @@ export component ArchiveWindow inherits Window {
                                             a11y: @tr("View transcript");
                                             clicked => { root.transcript-requested(i); }
                                         }
-                                        RowIcon {
+                                        if root.renaming-index < 0 : RowIcon {
                                             icon: @image-url("../assets/icons/pencil.svg");
                                             a11y: @tr("Rename session");
                                             clicked => { root.rename-requested(i, row.name); }
                                         }
-                                        RowIcon {
+                                        if root.renaming-index < 0 : RowIcon {
                                             icon: @image-url("../assets/icons/ai.svg");
-                                            a11y: @tr("Regenerate name from transcript");
+                                            a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
                                             clicked => { root.regen-name-requested(i); }
                                         }
                                         Rectangle { width: Metrics.space-sm; }

@@ -91,7 +91,7 @@ Item {
           enabled: !root.p("retranscribe-busy", false)
           onClicked: {
             root.set("storage-open", !root.managing)
-            root.set("renaming-index", -1)
+            root.call("rename-cancelled")
             root.set("notice", "")
             root.call("storage-select", [-1])
           }

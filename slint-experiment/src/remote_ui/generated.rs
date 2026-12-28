@@ -780,6 +780,8 @@ struct ArchiveWindowProps {
     confirm_delete_title: slint::SharedString,
     confirm_resummary_index: i32,
     confirm_resummary_title: slint::SharedString,
+    name_pending: bool,
+    name_via_ninitux: bool,
     notice: slint::SharedString,
     query: slint::SharedString,
     rename_text: slint::SharedString,
@@ -810,6 +812,8 @@ impl Default for ArchiveWindowProps {
             confirm_resummary_index: <i32>::from_json(&serde_json::json!(-1.0)).unwrap_or_default(),
             confirm_resummary_title: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
+            name_pending: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
+            name_via_ninitux: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             notice: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             query: <slint::SharedString>::from_json(&serde_json::json!("")).unwrap_or_default(),
             rename_text: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -919,6 +923,20 @@ impl ArchiveWindow {
     }
     pub fn get_confirm_resummary_title(&self) -> slint::SharedString {
         self.0.props.borrow().confirm_resummary_title.clone()
+    }
+    pub fn set_name_pending(&self, value: bool) {
+        self.0.base.send_prop("name-pending", value.to_json());
+        self.0.props.borrow_mut().name_pending = value;
+    }
+    pub fn get_name_pending(&self) -> bool {
+        self.0.props.borrow().name_pending.clone()
+    }
+    pub fn set_name_via_ninitux(&self, value: bool) {
+        self.0.base.send_prop("name-via-ninitux", value.to_json());
+        self.0.props.borrow_mut().name_via_ninitux = value;
+    }
+    pub fn get_name_via_ninitux(&self) -> bool {
+        self.0.props.borrow().name_via_ninitux.clone()
     }
     pub fn set_notice(&self, value: slint::SharedString) {
         self.0.base.send_prop("notice", value.to_json());
@@ -1388,6 +1406,8 @@ impl RemoteObject for ArchiveWindowInner {
             "confirm-resummary-title".into(),
             p.confirm_resummary_title.to_json(),
         );
+        m.insert("name-pending".into(), p.name_pending.to_json());
+        m.insert("name-via-ninitux".into(), p.name_via_ninitux.to_json());
         m.insert("notice".into(), p.notice.to_json());
         m.insert("query".into(), p.query.to_json());
         m.insert("rename-text".into(), p.rename_text.to_json());
@@ -1432,6 +1452,10 @@ impl RemoteObject for ArchiveWindowInner {
             "confirm-resummary-title" => {
                 p.confirm_resummary_title =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
+            }
+            "name-pending" => p.name_pending = <bool>::from_json(value).ok_or("bad value")?,
+            "name-via-ninitux" => {
+                p.name_via_ninitux = <bool>::from_json(value).ok_or("bad value")?
             }
             "notice" => p.notice = <slint::SharedString>::from_json(value).ok_or("bad value")?,
             "query" => p.query = <slint::SharedString>::from_json(value).ok_or("bad value")?,

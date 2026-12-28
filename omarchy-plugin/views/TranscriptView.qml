@@ -118,7 +118,7 @@ Item {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           text: root.p("search-query", "")
-          placeholderText: root.service ? root.service.tr("Search in transcript", []) : ""
+          placeholderText: root.service ? root.service.tr(root.p("has-audio", false) ? "Search the transcript. Press Enter to play a match." : "Search in transcript", []) : ""
           onTextEdited: {
             root.set("search-query", text)
             root.call("search-edited", [text])

@@ -16,7 +16,11 @@ Rectangle {
   radius: Commons.Style.cornerRadius
   clip: true
 
-  onPathChanged: {
+  // Endpoint updates can replace a model with an equal array. Preserve the
+  // reader's scroll position until they actually open another definition.
+  readonly property string pathKey: JSON.stringify(path)
+  onPathKeyChanged: {
+    if (!viewport) return
     viewport.cancelFlick()
     viewport.contentY = 0
   }
