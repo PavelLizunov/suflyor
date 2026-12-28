@@ -20,20 +20,22 @@ mod host {
 use serde_json::{json, Value};
 use slint::platform::software_renderer::SoftwareRenderer;
 use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
-use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize, SharedString};
+use slint::private_unstable_api::re_exports::{model_all, PropertyTracker};
+use slint::{ComponentHandle, PhysicalPosition, PhysicalSize, SharedString};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// How often in-place model edits are diffed and sent.
-const MODEL_POLL: Duration = Duration::from_millis(50);
+/// Coalesce rapid in-place edits without waking up to inspect unchanged lists.
+const MODEL_BATCH: Duration = Duration::from_millis(50);
 
 // ---------------------------------------------------------------- values
 
@@ -148,7 +150,14 @@ impl RemoteValue for slint::Image {
 
 impl<T: RemoteValue + Clone + 'static> RemoteValue for slint::ModelRc<T> {
     fn to_json(&self) -> Value {
-        Value::Array(self.iter().map(|row| row.to_json()).collect())
+        // Slint's whole-model visitor registers one dependency for all rows,
+        // including row count changes. Visit nested models in the same scope.
+        let mut rows = Vec::new();
+        model_all(self, |row| {
+            rows.push(row.to_json());
+            true
+        });
+        Value::Array(rows)
     }
     fn from_json(v: &Value) -> Option<Self> {
         let rows = v
@@ -219,12 +228,14 @@ struct Registry {
     /// The same adapters by number: the "native id" native::window hands out.
     natives: BTreeMap<isize, Weak<RemoteAdapter>>,
     globals: BTreeMap<(String, String), Value>,
-    sent_models: HashMap<(String, String), Value>,
     last_adapter: Option<Rc<RemoteAdapter>>,
 }
 
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::new(Registry::default());
+    // The model notification can run inside a setter. Only mark pending work
+    // here: defer reads (and any window borrows) to the event loop.
+    static MODELS_DIRTY: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The writer of the connected shell, if any. Messages sent while no shell is
@@ -328,12 +339,57 @@ fn reset_tile_selection(tile: &generated::TileWindow) {
 
 // ---------------------------------------------------------------- window base
 
+/// Each model property owns its dependencies. Re-evaluating a replacement
+/// detaches the old rows even when the new list has identical contents.
+struct ModelWatch {
+    tracker: Pin<Box<PropertyTracker<false, fn()>>>,
+    last: Value,
+}
+
+impl Default for ModelWatch {
+    fn default() -> Self {
+        fn mark_dirty() {
+            MODELS_DIRTY.set(true);
+        }
+        Self {
+            tracker: Box::pin(PropertyTracker::new_with_dirty_handler(mark_dirty as fn())),
+            last: Value::Null,
+        }
+    }
+}
+
+impl ModelWatch {
+    fn read(&mut self, model: &impl RemoteValue) -> &Value {
+        self.last = self
+            .tracker
+            .as_ref()
+            .evaluate_as_dependency_root(|| model.to_json());
+        &self.last
+    }
+
+    fn changed(&mut self, model: &impl RemoteValue) -> Option<&Value> {
+        if !self.tracker.is_dirty() {
+            return None;
+        }
+        let current = self
+            .tracker
+            .as_ref()
+            .evaluate_as_dependency_root(|| model.to_json());
+        if self.last == current {
+            return None;
+        }
+        self.last = current;
+        Some(&self.last)
+    }
+}
+
 /// State every generated window shares: identity and the real host window.
 pub struct RemoteBase {
     id: String,
     kind: &'static str,
     host: host::RemoteHost,
     adapter: Rc<RemoteAdapter>,
+    models: RefCell<HashMap<&'static str, ModelWatch>>,
 }
 
 impl RemoteBase {
@@ -360,6 +416,7 @@ impl RemoteBase {
             kind,
             host,
             adapter,
+            models: RefCell::default(),
         })
     }
 
@@ -380,30 +437,29 @@ impl RemoteBase {
     }
 
     pub fn send_prop(&self, name: &str, value: Value) {
-        REGISTRY.with(|r| {
-            r.borrow_mut()
-                .sent_models
-                .insert((self.id.clone(), name.to_owned()), value.clone())
-        });
-        send(json!({ "t": "prop", "win": self.id, "name": name, "value": value }));
+        let mut message = json!({ "t": "prop", "win": self.id, "name": name });
+        message["value"] = value;
+        send(message);
     }
 
-    /// Sends a model property that changed in place since it was last sent.
-    /// A model never set keeps its default, which the shell already assumes.
-    pub fn poll_model(&self, name: &str, value: Value) {
-        let key = (self.id.clone(), name.to_owned());
-        let changed = REGISTRY.with(|r| {
-            let mut r = r.borrow_mut();
-            match r.sent_models.get(&key) {
-                Some(sent) => sent != &value,
-                None => {
-                    r.sent_models.insert(key.clone(), value.clone());
-                    false
-                }
-            }
-        });
-        if changed {
-            self.send_prop(name, value);
+    // Used for initial snapshots, reconnects, and replacements from either side.
+    fn watch_model(&self, name: &'static str, model: &impl RemoteValue) -> Value {
+        self.models
+            .borrow_mut()
+            .entry(name)
+            .or_default()
+            .read(model)
+            .clone()
+    }
+
+    fn poll_model(&self, name: &str, model: &impl RemoteValue) {
+        if let Some(value) = self
+            .models
+            .borrow_mut()
+            .get_mut(name)
+            .and_then(|w| w.changed(model))
+        {
+            self.send_prop(name, value.clone());
         }
     }
 
@@ -428,7 +484,6 @@ impl RemoteBase {
             r.objects.remove(&self.id);
             r.adapters.remove(&self.id);
             r.natives.remove(&self.adapter.num.get());
-            r.sent_models.retain(|(win, _), _| win != &self.id);
         });
         send(json!({ "t": "close", "win": self.id }));
     }
@@ -643,18 +698,26 @@ impl Platform for RemotePlatform {
             .rx
             .lock()
             .map_err(|_| slint::PlatformError::Other("remote-ui event loop poisoned".into()))?;
-        let mut last_poll = Instant::now();
+        let mut last_flush = Instant::now();
         loop {
             slint::platform::update_timers_and_animations();
-            if last_poll.elapsed() >= MODEL_POLL {
+            if MODELS_DIRTY.get() && last_flush.elapsed() >= MODEL_BATCH {
+                MODELS_DIRTY.set(false);
                 for object in live_objects() {
                     object.poll_models();
                 }
-                last_poll = Instant::now();
+                last_flush = Instant::now();
             }
-            let wait = slint::platform::duration_until_next_timer_update()
-                .map_or(MODEL_POLL, |d| d.min(MODEL_POLL));
-            match rx.recv_timeout(wait) {
+            let mut wait = slint::platform::duration_until_next_timer_update();
+            if MODELS_DIRTY.get() {
+                let due = MODEL_BATCH.saturating_sub(last_flush.elapsed());
+                wait = Some(wait.map_or(due, |d| d.min(due)));
+            }
+            let task = match wait {
+                Some(d) => rx.recv_timeout(d),
+                None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match task {
                 Ok(Task::Run(task)) => task(),
                 Ok(Task::Quit) => return Ok(()),
                 Err(RecvTimeoutError::Timeout) => {}

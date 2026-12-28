@@ -14,6 +14,7 @@ Item {
   property string socketPath: client.runtimeDir.charAt(0) === "/" ? client.runtimeDir + "/suflyor/shell.sock" : ""
   property string locale: "en"
   property bool autoConnect: true
+  readonly property int initialRetry: 40
   readonly property bool connected: !!client.sock && client.sock.connected
   // True after the daemon has sent every open window following `hello`.
   property bool ready: false
@@ -189,7 +190,7 @@ Item {
       onConnectionStateChanged: {
         if (socket !== client.sock) return
         if (connected) {
-          retry.interval = 500
+          retry.interval = client.initialRetry
           client.send({ t: "hello", shell: "omarchy", locale: client.locale })
         } else {
           client.failPending()
@@ -201,10 +202,15 @@ Item {
   // Let the service finish loading its saved start preference first.
   Component.onCompleted: Qt.callLater(client.reconnect)
 
+  // A manual restart may follow a failed launch with a five-second backoff.
+  function daemonStarting() {
+    retry.interval = client.initialRetry
+  }
+
   // Retries while there is no connection, backing off to five seconds.
   Timer {
     id: retry
-    interval: 500
+    interval: client.initialRetry
     repeat: true
     running: client.autoConnect && !client.connected && client.socketPath !== ""
     onTriggered: {
