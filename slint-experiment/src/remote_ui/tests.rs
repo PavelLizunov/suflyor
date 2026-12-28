@@ -2,7 +2,7 @@
 
 use super::generated::{MarkdownBlock, TextAskWindow, TileTone, TileWindow};
 use super::*;
-use slint::{ModelRc, VecModel};
+use slint::{Model, ModelExt, ModelRc, VecModel};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 
@@ -30,6 +30,64 @@ fn values_round_trip() {
     let wire = block.to_json();
     assert_eq!(wire["display-text"], json!(""));
     assert_eq!(MarkdownBlock::from_json(&wire), Some(block));
+}
+
+#[test]
+fn unchanged_models_do_not_read_rows_and_replacements_detach() {
+    let reads = Rc::new(Cell::new(0));
+    let counter = reads.clone();
+    let source = Rc::new(VecModel::from((0..1200).collect::<Vec<i32>>()));
+    let model = ModelRc::new(source.clone().map(move |row| {
+        counter.set(counter.get() + 1);
+        row
+    }));
+    let mut watch = ModelWatch::default();
+    MODELS_DIRTY.set(false);
+    assert_eq!(watch.read(&model)[1199], 1199);
+    for _ in 0..300 {
+        assert!(watch.changed(&model).is_none());
+    }
+    assert_eq!(reads.get(), 1200);
+    assert!(!MODELS_DIRTY.get());
+
+    source.set_row_data(1199, 12);
+    source.set_row_data(1199, 24);
+    assert!(MODELS_DIRTY.take());
+    assert_eq!(watch.changed(&model).unwrap()[1199], 24);
+    assert_eq!(reads.get(), 2400);
+    source.set_row_data(1199, 24);
+    assert!(watch.changed(&model).is_none());
+    source.remove(1199);
+    assert_eq!(
+        watch.changed(&model).unwrap().as_array().unwrap().len(),
+        1199
+    );
+
+    let replacement = Rc::new(VecModel::from((0..1199).collect::<Vec<i32>>()));
+    let current = ModelRc::from(replacement.clone());
+    watch.read(&current);
+    MODELS_DIRTY.set(false);
+    source.push(88);
+    assert!(!MODELS_DIRTY.get());
+    replacement.push(99);
+    assert!(MODELS_DIRTY.take());
+    assert_eq!(watch.changed(&current).unwrap()[1199], 99);
+}
+
+#[test]
+fn track_nested_models_even_after_removing_all_rows() {
+    let children = Rc::new(VecModel::<SharedString>::default());
+    let rows = ModelRc::new(VecModel::from(vec![generated::TermRow {
+        items: ModelRc::from(children.clone()),
+    }]));
+    let mut watch = ModelWatch::default();
+    assert_eq!(watch.read(&rows)[0]["items"], json!([]));
+    for label in ["one", "two"] {
+        children.push(label.into());
+        assert_eq!(watch.changed(&rows).unwrap()[0]["items"], json!([label]));
+        children.remove(0);
+        assert_eq!(watch.changed(&rows).unwrap()[0]["items"], json!([]));
+    }
 }
 
 fn next(lines: &mut impl Iterator<Item = std::io::Result<String>>) -> Value {
@@ -172,6 +230,22 @@ fn windows_mirror_to_the_shell_socket() {
     assert!(tile.get_capture_text().is_empty());
     check_capture(&mut lines);
 
+    // A model replaced by QML must detach the old one and still report edits
+    // made in Rust before the window is ever shown. The set itself is not echoed.
+    let old_path = Rc::new(VecModel::from(vec![SharedString::from("old")]));
+    tile.set_term_path(ModelRc::from(old_path.clone()));
+    assert_eq!(next(&mut lines)["value"], json!(["old"]));
+    dispatch(&json!({ "t": "set", "win": tile_id, "name": "term-path", "value": ["new"] }));
+    old_path.push("stale".into());
+    poll_models();
+    tile.get_term_path().set_row_data(0, "edited".into());
+    poll_models();
+    let path = next(&mut lines);
+    assert_eq!(path["name"], "term-path");
+    assert_eq!(path["value"], json!(["edited"]));
+    // Reconnect before the next batch. The snapshot consumes this dirty edit.
+    tile.get_term_path().set_row_data(0, "reconnected".into());
+
     // A reconnecting shell receives the visible window and concealment state.
     conceal(true);
     assert_eq!(next(&mut lines), json!({"t": "conceal", "value": true}));
@@ -188,6 +262,12 @@ fn windows_mirror_to_the_shell_socket() {
         .iter()
         .find(|m| m["win"] == id.as_str())
         .expect("ask snapshot");
+    let tile_state = snapshots
+        .iter()
+        .find(|m| m["win"] == tile_id)
+        .expect("tile snapshot");
+    assert_eq!(tile_state["props"]["term-path"], json!(["reconnected"]));
+    poll_models();
     assert_eq!(ask_state["visible"], true);
     assert_eq!(ask_state["props"]["query"], "typed");
     assert_eq!(

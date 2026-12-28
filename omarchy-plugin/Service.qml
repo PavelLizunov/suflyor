@@ -96,6 +96,7 @@ Item {
     root.lastStart = now
     root.startAttempts++
     Quickshell.execDetached([root.binDir + "suflyord"])
+    remoteClient.daemonStarting()
   }
 
   readonly property var daemonBar: remoteClient.first("OverlayBarWindow")
@@ -225,7 +226,9 @@ Item {
   }
 
   Timer {
-    interval: 2000
+    // Let saved preferences load and give an existing socket the first turn.
+    // The steady-state watchdog and ten-second spawn limit still apply.
+    interval: root.lastStart === 0 ? 50 : 2000
     repeat: true
     running: !remoteClient.connected && !root.daemonFailed && !root.userStopped
     onTriggered: root.ensureDaemon()

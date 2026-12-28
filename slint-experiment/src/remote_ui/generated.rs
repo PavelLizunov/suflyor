@@ -973,7 +973,9 @@ impl ArchiveWindow {
         self.0.props.borrow().renaming_index.clone()
     }
     pub fn set_results(&self, value: slint::ModelRc<ArchiveRow>) {
-        self.0.base.send_prop("results", value.to_json());
+        self.0
+            .base
+            .send_prop("results", self.0.base.watch_model("results", &value));
         self.0.props.borrow_mut().results = value;
     }
     pub fn get_results(&self) -> slint::ModelRc<ArchiveRow> {
@@ -1033,7 +1035,10 @@ impl ArchiveWindow {
         self.0.props.borrow().storage_count.clone()
     }
     pub fn set_storage_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("storage-labels", value.to_json());
+        self.0.base.send_prop(
+            "storage-labels",
+            self.0.base.watch_model("storage-labels", &value),
+        );
         self.0.props.borrow_mut().storage_labels = value;
     }
     pub fn get_storage_labels(&self) -> slint::ModelRc<slint::SharedString> {
@@ -1047,7 +1052,10 @@ impl ArchiveWindow {
         self.0.props.borrow().storage_limit.clone()
     }
     pub fn set_storage_marks(&self, value: slint::ModelRc<bool>) {
-        self.0.base.send_prop("storage-marks", value.to_json());
+        self.0.base.send_prop(
+            "storage-marks",
+            self.0.base.watch_model("storage-marks", &value),
+        );
         self.0.props.borrow_mut().storage_marks = value;
     }
     pub fn get_storage_marks(&self) -> slint::ModelRc<bool> {
@@ -1438,7 +1446,10 @@ impl RemoteObject for ArchiveWindowInner {
         m.insert("query".into(), p.query.to_json());
         m.insert("rename-text".into(), p.rename_text.to_json());
         m.insert("renaming-index".into(), p.renaming_index.to_json());
-        m.insert("results".into(), p.results.to_json());
+        m.insert(
+            "results".into(),
+            self.base.watch_model("results", &p.results),
+        );
         m.insert("retranscribe-busy".into(), p.retranscribe_busy.to_json());
         m.insert(
             "retranscribe-status".into(),
@@ -1452,9 +1463,15 @@ impl RemoteObject for ArchiveWindowInner {
             p.storage_confirmation.to_json(),
         );
         m.insert("storage-count".into(), p.storage_count.to_json());
-        m.insert("storage-labels".into(), p.storage_labels.to_json());
+        m.insert(
+            "storage-labels".into(),
+            self.base.watch_model("storage-labels", &p.storage_labels),
+        );
         m.insert("storage-limit".into(), p.storage_limit.to_json());
-        m.insert("storage-marks".into(), p.storage_marks.to_json());
+        m.insert(
+            "storage-marks".into(),
+            self.base.watch_model("storage-marks", &p.storage_marks),
+        );
         m.insert("storage-open".into(), p.storage_open.to_json());
         m.insert("storage-summary".into(), p.storage_summary.to_json());
         m.insert("stt-is-cloud".into(), p.stt_is_cloud.to_json());
@@ -1490,7 +1507,8 @@ impl RemoteObject for ArchiveWindowInner {
             }
             "renaming-index" => p.renaming_index = <i32>::from_json(value).ok_or("bad value")?,
             "results" => {
-                p.results = <slint::ModelRc<ArchiveRow>>::from_json(value).ok_or("bad value")?
+                p.results = <slint::ModelRc<ArchiveRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("results", &p.results);
             }
             "retranscribe-busy" => {
                 p.retranscribe_busy = <bool>::from_json(value).ok_or("bad value")?
@@ -1509,13 +1527,15 @@ impl RemoteObject for ArchiveWindowInner {
             "storage-count" => p.storage_count = <i32>::from_json(value).ok_or("bad value")?,
             "storage-labels" => {
                 p.storage_labels =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("storage-labels", &p.storage_labels);
             }
             "storage-limit" => {
                 p.storage_limit = <slint::SharedString>::from_json(value).ok_or("bad value")?
             }
             "storage-marks" => {
-                p.storage_marks = <slint::ModelRc<bool>>::from_json(value).ok_or("bad value")?
+                p.storage_marks = <slint::ModelRc<bool>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("storage-marks", &p.storage_marks);
             }
             "storage-open" => p.storage_open = <bool>::from_json(value).ok_or("bad value")?,
             "storage-summary" => {
@@ -1739,11 +1759,9 @@ impl RemoteObject for ArchiveWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base.poll_model("results", p.results.to_json());
-        self.base
-            .poll_model("storage-labels", p.storage_labels.to_json());
-        self.base
-            .poll_model("storage-marks", p.storage_marks.to_json());
+        self.base.poll_model("results", &p.results);
+        self.base.poll_model("storage-labels", &p.storage_labels);
+        self.base.poll_model("storage-marks", &p.storage_marks);
     }
 }
 
@@ -2057,7 +2075,10 @@ impl HelpWindow {
         Ok(Self(inner))
     }
     pub fn set_shortcut_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("shortcut-labels", value.to_json());
+        self.0.base.send_prop(
+            "shortcut-labels",
+            self.0.base.watch_model("shortcut-labels", &value),
+        );
         self.0.props.borrow_mut().shortcut_labels = value;
     }
     pub fn get_shortcut_labels(&self) -> slint::ModelRc<slint::SharedString> {
@@ -2111,7 +2132,10 @@ impl RemoteObject for HelpWindowInner {
     fn snapshot(&self) -> Value {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
-        m.insert("shortcut-labels".into(), p.shortcut_labels.to_json());
+        m.insert(
+            "shortcut-labels".into(),
+            self.base.watch_model("shortcut-labels", &p.shortcut_labels),
+        );
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -2149,8 +2173,7 @@ impl RemoteObject for HelpWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base
-            .poll_model("shortcut-labels", p.shortcut_labels.to_json());
+        self.base.poll_model("shortcut-labels", &p.shortcut_labels);
     }
 }
 
@@ -3833,14 +3856,19 @@ impl PaletteWindow {
         self.0.props.borrow().query.clone()
     }
     pub fn set_recent_chips(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("recent-chips", value.to_json());
+        self.0.base.send_prop(
+            "recent-chips",
+            self.0.base.watch_model("recent-chips", &value),
+        );
         self.0.props.borrow_mut().recent_chips = value;
     }
     pub fn get_recent_chips(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().recent_chips.clone()
     }
     pub fn set_results(&self, value: slint::ModelRc<PaletteResult>) {
-        self.0.base.send_prop("results", value.to_json());
+        self.0
+            .base
+            .send_prop("results", self.0.base.watch_model("results", &value));
         self.0.props.borrow_mut().results = value;
     }
     pub fn get_results(&self) -> slint::ModelRc<PaletteResult> {
@@ -3947,8 +3975,14 @@ impl RemoteObject for PaletteWindowInner {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
         m.insert("query".into(), p.query.to_json());
-        m.insert("recent-chips".into(), p.recent_chips.to_json());
-        m.insert("results".into(), p.results.to_json());
+        m.insert(
+            "recent-chips".into(),
+            self.base.watch_model("recent-chips", &p.recent_chips),
+        );
+        m.insert(
+            "results".into(),
+            self.base.watch_model("results", &p.results),
+        );
         m.insert("selected-index".into(), p.selected_index.to_json());
         self.base.snapshot(Value::Object(m))
     }
@@ -3958,10 +3992,12 @@ impl RemoteObject for PaletteWindowInner {
             "query" => p.query = <slint::SharedString>::from_json(value).ok_or("bad value")?,
             "recent-chips" => {
                 p.recent_chips =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("recent-chips", &p.recent_chips);
             }
             "results" => {
-                p.results = <slint::ModelRc<PaletteResult>>::from_json(value).ok_or("bad value")?
+                p.results = <slint::ModelRc<PaletteResult>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("results", &p.results);
             }
             "selected-index" => p.selected_index = <i32>::from_json(value).ok_or("bad value")?,
             _ => return Err(format!("not settable: {name}")),
@@ -4027,9 +4063,8 @@ impl RemoteObject for PaletteWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base
-            .poll_model("recent-chips", p.recent_chips.to_json());
-        self.base.poll_model("results", p.results.to_json());
+        self.base.poll_model("recent-chips", &p.recent_chips);
+        self.base.poll_model("results", &p.results);
     }
 }
 
@@ -4192,7 +4227,10 @@ impl QuestionsQueueWindow {
         self.0.props.borrow().ready_count.clone()
     }
     pub fn set_ready_items(&self, value: slint::ModelRc<QueueQuestionItem>) {
-        self.0.base.send_prop("ready-items", value.to_json());
+        self.0.base.send_prop(
+            "ready-items",
+            self.0.base.watch_model("ready-items", &value),
+        );
         self.0.props.borrow_mut().ready_items = value;
     }
     pub fn get_ready_items(&self) -> slint::ModelRc<QueueQuestionItem> {
@@ -4206,7 +4244,10 @@ impl QuestionsQueueWindow {
         self.0.props.borrow().review_count.clone()
     }
     pub fn set_review_items(&self, value: slint::ModelRc<QueueQuestionItem>) {
-        self.0.base.send_prop("review-items", value.to_json());
+        self.0.base.send_prop(
+            "review-items",
+            self.0.base.watch_model("review-items", &value),
+        );
         self.0.props.borrow_mut().review_items = value;
     }
     pub fn get_review_items(&self) -> slint::ModelRc<QueueQuestionItem> {
@@ -4247,7 +4288,10 @@ impl QuestionsQueueWindow {
         self.0.props.borrow().selected_target_number.clone()
     }
     pub fn set_transcript_rows(&self, value: slint::ModelRc<LiveTranscriptRow>) {
-        self.0.base.send_prop("transcript-rows", value.to_json());
+        self.0.base.send_prop(
+            "transcript-rows",
+            self.0.base.watch_model("transcript-rows", &value),
+        );
         self.0.props.borrow_mut().transcript_rows = value;
     }
     pub fn get_transcript_rows(&self) -> slint::ModelRc<LiveTranscriptRow> {
@@ -4362,9 +4406,15 @@ impl RemoteObject for QuestionsQueueWindowInner {
         m.insert("original-text".into(), p.original_text.to_json());
         m.insert("overflowed".into(), p.overflowed.to_json());
         m.insert("ready-count".into(), p.ready_count.to_json());
-        m.insert("ready-items".into(), p.ready_items.to_json());
+        m.insert(
+            "ready-items".into(),
+            self.base.watch_model("ready-items", &p.ready_items),
+        );
         m.insert("review-count".into(), p.review_count.to_json());
-        m.insert("review-items".into(), p.review_items.to_json());
+        m.insert(
+            "review-items".into(),
+            self.base.watch_model("review-items", &p.review_items),
+        );
         m.insert(
             "selected-answerable".into(),
             p.selected_answerable.to_json(),
@@ -4378,7 +4428,10 @@ impl RemoteObject for QuestionsQueueWindowInner {
             "selected-target-number".into(),
             p.selected_target_number.to_json(),
         );
-        m.insert("transcript-rows".into(), p.transcript_rows.to_json());
+        m.insert(
+            "transcript-rows".into(),
+            self.base.watch_model("transcript-rows", &p.transcript_rows),
+        );
         self.base.snapshot(Value::Object(m))
     }
     fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {
@@ -4459,11 +4512,9 @@ impl RemoteObject for QuestionsQueueWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base.poll_model("ready-items", p.ready_items.to_json());
-        self.base
-            .poll_model("review-items", p.review_items.to_json());
-        self.base
-            .poll_model("transcript-rows", p.transcript_rows.to_json());
+        self.base.poll_model("ready-items", &p.ready_items);
+        self.base.poll_model("review-items", &p.review_items);
+        self.base.poll_model("transcript-rows", &p.transcript_rows);
     }
 }
 
@@ -5906,7 +5957,10 @@ impl SettingsWindow {
         self.0.props.borrow().active_profile_index.clone()
     }
     pub fn set_active_rows(&self, value: slint::ModelRc<ComponentRow>) {
-        self.0.base.send_prop("active-rows", value.to_json());
+        self.0.base.send_prop(
+            "active-rows",
+            self.0.base.watch_model("active-rows", &value),
+        );
         self.0.props.borrow_mut().active_rows = value;
     }
     pub fn get_active_rows(&self) -> slint::ModelRc<ComponentRow> {
@@ -6069,7 +6123,10 @@ impl SettingsWindow {
         self.0.props.borrow().ai_local_model_profile_index.clone()
     }
     pub fn set_ai_local_models(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("ai-local-models", value.to_json());
+        self.0.base.send_prop(
+            "ai-local-models",
+            self.0.base.watch_model("ai-local-models", &value),
+        );
         self.0.props.borrow_mut().ai_local_models = value;
     }
     pub fn get_ai_local_models(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6129,7 +6186,9 @@ impl SettingsWindow {
         self.0.props.borrow().ai_model_input.clone()
     }
     pub fn set_ai_models(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("ai-models", value.to_json());
+        self.0
+            .base
+            .send_prop("ai-models", self.0.base.watch_model("ai-models", &value));
         self.0.props.borrow_mut().ai_models = value;
     }
     pub fn get_ai_models(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6360,7 +6419,10 @@ impl SettingsWindow {
         self.0.props.borrow().catalogue_note.clone()
     }
     pub fn set_catalogue_rows(&self, value: slint::ModelRc<CatalogueRow>) {
-        self.0.base.send_prop("catalogue-rows", value.to_json());
+        self.0.base.send_prop(
+            "catalogue-rows",
+            self.0.base.watch_model("catalogue-rows", &value),
+        );
         self.0.props.borrow_mut().catalogue_rows = value;
     }
     pub fn get_catalogue_rows(&self) -> slint::ModelRc<CatalogueRow> {
@@ -6454,7 +6516,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_model_accepts_images.clone()
     }
     pub fn set_codex_model_ids(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("codex-model-ids", value.to_json());
+        self.0.base.send_prop(
+            "codex-model-ids",
+            self.0.base.watch_model("codex-model-ids", &value),
+        );
         self.0.props.borrow_mut().codex_model_ids = value;
     }
     pub fn get_codex_model_ids(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6468,7 +6533,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_model_index.clone()
     }
     pub fn set_codex_model_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("codex-model-labels", value.to_json());
+        self.0.base.send_prop(
+            "codex-model-labels",
+            self.0.base.watch_model("codex-model-labels", &value),
+        );
         self.0.props.borrow_mut().codex_model_labels = value;
     }
     pub fn get_codex_model_labels(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6489,9 +6557,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_rate_status.clone()
     }
     pub fn set_codex_reasoning_ids(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("codex-reasoning-ids", value.to_json());
+        self.0.base.send_prop(
+            "codex-reasoning-ids",
+            self.0.base.watch_model("codex-reasoning-ids", &value),
+        );
         self.0.props.borrow_mut().codex_reasoning_ids = value;
     }
     pub fn get_codex_reasoning_ids(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6507,9 +6576,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_reasoning_index.clone()
     }
     pub fn set_codex_reasoning_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("codex-reasoning-labels", value.to_json());
+        self.0.base.send_prop(
+            "codex-reasoning-labels",
+            self.0.base.watch_model("codex-reasoning-labels", &value),
+        );
         self.0.props.borrow_mut().codex_reasoning_labels = value;
     }
     pub fn get_codex_reasoning_labels(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6532,9 +6602,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_user_code.clone()
     }
     pub fn set_codex_vision_model_ids(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("codex-vision-model-ids", value.to_json());
+        self.0.base.send_prop(
+            "codex-vision-model-ids",
+            self.0.base.watch_model("codex-vision-model-ids", &value),
+        );
         self.0.props.borrow_mut().codex_vision_model_ids = value;
     }
     pub fn get_codex_vision_model_ids(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6550,9 +6621,10 @@ impl SettingsWindow {
         self.0.props.borrow().codex_vision_model_index.clone()
     }
     pub fn set_codex_vision_model_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("codex-vision-model-labels", value.to_json());
+        self.0.base.send_prop(
+            "codex-vision-model-labels",
+            self.0.base.watch_model("codex-vision-model-labels", &value),
+        );
         self.0.props.borrow_mut().codex_vision_model_labels = value;
     }
     pub fn get_codex_vision_model_labels(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6593,7 +6665,10 @@ impl SettingsWindow {
         self.0.props.borrow().component_busy_phase.clone()
     }
     pub fn set_component_rows(&self, value: slint::ModelRc<ComponentRow>) {
-        self.0.base.send_prop("component-rows", value.to_json());
+        self.0.base.send_prop(
+            "component-rows",
+            self.0.base.watch_model("component-rows", &value),
+        );
         self.0.props.borrow_mut().component_rows = value;
     }
     pub fn get_component_rows(&self) -> slint::ModelRc<ComponentRow> {
@@ -6614,7 +6689,10 @@ impl SettingsWindow {
         self.0.props.borrow().db_repair_status.clone()
     }
     pub fn set_deleted_profiles(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("deleted-profiles", value.to_json());
+        self.0.base.send_prop(
+            "deleted-profiles",
+            self.0.base.watch_model("deleted-profiles", &value),
+        );
         self.0.props.borrow_mut().deleted_profiles = value;
     }
     pub fn get_deleted_profiles(&self) -> slint::ModelRc<slint::SharedString> {
@@ -6833,7 +6911,10 @@ impl SettingsWindow {
         self.0.props.borrow().fast_answers.clone()
     }
     pub fn set_found_models(&self, value: slint::ModelRc<FoundModel>) {
-        self.0.base.send_prop("found-models", value.to_json());
+        self.0.base.send_prop(
+            "found-models",
+            self.0.base.watch_model("found-models", &value),
+        );
         self.0.props.borrow_mut().found_models = value;
     }
     pub fn get_found_models(&self) -> slint::ModelRc<FoundModel> {
@@ -7224,7 +7305,10 @@ impl SettingsWindow {
         self.0.props.borrow().memory_add_text.clone()
     }
     pub fn set_memory_candidates(&self, value: slint::ModelRc<MemoryRow>) {
-        self.0.base.send_prop("memory-candidates", value.to_json());
+        self.0.base.send_prop(
+            "memory-candidates",
+            self.0.base.watch_model("memory-candidates", &value),
+        );
         self.0.props.borrow_mut().memory_candidates = value;
     }
     pub fn get_memory_candidates(&self) -> slint::ModelRc<MemoryRow> {
@@ -7245,7 +7329,10 @@ impl SettingsWindow {
         self.0.props.borrow().memory_editing_id.clone()
     }
     pub fn set_memory_items(&self, value: slint::ModelRc<MemoryRow>) {
-        self.0.base.send_prop("memory-items", value.to_json());
+        self.0.base.send_prop(
+            "memory-items",
+            self.0.base.watch_model("memory-items", &value),
+        );
         self.0.props.borrow_mut().memory_items = value;
     }
     pub fn get_memory_items(&self) -> slint::ModelRc<MemoryRow> {
@@ -7273,7 +7360,10 @@ impl SettingsWindow {
         self.0.props.borrow().mic_device_missing.clone()
     }
     pub fn set_mic_devices(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("mic-devices", value.to_json());
+        self.0.base.send_prop(
+            "mic-devices",
+            self.0.base.watch_model("mic-devices", &value),
+        );
         self.0.props.borrow_mut().mic_devices = value;
     }
     pub fn get_mic_devices(&self) -> slint::ModelRc<slint::SharedString> {
@@ -7656,7 +7746,10 @@ impl SettingsWindow {
         self.0.props.borrow().profile_name_input.clone()
     }
     pub fn set_profile_names(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("profile-names", value.to_json());
+        self.0.base.send_prop(
+            "profile-names",
+            self.0.base.watch_model("profile-names", &value),
+        );
         self.0.props.borrow_mut().profile_names = value;
     }
     pub fn get_profile_names(&self) -> slint::ModelRc<slint::SharedString> {
@@ -7679,7 +7772,10 @@ impl SettingsWindow {
         self.0.props.borrow().profile_template_index.clone()
     }
     pub fn set_profile_templates(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("profile-templates", value.to_json());
+        self.0.base.send_prop(
+            "profile-templates",
+            self.0.base.watch_model("profile-templates", &value),
+        );
         self.0.props.borrow_mut().profile_templates = value;
     }
     pub fn get_profile_templates(&self) -> slint::ModelRc<slint::SharedString> {
@@ -7919,7 +8015,10 @@ impl SettingsWindow {
         self.0.props.borrow().server_model_manual.clone()
     }
     pub fn set_server_options(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("server-options", value.to_json());
+        self.0.base.send_prop(
+            "server-options",
+            self.0.base.watch_model("server-options", &value),
+        );
         self.0.props.borrow_mut().server_options = value;
     }
     pub fn get_server_options(&self) -> slint::ModelRc<slint::SharedString> {
@@ -8043,14 +8142,20 @@ impl SettingsWindow {
         self.0.props.borrow().shortcut_error.clone()
     }
     pub fn set_shortcut_labels(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("shortcut-labels", value.to_json());
+        self.0.base.send_prop(
+            "shortcut-labels",
+            self.0.base.watch_model("shortcut-labels", &value),
+        );
         self.0.props.borrow_mut().shortcut_labels = value;
     }
     pub fn get_shortcut_labels(&self) -> slint::ModelRc<slint::SharedString> {
         self.0.props.borrow().shortcut_labels.clone()
     }
     pub fn set_shortcut_missing(&self, value: slint::ModelRc<bool>) {
-        self.0.base.send_prop("shortcut-missing", value.to_json());
+        self.0.base.send_prop(
+            "shortcut-missing",
+            self.0.base.watch_model("shortcut-missing", &value),
+        );
         self.0.props.borrow_mut().shortcut_missing = value;
     }
     pub fn get_shortcut_missing(&self) -> slint::ModelRc<bool> {
@@ -8460,7 +8565,10 @@ impl SettingsWindow {
         self.0.props.borrow().system_device_missing.clone()
     }
     pub fn set_system_devices(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("system-devices", value.to_json());
+        self.0.base.send_prop(
+            "system-devices",
+            self.0.base.watch_model("system-devices", &value),
+        );
         self.0.props.borrow_mut().system_devices = value;
     }
     pub fn get_system_devices(&self) -> slint::ModelRc<slint::SharedString> {
@@ -8543,7 +8651,10 @@ impl SettingsWindow {
         self.0.props.borrow().tile_monitor_index.clone()
     }
     pub fn set_tile_monitors(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("tile-monitors", value.to_json());
+        self.0.base.send_prop(
+            "tile-monitors",
+            self.0.base.watch_model("tile-monitors", &value),
+        );
         self.0.props.borrow_mut().tile_monitors = value;
     }
     pub fn get_tile_monitors(&self) -> slint::ModelRc<slint::SharedString> {
@@ -8573,7 +8684,10 @@ impl SettingsWindow {
         self.0.props.borrow().tts_engine_index.clone()
     }
     pub fn set_tts_engine_names(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("tts-engine-names", value.to_json());
+        self.0.base.send_prop(
+            "tts-engine-names",
+            self.0.base.watch_model("tts-engine-names", &value),
+        );
         self.0.props.borrow_mut().tts_engine_names = value;
     }
     pub fn get_tts_engine_names(&self) -> slint::ModelRc<slint::SharedString> {
@@ -8622,7 +8736,10 @@ impl SettingsWindow {
         self.0.props.borrow().tts_voice_index.clone()
     }
     pub fn set_tts_voice_names(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("tts-voice-names", value.to_json());
+        self.0.base.send_prop(
+            "tts-voice-names",
+            self.0.base.watch_model("tts-voice-names", &value),
+        );
         self.0.props.borrow_mut().tts_voice_names = value;
     }
     pub fn get_tts_voice_names(&self) -> slint::ModelRc<slint::SharedString> {
@@ -11633,7 +11750,10 @@ impl RemoteObject for SettingsWindowInner {
             "active-profile-index".into(),
             p.active_profile_index.to_json(),
         );
-        m.insert("active-rows".into(), p.active_rows.to_json());
+        m.insert(
+            "active-rows".into(),
+            self.base.watch_model("active-rows", &p.active_rows),
+        );
         m.insert("active-tab".into(), p.active_tab.to_json());
         m.insert("ai-agent-tools".into(), p.ai_agent_tools.to_json());
         m.insert("ai-base-url-input".into(), p.ai_base_url_input.to_json());
@@ -11691,7 +11811,10 @@ impl RemoteObject for SettingsWindowInner {
             "ai-local-model-profile-index".into(),
             p.ai_local_model_profile_index.to_json(),
         );
-        m.insert("ai-local-models".into(), p.ai_local_models.to_json());
+        m.insert(
+            "ai-local-models".into(),
+            self.base.watch_model("ai-local-models", &p.ai_local_models),
+        );
         m.insert("ai-local-quality".into(), p.ai_local_quality.to_json());
         m.insert(
             "ai-local-test-result".into(),
@@ -11705,7 +11828,10 @@ impl RemoteObject for SettingsWindowInner {
         );
         m.insert("ai-model-index".into(), p.ai_model_index.to_json());
         m.insert("ai-model-input".into(), p.ai_model_input.to_json());
-        m.insert("ai-models".into(), p.ai_models.to_json());
+        m.insert(
+            "ai-models".into(),
+            self.base.watch_model("ai-models", &p.ai_models),
+        );
         m.insert("ai-prompt-cache".into(), p.ai_prompt_cache.to_json());
         m.insert("ai-provider-index".into(), p.ai_provider_index.to_json());
         m.insert("ai-reasoning-index".into(), p.ai_reasoning_index.to_json());
@@ -11776,7 +11902,10 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("call-draft-status".into(), p.call_draft_status.to_json());
         m.insert("call-seed".into(), p.call_seed.to_json());
         m.insert("catalogue-note".into(), p.catalogue_note.to_json());
-        m.insert("catalogue-rows".into(), p.catalogue_rows.to_json());
+        m.insert(
+            "catalogue-rows".into(),
+            self.base.watch_model("catalogue-rows", &p.catalogue_rows),
+        );
         m.insert(
             "cloud-service-index".into(),
             p.cloud_service_index.to_json(),
@@ -11803,14 +11932,22 @@ impl RemoteObject for SettingsWindowInner {
             "codex-model-accepts-images".into(),
             p.codex_model_accepts_images.to_json(),
         );
-        m.insert("codex-model-ids".into(), p.codex_model_ids.to_json());
+        m.insert(
+            "codex-model-ids".into(),
+            self.base.watch_model("codex-model-ids", &p.codex_model_ids),
+        );
         m.insert("codex-model-index".into(), p.codex_model_index.to_json());
-        m.insert("codex-model-labels".into(), p.codex_model_labels.to_json());
+        m.insert(
+            "codex-model-labels".into(),
+            self.base
+                .watch_model("codex-model-labels", &p.codex_model_labels),
+        );
         m.insert("codex-models-busy".into(), p.codex_models_busy.to_json());
         m.insert("codex-rate-status".into(), p.codex_rate_status.to_json());
         m.insert(
             "codex-reasoning-ids".into(),
-            p.codex_reasoning_ids.to_json(),
+            self.base
+                .watch_model("codex-reasoning-ids", &p.codex_reasoning_ids),
         );
         m.insert(
             "codex-reasoning-index".into(),
@@ -11818,7 +11955,8 @@ impl RemoteObject for SettingsWindowInner {
         );
         m.insert(
             "codex-reasoning-labels".into(),
-            p.codex_reasoning_labels.to_json(),
+            self.base
+                .watch_model("codex-reasoning-labels", &p.codex_reasoning_labels),
         );
         m.insert(
             "codex-use-for-vision".into(),
@@ -11827,7 +11965,8 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("codex-user-code".into(), p.codex_user_code.to_json());
         m.insert(
             "codex-vision-model-ids".into(),
-            p.codex_vision_model_ids.to_json(),
+            self.base
+                .watch_model("codex-vision-model-ids", &p.codex_vision_model_ids),
         );
         m.insert(
             "codex-vision-model-index".into(),
@@ -11835,7 +11974,8 @@ impl RemoteObject for SettingsWindowInner {
         );
         m.insert(
             "codex-vision-model-labels".into(),
-            p.codex_vision_model_labels.to_json(),
+            self.base
+                .watch_model("codex-vision-model-labels", &p.codex_vision_model_labels),
         );
         m.insert("color-scheme-index".into(), p.color_scheme_index.to_json());
         m.insert(
@@ -11850,10 +11990,17 @@ impl RemoteObject for SettingsWindowInner {
             "component-busy-phase".into(),
             p.component_busy_phase.to_json(),
         );
-        m.insert("component-rows".into(), p.component_rows.to_json());
+        m.insert(
+            "component-rows".into(),
+            self.base.watch_model("component-rows", &p.component_rows),
+        );
         m.insert("db-clear-armed".into(), p.db_clear_armed.to_json());
         m.insert("db-repair-status".into(), p.db_repair_status.to_json());
-        m.insert("deleted-profiles".into(), p.deleted_profiles.to_json());
+        m.insert(
+            "deleted-profiles".into(),
+            self.base
+                .watch_model("deleted-profiles", &p.deleted_profiles),
+        );
         m.insert("diag-ai-detail".into(), p.diag_ai_detail.to_json());
         m.insert("diag-ai-level".into(), p.diag_ai_level.to_json());
         m.insert("diag-copied".into(), p.diag_copied.to_json());
@@ -11906,7 +12053,10 @@ impl RemoteObject for SettingsWindowInner {
             p.fallback_model_present.to_json(),
         );
         m.insert("fast-answers".into(), p.fast_answers.to_json());
-        m.insert("found-models".into(), p.found_models.to_json());
+        m.insert(
+            "found-models".into(),
+            self.base.watch_model("found-models", &p.found_models),
+        );
         m.insert("found-models-note".into(), p.found_models_note.to_json());
         m.insert(
             "found-models-searching".into(),
@@ -12027,14 +12177,24 @@ impl RemoteObject for SettingsWindowInner {
             p.meeting_context_result.to_json(),
         );
         m.insert("memory-add-text".into(), p.memory_add_text.to_json());
-        m.insert("memory-candidates".into(), p.memory_candidates.to_json());
+        m.insert(
+            "memory-candidates".into(),
+            self.base
+                .watch_model("memory-candidates", &p.memory_candidates),
+        );
         m.insert("memory-edit-text".into(), p.memory_edit_text.to_json());
         m.insert("memory-editing-id".into(), p.memory_editing_id.to_json());
-        m.insert("memory-items".into(), p.memory_items.to_json());
+        m.insert(
+            "memory-items".into(),
+            self.base.watch_model("memory-items", &p.memory_items),
+        );
         m.insert("memory-status".into(), p.memory_status.to_json());
         m.insert("mic-device-index".into(), p.mic_device_index.to_json());
         m.insert("mic-device-missing".into(), p.mic_device_missing.to_json());
-        m.insert("mic-devices".into(), p.mic_devices.to_json());
+        m.insert(
+            "mic-devices".into(),
+            self.base.watch_model("mic-devices", &p.mic_devices),
+        );
         m.insert("mic-devices-empty".into(), p.mic_devices_empty.to_json());
         m.insert("mic-test-result".into(), p.mic_test_result.to_json());
         m.insert("mlx-text-active".into(), p.mlx_text_active.to_json());
@@ -12124,13 +12284,20 @@ impl RemoteObject for SettingsWindowInner {
         );
         m.insert("profile-io-result".into(), p.profile_io_result.to_json());
         m.insert("profile-name-input".into(), p.profile_name_input.to_json());
-        m.insert("profile-names".into(), p.profile_names.to_json());
+        m.insert(
+            "profile-names".into(),
+            self.base.watch_model("profile-names", &p.profile_names),
+        );
         m.insert("profile-task".into(), p.profile_task.to_json());
         m.insert(
             "profile-template-index".into(),
             p.profile_template_index.to_json(),
         );
-        m.insert("profile-templates".into(), p.profile_templates.to_json());
+        m.insert(
+            "profile-templates".into(),
+            self.base
+                .watch_model("profile-templates", &p.profile_templates),
+        );
         m.insert(
             "profile-trash-confirm".into(),
             p.profile_trash_confirm.to_json(),
@@ -12205,7 +12372,10 @@ impl RemoteObject for SettingsWindowInner {
             "server-model-manual".into(),
             p.server_model_manual.to_json(),
         );
-        m.insert("server-options".into(), p.server_options.to_json());
+        m.insert(
+            "server-options".into(),
+            self.base.watch_model("server-options", &p.server_options),
+        );
         m.insert(
             "server-preview-cloud".into(),
             p.server_preview_cloud.to_json(),
@@ -12239,8 +12409,15 @@ impl RemoteObject for SettingsWindowInner {
         m.insert("shortcut-conflict".into(), p.shortcut_conflict.to_json());
         m.insert("shortcut-edit".into(), p.shortcut_edit.to_json());
         m.insert("shortcut-error".into(), p.shortcut_error.to_json());
-        m.insert("shortcut-labels".into(), p.shortcut_labels.to_json());
-        m.insert("shortcut-missing".into(), p.shortcut_missing.to_json());
+        m.insert(
+            "shortcut-labels".into(),
+            self.base.watch_model("shortcut-labels", &p.shortcut_labels),
+        );
+        m.insert(
+            "shortcut-missing".into(),
+            self.base
+                .watch_model("shortcut-missing", &p.shortcut_missing),
+        );
         m.insert("shortcut-preview".into(), p.shortcut_preview.to_json());
         m.insert("shortcut-standard".into(), p.shortcut_standard.to_json());
         m.insert(
@@ -12380,7 +12557,10 @@ impl RemoteObject for SettingsWindowInner {
             "system-device-missing".into(),
             p.system_device_missing.to_json(),
         );
-        m.insert("system-devices".into(), p.system_devices.to_json());
+        m.insert(
+            "system-devices".into(),
+            self.base.watch_model("system-devices", &p.system_devices),
+        );
         m.insert(
             "system-devices-empty".into(),
             p.system_devices_empty.to_json(),
@@ -12400,21 +12580,31 @@ impl RemoteObject for SettingsWindowInner {
             p.tile_idle_seconds_input.to_json(),
         );
         m.insert("tile-monitor-index".into(), p.tile_monitor_index.to_json());
-        m.insert("tile-monitors".into(), p.tile_monitors.to_json());
+        m.insert(
+            "tile-monitors".into(),
+            self.base.watch_model("tile-monitors", &p.tile_monitors),
+        );
         m.insert(
             "trigger-keywords-input".into(),
             p.trigger_keywords_input.to_json(),
         );
         m.insert("tts-available".into(), p.tts_available.to_json());
         m.insert("tts-engine-index".into(), p.tts_engine_index.to_json());
-        m.insert("tts-engine-names".into(), p.tts_engine_names.to_json());
+        m.insert(
+            "tts-engine-names".into(),
+            self.base
+                .watch_model("tts-engine-names", &p.tts_engine_names),
+        );
         m.insert("tts-install-label".into(), p.tts_install_label.to_json());
         m.insert("tts-install-phase".into(), p.tts_install_phase.to_json());
         m.insert("tts-installing".into(), p.tts_installing.to_json());
         m.insert("tts-rate-index".into(), p.tts_rate_index.to_json());
         m.insert("tts-test-status".into(), p.tts_test_status.to_json());
         m.insert("tts-voice-index".into(), p.tts_voice_index.to_json());
-        m.insert("tts-voice-names".into(), p.tts_voice_names.to_json());
+        m.insert(
+            "tts-voice-names".into(),
+            self.base.watch_model("tts-voice-names", &p.tts_voice_names),
+        );
         m.insert("ui-language-index".into(), p.ui_language_index.to_json());
         m.insert(
             "unavailable-model-count".into(),
@@ -12492,7 +12682,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "active-rows" => {
                 p.active_rows =
-                    <slint::ModelRc<ComponentRow>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<ComponentRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("active-rows", &p.active_rows);
             }
             "active-tab" => p.active_tab = <i32>::from_json(value).ok_or("bad value")?,
             "ai-agent-tools" => p.ai_agent_tools = <bool>::from_json(value).ok_or("bad value")?,
@@ -12551,7 +12742,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "ai-local-models" => {
                 p.ai_local_models =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("ai-local-models", &p.ai_local_models);
             }
             "ai-local-quality" => {
                 p.ai_local_quality = <bool>::from_json(value).ok_or("bad value")?
@@ -12573,7 +12765,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "ai-models" => {
                 p.ai_models =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("ai-models", &p.ai_models);
             }
             "ai-prompt-cache" => p.ai_prompt_cache = <bool>::from_json(value).ok_or("bad value")?,
             "ai-provider-index" => {
@@ -12661,7 +12854,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "catalogue-rows" => {
                 p.catalogue_rows =
-                    <slint::ModelRc<CatalogueRow>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<CatalogueRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("catalogue-rows", &p.catalogue_rows);
             }
             "cloud-service-index" => {
                 p.cloud_service_index = <i32>::from_json(value).ok_or("bad value")?
@@ -12696,14 +12890,17 @@ impl RemoteObject for SettingsWindowInner {
             }
             "codex-model-ids" => {
                 p.codex_model_ids =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("codex-model-ids", &p.codex_model_ids);
             }
             "codex-model-index" => {
                 p.codex_model_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "codex-model-labels" => {
                 p.codex_model_labels =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("codex-model-labels", &p.codex_model_labels);
             }
             "codex-models-busy" => {
                 p.codex_models_busy = <bool>::from_json(value).ok_or("bad value")?
@@ -12713,14 +12910,18 @@ impl RemoteObject for SettingsWindowInner {
             }
             "codex-reasoning-ids" => {
                 p.codex_reasoning_ids =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("codex-reasoning-ids", &p.codex_reasoning_ids);
             }
             "codex-reasoning-index" => {
                 p.codex_reasoning_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "codex-reasoning-labels" => {
                 p.codex_reasoning_labels =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("codex-reasoning-labels", &p.codex_reasoning_labels);
             }
             "codex-use-for-vision" => {
                 p.codex_use_for_vision = <bool>::from_json(value).ok_or("bad value")?
@@ -12730,14 +12931,18 @@ impl RemoteObject for SettingsWindowInner {
             }
             "codex-vision-model-ids" => {
                 p.codex_vision_model_ids =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("codex-vision-model-ids", &p.codex_vision_model_ids);
             }
             "codex-vision-model-index" => {
                 p.codex_vision_model_index = <i32>::from_json(value).ok_or("bad value")?
             }
             "codex-vision-model-labels" => {
                 p.codex_vision_model_labels =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("codex-vision-model-labels", &p.codex_vision_model_labels);
             }
             "color-scheme-index" => {
                 p.color_scheme_index = <i32>::from_json(value).ok_or("bad value")?
@@ -12754,7 +12959,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "component-rows" => {
                 p.component_rows =
-                    <slint::ModelRc<ComponentRow>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<ComponentRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("component-rows", &p.component_rows);
             }
             "db-clear-armed" => {
                 p.db_clear_armed = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12764,7 +12970,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "deleted-profiles" => {
                 p.deleted_profiles =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("deleted-profiles", &p.deleted_profiles);
             }
             "diag-ai-detail" => {
                 p.diag_ai_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12839,7 +13047,8 @@ impl RemoteObject for SettingsWindowInner {
             "fast-answers" => p.fast_answers = <bool>::from_json(value).ok_or("bad value")?,
             "found-models" => {
                 p.found_models =
-                    <slint::ModelRc<FoundModel>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<FoundModel>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("found-models", &p.found_models);
             }
             "found-models-note" => {
                 p.found_models_note = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -12992,7 +13201,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "memory-candidates" => {
                 p.memory_candidates =
-                    <slint::ModelRc<MemoryRow>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<MemoryRow>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("memory-candidates", &p.memory_candidates);
             }
             "memory-edit-text" => {
                 p.memory_edit_text = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -13001,7 +13212,9 @@ impl RemoteObject for SettingsWindowInner {
                 p.memory_editing_id = <i32>::from_json(value).ok_or("bad value")?
             }
             "memory-items" => {
-                p.memory_items = <slint::ModelRc<MemoryRow>>::from_json(value).ok_or("bad value")?
+                p.memory_items =
+                    <slint::ModelRc<MemoryRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("memory-items", &p.memory_items);
             }
             "memory-status" => {
                 p.memory_status = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -13014,7 +13227,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "mic-devices" => {
                 p.mic_devices =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("mic-devices", &p.mic_devices);
             }
             "mic-devices-empty" => {
                 p.mic_devices_empty = <bool>::from_json(value).ok_or("bad value")?
@@ -13154,7 +13368,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "profile-names" => {
                 p.profile_names =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("profile-names", &p.profile_names);
             }
             "profile-task" => {
                 p.profile_task = <ProfileTask>::from_json(value).ok_or("bad value")?
@@ -13164,7 +13379,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "profile-templates" => {
                 p.profile_templates =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("profile-templates", &p.profile_templates);
             }
             "profile-trash-confirm" => {
                 p.profile_trash_confirm = <i32>::from_json(value).ok_or("bad value")?
@@ -13228,7 +13445,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "server-options" => {
                 p.server_options =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("server-options", &p.server_options);
             }
             "server-preview-cloud" => {
                 p.server_preview_cloud =
@@ -13397,7 +13615,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "system-devices" => {
                 p.system_devices =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("system-devices", &p.system_devices);
             }
             "system-devices-empty" => {
                 p.system_devices_empty = <bool>::from_json(value).ok_or("bad value")?
@@ -13427,7 +13646,8 @@ impl RemoteObject for SettingsWindowInner {
             }
             "tile-monitors" => {
                 p.tile_monitors =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("tile-monitors", &p.tile_monitors);
             }
             "trigger-keywords-input" => {
                 p.trigger_keywords_input =
@@ -13439,7 +13659,9 @@ impl RemoteObject for SettingsWindowInner {
             }
             "tts-engine-names" => {
                 p.tts_engine_names =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("tts-engine-names", &p.tts_engine_names);
             }
             "tts-install-label" => {
                 p.tts_install_label = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -13455,7 +13677,8 @@ impl RemoteObject for SettingsWindowInner {
             "tts-voice-index" => p.tts_voice_index = <i32>::from_json(value).ok_or("bad value")?,
             "tts-voice-names" => {
                 p.tts_voice_names =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("tts-voice-names", &p.tts_voice_names);
             }
             "ui-language-index" => {
                 p.ui_language_index = <i32>::from_json(value).ok_or("bad value")?
@@ -15326,55 +15549,41 @@ impl RemoteObject for SettingsWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base.poll_model("active-rows", p.active_rows.to_json());
+        self.base.poll_model("active-rows", &p.active_rows);
+        self.base.poll_model("ai-local-models", &p.ai_local_models);
+        self.base.poll_model("ai-models", &p.ai_models);
+        self.base.poll_model("catalogue-rows", &p.catalogue_rows);
+        self.base.poll_model("codex-model-ids", &p.codex_model_ids);
         self.base
-            .poll_model("ai-local-models", p.ai_local_models.to_json());
-        self.base.poll_model("ai-models", p.ai_models.to_json());
+            .poll_model("codex-model-labels", &p.codex_model_labels);
         self.base
-            .poll_model("catalogue-rows", p.catalogue_rows.to_json());
+            .poll_model("codex-reasoning-ids", &p.codex_reasoning_ids);
         self.base
-            .poll_model("codex-model-ids", p.codex_model_ids.to_json());
+            .poll_model("codex-reasoning-labels", &p.codex_reasoning_labels);
         self.base
-            .poll_model("codex-model-labels", p.codex_model_labels.to_json());
+            .poll_model("codex-vision-model-ids", &p.codex_vision_model_ids);
         self.base
-            .poll_model("codex-reasoning-ids", p.codex_reasoning_ids.to_json());
+            .poll_model("codex-vision-model-labels", &p.codex_vision_model_labels);
+        self.base.poll_model("component-rows", &p.component_rows);
         self.base
-            .poll_model("codex-reasoning-labels", p.codex_reasoning_labels.to_json());
+            .poll_model("deleted-profiles", &p.deleted_profiles);
+        self.base.poll_model("found-models", &p.found_models);
         self.base
-            .poll_model("codex-vision-model-ids", p.codex_vision_model_ids.to_json());
-        self.base.poll_model(
-            "codex-vision-model-labels",
-            p.codex_vision_model_labels.to_json(),
-        );
+            .poll_model("memory-candidates", &p.memory_candidates);
+        self.base.poll_model("memory-items", &p.memory_items);
+        self.base.poll_model("mic-devices", &p.mic_devices);
+        self.base.poll_model("profile-names", &p.profile_names);
         self.base
-            .poll_model("component-rows", p.component_rows.to_json());
+            .poll_model("profile-templates", &p.profile_templates);
+        self.base.poll_model("server-options", &p.server_options);
+        self.base.poll_model("shortcut-labels", &p.shortcut_labels);
         self.base
-            .poll_model("deleted-profiles", p.deleted_profiles.to_json());
+            .poll_model("shortcut-missing", &p.shortcut_missing);
+        self.base.poll_model("system-devices", &p.system_devices);
+        self.base.poll_model("tile-monitors", &p.tile_monitors);
         self.base
-            .poll_model("found-models", p.found_models.to_json());
-        self.base
-            .poll_model("memory-candidates", p.memory_candidates.to_json());
-        self.base
-            .poll_model("memory-items", p.memory_items.to_json());
-        self.base.poll_model("mic-devices", p.mic_devices.to_json());
-        self.base
-            .poll_model("profile-names", p.profile_names.to_json());
-        self.base
-            .poll_model("profile-templates", p.profile_templates.to_json());
-        self.base
-            .poll_model("server-options", p.server_options.to_json());
-        self.base
-            .poll_model("shortcut-labels", p.shortcut_labels.to_json());
-        self.base
-            .poll_model("shortcut-missing", p.shortcut_missing.to_json());
-        self.base
-            .poll_model("system-devices", p.system_devices.to_json());
-        self.base
-            .poll_model("tile-monitors", p.tile_monitors.to_json());
-        self.base
-            .poll_model("tts-engine-names", p.tts_engine_names.to_json());
-        self.base
-            .poll_model("tts-voice-names", p.tts_voice_names.to_json());
+            .poll_model("tts-engine-names", &p.tts_engine_names);
+        self.base.poll_model("tts-voice-names", &p.tts_voice_names);
     }
 }
 
@@ -15784,7 +15993,10 @@ impl TileWindow {
         Ok(Self(inner))
     }
     pub fn set_answer_terms(&self, value: slint::ModelRc<TermRow>) {
-        self.0.base.send_prop("answer-terms", value.to_json());
+        self.0.base.send_prop(
+            "answer-terms",
+            self.0.base.watch_model("answer-terms", &value),
+        );
         self.0.props.borrow_mut().answer_terms = value;
     }
     pub fn get_answer_terms(&self) -> slint::ModelRc<TermRow> {
@@ -15792,7 +16004,9 @@ impl TileWindow {
     }
     pub fn set_blocks(&self, value: slint::ModelRc<MarkdownBlock>) {
         super::reset_tile_selection(self);
-        self.0.base.send_prop("blocks", value.to_json());
+        self.0
+            .base
+            .send_prop("blocks", self.0.base.watch_model("blocks", &value));
         self.0.props.borrow_mut().blocks = value;
     }
     pub fn get_blocks(&self) -> slint::ModelRc<MarkdownBlock> {
@@ -16020,7 +16234,9 @@ impl TileWindow {
         self.0.props.borrow().term_definition.clone()
     }
     pub fn set_term_path(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0.base.send_prop("term-path", value.to_json());
+        self.0
+            .base
+            .send_prop("term-path", self.0.base.watch_model("term-path", &value));
         self.0.props.borrow_mut().term_path = value;
     }
     pub fn get_term_path(&self) -> slint::ModelRc<slint::SharedString> {
@@ -16034,7 +16250,10 @@ impl TileWindow {
         self.0.props.borrow().term_ready.clone()
     }
     pub fn set_term_subterms(&self, value: slint::ModelRc<TermRow>) {
-        self.0.base.send_prop("term-subterms", value.to_json());
+        self.0.base.send_prop(
+            "term-subterms",
+            self.0.base.watch_model("term-subterms", &value),
+        );
         self.0.props.borrow_mut().term_subterms = value;
     }
     pub fn get_term_subterms(&self) -> slint::ModelRc<TermRow> {
@@ -16448,8 +16667,11 @@ impl RemoteObject for TileWindowInner {
     fn snapshot(&self) -> Value {
         let p = self.props.borrow();
         let mut m = serde_json::Map::new();
-        m.insert("answer-terms".into(), p.answer_terms.to_json());
-        m.insert("blocks".into(), p.blocks.to_json());
+        m.insert(
+            "answer-terms".into(),
+            self.base.watch_model("answer-terms", &p.answer_terms),
+        );
+        m.insert("blocks".into(), self.base.watch_model("blocks", &p.blocks));
         m.insert("body-opacity".into(), p.body_opacity.to_json());
         m.insert("can-copy".into(), p.can_copy.to_json());
         m.insert("can-escalate".into(), p.can_escalate.to_json());
@@ -16487,9 +16709,15 @@ impl RemoteObject for TileWindowInner {
         m.insert("speak-speed-label".into(), p.speak_speed_label.to_json());
         m.insert("term-busy".into(), p.term_busy.to_json());
         m.insert("term-definition".into(), p.term_definition.to_json());
-        m.insert("term-path".into(), p.term_path.to_json());
+        m.insert(
+            "term-path".into(),
+            self.base.watch_model("term-path", &p.term_path),
+        );
         m.insert("term-ready".into(), p.term_ready.to_json());
-        m.insert("term-subterms".into(), p.term_subterms.to_json());
+        m.insert(
+            "term-subterms".into(),
+            self.base.watch_model("term-subterms", &p.term_subterms),
+        );
         m.insert("tile-id".into(), p.tile_id.to_json());
         m.insert("tile-maximized".into(), p.tile_maximized.to_json());
         m.insert("tile-title".into(), p.tile_title.to_json());
@@ -16502,10 +16730,12 @@ impl RemoteObject for TileWindowInner {
         let mut p = self.props.borrow_mut();
         match name {
             "answer-terms" => {
-                p.answer_terms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?
+                p.answer_terms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("answer-terms", &p.answer_terms);
             }
             "blocks" => {
-                p.blocks = <slint::ModelRc<MarkdownBlock>>::from_json(value).ok_or("bad value")?
+                p.blocks = <slint::ModelRc<MarkdownBlock>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("blocks", &p.blocks);
             }
             "body-opacity" => p.body_opacity = <f32>::from_json(value).ok_or("bad value")?,
             "can-copy" => p.can_copy = <bool>::from_json(value).ok_or("bad value")?,
@@ -16560,11 +16790,13 @@ impl RemoteObject for TileWindowInner {
             }
             "term-path" => {
                 p.term_path =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("term-path", &p.term_path);
             }
             "term-ready" => p.term_ready = <bool>::from_json(value).ok_or("bad value")?,
             "term-subterms" => {
-                p.term_subterms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?
+                p.term_subterms = <slint::ModelRc<TermRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("term-subterms", &p.term_subterms);
             }
             "tile-id" => p.tile_id = <i32>::from_json(value).ok_or("bad value")?,
             "tile-maximized" => p.tile_maximized = <bool>::from_json(value).ok_or("bad value")?,
@@ -16823,12 +17055,10 @@ impl RemoteObject for TileWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base
-            .poll_model("answer-terms", p.answer_terms.to_json());
-        self.base.poll_model("blocks", p.blocks.to_json());
-        self.base.poll_model("term-path", p.term_path.to_json());
-        self.base
-            .poll_model("term-subterms", p.term_subterms.to_json());
+        self.base.poll_model("answer-terms", &p.answer_terms);
+        self.base.poll_model("blocks", &p.blocks);
+        self.base.poll_model("term-path", &p.term_path);
+        self.base.poll_model("term-subterms", &p.term_subterms);
     }
 }
 
@@ -17142,7 +17372,9 @@ impl TranscriptWindow {
         self.0.props.borrow().installing_diar_models.clone()
     }
     pub fn set_lines(&self, value: slint::ModelRc<TranscriptLine>) {
-        self.0.base.send_prop("lines", value.to_json());
+        self.0
+            .base
+            .send_prop("lines", self.0.base.watch_model("lines", &value));
         self.0.props.borrow_mut().lines = value;
     }
     pub fn get_lines(&self) -> slint::ModelRc<TranscriptLine> {
@@ -17233,7 +17465,9 @@ impl TranscriptWindow {
         self.0.props.borrow().speaker_count.clone()
     }
     pub fn set_speakers(&self, value: slint::ModelRc<SpeakerRow>) {
-        self.0.base.send_prop("speakers", value.to_json());
+        self.0
+            .base
+            .send_prop("speakers", self.0.base.watch_model("speakers", &value));
         self.0.props.borrow_mut().speakers = value;
     }
     pub fn get_speakers(&self) -> slint::ModelRc<SpeakerRow> {
@@ -17648,7 +17882,7 @@ impl RemoteObject for TranscriptWindowInner {
             "installing-diar-models".into(),
             p.installing_diar_models.to_json(),
         );
-        m.insert("lines".into(), p.lines.to_json());
+        m.insert("lines".into(), self.base.watch_model("lines", &p.lines));
         m.insert("mark-anchor".into(), p.mark_anchor.to_json());
         m.insert("marked-count".into(), p.marked_count.to_json());
         m.insert("needs-diar-models".into(), p.needs_diar_models.to_json());
@@ -17661,7 +17895,10 @@ impl RemoteObject for TranscriptWindowInner {
         m.insert("search-pos".into(), p.search_pos.to_json());
         m.insert("search-query".into(), p.search_query.to_json());
         m.insert("speaker-count".into(), p.speaker_count.to_json());
-        m.insert("speakers".into(), p.speakers.to_json());
+        m.insert(
+            "speakers".into(),
+            self.base.watch_model("speakers", &p.speakers),
+        );
         m.insert("speed-index".into(), p.speed_index.to_json());
         m.insert("time-text".into(), p.time_text.to_json());
         m.insert(
@@ -17705,7 +17942,8 @@ impl RemoteObject for TranscriptWindowInner {
                 p.installing_diar_models = <bool>::from_json(value).ok_or("bad value")?
             }
             "lines" => {
-                p.lines = <slint::ModelRc<TranscriptLine>>::from_json(value).ok_or("bad value")?
+                p.lines = <slint::ModelRc<TranscriptLine>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("lines", &p.lines);
             }
             "mark-anchor" => p.mark_anchor = <i32>::from_json(value).ok_or("bad value")?,
             "marked-count" => p.marked_count = <i32>::from_json(value).ok_or("bad value")?,
@@ -17728,7 +17966,8 @@ impl RemoteObject for TranscriptWindowInner {
             }
             "speaker-count" => p.speaker_count = <i32>::from_json(value).ok_or("bad value")?,
             "speakers" => {
-                p.speakers = <slint::ModelRc<SpeakerRow>>::from_json(value).ok_or("bad value")?
+                p.speakers = <slint::ModelRc<SpeakerRow>>::from_json(value).ok_or("bad value")?;
+                self.base.watch_model("speakers", &p.speakers);
             }
             "speed-index" => p.speed_index = <i32>::from_json(value).ok_or("bad value")?,
             "time-text" => {
@@ -17975,8 +18214,8 @@ impl RemoteObject for TranscriptWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base.poll_model("lines", p.lines.to_json());
-        self.base.poll_model("speakers", p.speakers.to_json());
+        self.base.poll_model("lines", &p.lines);
+        self.base.poll_model("speakers", &p.speakers);
     }
 }
 
@@ -18664,9 +18903,10 @@ impl WizardWindow {
         self.0.props.borrow().stt_level.clone()
     }
     pub fn set_subscription_answer_names(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("subscription-answer-names", value.to_json());
+        self.0.base.send_prop(
+            "subscription-answer-names",
+            self.0.base.watch_model("subscription-answer-names", &value),
+        );
         self.0.props.borrow_mut().subscription_answer_names = value;
     }
     pub fn get_subscription_answer_names(&self) -> slint::ModelRc<slint::SharedString> {
@@ -18682,9 +18922,10 @@ impl WizardWindow {
         self.0.props.borrow().subscription_voice_busy.clone()
     }
     pub fn set_subscription_voice_names(&self, value: slint::ModelRc<slint::SharedString>) {
-        self.0
-            .base
-            .send_prop("subscription-voice-names", value.to_json());
+        self.0.base.send_prop(
+            "subscription-voice-names",
+            self.0.base.watch_model("subscription-voice-names", &value),
+        );
         self.0.props.borrow_mut().subscription_voice_names = value;
     }
     pub fn get_subscription_voice_names(&self) -> slint::ModelRc<slint::SharedString> {
@@ -19263,7 +19504,8 @@ impl RemoteObject for WizardWindowInner {
         m.insert("stt-level".into(), p.stt_level.to_json());
         m.insert(
             "subscription-answer-names".into(),
-            p.subscription_answer_names.to_json(),
+            self.base
+                .watch_model("subscription-answer-names", &p.subscription_answer_names),
         );
         m.insert(
             "subscription-voice-busy".into(),
@@ -19271,7 +19513,8 @@ impl RemoteObject for WizardWindowInner {
         );
         m.insert(
             "subscription-voice-names".into(),
-            p.subscription_voice_names.to_json(),
+            self.base
+                .watch_model("subscription-voice-names", &p.subscription_voice_names),
         );
         m.insert(
             "subscription-voice-status".into(),
@@ -19369,11 +19612,15 @@ impl RemoteObject for WizardWindowInner {
             "stt-level" => p.stt_level = <i32>::from_json(value).ok_or("bad value")?,
             "subscription-answer-names" => {
                 p.subscription_answer_names =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("subscription-answer-names", &p.subscription_answer_names);
             }
             "subscription-voice-names" => {
                 p.subscription_voice_names =
-                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?
+                    <slint::ModelRc<slint::SharedString>>::from_json(value).ok_or("bad value")?;
+                self.base
+                    .watch_model("subscription-voice-names", &p.subscription_voice_names);
             }
             "summary-ai" => {
                 p.summary_ai = <slint::SharedString>::from_json(value).ok_or("bad value")?
@@ -19686,14 +19933,10 @@ impl RemoteObject for WizardWindowInner {
     }
     fn poll_models(&self) {
         let p = self.props.borrow();
-        self.base.poll_model(
-            "subscription-answer-names",
-            p.subscription_answer_names.to_json(),
-        );
-        self.base.poll_model(
-            "subscription-voice-names",
-            p.subscription_voice_names.to_json(),
-        );
+        self.base
+            .poll_model("subscription-answer-names", &p.subscription_answer_names);
+        self.base
+            .poll_model("subscription-voice-names", &p.subscription_voice_names);
     }
 }
 

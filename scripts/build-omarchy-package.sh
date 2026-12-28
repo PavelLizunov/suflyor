@@ -80,6 +80,9 @@ test -z "$(find "$pkg/omarchy-plugin" -type l -print -quit)"
 
 install -m 755 "$CARGO_TARGET_DIR/release/overlay-host" "$tts_target/release/suflyor-tts" \
   "$CARGO_TARGET_DIR/release/suflyor-teratts" "$pkg/bin/"
+# Strip the packaged copies only. Keep symbols in the builder's binaries for
+# debugging and leave the dynamic symbols needed by the speech runtimes intact.
+strip --strip-unneeded "$pkg/bin/suflyor-tts" "$pkg/bin/suflyor-teratts"
 for name in overlay-host suflyor-tts suflyor-teratts; do
   if ldd "$pkg/bin/$name" | grep -q 'not found'; then
     echo "missing shared library in $name:" >&2

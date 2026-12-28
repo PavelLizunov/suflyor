@@ -167,7 +167,8 @@ def gen_window(name, api, out):
         out.append(f"    pub fn set_{snake(p)}(&self, value: {ty}) {{")
         if (name, p) == ("TileWindow", "blocks"):
             out.append("        super::reset_tile_selection(self);")
-        out.append(f'        self.0.base.send_prop("{p}", value.to_json());')
+        wire = f'self.0.base.watch_model("{p}", &value)' if is_model(spec["type"]) else "value.to_json()"
+        out.append(f'        self.0.base.send_prop("{p}", {wire});')
         out.append(f"        self.0.props.borrow_mut().{snake(p)} = value;")
         out.append("    }")
         out.append(f"    pub fn get_{snake(p)}(&self) -> {ty} {{")
@@ -209,8 +210,9 @@ def gen_window(name, api, out):
     out.append("    fn snapshot(&self) -> Value {")
     out.append("        let p = self.props.borrow();")
     out.append("        let mut m = serde_json::Map::new();")
-    for p in props:
-        out.append(f'        m.insert("{p}".into(), p.{snake(p)}.to_json());')
+    for p, spec in props.items():
+        wire = f'self.base.watch_model("{p}", &p.{snake(p)})' if is_model(spec["type"]) else f"p.{snake(p)}.to_json()"
+        out.append(f'        m.insert("{p}".into(), {wire});')
     out.append("        self.base.snapshot(Value::Object(m))")
     out.append("    }")
     out.append("    fn apply_set(&self, name: &str, value: &Value) -> Result<(), String> {")
@@ -220,7 +222,10 @@ def gen_window(name, api, out):
         if spec["dir"] == "in":
             continue
         ty = rust_ty(spec["type"])
-        out.append(f'            "{p}" => p.{snake(p)} = <{ty}>::from_json(value).ok_or("bad value")?,')
+        assign = f'p.{snake(p)} = <{ty}>::from_json(value).ok_or("bad value")?'
+        if is_model(spec["type"]):
+            assign = f'{{ {assign}; self.base.watch_model("{p}", &p.{snake(p)}); }}'
+        out.append(f'            "{p}" => {assign},')
     out.append('            _ => return Err(format!("not settable: {name}")),')
     out.append("        }")
     out.append("        Ok(())")
@@ -247,7 +252,7 @@ def gen_window(name, api, out):
     if models:
         out.append("        let p = self.props.borrow();")
         for p in models:
-            out.append(f'        self.base.poll_model("{p}", p.{snake(p)}.to_json());')
+            out.append(f'        self.base.poll_model("{p}", &p.{snake(p)});')
     out.append("    }")
     out.append("}")
     out.append("")
