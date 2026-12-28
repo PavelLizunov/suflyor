@@ -403,10 +403,26 @@ pub(crate) async fn stream_plain(
         return Err(anyhow!("HTTP {status}"));
     }
 
-    let Some(mut resp) = resp else {
+    let Some(resp) = resp else {
         return Err(anyhow!("AI stream failed without response"));
     };
+    parse_response(
+        resp,
+        endpoint,
+        tx,
+        Some((request_id, request_started_at)),
+        p100_gen,
+    )
+    .await
+}
 
+async fn parse_response(
+    mut resp: reqwest::Response,
+    endpoint: AiEndpoint,
+    tx: mpsc::Sender<AiEvent>,
+    measurement: Option<(u64, std::time::Instant)>,
+    p100_gen: u64,
+) -> Result<()> {
     let mut byte_buf: Vec<u8> = Vec::with_capacity(8 * 1024);
     let mut streamed_response = String::new();
     let mut damaged = false;
@@ -477,7 +493,7 @@ pub(crate) async fn stream_plain(
                 if endpoint.protocol == AiProtocol::OpenAiResponses {
                     streamed_response.push_str(&content);
                 }
-                if !content.is_empty() && !p100_confirmed {
+                if measurement.is_some() && !content.is_empty() && !p100_confirmed {
                     record_p100_success_if_current(p100_gen, &endpoint, response_model.as_deref());
                     p100_confirmed = true;
                 }
@@ -500,14 +516,16 @@ pub(crate) async fn stream_plain(
                 reason,
                 delta_count
             );
-            record_stream_tps(
-                request_id,
-                request_started_at,
-                delta_count,
-                first_delta_at,
-                server_tps,
-                completion_tokens,
-            );
+            if let Some((request_id, request_started_at)) = measurement {
+                record_stream_tps(
+                    request_id,
+                    request_started_at,
+                    delta_count,
+                    first_delta_at,
+                    server_tps,
+                    completion_tokens,
+                );
+            }
             let _ = tx.send(AiEvent::Done { reason }).await;
             return Ok(());
         }
@@ -516,6 +534,92 @@ pub(crate) async fn stream_plain(
     // Never make a partial answer available as a successful follow-up.
     log::info!("AI stream ended without a terminal event: deltas={delta_count}");
     Err(anyhow!("AI connection error"))
+}
+
+/// The experiment never sends unfinished speech to a configured remote API,
+/// a generic loopback gateway, or a server with an unverified process.
+#[cfg(all(feature = "setup-ui-test", target_os = "linux"))]
+pub fn try_preview(
+    endpoint: AiEndpoint,
+    messages: Vec<ChatMessage>,
+    mut decision: tokio::sync::watch::Receiver<Option<u64>>,
+    mut session: tokio::sync::watch::Receiver<()>,
+) -> Option<mpsc::Receiver<AiEvent>> {
+    use super::local_server::{known_kind, ServerKind};
+    if endpoint.protocol != AiProtocol::OpenAiCompatible
+        || !endpoint.is_local
+        || !endpoint.is_cost_free()
+        || endpoint.base_url != "http://127.0.0.1:19211/v1"
+        || !endpoint.bearer.is_empty()
+        || crate::deep_lock::deep_lock_active()
+        || super::tools::web_enabled()
+        || known_kind(&endpoint.base_url) != Some(ServerKind::LlamaCpp)
+        || decision.has_changed().is_err()
+        || session.has_changed().is_err()
+    {
+        return None;
+    }
+    let pid = std::env::var("SUFLYOR_QA_DRAFT_SERVER_PID")
+        .ok()?
+        .parse::<u32>()
+        .ok()?;
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    if exe.file_name()? != "llama-server" || !crate::local_ai::pid_solely_owns_port(pid, 19211) {
+        log::info!("live-bench draft unavailable: unowned listener");
+        return None;
+    }
+    let permit = super::queue::try_acquire_idle()?;
+    // No public events, history, metrics, tools, proxies, retries, or redirects.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .ok()?;
+    let (tx, rx) = mpsc::channel(128);
+    tokio::spawn(async move {
+        let _permit = permit;
+        let mut body = match provider::request_body(
+            endpoint.protocol,
+            &endpoint.model,
+            &messages,
+            super::FAST_ANSWER_MAX_TOKENS,
+            true,
+            false,
+        ) {
+            Ok(b) => b,
+            Err(_) => return,
+        };
+        apply_reasoning_effort(&mut body, endpoint.protocol, &endpoint.base_url);
+        apply_prompt_cache(&mut body);
+        apply_local_policy(&mut body, &endpoint, RequestMode::FastLive);
+        apply_managed_gemma_sampler(&mut body, &endpoint.base_url, &endpoint.model);
+        super::local_server::apply_server_hints(&mut body, &endpoint).await;
+        let clock = std::time::Instant::now();
+        let request = async {
+            let response = client
+                .post(format!("{}/chat/completions", endpoint.base_url))
+                .timeout(std::time::Duration::from_secs(45))
+                .json(&body)
+                .send()
+                .await?
+                .error_for_status()?;
+            parse_response(response, endpoint, tx.clone(), None, 0).await
+        };
+        let revoked = async {
+            let _ = decision.changed().await;
+            if decision.borrow().is_some() {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _=session.changed()=>log::info!("live-bench abort session"),
+            _=tx.closed()=>log::info!("live-bench abort dropped"),
+            _=revoked=>log::info!("live-bench abort revoked"),
+            r=request=>log::info!("live-bench draft transport ok={} time={}",r.is_ok(),clock.elapsed().as_millis()),
+        }
+    });
+    Some(rx)
 }
 
 /// Split before decoding UTF-8: an incomplete character stays in byte_buf,

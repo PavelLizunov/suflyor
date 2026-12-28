@@ -177,6 +177,7 @@ pub struct SlintRuntime {
     /// AI call if it changed, so a call that outlives its session can't
     /// spawn a stray tile or bill its cost onto the next session.
     pub session_gen: u64,
+    pub(crate) pending_preview: Option<crate::slint_session::draft::Proposal>,
 
     /// V0.8.0 (Поток A) — unix-ms of the last AI-error notice tile spawned by
     /// the auto-tile path. Debounce: during a sustained AI outage the detector
@@ -251,6 +252,7 @@ impl SlintRuntime {
     }
 
     pub fn cancel_session_requests(&mut self) {
+        self.pending_preview = None;
         self.session_requests = None;
     }
 }

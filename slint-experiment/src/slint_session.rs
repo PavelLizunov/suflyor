@@ -41,6 +41,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub(crate) mod draft;
+
 const SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES: usize = audio::TARGET_SAMPLE_RATE as usize * 30;
 const AUTO_TILE_MAX_TOKENS: u32 = 4096;
 const AUTO_TILE_MAX_TOKENS_MLX: u32 = 384;
@@ -112,6 +114,7 @@ struct AutoTileAsk {
     messages: Vec<ai::ChatMessage>,
     max_tokens: u32,
     no_think: bool,
+    prepared: Option<tokio::sync::mpsc::Receiver<ai::AiEvent>>,
 }
 
 /// Stream an auto-tile answer, pushing the text so far into the tile `label`.
@@ -120,7 +123,7 @@ struct AutoTileAsk {
 /// replaced; a stopped or restarted session ends the stream early.
 async fn stream_auto_tile_answer(
     endpoint: &ai::AiEndpoint,
-    ask: &AutoTileAsk,
+    mut ask: AutoTileAsk,
     events: &Arc<dyn RuntimeEvents>,
     label: Option<&str>,
     rt: &SharedSlintRuntime,
@@ -133,7 +136,9 @@ async fn stream_auto_tile_answer(
         {
             return Ok((String::new(), "cancelled".into()));
         }
-        let rx = if ai::tools::web_enabled() {
+        let rx = if let Some(rx) = ask.prepared.take() {
+            rx
+        } else if ai::tools::web_enabled() {
             ai::stream_live_chat_endpoint(
                 endpoint.clone(),
                 ask.messages.clone(),
@@ -757,12 +762,13 @@ fn start_session_inner(
             let stt_audio_rx = forward_audio_chunks(audio_rx, rt.clone(), recorder);
 
             // ===== 5. Spawn STT pipeline =====
-            let stt_rx = stt::spawn(
+            let stt_rx = stt::spawn_live(
                 stt_audio_rx,
                 stt_backend,
                 language,
                 whisper_prompt,
                 health.clone(),
+                draft::make_offer(&rt, &cfg),
             );
             lock(&rt).capture = Some(capture_handle);
             stt_rx
@@ -1094,12 +1100,13 @@ async fn transcript_forwarder(
                 if automatic {
                     for text in result.ready {
                         tokio::spawn(maybe_spawn_auto_tile(events.clone(), cfg.clone(), rt.clone(),
-                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch) }, session_gen));
+                            journal.clone(), AutoInput { text, source, epoch: Some(result.epoch), proposal: None }, session_gen));
                     }
                 }
                 continue;
             }
         };
+        let segment_id = ev.segment_id;
         let line = TranscriptLine {
             source: ev.source,
             text: ev.text.clone(),
@@ -1217,6 +1224,9 @@ async fn transcript_forwarder(
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
         if legacy_detect {
+            let proposal = lock(&rt)
+                .pending_preview
+                .take_if(|p| *p.commit.borrow() == Some(segment_id));
             tokio::spawn(maybe_spawn_auto_tile(
                 events.clone(),
                 cfg.clone(),
@@ -1226,6 +1236,7 @@ async fn transcript_forwarder(
                     text: line.text,
                     source: line.source,
                     epoch: None,
+                    proposal,
                 },
                 session_gen,
             ));
@@ -1358,6 +1369,7 @@ fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, e
 }
 
 struct AutoInput {
+    proposal: Option<draft::Proposal>,
     text: String,
     source: AudioSource,
     // Some only for a ready, already classified question.
@@ -1407,6 +1419,7 @@ async fn maybe_spawn_auto_tile(
     session_gen: u64,
 ) {
     let AutoInput {
+        proposal,
         text,
         source,
         epoch,
@@ -1699,6 +1712,7 @@ async fn maybe_spawn_auto_tile(
     } else {
         ai::local_server::clear_hot_prompt();
     }
+    let prepared = proposal.and_then(|p| p.promote(&endpoint, &system_prompt, &prompt, fast));
     let messages = vec![
         ai::ChatMessage {
             role: "system".into(),
@@ -1742,6 +1756,7 @@ async fn maybe_spawn_auto_tile(
         messages,
         max_tokens,
         no_think: fast,
+        prepared,
     };
     // Background work in the AI queue: a wanted question goes first, and a
     // newer auto-tile question replaces this one while it waits.
@@ -1749,7 +1764,7 @@ async fn maybe_spawn_auto_tile(
         ai::AiPriority::AutoTile,
         stream_auto_tile_answer(
             &endpoint,
-            &ask,
+            ask,
             &events,
             stream_label.as_deref(),
             &rt,
@@ -2655,6 +2670,7 @@ mod tests {
                     text: text.into(),
                     source: AudioSource::System,
                     epoch: Some(0),
+                    proposal: None,
                 },
                 generation,
             )
@@ -3339,7 +3355,7 @@ mod tests {
         let events: Arc<dyn RuntimeEvents> = Arc::new(ClosableEvents(open.clone()));
         let rt: SharedSlintRuntime = Arc::default();
         let task = tokio::spawn(async move {
-            stream_auto_tile_answer(&endpoint, &test_ask(), &events, Some("tile"), &rt, 0).await
+            stream_auto_tile_answer(&endpoint, test_ask(), &events, Some("tile"), &rt, 0).await
         });
         tokio::time::timeout(Duration::from_secs(5), ready)
             .await
@@ -3399,6 +3415,7 @@ data: [DONE]\n\n";
             messages: Vec::new(),
             max_tokens: 64,
             no_think: false,
+            prepared: None,
         }
     }
 
@@ -3411,7 +3428,7 @@ data: [DONE]\n\n";
         let rt: SharedSlintRuntime = Arc::default();
         let (answer, reason) = stream_auto_tile_answer(
             &sse_endpoint(url),
-            &test_ask(),
+            test_ask(),
             &events,
             Some("tile-7"),
             &rt,
@@ -3437,7 +3454,7 @@ data: [DONE]\n\n";
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
         let (answer, reason) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+            stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
                 .await
                 .unwrap();
         assert_eq!(answer, "first answer");
@@ -3451,7 +3468,7 @@ data: [DONE]\n\n";
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
         let (answer, _) =
-            stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+            stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
                 .await
                 .unwrap();
         assert_eq!(answer, "first answer");
@@ -3462,7 +3479,7 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let error = stream_auto_tile_answer(&sse_endpoint(url), &test_ask(), &events, None, &rt, 0)
+        let error = stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
             .await
             .unwrap_err();
         assert_eq!(

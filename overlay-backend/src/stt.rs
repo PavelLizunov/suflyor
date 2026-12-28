@@ -24,6 +24,7 @@ const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this plat
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_v4;
+pub mod overlap;
 
 /// Isolate the transcribe-rs dependency on supported desktop platforms.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -504,12 +505,24 @@ fn whisper_http_target(backend: &SttBackendCfg) -> Option<(String, Option<String
 /// see `build_whisper_prompt`. It is only sent to the Whisper backends
 /// (cloud / local whisper-server); GigaAM has no prompt input and ignores it.
 pub fn spawn(
+    audio_rx: mpsc::Receiver<AudioChunk>,
+    backend: SttBackendCfg,
+    language: Option<String>,
+    whisper_prompt: Option<String>,
+    health: Arc<crate::health::HealthSignals>,
+) -> mpsc::Receiver<TranscriptEvent> {
+    spawn_live(audio_rx, backend, language, whisper_prompt, health, None)
+}
+
+pub fn spawn_live(
     mut audio_rx: mpsc::Receiver<AudioChunk>,
     backend: SttBackendCfg,
     language: Option<String>,
     whisper_prompt: Option<String>,
     health: std::sync::Arc<crate::health::HealthSignals>,
+    offer: Option<overlap::Offer>,
 ) -> mpsc::Receiver<TranscriptEvent> {
+    let plan = overlap::Plan::new(offer);
     let (tx, rx) = mpsc::channel::<TranscriptEvent>(64);
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -651,6 +664,11 @@ pub fn spawn(
             let cap_sec = utterance_cap_sec(chunk.source);
             let (should_flush, forced_by_size) =
                 utterance_flush_decision(dur_sec, utt.silent_run_ms, utt.had_voice, cap_sec);
+            if chunk.source == AudioSource::System {
+                if let Some(model) = &gigaam {
+                    plan.observe(utt, model, &slots, should_flush, &chunk.pcm_i16);
+                }
+            }
             if forced_by_size {
                 // info, not warn (v0.17.1 audit): the size-cap flush is normal,
                 // designed behavior for continuous speech — a warn read like an
@@ -731,11 +749,13 @@ pub fn spawn(
                             sample_count,
                             dur_sec
                         );
-                        job.submit(async move {
-                            tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &samples))
-                                .await
-                                .context("gigaam task join")?
-                        });
+                        log::info!(
+                            "live-bench flush segment={} speech_end={} flush={}",
+                            metadata.segment_id,
+                            metadata.speech_end_ts_ms,
+                            chunk.timestamp_ms
+                        );
+                        job.submit(to_send.work.finish(model, samples, metadata));
                     } else if let SttBackendCfg::Subscription { id, processor } = &backend {
                         let id = id.clone();
                         let processor = processor.clone();
@@ -778,6 +798,7 @@ pub fn spawn(
 
 #[derive(Default)]
 struct Utterance {
+    work: overlap::Work,
     samples: Vec<i16>,
     start_ts_ms: u64,
     speech_end_ts_ms: u64,

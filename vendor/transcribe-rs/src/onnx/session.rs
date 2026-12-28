@@ -199,6 +199,13 @@ fn build_session(
     Ok(session)
 }
 
+pub(crate) fn create_sequential_session(
+    path: &Path,
+    threads: usize,
+) -> Result<Session, ort::Error> {
+    build_session(path, Some(threads), false)
+}
+
 /// Create an ONNX session with standard settings.
 pub fn create_session(path: &Path) -> Result<Session, ort::Error> {
     build_session(path, None, true)

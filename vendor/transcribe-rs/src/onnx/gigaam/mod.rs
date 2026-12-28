@@ -28,6 +28,51 @@ pub struct GigaAMParams {
     pub language: Option<String>,
 }
 
+fn config() -> MelConfig {
+    MelConfig {
+        sample_rate: 16000,
+        num_mels: 64,
+        n_fft: 320,
+        hop_length: 160,
+        window: WindowType::Hann,
+        f_min: 0.0,
+        f_max: Some(8000.0),
+        pre_emphasis: None,
+        snip_edges: false,
+        normalize_samples: true,
+    }
+}
+
+/// Complete 20 ms windows, independent of any speech that follows. A window
+/// crossing the cut must be computed with the tail, even at exact hop boundaries.
+pub struct PreparedPrefix {
+    audio: Vec<f32>,
+    mel: ndarray::Array2<f32>,
+}
+
+impl PreparedPrefix {
+    pub fn new(audio: Vec<f32>) -> Self {
+        Self {
+            mel: compute_mel(&audio, &config()),
+            audio,
+        }
+    }
+
+    fn complete(self, audio: &[f32], config: &MelConfig) -> ndarray::Array2<f32> {
+        if !audio.starts_with(&self.audio) || self.mel.nrows() == 0 {
+            return compute_mel(audio, config);
+        }
+        let start = self.mel.nrows() * config.hop_length;
+        let tail = compute_mel(&audio[start..], config);
+        let mut result = self.mel;
+        if result.append(ndarray::Axis(0), tail.view()).is_ok() {
+            result
+        } else {
+            compute_mel(audio, config)
+        }
+    }
+}
+
 pub struct GigaAMModel {
     session: Session,
     mel_config: MelConfig,
@@ -48,7 +93,14 @@ impl GigaAMModel {
         }
 
         log::info!("Loading GigaAM model from {:?}...", model_path);
-        let session = session::create_session(&model_path)?;
+        let session = match std::env::var("SUFLYOR_QA_STT_THREADS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|n| (1..=8).contains(n))
+        {
+            Some(n) => session::create_sequential_session(&model_path, n)?,
+            None => session::create_session(&model_path)?,
+        };
 
         let (vocab, blank_idx) = load_vocab(&vocab_path)?;
         let blank_idx = blank_idx.unwrap_or(vocab.len() as i32) as i64;
@@ -59,18 +111,7 @@ impl GigaAMModel {
             blank_idx
         );
 
-        let mel_config = MelConfig {
-            sample_rate: 16000,
-            num_mels: 64,
-            n_fft: 320,
-            hop_length: 160,
-            window: WindowType::Hann,
-            f_min: 0.0,
-            f_max: Some(8000.0),
-            pre_emphasis: None,
-            snip_edges: false,
-            normalize_samples: true,
-        };
+        let mel_config = config();
 
         Ok(Self {
             session,
@@ -97,8 +138,24 @@ impl GigaAMModel {
             });
         }
 
-        // 1. Compute mel spectrogram [frames, mels]
-        let mel = compute_mel(samples, &self.mel_config);
+        self.infer_mel(compute_mel(samples, &self.mel_config))
+    }
+
+    pub fn transcribe_prepared(
+        &mut self,
+        samples: &[f32],
+        prefix: PreparedPrefix,
+    ) -> Result<TranscriptionResult, TranscribeError> {
+        if samples.len() < self.mel_config.n_fft {
+            return self.infer(samples);
+        }
+        self.infer_mel(prefix.complete(samples, &self.mel_config))
+    }
+
+    fn infer_mel(
+        &mut self,
+        mel: ndarray::Array2<f32>,
+    ) -> Result<TranscriptionResult, TranscribeError> {
         let time_steps = mel.shape()[0];
 
         log::debug!(
@@ -172,5 +229,23 @@ impl SpeechModel for GigaAMModel {
         _options: &TranscribeOptions,
     ) -> Result<TranscriptionResult, TranscribeError> {
         self.infer(samples)
+    }
+}
+
+#[cfg(test)]
+mod prefix_tests {
+    use super::*;
+
+    #[test]
+    fn prepared_features_keep_every_complete_window() {
+        let audio: Vec<f32> = (0..32511).map(|i| (i as f32 * 0.03).sin()).collect();
+        let reference = compute_mel(&audio, &config());
+        for boundary in [0, 100, 320, 321, 3200, 6401, 31680, 32511] {
+            let prefix = PreparedPrefix::new(audio[..boundary].to_vec());
+            let joined = prefix.complete(&audio, &config());
+            assert_eq!(reference, joined, "boundary {boundary}");
+        }
+        let prefix = PreparedPrefix::new(vec![0.1; 5000]);
+        assert_eq!(prefix.complete(&audio, &config()), reference);
     }
 }
