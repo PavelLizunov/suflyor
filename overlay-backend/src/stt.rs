@@ -1006,9 +1006,10 @@ struct GigaamCache<T> {
 
 struct GigaamState<T> {
     model: Option<(String, T)>,
-    // The initial generation belongs to the optional startup warm-up. Every
-    // real request or explicit reset retires it, including during a load.
+    // Only a stop, backend change or accelerator change invalidates waiting
+    // requests. Two real callers queued together should still share a model.
     generation: u64,
+    startup: bool,
 }
 
 impl<T: Clone> GigaamCache<T> {
@@ -1018,23 +1019,38 @@ impl<T: Clone> GigaamCache<T> {
             state: parking_lot::Mutex::new(GigaamState {
                 model: None,
                 generation: 0,
+                startup: true,
             }),
         }
     }
 
     fn claim(&self, dir: &str, load: impl FnOnce() -> Result<T>) -> Result<T> {
+        // Capture the generation before waiting for an expensive warm-up.
+        let generation = self.state.lock().generation;
+        self.claim_in(generation, dir, load)
+    }
+
+    fn claim_in(&self, generation: u64, dir: &str, load: impl FnOnce() -> Result<T>) -> Result<T> {
         let _loading = self.loading.lock();
-        let (generation, stale_warmup) = {
+        let stale_warmup = {
             let mut state = self.state.lock();
-            let startup = state.generation == 0;
-            state.generation = state.generation.saturating_add(1);
+            if state.generation != generation {
+                // Finish the in-flight request without repopulating or
+                // evicting the model chosen after a reset.
+                drop(state);
+                return load();
+            }
+            let startup = std::mem::take(&mut state.startup);
             if let Some((cached, model)) = &state.model {
                 if cached == dir {
                     return Ok(model.clone());
                 }
             }
-            let stale = if startup { state.model.take() } else { None };
-            (state.generation, stale)
+            if startup {
+                state.model.take()
+            } else {
+                None
+            }
         };
         // A different model was selected while startup was in progress.
         // Release the unused one before allocating its replacement.
@@ -1053,13 +1069,13 @@ impl<T: Clone> GigaamCache<T> {
         };
         {
             let state = self.state.lock();
-            if state.generation != 0 || state.model.is_some() {
+            if !state.startup || state.model.is_some() {
                 return Ok(false);
             }
         }
         let model = load()?;
         let mut state = self.state.lock();
-        if state.generation != 0 {
+        if !state.startup {
             return Ok(false);
         }
         state.model = Some((dir.to_owned(), model));
@@ -1069,10 +1085,14 @@ impl<T: Clone> GigaamCache<T> {
     fn clear(&self, startup_only: bool) {
         let retired = {
             let mut state = self.state.lock();
-            if startup_only && state.generation != 0 {
-                return;
+            if startup_only {
+                if !state.startup {
+                    return;
+                }
+            } else {
+                state.generation = state.generation.wrapping_add(1);
             }
-            state.generation = state.generation.saturating_add(1);
+            state.startup = false;
             state.model.take()
         };
         // An ORT session may take time to release. Drop it outside the lock.
@@ -1587,6 +1607,31 @@ mod tests {
         let current = cache.claim("two", || Ok(Arc::new(2)))?;
         assert_eq!(*current, 2);
         assert!(!cache.warm("one", || panic!("late startup"))?);
+        Ok(())
+    }
+
+    #[test]
+    fn startup_waiter_cannot_restore_a_model_after_a_reset() -> Result<()> {
+        let cache = GigaamCache::new();
+        let queued = cache.state.lock().generation;
+        assert!(!cache.warm("old", || {
+            cache.clear(false);
+            Ok(Arc::new(1))
+        })?);
+        let fresh = cache.claim("new", || Ok(Arc::new(2)))?;
+        let stale = cache.claim_in(queued, "old", || Ok(Arc::new(1)))?;
+        assert_eq!(Arc::strong_count(&stale), 1);
+        assert!(Arc::ptr_eq(
+            &fresh,
+            &cache.claim("new", || panic!("evicted"))?
+        ));
+
+        let racing = cache.claim("third", || {
+            cache.clear(false);
+            Ok(Arc::new(3))
+        })?;
+        assert_eq!(Arc::strong_count(&racing), 1);
+        assert!(cache.state.lock().model.is_none());
         Ok(())
     }
 
