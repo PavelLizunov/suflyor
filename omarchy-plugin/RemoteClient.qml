@@ -36,6 +36,7 @@ Item {
   }
 
   signal invoked(var win, string name, var args)
+  signal moveRequested(string winId, real dx, real dy)
 
   function first(type) {
     return client.windowList.find(w => w.type === type) || null
@@ -79,45 +80,6 @@ Item {
     var w = client.windows[win]
     if (w && w.type === "TileWindow") w.interacted()
     client.send({ t: "geometry", win: win, geometry: geometry })
-  }
-
-  // The host sends a move before acknowledging drag-moved, on the same
-  // ordered stream. Wait for the start acknowledgement to fence off the
-  // previous gesture, even when the same window is grabbed again at once.
-  property var activeDrag: null
-  function beginDrag(win, x, y) {
-    const drag = { client: client, win: win, x: x, y: y, dx: 0, dy: 0,
-                   ready: false, busy: false, dirty: false, moved: false }
-    client.activeDrag = drag
-    win.dragStarted()
-    client.call(win.winId, "drag-start-requested", [], function(value, error) {
-      if (client.activeDrag !== drag || error) return
-      drag.ready = true
-      client.sendMotion(drag)
-    })
-    return drag
-  }
-  function updateDrag(drag, x, y) {
-    if (client.activeDrag !== drag) return
-    drag.dx = Math.round(x - drag.x)
-    drag.dy = Math.round(y - drag.y)
-    drag.dirty = true
-    client.sendMotion(drag)
-  }
-  function sendMotion(drag) {
-    if (!drag.ready || drag.busy || !drag.dirty) return
-    drag.busy = true
-    drag.dirty = false
-    client.call(drag.win.winId, "drag-moved", [], function(value, error) {
-      if (client.activeDrag !== drag || error) return
-      drag.busy = false
-      client.sendMotion(drag)
-    })
-  }
-  function endDrag(drag) {
-    if (client.activeDrag !== drag) return
-    client.activeDrag = null
-    client.send({ t: "drag", win: drag.win.winId, action: "end" })
   }
 
   function handle(message) {
@@ -164,17 +126,10 @@ Item {
     case "conceal":
       client.concealed = !!message.value
       break
-    case "move": {
-      const drag = client.activeDrag
-      if (w && drag && drag.win === w && drag.busy && Array.isArray(message.value) && message.value.length === 2) {
-        const [dx, dy] = message.value
-        if (dx || dy) {
-          drag.moved = true
-          w.moveBy(dx, dy)
-        }
-      }
+    case "move":
+      if (w && Array.isArray(message.value) && message.value.length === 2)
+        client.moveRequested(w.winId, message.value[0], message.value[1])
       break
-    }
     case "focus":
       if (w) w.focusRequested()
       break
@@ -186,7 +141,6 @@ Item {
 
   // On a lost connection the mirror is dropped: the next `hello` sends every window again.
   function failPending() {
-    client.activeDrag = null
     var calls = client.pending
     client.pending = ({})
     for (const id in calls) calls[id](null, "Suflyor stopped")
