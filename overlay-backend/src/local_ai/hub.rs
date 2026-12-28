@@ -188,16 +188,7 @@ fn variants(siblings: Vec<Sibling>) -> Vec<HubVariant> {
         let lower = path.to_ascii_lowercase();
         if !lower.ends_with(".gguf")
             || !path.split('/').all(safe_part)
-            || [
-                "mmproj",
-                "projector",
-                "adapter",
-                "drafter",
-                "mtp-",
-                "whisper",
-            ]
-            .iter()
-            .any(|w| lower.contains(w))
+            || super::inventory::auxiliary_gguf(&lower)
         {
             continue;
         }

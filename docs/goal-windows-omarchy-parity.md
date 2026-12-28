@@ -13,8 +13,8 @@ must retain its reported model ID. Applying a filter cannot change the route.
 
 ## 2. Interface and data contract
 
-- Show the model list ahead of connection forms. Offer text search, an
-  installed-only filter and a clear action. Preserve access to an active
+- Show the model list ahead of connection forms. Default to installed answer models.
+  Offer separate server and download views, text search and a clear action. Preserve access to an active
   download, progress and Cancel while filters change.
 - Accept a base address or a full Chat Completions URL, including an API
   mounted at a custom prefix. Allow a manually entered bridge or local model ID.
@@ -78,3 +78,28 @@ services. Keep storage paths and engine configuration under advanced settings.
   model to the configured folder and to a running fixture server, then verify
   both appear without a client update. Also check offline inventory and a
   removed model, with the current route and in-flight download preserved.
+
+## Follow-up for D-225 — choosing a model
+
+Verdict: Extend — reuse the checked disk inventory, existing editable server
+connection, Slint rows and Omarchy settings controls. A collapsed mixed
+list would still misidentify files and services. No new model manager,
+dependency, automatic downloads or change to saved preferences is needed.
+
+- Start with the current model, its source and status. Show disk models,
+  server choices and downloads separately. Keep the direct Ninitux setup
+  available. Move engine names, folders, benchmarks and tuning out of the
+  default Omarchy view. Show progress and Cancel even under a filter.
+- A speech, diarization or question detection asset is never an answer
+  model. Keep distinct real files, including two packs of the same family.
+  Never infer an installed model from a server ID, an access challenge,
+  an external engine template, a projector or a catalogue entry.
+- Keep server aliases in their own selection flow. Distinguish addresses,
+  preserve a manually saved ID when a server is offline and allow editing
+  the saved connection. A generic authentication challenge alone does
+  not identify a model server. Manual connections remain possible.
+- Search, refresh and navigation must preserve the applied text and image
+  routes. Do not auto-apply a server on discovery or after a failed test.
+  Exercise the small/empty, long and filtered states in English and Russian
+  in the native and remote interfaces. Check the shared disk and auth
+  filtering for the separate macOS picker as well.

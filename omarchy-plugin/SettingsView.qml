@@ -13,6 +13,13 @@ Item {
   property var win: null
   property var service: null
   readonly property int activeTab: win ? win.prop("active-tab", 10) : 10
+  // A selection far down the list can open a short connection form.
+  // Move to its first field without moving the view on progress updates.
+  readonly property int modelPage: win && activeTab === 11 ? win.prop("model-source-page", 0) : -1
+  onModelPageChanged: if (modelPage >= 0) {
+    const flickable = scroll.contentItem as Flickable
+    if (flickable) flickable.contentY = 0
+  }
   readonly property int shortcutEdit: win ? win.prop("shortcut-edit", -1) : -1
   onShortcutEditChanged: if (shortcutEdit >= 0) {
     const flickable = scroll.contentItem as Flickable
@@ -77,7 +84,7 @@ Item {
     ["", 14, "Memory", "TabMemory", "brain"],
   ]
   function page(tab) {
-    for (var i = 0; i < nav.length; i++) if (nav[i][1] === tab) return nav[i]
+    for (let i = 0; i < nav.length; i++) if (nav[i][1] === tab) return nav[i]
     return nav[0]
   }
   function choose(tab) {
@@ -89,6 +96,8 @@ Item {
     target: root.service
     function onModelCatalogueRequested() {
       if (!root.win || !root.win.visible) return
+      if (root.win.prop("model-advanced-open", false) && root.service)
+        root.service.client.set(root.win.winId, "model-advanced-open", false)
       if (root.activeTab !== 11) root.choose(11)
       const flickable = scroll.contentItem as Flickable
       if (flickable) flickable.contentY = 0

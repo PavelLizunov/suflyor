@@ -580,8 +580,33 @@ impl FoundStrata {
             return false;
         };
         let cfg = parse_json_file(&text);
-        ["--native", "--engram", "--pack"].iter().all(|flag| {
-            args_value(&cfg, flag).is_none_or(|value| config_path(&self.dir, &cfg, value).exists())
+        let Some(args) = cfg["args"].as_array() else {
+            return false;
+        };
+        args.iter().enumerate().all(|(index, arg)| {
+            let Some(flag @ ("--native" | "--engram" | "--pack")) = arg.as_str() else {
+                return true;
+            };
+            let Some(value) = args.get(index + 1).and_then(serde_json::Value::as_str) else {
+                return false;
+            };
+            if value.trim().is_empty() || value.starts_with("--") {
+                return false;
+            }
+            let path = config_path(&self.dir, &cfg, value);
+            if flag != "--native" {
+                return path.exists();
+            }
+            if path
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+            {
+                return path.file_name().is_some_and(|name| {
+                    !super::inventory::auxiliary_gguf(&name.to_string_lossy().to_ascii_lowercase())
+                }) && super::valid_custom_gguf_path(&path.to_string_lossy()).is_some();
+            }
+            path.metadata()
+                .is_ok_and(|meta| meta.is_file() && meta.len() > 0)
         })
     }
 
@@ -2598,6 +2623,43 @@ mod tests {
         std::fs::create_dir_all(dir.join("serve")).unwrap();
         std::fs::write(dir.join("serve/server.py"), b"").unwrap();
         assert!(own_strata_installed(root));
+    }
+
+    #[test]
+    fn installed_strata_profiles_require_real_answer_weights() {
+        let tmp = tempfile::tempdir().unwrap();
+        let found = FoundStrata {
+            dir: tmp.path().to_owned(),
+            config: tmp.path().join("strata-local.json"),
+            model: "local".into(),
+        };
+        let models = tmp.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        let check = |args: &[&str]| {
+            let cfg = serde_json::json!({"exe":"strata.exe", "cwd":"models", "args":args});
+            std::fs::write(&found.config, cfg.to_string()).unwrap();
+            found.has_configured_weights()
+        };
+        assert!(check(&[])); // Legacy embedded model.
+        assert!(!check(&["--native"]));
+        assert!(!check(&["--native", ""]));
+        assert!(!check(&["--native", "."]));
+        assert!(!check(&["--native", "chat.GGUF"]));
+        let chat = models.join("chat.GGUF");
+        std::fs::write(&chat, b"placeholder").unwrap();
+        assert!(!check(&["--native", chat.to_str().unwrap()]));
+        std::fs::write(&chat, b"GGUFchat").unwrap();
+        assert!(check(&["--native", chat.to_str().unwrap()]));
+        assert!(check(&["--native", "chat.GGUF"]));
+        assert!(!check(&["--native", "chat.GGUF", "--pack", "missing"]));
+        std::fs::write(models.join("nini-work.gguf"), b"GGUFvoice").unwrap();
+        assert!(!check(&["--native", "nini-work.gguf"]));
+        std::fs::write(models.join("model.strata"), b"").unwrap();
+        assert!(!check(&["--native", "model.strata"]));
+        std::fs::write(models.join("model.strata"), b"weights").unwrap();
+        assert!(check(&["--native", "model.strata"]));
+        std::fs::write(&found.config, b"broken").unwrap();
+        assert!(!found.has_configured_weights());
     }
 
     #[test]

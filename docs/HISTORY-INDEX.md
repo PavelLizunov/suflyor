@@ -233,3 +233,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | Path before removal | Revision that holds it | Removed in |
 |---|---|---|
 | docs/audit-2026-12-27-395/ | 0edc395155ea9db3a6712f18dd1fa47d53b0dba2 | Audit 395 implementation |
+| docs/audit-2026-12-28-omarchy-models/ | 4cad3ba12e63642e2e4c24ba90ec808c9f830f6d | Model picker verification |

@@ -154,6 +154,9 @@ fn saved_server_vision(c: &Config, target: ModelTarget) -> bool {
 
 pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     reset_server_form(win);
+    win.set_model_search("".into());
+    win.set_show_unavailable_models(false);
+    win.set_basalt_quarantine_pending(false);
     win.set_model_source_page(page);
     win.set_ai_bridge_test_result("".into());
     win.set_direct_apply_status("".into());
@@ -803,7 +806,11 @@ pub(super) fn wire(
     let shared = cfg.clone();
     win.on_model_source_browse(move |page| {
         if let Some(w) = weak.upgrade() {
-            if page != w.get_model_source_page() {
+            // Guided setup and the voice settings can jump here even when
+            // the connection editor is hidden behind Omarchy's tools page.
+            #[cfg(feature = "remote-ui")]
+            w.set_model_advanced_open(false);
+            if (0..=4).contains(&page) && page != w.get_model_source_page() {
                 open_server_form(&w, &shared.read(), page);
             }
         }
@@ -1197,6 +1204,7 @@ mod tests {
         };
         let shared = config::shared_from(old.clone());
         let bar = slint::Weak::default();
+        wire(&w, &shared, &bar);
         open_server_form(&w, &old, 1);
         w.set_server_token("unsaved-old-key".into());
         w.set_server_busy(true);
@@ -1230,6 +1238,9 @@ mod tests {
             crate::settings_import_export::commit_import(&shared, &old, merged, |_| Ok(()))
                 .unwrap()
         );
+        w.set_model_advanced_open(true);
+        w.set_model_search("old query".into());
+        w.set_show_unavailable_models(true);
         crate::settings_controller::refresh_imported_settings(&w, &shared, &old);
         finish(
             &w,
@@ -1240,6 +1251,14 @@ mod tests {
                 vision_verified: false,
             }),
         );
+        // An import returns to the disk list even when the imported answer
+        // route is in the cloud. Inspecting it must load the new saved draft.
+        assert_eq!(w.get_model_source_page(), 0);
+        assert!(!w.get_model_advanced_open() && !w.get_show_unavailable_models());
+        assert!(w.get_model_search().is_empty());
+        assert!(w.get_server_token().is_empty() && w.get_server_status().is_empty());
+        assert_eq!(shared.read().ai_endpoint(false).model, "imported-model");
+        w.invoke_model_source_browse(2);
         assert_eq!(w.get_model_source_page(), 2);
         assert_eq!(w.get_server_url().as_str(), "https://new.invalid/custom");
         assert_eq!(w.get_server_model().as_str(), "imported-model");

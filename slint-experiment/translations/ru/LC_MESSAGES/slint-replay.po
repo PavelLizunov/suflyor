@@ -3252,3 +3252,33 @@ msgstr "Использовать для скриншотов ({})"
 
 msgid "Use this model for screenshots ({})"
 msgstr "Использовать эту модель для скриншотов ({})"
+
+msgid "Servers"
+msgstr "Серверы"
+
+msgid "Download models"
+msgstr "Скачать модели"
+
+msgid "Back to servers"
+msgstr "К списку серверов"
+
+msgid "Searching…"
+msgstr "Идёт поиск…"
+
+msgid "Refresh"
+msgstr "Обновить"
+
+msgid "Clear"
+msgstr "Очистить"
+
+msgid "No model servers found."
+msgstr "Серверы моделей не найдены."
+
+msgid "No downloads available for this computer."
+msgstr "Для этого ПК нет доступных загрузок."
+
+msgid "No local answer models found. Choose a server or download a model."
+msgstr "На этом ПК нет моделей для ответов. Выберите сервер или скачайте модель."
+
+msgid "Show connection templates"
+msgstr "Показать шаблоны подключения"

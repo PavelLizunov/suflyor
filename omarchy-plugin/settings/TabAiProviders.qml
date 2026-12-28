@@ -23,26 +23,41 @@ Column {
   readonly property bool modelSwitching: p("model-switching", false)
   readonly property bool visionDownloading: p("vision12b-downloading", false)
   readonly property bool engineUpdating: p("engine-updating", false)
-  readonly property bool builtinBusy: installing || qualityDownloading || modelSwitching || visionDownloading || engineUpdating || p("model-speed-running", false)
+  readonly property bool measuring: p("model-speed-running", false)
+  readonly property bool strataUpdating: p("strata-update-job", 0) !== 0
+  readonly property bool builtinBusy: installing || qualityDownloading || modelSwitching || visionDownloading || engineUpdating || measuring
   readonly property bool strataBusy: p("strata-busy", false)
   readonly property bool idle: !builtinBusy && !strataBusy
   readonly property var catalogueRows: p("catalogue-rows", [])
   readonly property string query: p("model-search", "")
-  readonly property bool installedOnly: p("models-installed-only", false)
+  readonly property int page: p("model-source-page", 0)
+  readonly property bool advanced: p("model-advanced-open", false)
+  readonly property int cloudService: p("cloud-service-index", 0)
   readonly property bool searching: p("found-models-searching", false)
   readonly property int unavailableCount: p("unavailable-model-count", 0)
-  property bool catalogueOpen: true
   readonly property bool confirmCleanup: p("basalt-quarantine-pending", false)
-  onCatalogueOpenChanged: if (!catalogueOpen && confirmCleanup) call("basalt-quarantine-confirm", [false])
-  Connections {
-    target: root.service
-    function onModelCatalogueRequested() { root.catalogueOpen = true }
+  readonly property bool showList: !advanced && (page === 0 || page === 3 || page === 4)
+  readonly property bool hasJob: catalogueRows.length > 0 && catalogueRows[0].job !== 0
+  readonly property bool canCheck: provider === 1 || provider === 5
+  readonly property int nowState: strataBusy || (builtinBusy && !p("model-speed-running", false)) ? 2 : p("now-state", 4)
+  function browse(next) {
+    if (advanced) set("model-advanced-open", false)
+    if (page !== next) call("model-source-browse", [next])
+  }
+  function clearTest() {
+    set("ai-bridge-test-result", "")
+    set("direct-apply-status", "")
+  }
+  function editDraft(providerName, key, value) {
+    set(providerName + "-" + key, value)
+    set(providerName + "-draft-dirty", true)
+    clearTest()
   }
 
   // Mirror the Slint changed handlers. RemoteWindow.rev also changes for output
   // rows and progress ticks, so compare only the inputs that affect the list.
   readonly property string catalogueInputs: JSON.stringify([
-    query, installedOnly, p("show-unavailable-models", false), provider, modelProfile,
+    query, page, p("show-unavailable-models", false), provider, modelProfile,
     llamaInstalled, fallbackPresent, legacyPresent, qualityPresent, p("quality-vision-present", false),
     p("strata-running", false), p("strata-hardware-fits", false), customActive,
     installing, qualityDownloading, p("local-download-profile", -1), visionDownloading,
@@ -87,32 +102,46 @@ Column {
   }
   onWinChanged: Qt.callLater(root.refreshCatalogue)
 
-  // A saved single-line field, with only its adjacent action kept compact.
-  component SavedField: C.SettingsFieldRow {
-    id: field
-    required property string propertyName
-    required property string callbackName
-    property string placeholder: ""
-    property string buttonText: root.tr("Save")
-    property bool secret: false
-    property bool clearAfterSave: false
+  // Keep cloud settings in the host's draft until the user chooses Apply.
+  component ApiDraft: C.WrapBlock {
+    id: draft
+    required property string api
+    readonly property bool openAi: api === "openai"
+    C.SettingsCaption { text: root.tr("API key:") + " " + root.p(draft.api + "-key-status", "") }
     C.SettingsLineEdit {
-      Layout.fillWidth: true
-      Layout.minimumWidth: 0
-      text: root.p(field.propertyName, "")
-      placeholderText: field.placeholder
-      password: field.secret
-      onTextEdited: root.set(field.propertyName, text)
+      text: root.p(draft.api + "-key-input", "")
+      password: true
+      placeholderText: root.tr(draft.openAi ? "paste OpenAI API key" : "paste Anthropic API key")
+      onTextEdited: root.editDraft(draft.api, "key-input", text)
     }
-    C.SettingsButton {
-      compact: true
-      iconName: "check"
-      text: field.buttonText
-      onClicked: {
-        root.call(field.callbackName, [root.p(field.propertyName, "")])
-        if (field.clearAfterSave) root.set(field.propertyName, "")
+    C.SettingsLineEdit {
+      text: root.p(draft.api + "-base-url-input", "")
+      placeholderText: draft.openAi ? "https://api.openai.com/v1" : "https://api.anthropic.com/v1"
+      onTextEdited: root.editDraft(draft.api, "base-url-input", text)
+    }
+    C.SettingsLineEdit {
+      text: root.p(draft.api + "-model-input", "")
+      placeholderText: root.tr(draft.openAi ? "OpenAI model ID" : "Anthropic model ID")
+      onTextEdited: root.editDraft(draft.api, "model-input", text)
+    }
+    C.DarkCheck {
+      text: root.tr("Use for screenshots ({})", [root.p("shortcut-labels", [])[4]])
+      checked: root.p(draft.api + "-use-for-vision", false)
+      onToggled: function(checked) { root.editDraft(draft.api, "use-for-vision", checked) }
+    }
+    C.SettingsButtonsRow {
+      C.SettingsButton {
+        text: root.tr(draft.openAi ? "Test OpenAI connection" : "Test Anthropic connection")
+        onClicked: root.call("ai-bridge-test-clicked")
+      }
+      C.SettingsButton {
+        text: root.tr("Apply")
+        enabled: root.idle && (!root.p(draft.api + "-provider-active", false) || root.p(draft.api + "-draft-dirty", false))
+        onClicked: root.call(draft.api + "-apply-clicked")
       }
     }
+    C.StatusLine { text: root.p("ai-bridge-test-result", ""); tone: "accent" }
+    C.StatusLine { text: root.p("direct-apply-status", "") }
   }
 
   component Reasoning: C.WrapBlock {
@@ -130,95 +159,130 @@ Column {
     }
   }
 
-  ServerConnection {
-    id: serverConnection
-    width: Math.max(0, root.width - root.padding * 2)
-    view: root
-  }
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
     title: root.tr("Now answering")
-    C.SettingsCaption { text: root.p("now-title", ""); color: Commons.Color.foreground; font.pixelSize: Style.font.body; font.bold: true }
-    C.SettingsCaption { text: root.p("now-detail", "") }
-    Rectangle {
-      id: nowPill
-      visible: root.provider === 1 || root.provider === 5
-      readonly property int nowState: root.strataBusy || (root.builtinBusy && !root.p("model-speed-running", false)) ? 2 : root.p("now-state", 4)
-      readonly property color tone: nowState === 1 ? Commons.Color.accent : nowState === 2 || nowState === 3 || nowState === 6 ? Commons.Color.urgent : Commons.Color.muted
-      width: parent.width
-      height: pillText.implicitHeight + Style.space(8)
-      radius: Style.cornerRadius
-      color: Qt.alpha(tone, 0.12)
-      C.SettingsCaption {
-        id: pillText
-        x: Style.space(4)
-        y: Style.space(4)
-        width: parent.width - Style.space(8)
-        text: root.tr(nowPill.nowState === 1 ? "Working" : nowPill.nowState === 2 ? "Starting/Loading" : nowPill.nowState === 3 ? "Not answering" : nowPill.nowState === 4 ? "Not set up" : nowPill.nowState === 5 ? "Configured" : nowPill.nowState === 6 ? "Busy" : "Checking…")
-        color: nowPill.tone
+    C.SettingsFieldRow {
+      Column {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        spacing: Style.space(4)
+        C.SettingsCaption { text: root.p("now-title", ""); color: Commons.Color.foreground; font.pixelSize: Style.font.body; font.bold: true }
+        C.SettingsCaption { text: root.p("now-detail", ""); visible: text !== "" }
+        C.SettingsCaption {
+          visible: root.canCheck
+          text: root.tr(root.nowState === 1 ? "Working" : root.nowState === 2 ? "Starting/Loading" : root.nowState === 3 ? "Not answering" : root.nowState === 4 ? "Not set up" : root.nowState === 5 ? "Configured" : root.nowState === 6 ? "Busy" : "Checking…")
+          color: root.nowState === 1 ? Commons.Color.accent : root.nowState === 3 || root.nowState === 6 ? Commons.Color.urgent : Commons.Color.muted
+        }
+      }
+      C.SettingsButton {
+        compact: true
+        visible: root.canCheck
+        text: root.tr("Check")
+        enabled: root.idle
+        onClicked: root.call("ai-local-test-clicked")
       }
     }
-    C.SettingsButton { visible: root.provider === 1 || root.provider === 5; text: root.tr("Check"); enabled: root.idle; onClicked: root.call("ai-local-test-clicked") }
-    C.StatusLine { visible: (root.provider === 1 || root.provider === 5) && text !== ""; text: root.p("ai-local-test-result", "") }
+    C.StatusLine { visible: root.canCheck && text !== ""; text: root.p("ai-local-test-result", "") }
     C.StatusLine { text: root.p("now-notice", ""); tone: "warning" }
+    C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
+    C.SettingsFieldRow {
+      // Jobs must remain cancellable after leaving their settings.
+      visible: root.engineUpdating || (!root.advanced && (root.measuring || root.strataUpdating))
+      C.StatusLine {
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        text: root.p(root.measuring ? "model-speed-status" : root.strataUpdating ? "strata-update-status" : "engine-update-status", "")
+      }
+      C.SettingsButton {
+        compact: true
+        text: root.tr("Cancel")
+        onClicked: root.call(root.measuring ? "cancel-model-speed" : "cancel-local-ai-clicked")
+      }
+    }
+    C.SettingsButtonsRow {
+      C.SettingsButton {
+        text: root.tr("Connect Ninitux AI")
+        enabled: root.idle && !root.p("server-busy", false)
+        onClicked: root.openP100()
+      }
+      C.SettingsButton {
+        text: root.tr(root.advanced ? "Back to models" : "Advanced")
+        selected: root.advanced
+        onClicked: {
+          if (root.confirmCleanup) root.call("basalt-quarantine-confirm", [false])
+          root.set("model-advanced-open", !root.advanced)
+        }
+      }
+    }
+  }
+
+  C.SettingsButtonsRow {
+    width: Math.max(0, root.width - root.padding * 2)
+    C.SettingsButton { text: root.tr("On this PC"); selected: !root.advanced && root.page === 0; onClicked: root.browse(0) }
+    C.SettingsButton { text: root.tr("Servers"); selected: !root.advanced && (root.page === 4 || root.page === 1); onClicked: root.browse(4) }
+    C.SettingsButton { text: root.tr("Download model"); selected: !root.advanced && root.page === 3; onClicked: root.browse(3) }
+    C.SettingsButton { text: root.tr("Cloud services"); selected: !root.advanced && root.page === 2; onClicked: root.browse(2) }
   }
 
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
-    C.SettingsButton {
-      text: root.tr(root.catalogueOpen ? "Hide model catalogue" : "Models on this PC")
-      onClicked: root.catalogueOpen = !root.catalogueOpen
-    }
-    C.StatusLine { text: root.p("local-choice-status", ""); tone: "accent" }
+    visible: root.showList || root.hasJob
     C.WrapBlock {
-      visible: root.catalogueOpen
-      C.StatusLine { text: root.p("local-hardware-line", ""); tone: "muted" }
-      C.SettingsButtonsRow {
-        C.SettingsButton {
-          text: root.tr(root.searching ? "Looking for local models…" : "Find local models on this computer")
-          enabled: !root.searching
-          onClicked: root.call("catalogue-refresh")
-        }
-        C.SettingsButton {
-          visible: root.searching
-          compact: true
-          text: root.tr("Cancel")
-          onClicked: root.call("found-models-cancel")
-        }
-      }
-      C.SettingsLineEdit {
-        placeholderText: root.tr("Search models…")
-        text: root.query
-        onTextEdited: root.set("model-search", text)
-      }
+      visible: root.showList
       C.SettingsFieldRow {
-        C.DarkCheck {
+        C.SettingsCaption {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
-          text: root.tr("Installed only")
-          checked: root.installedOnly
-          onToggled: function(checked) { root.set("models-installed-only", checked) }
+          font.bold: true
+          text: root.tr(root.page === 3 ? "Available to download" : root.page === 4 ? "Servers" : "Models on this PC")
         }
         C.SettingsButton {
           compact: true
-          text: root.tr("Clear filters")
-          enabled: root.query !== "" || root.installedOnly || root.p("show-unavailable-models", false)
-          onClicked: {
-            root.set("model-search", "")
-            root.set("models-installed-only", false)
-            root.set("show-unavailable-models", false)
-          }
+          visible: root.page === 4
+          text: root.tr("Connect by address…")
+          enabled: root.idle && !root.p("server-busy", false)
+          onClicked: root.browse(1)
+        }
+        C.SettingsButton {
+          compact: true
+          visible: root.page !== 3
+          text: root.tr(root.searching ? "Cancel" : "Refresh")
+          onClicked: root.call(root.searching ? "found-models-cancel" : "catalogue-refresh")
+        }
+        C.SettingsButton {
+          compact: true
+          visible: root.page === 3
+          text: root.tr("Set up this computer")
+          enabled: root.idle
+          onClicked: root.call("open-wizard-clicked")
+        }
+      }
+      C.SettingsFieldRow {
+        visible: root.catalogueRows.length > 4 || root.query !== ""
+        C.SettingsLineEdit {
+          Layout.fillWidth: true
+          Layout.minimumWidth: 0
+          placeholderText: root.tr("Search models…")
+          text: root.query
+          onTextEdited: root.set("model-search", text)
+        }
+        C.SettingsButton {
+          visible: root.query !== ""
+          compact: true
+          text: root.tr("Clear")
+          onClicked: root.set("model-search", "")
         }
       }
       C.SettingsButton {
-        visible: root.p("hub-search-available", false)
+        visible: root.page === 3 && root.p("hub-search-available", false)
         text: root.tr("Find a specific local model")
         enabled: root.idle
         onClicked: root.call("open-model-search", [root.query])
       }
       C.StatusLine { text: root.p("catalogue-note", ""); tone: "muted" }
       C.SettingsFieldRow {
-        visible: root.p("basalt-quarantine-size", "") !== ""
+        visible: root.page === 3 && root.p("basalt-quarantine-size", "") !== ""
         C.SettingsCaption {
           Layout.fillWidth: true
           Layout.minimumWidth: 0
@@ -251,19 +315,25 @@ Column {
           }
         }
       }
-      C.SettingsCaption { visible: root.searching; text: root.tr("Looking for models on this PC…") }
+      C.SettingsCaption { visible: root.searching; text: root.tr("Searching…") }
       C.SettingsCaption {
         visible: !root.searching && root.catalogueRows.length === 0
-        text: root.tr("No models match this filter.")
+        text: root.tr(root.query !== "" ? "No models match this filter."
+          : root.page === 4 ? "No model servers found."
+          : root.page === 3 ? "No downloads available for this computer."
+          : "No local answer models found. Choose a server or download a model.")
       }
+    }
+    C.WrapBlock {
       // The daemon maps indices to actions. Never re-sort or filter rows here.
       Repeater {
-        model: root.catalogueRows
+        model: root.showList || root.hasJob ? root.catalogueRows : []
         delegate: C.WrapBlock {
           id: entry
           required property var modelData
           required property int index
           readonly property int job: modelData.job
+          visible: root.showList || job !== 0
           C.SectionTitle {
             visible: entry.modelData.section !== ""
             text: entry.modelData.section.toUpperCase()
@@ -285,7 +355,13 @@ Column {
         }
       }
       C.DarkCheck {
-        visible: root.unavailableCount > 0 && !root.installedOnly && root.query === ""
+        visible: root.showList && root.page === 4
+        text: root.tr("Show connection templates")
+        checked: root.p("show-unavailable-models", false)
+        onToggled: function(checked) { root.set("show-unavailable-models", checked) }
+      }
+      C.DarkCheck {
+        visible: root.showList && root.page === 3 && root.unavailableCount > 0 && root.query === ""
         text: root.tr("Show unavailable models ({})", [root.unavailableCount])
         checked: root.p("show-unavailable-models", false)
         onToggled: function(checked) { root.set("show-unavailable-models", checked) }
@@ -293,14 +369,42 @@ Column {
     }
   }
 
-  C.SettingsButton {
-    text: root.tr("Set up this computer")
-    enabled: root.idle
-    onClicked: root.call("open-wizard-clicked")
+  C.SettingsCard {
+    width: Math.max(0, root.width - root.padding * 2)
+    visible: !root.advanced && root.page === 2
+    title: root.tr("Cloud service")
+    C.SettingsComboBox {
+      model: [root.tr("OpenAI-compatible bridge"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)"), root.tr("Ninitux AI"), root.tr("Ninitux subscription")]
+      currentIndex: root.cloudService
+      onSelected: function(index) {
+        root.set("cloud-service-index", index)
+        root.clearTest()
+        root.call("server-edited", [true])
+        if (index === 3) root.call("codex-models-refresh")
+      }
+    }
+    C.SettingsCaption {
+      visible: root.cloudService >= 4
+      text: root.tr(root.cloudService === 4 ? "Ninitux AI is connected through guided setup. Reconnect it there to change the model or the access link." : "The setup wizard connects text answers through your Ninitux subscription. Set up screenshots separately.")
+    }
+    C.SettingsButton {
+      visible: root.cloudService >= 4
+      enabled: root.idle
+      text: root.tr("Open guided setup")
+      onClicked: root.cloudService === 4 ? root.openP100() : root.call("open-wizard-clicked")
+    }
+    ApiDraft { visible: root.cloudService === 1; api: "openai" }
+    ApiDraft { visible: root.cloudService === 2; api: "anthropic" }
+  }
+  ServerConnection {
+    width: Math.max(0, root.width - root.padding * 2)
+    view: root
+    visible: !root.advanced && showForm
   }
 
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
+    visible: root.advanced
     title: root.tr("Model storage")
     C.SettingsCaption {
       text: root.tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved.")
@@ -330,25 +434,11 @@ Column {
 
   C.SettingsCard {
     width: Math.max(0, root.width - root.padding * 2)
-    C.SettingsCaption { text: root.tr("Where answers come from"); font.pixelSize: Style.font.bodySmall }
-    C.SettingsComboBox {
-      model: [root.tr("Your server or bridge (OpenAI-compatible)"), root.tr("Model on this PC"), root.tr("OpenAI API (Responses)"), root.tr("Anthropic API (Messages)"), root.tr("ChatGPT via Codex (experimental)")].concat(root.provider === 5 ? [root.tr("Ninitux AI")] : [])
-      currentIndex: root.provider
-      onSelected: function(index) {
-        if (index !== root.provider) root.choose("ai-provider-index", index, "ai-provider-changed")
-      }
-    }
-    C.SettingsSeparator {}
-
+    visible: (root.advanced && (root.provider === 0 || root.provider === 1 || root.provider === 2 || root.provider === 3))
+      || (!root.advanced && root.page === 2 && root.cloudService === 3)
     C.WrapBlock {
-      visible: root.provider === 0
+      visible: root.advanced && root.provider === 0
       C.SectionTitle { text: root.tr("Cloud bridge") }
-      C.SettingsCaption { text: root.tr("Bearer token:") + " " + root.p("ai-bearer-status", ""); font.pixelSize: Style.font.bodySmall }
-      C.SettingsButton {
-        text: root.tr("OpenAI-compatible bridge")
-        enabled: root.idle && !root.p("server-busy", false)
-        onClicked: serverConnection.open(2)
-      }
       Reasoning { propertyName: "ai-reasoning-index"; callbackName: "ai-reasoning-changed" }
       C.DarkCheck {
         text: root.tr("Prompt-caching (experimental — needs bridge support)")
@@ -361,60 +451,12 @@ Column {
     }
 
     C.WrapBlock {
-      visible: root.provider === 2
-      C.SectionTitle { text: root.tr("OpenAI Responses API") }
-      C.SettingsCaption { text: root.tr("API key:") + " " + root.p("openai-key-status", ""); font.pixelSize: Style.font.bodySmall }
-      SavedField {
-        propertyName: "openai-key-input"
-        callbackName: "openai-key-save"
-        placeholder: root.tr("paste OpenAI API key")
-        secret: true
-        clearAfterSave: true
-      }
-      C.SettingsCaption { text: root.tr("Stored in a user-only local credentials file and excluded from configuration exports.") }
-      SavedField {
-        propertyName: "openai-base-url-input"
-        callbackName: "openai-base-url-save"
-        placeholder: root.tr("https://api.openai.com/v1")
-        buttonText: root.tr("Save URL")
-      }
-      SavedField {
-        propertyName: "openai-model-input"
-        callbackName: "openai-model-save"
-        placeholder: root.tr("OpenAI model ID")
-        buttonText: root.tr("Save model")
-      }
+      visible: root.advanced && root.provider === 2
       Reasoning { propertyName: "openai-reasoning-index"; callbackName: "openai-reasoning-changed" }
-      C.SettingsButton { iconName: "diag"; text: root.tr("Test OpenAI connection"); onClicked: root.call("ai-bridge-test-clicked") }
-      C.StatusLine { text: root.p("ai-bridge-test-result", ""); tone: "accent" }
     }
 
     C.WrapBlock {
-      visible: root.provider === 3
-      C.SectionTitle { text: root.tr("Anthropic Messages API") }
-      C.SettingsCaption { text: root.tr("API key:") + " " + root.p("anthropic-key-status", ""); font.pixelSize: Style.font.bodySmall }
-      SavedField {
-        propertyName: "anthropic-key-input"
-        callbackName: "anthropic-key-save"
-        placeholder: root.tr("paste Anthropic API key")
-        secret: true
-        clearAfterSave: true
-      }
-      C.SettingsCaption { text: root.tr("Stored in a user-only local credentials file and excluded from configuration exports.") }
-      SavedField {
-        propertyName: "anthropic-base-url-input"
-        callbackName: "anthropic-base-url-save"
-        placeholder: root.tr("https://api.anthropic.com/v1")
-        buttonText: root.tr("Save URL")
-      }
-      SavedField {
-        propertyName: "anthropic-model-input"
-        callbackName: "anthropic-model-save"
-        placeholder: root.tr("Anthropic model ID")
-        buttonText: root.tr("Save model")
-      }
-      C.SettingsButton { iconName: "diag"; text: root.tr("Test Anthropic connection"); onClicked: root.call("ai-bridge-test-clicked") }
-      C.StatusLine { text: root.p("ai-bridge-test-result", ""); tone: "accent" }
+      visible: root.advanced && root.provider === 3
       C.DarkCheck {
         text: root.tr("Prompt caching")
         checked: root.p("ai-prompt-cache", false)
@@ -423,7 +465,7 @@ Column {
     }
 
     C.WrapBlock {
-      visible: root.provider === 4
+      visible: !root.advanced && root.page === 2 && root.cloudService === 3
       C.SectionTitle { text: root.tr("Codex safe models (ChatGPT subscription)") }
       C.SettingsCaption { text: root.tr("Uses the official local Codex app-server. Codex owns the ChatGPT login and stores tokens; suflyor never reads them.") }
       C.StatusLine { text: root.p("codex-auth-status", "") }
@@ -459,6 +501,18 @@ Column {
         enabled: !root.codexBusy && model.length > 0
         onSelected: function(index) { root.choose("codex-reasoning-index", index, "codex-reasoning-selected") }
       }
+      C.DarkCheck {
+        text: root.tr("Use this model for screenshots ({})", [root.p("shortcut-labels", [])[4]])
+        checked: root.p("codex-use-for-vision", false)
+        enabled: root.p("codex-catalog-verified", false) && root.p("codex-model-accepts-images", false) && !root.codexBusy
+        onToggled: function(checked) { root.editDraft("codex", "use-for-vision", checked) }
+      }
+      C.SettingsButton {
+        text: root.tr("Apply")
+        enabled: !root.codexBusy && root.p("codex-catalog-verified", false) && root.p("codex-model-index", -1) >= 0 && (root.provider !== 4 || root.p("codex-draft-dirty", false))
+        onClicked: root.call("codex-apply-clicked")
+      }
+      C.StatusLine { text: root.p("direct-apply-status", "") }
       C.SettingsCaption { visible: root.p("codex-models-busy", false); text: root.tr("Loading account models...") }
       C.SettingsCaption {
         visible: !root.p("codex-models-busy", false) && root.p("codex-model-labels", []).length === 0
@@ -495,7 +549,7 @@ Column {
     }
 
     C.WrapBlock {
-      visible: root.provider === 1
+      visible: root.advanced && root.provider === 1
       C.SettingsCard {
         title: root.tr("Model speed")
         C.SettingsCaption { text: root.tr("Prefill reads the input; decode generates the answer. A synthetic sample uses the selected model and server timings. No server is started or reconfigured. Up to 128 output tokens; allow up to 3 minutes.") }
@@ -507,7 +561,7 @@ Column {
         }
         C.SettingsButtonsRow {
           C.SettingsButton { text: root.tr("Measure model speed"); enabled: root.idle; onClicked: root.call("measure-model-speed") }
-          C.SettingsButton { visible: root.p("model-speed-running", false); text: root.tr("Cancel"); onClicked: root.call("cancel-model-speed") }
+          C.SettingsButton { visible: root.measuring; text: root.tr("Cancel"); onClicked: root.call("cancel-model-speed") }
         }
         C.StatusLine { text: root.p("model-speed-status", "") }
         C.SettingsCaption { text: root.p("model-speed-result", ""); color: Commons.Color.foreground }
@@ -537,7 +591,7 @@ Column {
           C.SettingsButtonsRow {
             C.SettingsButton { text: root.tr("Check engine updates"); enabled: root.idle; onClicked: root.call("strata-engine-check") }
             C.SettingsButton { text: root.tr("Update Strata engine"); enabled: root.idle; onClicked: root.call("strata-engine-update") }
-            C.SettingsButton { visible: root.p("strata-update-job", 0) !== 0; text: root.tr("Cancel"); onClicked: root.call("cancel-local-ai-clicked") }
+            C.SettingsButton { visible: root.strataUpdating; text: root.tr("Cancel"); onClicked: root.call("cancel-local-ai-clicked") }
           }
           C.StatusLine { text: root.p("strata-update-status", "") }
         }

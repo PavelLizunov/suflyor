@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.Commons
 import "controls" as C
 
 // Only the shared server-request callback commits a new route, after a real answer.
@@ -16,34 +15,16 @@ C.SettingsCard {
   readonly property bool showForm: page === 1 || (page === 2 && p("cloud-service-index", 0) === 0)
   readonly property bool canCheck: !busy && p("server-url", "").trim() !== ""
   readonly property var options: p("server-options", [])
-  function open(page) {
-    view.call("model-source-browse", [page])
-    if (page === 2) {
-      set("cloud-service-index", 0)
-      edited(true)
-    }
-  }
-  C.SettingsButtonsRow {
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("Connect by address…")
-      onClicked: root.open(1)
-    }
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("OpenAI-compatible bridge")
-      onClicked: root.open(2)
-    }
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("Ninitux AI")
-      onClicked: root.view.openP100()
-    }
-  }
+  property bool expanded: false
+  readonly property bool showConnection: options.length === 0 || expanded
+  readonly property bool unlisted: p("server-index", -1) < 0 && p("server-model", "").trim() !== ""
+  onVisibleChanged: if (!visible) expanded = false
+  onPageChanged: expanded = false
   C.WrapBlock {
     visible: root.showForm
     C.SectionTitle { text: root.tr(root.page === 1 ? "Model server" : "OpenAI-compatible bridge") }
     C.SettingsLineEdit {
+      visible: root.showConnection
       text: root.p("server-url", "")
       placeholderText: root.tr("Server address")
       onTextEdited: {
@@ -55,6 +36,7 @@ C.SettingsCard {
       }
     }
     C.SettingsLineEdit {
+      visible: root.showConnection
       text: root.p("server-token", "")
       password: true
       placeholderText: root.tr("Token (optional)")
@@ -65,12 +47,12 @@ C.SettingsCard {
       }
     }
     C.DarkCheck {
-      visible: root.p("server-key-saved", false) && !root.p("server-token", "")
+      visible: root.showConnection && root.p("server-key-saved", false) && !root.p("server-token", "")
       text: root.tr("Connect without a saved token")
       checked: root.p("server-clear-key", false)
       onToggled: function(value) { root.set("server-clear-key", value); root.edited(true) }
     }
-    C.SettingsButton { text: root.tr("Load models"); enabled: root.canCheck; onClicked: root.view.call("server-request", [false]) }
+    C.SettingsButton { visible: root.showConnection; text: root.tr("Load models"); enabled: root.canCheck; onClicked: root.view.call("server-request", [false]) }
     C.SettingsComboBox {
       visible: root.options.length > 0
       model: [root.tr("Select a model…")].concat(root.options)
@@ -83,6 +65,7 @@ C.SettingsCard {
       }
     }
     C.SettingsLineEdit {
+      visible: root.showConnection || root.unlisted || root.p("server-model-manual", false)
       text: root.p("server-model", "")
       placeholderText: root.tr("Enter model ID")
       onTextEdited: {
@@ -110,8 +93,13 @@ C.SettingsCard {
         enabled: !root.busy && root.view.idle
         onClicked: root.view.call("server-apply-text-only")
       }
-      C.SettingsButton { text: root.tr("Close"); onClicked: root.open(0) }
+      C.SettingsButton { text: root.tr(root.page === 1 ? "Back to servers" : "Back to models"); onClicked: root.view.browse(root.page === 1 ? 4 : 0) }
     }
     C.StatusLine { text: root.p("server-status", "") }
+    C.SettingsButton {
+      visible: root.options.length > 0
+      text: root.tr(root.expanded ? "Hide connection settings" : "Edit connection")
+      onClicked: root.expanded = !root.expanded
+    }
   }
 }

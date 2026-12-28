@@ -176,7 +176,7 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .unwrap()
         .1;
     let card = providers
-        .split_once("if !Platform.is-macos && root.model-source-page == 0 : SettingsCard {")
+        .split_once("if !Platform.is-macos && (root.show-model-catalogue ||")
         .expect("the PC catalogue is available regardless of the selected provider")
         .1
         .split_once("if Platform.is-macos || root.model-source-page")
@@ -184,7 +184,8 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
         .0;
     for content in [
         "@tr(\"Models on this PC\")",
-        "@tr(\"Choose a model\")",
+        "@tr(\"Available to download\")",
+        "@tr(\"Connect by address…\")",
         "for m[i] in root.catalogue-rows",
         "root.catalogue-row-use(i)",
         "root.cancel-local-ai-clicked()",
@@ -202,7 +203,9 @@ fn windows_can_download_local_assets_without_selecting_local_answers() {
     assert!(activation.contains("switch_commits_choice(outcome)"));
     assert!(activation.contains("ModelSwitch::FallbackStarted"));
     assert!(activation.contains("ManagedModel::Fallback12B"));
-    assert!(card.contains("root.models-installed-only"));
+    assert!(card.contains("root.model-source-page == 3"));
+    assert!(card.contains("root.model-source-page == 4"));
+    assert!(!card.contains("root.models-installed-only"));
     let download = local
         .split_once("Ok(res) if download_only => {")
         .unwrap()

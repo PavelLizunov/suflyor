@@ -8,6 +8,36 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-228 Advanced model settings can open an empty section on Windows   Severity: P2   Status: Candidate
+
+At `4efd18ae` with cloud answers selected, opening the advanced controls on
+the PC page changed the switch without showing model storage or engines.
+The surrounding card was conditional on the active provider. With a long
+catalogue the list could also push those controls below all the results.
+
+### D-227 An old Strata profile makes a placeholder look installed   Severity: P2   Status: Candidate
+
+On Windows at `ff95d6b1` a Strata profile appeared in an empty library. Its
+`--native` file was a 39-byte placeholder without a GGUF header. The settings
+scan checked only that the path existed. Picking a folder could also select
+the first run configuration before checking the model it referenced.
+
+### D-226 Model browsing can change the active route or hide ongoing work   Severity: P2   Status: Candidate
+
+During the D-225 review at `4cad3ba1`, editing Codex options in the Linux
+client saved them immediately. A built-in installation could also replace an
+external server because both use the local provider. Leaving advanced settings
+hid the controls for stopping a speed test or engine update. Incompatible
+connection templates could appear as downloads.
+
+### D-225 The local answer model picker lists unrelated files and server aliases   Severity: **P1**   Status: Candidate
+
+In 0.42.0 on Omarchy, the installed-only list included two voices, a diarizer,
+a question detector, multiple IDs per service and unconfirmed login prompts.
+At `ff95d6b1` the shared inventory accepts these GGUF files and the Windows
+and Omarchy catalogue marks server entries installed. The Omarchy page
+also opens the complete download list and all engine settings together.
+
 ### D-224 The Windows gate can abort on an unknown base   Severity: P2   Status: Candidate
 
 Audit 395, Windows PowerShell 5.1. An unresolved revision wrote a fatal diagnostic before the gate could select its fallback. A separate offline setup fixture described a busy port with the wrong object type. Both failures reproduced on `07eedaa6`. The 11 native gate cases, including an unknown base and an untracked file, and both PowerShell fixture suites passed on `511636dc`.

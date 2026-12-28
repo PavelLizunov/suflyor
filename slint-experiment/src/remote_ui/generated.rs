@@ -4867,7 +4867,6 @@ struct SettingsWindowProps {
     model_switching: bool,
     models_directory: slint::SharedString,
     models_directory_status: slint::SharedString,
-    models_installed_only: bool,
     now_detail: slint::SharedString,
     now_notice: slint::SharedString,
     now_state: i32,
@@ -5364,7 +5363,6 @@ impl Default for SettingsWindowProps {
                 .unwrap_or_default(),
             models_directory_status: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
-            models_installed_only: <bool>::from_json(&serde_json::json!(false)).unwrap_or_default(),
             now_detail: <slint::SharedString>::from_json(&serde_json::json!(""))
                 .unwrap_or_default(),
             now_notice: <slint::SharedString>::from_json(&serde_json::json!(""))
@@ -7460,15 +7458,6 @@ impl SettingsWindow {
     }
     pub fn get_models_directory_status(&self) -> slint::SharedString {
         self.0.props.borrow().models_directory_status.clone()
-    }
-    pub fn set_models_installed_only(&self, value: bool) {
-        self.0
-            .base
-            .send_prop("models-installed-only", value.to_json());
-        self.0.props.borrow_mut().models_installed_only = value;
-    }
-    pub fn get_models_installed_only(&self) -> bool {
-        self.0.props.borrow().models_installed_only.clone()
     }
     pub fn set_now_detail(&self, value: slint::SharedString) {
         self.0.base.send_prop("now-detail", value.to_json());
@@ -12043,10 +12032,6 @@ impl RemoteObject for SettingsWindowInner {
             "models-directory-status".into(),
             p.models_directory_status.to_json(),
         );
-        m.insert(
-            "models-installed-only".into(),
-            p.models_installed_only.to_json(),
-        );
         m.insert("now-detail".into(), p.now_detail.to_json());
         m.insert("now-notice".into(), p.now_notice.to_json());
         m.insert("now-state".into(), p.now_state.to_json());
@@ -13055,9 +13040,6 @@ impl RemoteObject for SettingsWindowInner {
             "models-directory-status" => {
                 p.models_directory_status =
                     <slint::SharedString>::from_json(value).ok_or("bad value")?
-            }
-            "models-installed-only" => {
-                p.models_installed_only = <bool>::from_json(value).ok_or("bad value")?
             }
             "now-detail" => {
                 p.now_detail = <slint::SharedString>::from_json(value).ok_or("bad value")?

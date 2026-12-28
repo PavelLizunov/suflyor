@@ -19,12 +19,12 @@ fn model_downloaded_label(
 ) -> &'static str {
     use overlay_backend::local_ai::ManagedModel;
     match (model, ru) {
-        (ManagedModel::Legacy4B, true) => "Быстрая модель (4B) загружена. Нажмите «Использовать» в её строке, чтобы включить.",
-        (ManagedModel::Legacy4B, false) => "The fast model (4B) is downloaded. Click 'Use' in its row to activate it.",
-        (ManagedModel::Fallback12B, true) => "Сбалансированная модель (12B QAT) загружена. Нажмите «Использовать» в её строке, чтобы включить.",
-        (ManagedModel::Fallback12B, false) => "The balanced model (12B QAT) is downloaded. Click 'Use' in its row to activate it.",
-        (ManagedModel::Primary26B, true) => "Основная модель 26B-A4B загружена. Нажмите «Использовать» в её строке, чтобы включить.",
-        (ManagedModel::Primary26B, false) => "The primary model 26B-A4B is downloaded. Click 'Use' in its row to activate it.",
+        (ManagedModel::Legacy4B, true) => "Быстрая модель (4B) загружена. Нажмите «Использовать» в разделе «На этом ПК».",
+        (ManagedModel::Legacy4B, false) => "The fast model (4B) is downloaded. Click 'Use' under 'On this PC'.",
+        (ManagedModel::Fallback12B, true) => "Сбалансированная модель (12B QAT) загружена. Нажмите «Использовать» в разделе «На этом ПК».",
+        (ManagedModel::Fallback12B, false) => "The balanced model (12B QAT) is downloaded. Click 'Use' under 'On this PC'.",
+        (ManagedModel::Primary26B, true) => "Основная модель 26B-A4B загружена. Нажмите «Использовать» в разделе «На этом ПК».",
+        (ManagedModel::Primary26B, false) => "The primary model 26B-A4B is downloaded. Click 'Use' under 'On this PC'.",
     }
 }
 
@@ -290,6 +290,15 @@ impl PreviousEngine {
     }
 }
 
+/// "Local" also covers an external server. Only an explicit repair of
+/// the current built-in engine may replace its running processes and routes.
+#[cfg(any(windows, target_os = "linux"))]
+fn install_without_switching(c: &overlay_backend::config::Config, downloads_page: bool) -> bool {
+    downloads_page
+        || c.ai_provider != "local"
+        || !overlay_backend::local_ai::is_managed_llama_config(c)
+}
+
 /// Install, update and switch local models. Hold the server lifecycle lock
 /// only while changing live processes. Downloads can finish independently.
 #[cfg(any(windows, target_os = "linux"))]
@@ -335,14 +344,15 @@ pub(crate) fn wire_local_ai(
             // Keep the launch guard for the existing local-provider path.
             let download_only = {
                 let c = cfg_c.read();
-                if c.ai_provider == "local" && c.deep_lock {
+                let only = install_without_switching(&c, w.get_model_source_page() == 3);
+                if !only && c.deep_lock {
                     let ru = c.ui_is_ru();
                     w.set_local_ai_status(SharedString::from(
                         overlay_backend::deep_lock::lifecycle_guard_notice(ru),
                     ));
                     return;
                 }
-                c.ai_provider != "local"
+                only
             };
             // Settings is reused. The process-wide guard also excludes other
             // local operations and is released when the worker exits.
@@ -2142,11 +2152,29 @@ fn listed_servers() -> Vec<overlay_backend::local_ai::RunningServer> {
         .clone()
 }
 
-fn listed_auth_servers() -> Vec<overlay_backend::local_ai::AuthRequiredServer> {
+// Unrelated local services also return an authentication challenge. Keep
+// known engines and the user's saved connection editable, in the same order
+// for display and dispatch (including the separate macOS picker).
+fn recognized_server(
+    auth: &overlay_backend::local_ai::AuthRequiredServer,
+    cfg: &overlay_backend::config::Config,
+) -> bool {
+    !auth.name.is_empty()
+        || (cfg.ai_provider == "local"
+            && overlay_backend::ai::normalize_compatible_base_url(&cfg.ai_local_base_url)
+                .is_ok_and(|url| url == auth.base_url))
+}
+
+fn listed_auth_servers(
+    cfg: &overlay_backend::config::Config,
+) -> Vec<overlay_backend::local_ai::AuthRequiredServer> {
     FOUND_AUTH_SERVERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .clone()
+        .iter()
+        .filter(|auth| recognized_server(auth, cfg))
+        .cloned()
+        .collect()
 }
 
 fn discovery_incomplete() -> bool {
@@ -2176,11 +2204,17 @@ fn select_strata_folder(
     let folder = folder.to_path_buf();
     let generation = FOUND_STRATA_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        let mut found = overlay_backend::local_ai::strata_in_folder(&folder);
+        use overlay_backend::local_ai::{strata_in_folder, FoundStrata};
+        let ready = |dir: &std::path::Path| {
+            strata_in_folder(dir)
+                .into_iter()
+                .filter(FoundStrata::has_configured_weights)
+        };
+        let mut found: Vec<_> = ready(&folder).collect();
         if found.is_empty() {
             if let Ok(entries) = std::fs::read_dir(&folder) {
                 for sub in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                    found.extend(overlay_backend::local_ai::strata_in_folder(&sub));
+                    found.extend(ready(&sub));
                 }
             }
         }
@@ -2203,6 +2237,7 @@ fn select_strata_folder(
                 show_found_models(&win, &cfg.read());
                 win.invoke_strata_choose(false);
             } else {
+                win.set_model_advanced_open(false);
                 win.set_model_source_page(0);
                 win.set_strata_status(
                     if cfg.read().ui_is_ru() {
@@ -2259,9 +2294,9 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
         };
         let more = server.models.len().saturating_sub(1);
         let mut detail = if ru {
-            format!("{name} · уже запущен · порт {}", server.port)
+            format!("{name} · в списке сервера · порт {}", server.port)
         } else {
-            format!("{name} · already running · port {}", server.port)
+            format!("{name} · listed by server · port {}", server.port)
         };
         if more > 0 {
             detail.push_str(&if ru {
@@ -2285,7 +2320,7 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
             active: current,
         });
     }
-    for auth in listed_auth_servers() {
+    for auth in listed_auth_servers(cfg) {
         let name = if auth.name.is_empty() {
             if ru {
                 "Совместимый сервер"
@@ -2591,24 +2626,23 @@ fn discover_models(
         if cancel_disk.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
-            if !disk.ggufs.contains(&file) {
-                disk.ggufs.push(file);
-            }
-        }
+        disk.include_custom_gguf(&custom_file);
         disk.configs
             .extend(ai::strata_in_folder(&ai::strata_dir(&root)));
         for dir in chosen {
             disk.configs.extend(ai::strata_in_folder(&dir));
         }
-        let legacy = ai::find_existing_strata(&root);
-        let first = legacy.first().cloned();
-        disk.configs.extend(legacy);
         if let Some(found) = adopted {
             disk.configs.extend(ai::strata_in_folder(&found.dir));
             disk.configs.push(found);
         }
         disk.configs.retain(ai::FoundStrata::has_configured_weights);
+        let mut legacy = ai::find_existing_strata(&root)
+            .into_iter()
+            .filter(ai::FoundStrata::has_configured_weights)
+            .peekable();
+        let first = legacy.peek().cloned();
+        disk.configs.extend(legacy);
         disk.configs.sort_by(|a, b| a.config.cmp(&b.config));
         disk.configs.dedup_by(|a, b| a.config == b.config);
         let cancel_ui = cancel_disk.clone();
@@ -2678,6 +2712,25 @@ mod now_answering_tests {
         assert!(!queue.submit(("run2", "dir2"), true));
         queue.cancel_pending();
         assert!(queue.finish().is_none());
+    }
+
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn downloading_does_not_replace_an_external_route_or_a_managed_model() {
+        use overlay_backend::config::{Config, LocalServerOwnership};
+        let mut c = Config {
+            ai_provider: "local".into(),
+            ai_local_base_url: overlay_backend::local_ai::LLAMA_BASE_URL.to_owned(),
+            ai_local_ownership: LocalServerOwnership::External,
+            ..Config::defaults()
+        };
+        assert!(super::install_without_switching(&c, true));
+        assert!(super::install_without_switching(&c, false));
+        c.ai_local_ownership = LocalServerOwnership::Managed;
+        assert!(super::install_without_switching(&c, true));
+        assert!(!super::install_without_switching(&c, false));
+        c.ai_provider = "cloud".into();
+        assert!(super::install_without_switching(&c, false));
     }
 
     #[test]
@@ -3470,7 +3523,8 @@ pub(crate) fn wire_strata(
             }
             let servers = listed_servers();
             let Some(server) = servers.get(index).cloned() else {
-                if let Some(auth) = listed_auth_servers()
+                let auth_servers = listed_auth_servers(&cfg_c.read());
+                if let Some(auth) = auth_servers
                     .get(index.saturating_sub(servers.len()))
                     .cloned()
                 {
@@ -3651,8 +3705,8 @@ pub(crate) fn wire_strata(
                             format!("Strata setup stopped: {reason}")
                         }
                     }
-                    Ok(()) if ru => "Strata установлена. Нажмите «Использовать», чтобы запустить её.".to_string(),
-                    Ok(()) => "Strata is installed. Press Use to start it.".to_string(),
+                    Ok(()) if ru => "Откройте «На этом ПК» и нажмите «Использовать», чтобы запустить модель.".to_string(),
+                    Ok(()) => "Select Use under On this PC to start the installed model.".to_string(),
                     Err(e) if e.to_string().contains(overlay_backend::local_ai::CANCEL_SENTINEL) => {
                         if ru {
                             "Отменено. Повторный запуск продолжит загрузку.".to_string()
@@ -4263,9 +4317,9 @@ fn show_found_models_macos(
             server.name.clone()
         };
         let detail = if ru {
-            format!("{name} · уже запущен · порт {}", server.port)
+            format!("{name} · в списке сервера · порт {}", server.port)
         } else {
-            format!("{name} · already running · port {}", server.port)
+            format!("{name} · listed by server · port {}", server.port)
         };
         let shared_models = std::sync::Arc::new(
             server
@@ -4297,7 +4351,7 @@ fn show_found_models_macos(
             });
         }
     }
-    for auth in listed_auth_servers() {
+    for auth in listed_auth_servers(cfg) {
         let name = if auth.name.is_empty() {
             if ru {
                 "Совместимый сервер"
