@@ -115,12 +115,9 @@ pub(in super::super) fn open_archive(
         ru,
     );
 
-    // Баг5-class guard: the archive results render in an UN-VIRTUALIZED 50px-row
-    // `for` inside a ScrollView (archive.slint:299), so cap the DISPLAYED rows —
-    // content must stay under the Slint SW-renderer's i16 (32767px) coordinate
-    // limit or a rounded-rect row's wrapped coordinate panics/corrupts (like the
-    // Memory tab). The DB keeps every session (the count shows the true total);
-    // older sessions are reachable via search (itself capped at 60).
+    // The views instantiate only visible rows. Still bound the initial query,
+    // the model sent to Omarchy, and the software renderer's coordinate range.
+    // The heading counts every session. Search includes the entire catalog.
     const ARCHIVE_LIST_CAP: usize = 300;
     const _: () = assert!(ARCHIVE_LIST_CAP * 60 + 200 < 32_767);
 
@@ -1190,6 +1187,45 @@ fn build_session_markdown(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
+
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn archive_scroll_instantiates_visible_rows_and_reaches_last_session() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{LogicalPosition, LogicalSize, ModelExt};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let win = ArchiveWindow::new().unwrap();
+        let visited = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+        let seen = visited.clone();
+        let rows = Rc::new(VecModel::from((0..300).collect::<Vec<i32>>()));
+        win.set_results(ModelRc::new(rows.map(move |i| {
+            seen.borrow_mut().insert(i);
+            ArchiveRow {
+                title: format!("Session {i}").into(),
+                ..Default::default()
+            }
+        })));
+        win.window().set_size(LogicalSize::new(720.0, 540.0));
+        win.show().unwrap();
+        let visible = |name| {
+            ElementHandle::find_by_accessible_label(&win, name)
+                .next()
+                .is_some()
+        };
+        assert!(visible("Session 0"));
+        assert!(visited.borrow().len() < 30);
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(360.0, 300.0),
+                delta_x: 0.0,
+                delta_y: -100_000.0,
+            });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        assert!(visible("Session 299"));
+        assert!(!visible("Session 0"));
+    }
 
     #[test]
     fn summary_tile_title_follows_ui_language() {

@@ -14,7 +14,7 @@
 // strings) is `@tr`, with the msgid as English and the Russian in
 // translations/ru/.../slint-replay.po.
 
-import { Button, LineEdit, ScrollView, Palette } from "std-widgets.slint";
+import { Button, LineEdit, ListView, Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { CloseButton, DragGrip, WindowHeader } from "controls.slint";
 import { Metrics } from "metrics.slint";
@@ -330,23 +330,25 @@ export component ArchiveWindow inherits Window {
                     horizontal-alignment: center;
                 }
 
-                // ── Results list ──
-                if !root.unavailable : ScrollView {
+                if !root.unavailable && root.results.length == 0 : Text {
                     vertical-stretch: 1;
-                    VerticalLayout {
-                        spacing: 2px;
-                        // ScrollView paints its bar over the viewport. Keep row
-                        // borders and actions in a dedicated content gutter.
-                        padding-right: 14px;
-                        if root.results.length == 0 : Text {
-                            text: root.query == ""
-                                ? @tr("No archived sessions yet.")
-                                : @tr("No matches for \"{}\".", root.query);
-                            font-size: Metrics.font-label;
-                            color: Theme.text-muted;
-                            horizontal-alignment: center;
-                        }
-                        for row[i] in root.results : Rectangle {
+                    text: root.query == ""
+                        ? @tr("No archived sessions yet.")
+                        : @tr("No matches for \"{}\".", root.query);
+                    font-size: Metrics.font-label;
+                    color: Theme.text-muted;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                // The model owns edits and selections even when their rows
+                // scroll away. Only instantiate controls for the current view.
+                if !root.unavailable && root.results.length > 0 : ListView {
+                    vertical-stretch: 1;
+                    for row[i] in root.results : Rectangle {
+                        height: 52px;
+                        Rectangle {
+                            // Keep the 2px row gap and 14px scrollbar gutter.
+                            width: max(0px, parent.width - 14px);
                             background: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent-subtle : transparent;
                             border-radius: 4px;
                             border-color: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent : transparent;

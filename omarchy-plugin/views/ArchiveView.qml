@@ -155,37 +155,34 @@ Item {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
       }
-      Controls.ScrollView {
+      ListView {
         id: results
         visible: !root.p("unavailable", false)
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.minimumHeight: 0
-        contentWidth: availableWidth
         clip: true
-        Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
-        Column {
-          width: Math.max(0, results.availableWidth - Commons.Style.spacing.xxl)
-          spacing: Commons.Style.spacing.sm
-          Tile.Label {
-            visible: root.p("results", []).length === 0
-            width: parent.width
-            text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
-              : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
-            color: Commons.Color.muted
-            horizontalAlignment: Text.AlignHCenter
-          }
-          Repeater {
-            model: root.p("results", [])
-            Archive.SessionRow {
-              required property var modelData
-              required property int index
-              width: parent.width
-              view: root
-              row: modelData
-              rowIndex: index
-            }
-          }
+        boundsBehavior: Flickable.StopAtBounds
+        keyNavigationEnabled: false
+        spacing: Commons.Style.spacing.sm
+        // Editing and selection live on the host. Keep visible delegates
+        // and the scroll position when a refreshed array has the same size.
+        model: root.p("results", []).length
+        Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+        Tile.Label {
+          visible: results.count === 0
+          width: Math.max(0, results.width - Commons.Style.spacing.xxl)
+          text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
+            : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
+          color: Commons.Color.muted
+          horizontalAlignment: Text.AlignHCenter
+        }
+        delegate: Archive.SessionRow {
+          required property int index
+          width: Math.max(0, results.width - Commons.Style.spacing.xxl)
+          view: root
+          row: root.p("results", [])[index] || ({})
+          rowIndex: index
         }
       }
       Tile.Label {
