@@ -1204,6 +1204,7 @@ mod tests {
         };
         let shared = config::shared_from(old.clone());
         let bar = slint::Weak::default();
+        wire(&w, &shared, &bar);
         open_server_form(&w, &old, 1);
         w.set_server_token("unsaved-old-key".into());
         w.set_server_busy(true);
@@ -1237,6 +1238,9 @@ mod tests {
             crate::settings_import_export::commit_import(&shared, &old, merged, |_| Ok(()))
                 .unwrap()
         );
+        w.set_model_advanced_open(true);
+        w.set_model_search("old query".into());
+        w.set_show_unavailable_models(true);
         crate::settings_controller::refresh_imported_settings(&w, &shared, &old);
         finish(
             &w,
@@ -1247,6 +1251,14 @@ mod tests {
                 vision_verified: false,
             }),
         );
+        // An import returns to the disk list even when the imported answer
+        // route is in the cloud. Inspecting it must load the new saved draft.
+        assert_eq!(w.get_model_source_page(), 0);
+        assert!(!w.get_model_advanced_open() && !w.get_show_unavailable_models());
+        assert!(w.get_model_search().is_empty());
+        assert!(w.get_server_token().is_empty() && w.get_server_status().is_empty());
+        assert_eq!(shared.read().ai_endpoint(false).model, "imported-model");
+        w.invoke_model_source_browse(2);
         assert_eq!(w.get_model_source_page(), 2);
         assert_eq!(w.get_server_url().as_str(), "https://new.invalid/custom");
         assert_eq!(w.get_server_model().as_str(), "imported-model");
