@@ -41,3 +41,9 @@ cpal = "0.15"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
+
+# Standalone crates do not inherit the host's release profile. Let the linker
+# remove unused Rust code across crates without changing panic recovery or DSP.
+[profile.release]
+lto = "thin"
+codegen-units = 1

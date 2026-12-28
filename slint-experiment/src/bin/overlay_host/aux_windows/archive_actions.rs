@@ -81,8 +81,8 @@ pub(super) fn current(store: &StoreSlot, query: &str, index: i32, id: &str) -> b
         return false;
     };
     if query.trim().is_empty() {
-        st.list_sessions()
-            .is_ok_and(|rows| rows.get(index).is_some_and(|r| r.id == id))
+        st.session_id_at(index)
+            .is_ok_and(|current| current.as_deref() == Some(id))
     } else {
         let fts = fts_query(query);
         !fts.is_empty()

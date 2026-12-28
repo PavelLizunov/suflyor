@@ -452,6 +452,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         return Ok(());
     };
     let _singleton = bootstrap.singleton;
+    let _recording_repair = overlay_backend::recorder::start_legacy_repair();
     // After the singleton, so a second instance never replaces the live socket,
     // and before any window exists: windows go to the Omarchy shell.
     #[cfg(feature = "remote-ui")]
@@ -636,18 +637,27 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_w = cfg.clone();
         rt_handle.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-            let (ai_local, ai_ep, stt_local, stt_backend) = {
+            let (ai_ep, stt_backend) = {
                 let c = cfg_w.read();
                 (
                     // A deep-locked managed server is deliberately unloaded —
                     // don't warm what the user asked to keep out of RAM/VRAM.
-                    c.ai_provider == "local" && !c.deep_lock,
-                    c.ai_endpoint(false),
-                    c.stt_provider == "gigaam" || c.stt_provider == "whisper",
-                    c.stt_backend(),
+                    (c.ai_provider == "local" && !c.deep_lock).then(|| c.ai_endpoint(false)),
+                    c.stt_is_local().then(|| c.stt_backend()),
                 )
             };
-            if ai_local {
+            // Speech must not wait up to three minutes for the LLM to boot.
+            if let Some(backend) = stt_backend {
+                tokio::spawn(async move {
+                    let t = std::time::Instant::now();
+                    match stt::warm_local_at_startup(backend).await {
+                        Ok(true) => diag!("local STT warmed in {:?}", t.elapsed()),
+                        Ok(false) => {}
+                        Err(e) => diag!("local STT warm-up skipped: {e}"),
+                    }
+                });
+            }
+            if let Some(ai_ep) = ai_ep {
                 // UI-audit 2026-06-13 (user: "Gemma works only after I press
                 // Install local AI"): the old code did ONE test_connection and
                 // gave up on the first HTTP 503 "Loading model" — but a freshly
@@ -678,13 +688,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             break;
                         }
                     }
-                }
-            }
-            if stt_local {
-                let t = std::time::Instant::now();
-                match overlay_backend::stt::test_connection_backend(&stt_backend).await {
-                    Ok(_) => diag!("local STT warmed in {:?}", t.elapsed()),
-                    Err(e) => diag!("local STT warm-up skipped: {e}"),
                 }
             }
         });
@@ -2526,7 +2529,15 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // applied via grab_hwnd RIGHT AFTER show(), which fails (HWND not realized) —
     // so the capture overlay used to be visible on screen-share + in the taskbar.
     let capture_overlay: Rc<RefCell<Option<CaptureOverlay>>> = Rc::new(RefCell::new(None));
-    #[cfg(not(target_os = "linux"))]
+    // AppKit has neither a Windows capture affinity nor a taskbar flag to
+    // prime. Keep the same component for tile-idle tracking and F8, but
+    // don't create and paint an off-screen native window on every launch.
+    #[cfg(target_os = "macos")]
+    match CaptureOverlay::new() {
+        Ok(co) => *capture_overlay.borrow_mut() = Some(co),
+        Err(e) => eprintln!("[overlay-host] F8 capture overlay pre-create failed: {e}"),
+    }
+    #[cfg(windows)]
     match CaptureOverlay::new() {
         Ok(co) => {
             co.window().set_size(slint::PhysicalSize::new(1, 1));

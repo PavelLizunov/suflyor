@@ -1,5 +1,6 @@
 use super::*;
 use overlay_backend::diarize::{self, DetectionStep, DiarEngine};
+use std::collections::BTreeSet;
 use std::task::Poll;
 
 pub(super) static DIAR_BUSY: AtomicBool = AtomicBool::new(false);
@@ -47,16 +48,41 @@ fn copy_to_clipboard_and_flash(w: &TranscriptWindow, text: &str, timer: &slint::
     );
 }
 
-/// Un-mark every transcript line (shared by save-marked + clear-marks + the
-/// selection-capture, which keep the ⭐-marks and a text selection mutually exclusive).
-fn clear_transcript_marks(m: &VecModel<TranscriptLine>) {
-    for j in 0..m.row_count() {
-        if let Some(mut r) = m.row_data(j) {
-            if r.marked {
-                r.marked = false;
-                m.set_row_data(j, r);
+/// Row indices stay fixed during one opening of a transcript. Keep the marks
+/// in reading order so a click never needs to clone every Slint row.
+#[derive(Default)]
+struct TranscriptMarks {
+    indices: BTreeSet<usize>,
+}
+
+impl TranscriptMarks {
+    fn toggle(&mut self, model: &VecModel<TranscriptLine>, index: usize, anchor: Option<usize>) {
+        let start = anchor.unwrap_or(index);
+        for i in start.min(index)..=start.max(index) {
+            let Some(mut row) = model.row_data(i) else {
+                continue;
+            };
+            if anchor.is_some() && row.marked {
+                continue;
+            }
+            row.marked = !row.marked;
+            if row.marked {
+                self.indices.insert(i);
+            } else {
+                self.indices.remove(&i);
+            }
+            model.set_row_data(i, row);
+        }
+    }
+
+    fn clear(&mut self, model: &VecModel<TranscriptLine>) {
+        for &i in &self.indices {
+            if let Some(mut row) = model.row_data(i) {
+                row.marked = false;
+                model.set_row_data(i, row);
             }
         }
+        self.indices.clear();
     }
 }
 
@@ -82,11 +108,13 @@ fn wire_transcript_actions(
     win.set_capture_text(slint::SharedString::default());
     win.set_capture_line_index(-1);
     let copy_timer = Rc::new(slint::Timer::default());
+    let marks = Rc::new(RefCell::new(TranscriptMarks::default()));
 
     // G2b (2026-07-03) — ⭐ MULTI-mark → save, mirroring the tiles: toggle a line's mark,
     // recompute the count, seed the edit buffer when EXACTLY one is marked (trim-before-save).
     {
         let m = model.clone();
+        let marks = marks.clone();
         let weak = win.as_weak();
         win.on_toggle_line_marked(move |idx, shift| {
             let Some(w) = weak.upgrade() else { return };
@@ -102,42 +130,26 @@ fn wire_transcript_actions(
                 None
             }
             .filter(|&a| a < m.row_count());
-            if let Some(a) = shift_anchor {
-                let (lo, hi) = if a <= i { (a, i) } else { (i, a) };
-                for j in lo..=hi {
-                    if let Some(mut r) = m.row_data(j) {
-                        if !r.marked {
-                            r.marked = true;
-                            m.set_row_data(j, r);
-                        }
-                    }
-                }
-            } else {
-                if let Some(mut row) = m.row_data(i) {
-                    row.marked = !row.marked;
-                    m.set_row_data(i, row);
-                }
-                w.set_mark_anchor(i32::try_from(i).unwrap_or(-1));
+            if shift_anchor.is_none() {
+                w.set_mark_anchor(idx);
             }
-            let mut count = 0_i32;
-            let mut single_idx = -1_i32;
-            let mut single = slint::SharedString::default();
-            for j in 0..m.row_count() {
-                if let Some(r) = m.row_data(j) {
-                    if r.marked {
-                        count += 1;
-                        single_idx = i32::try_from(j).unwrap_or(-1);
-                        single = r.text.clone();
-                    }
-                }
+            let (count, first) = {
+                let mut marks = marks.borrow_mut();
+                marks.toggle(&m, i, shift_anchor);
+                (marks.indices.len(), marks.indices.first().copied())
+            };
+            w.set_marked_count(count as i32);
+            w.set_capture_pending(false);
+            // Preserve an edit while other lines are marked and unmarked.
+            let (1, Some(single)) = (count, first) else {
+                return;
+            };
+            if single as i32 == w.get_capture_line_index() {
+                return;
             }
-            w.set_marked_count(count);
-            w.set_capture_pending(false); // marking cancels a pending text selection
-                                          // Re-seed the edit buffer ONLY when the SOLE-marked line changes, so an
-                                          // in-progress edit survives marking/unmarking OTHER lines (tile review I-1).
-            if count == 1 && single_idx != w.get_capture_line_index() {
-                w.set_capture_text(single);
-                w.set_capture_line_index(single_idx);
+            if let Some(row) = m.row_data(single) {
+                w.set_capture_text(row.text);
+                w.set_capture_line_index(single as i32);
             }
         });
     }
@@ -145,6 +157,7 @@ fn wire_transcript_actions(
     // buffer), then clear the marks. Same coherent-memory join as the tiles (G2a).
     {
         let m = model.clone();
+        let marks = marks.clone();
         let weak = win.as_weak();
         win.on_save_marked(move || {
             let Some(w) = weak.upgrade() else { return };
@@ -152,18 +165,16 @@ fn wire_transcript_actions(
                 super::tile_copy::insert_approved_note(w.get_capture_text().as_str())
             } else {
                 let mut joined = String::new();
-                for j in 0..m.row_count() {
+                for &j in &marks.borrow().indices {
                     if let Some(r) = m.row_data(j) {
-                        if r.marked {
-                            let line = r.text.as_str().trim();
-                            if line.is_empty() {
-                                continue;
-                            }
-                            if !joined.is_empty() {
-                                joined.push('\n');
-                            }
-                            joined.push_str(line);
+                        let line = r.text.as_str().trim();
+                        if line.is_empty() {
+                            continue;
                         }
+                        if !joined.is_empty() {
+                            joined.push('\n');
+                        }
+                        joined.push_str(line);
                     }
                 }
                 super::tile_copy::insert_approved_note(&joined)
@@ -171,7 +182,7 @@ fn wire_transcript_actions(
             if !finished {
                 return;
             }
-            clear_transcript_marks(&m);
+            marks.borrow_mut().clear(&m);
             w.set_marked_count(0);
             w.set_capture_line_index(-1);
             w.set_capture_text(slint::SharedString::default());
@@ -179,10 +190,11 @@ fn wire_transcript_actions(
     }
     {
         let m = model.clone();
+        let marks = marks.clone();
         let weak = win.as_weak();
         win.on_clear_marks(move || {
             let Some(w) = weak.upgrade() else { return };
-            clear_transcript_marks(&m);
+            marks.borrow_mut().clear(&m);
             w.set_marked_count(0);
             w.set_capture_line_index(-1);
             w.set_capture_text(slint::SharedString::default());
@@ -205,7 +217,7 @@ fn wire_transcript_actions(
                 return;
             }
             // Selection + ⭐-marks share the one editor — keep them mutually exclusive.
-            clear_transcript_marks(&m);
+            marks.borrow_mut().clear(&m);
             w.set_marked_count(0);
             w.set_capture_line_index(-1);
             w.set_capture_text(span.into());
@@ -317,21 +329,44 @@ fn wire_transcript_actions(
 }
 
 /// Index of the line whose timecode contains `pos_ms` (the last line whose start
-/// is ≤ pos); -1 before the first line. Lines are chronological, so stop at the
-/// first start past `pos`.
-fn active_line_for_ms(model: &Rc<VecModel<TranscriptLine>>, pos_ms: i64) -> i32 {
-    let mut active = -1_i32;
-    for j in 0..model.row_count() {
-        let Some(row) = model.row_data(j) else {
-            break;
-        };
-        if i64::from(row.start_ms) <= pos_ms {
-            active = j as i32;
+/// is ≤ pos); -1 before the first line. `transcript_content` sorts by start.
+/// Find the upper bound so tied timecodes still select the last matching line.
+fn active_line_for_ms(model: &VecModel<TranscriptLine>, pos_ms: i64) -> i32 {
+    let (mut lo, mut hi) = (0, model.row_count());
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if model
+            .row_data(mid)
+            .is_some_and(|row| i64::from(row.start_ms) <= pos_ms)
+        {
+            lo = mid + 1;
         } else {
-            break;
+            hi = mid;
         }
     }
-    active
+    lo as i32 - 1
+}
+
+fn refresh_player(w: &TranscriptWindow, model: &VecModel<TranscriptLine>) {
+    let Some((progress, pos_ms, total_ms, playing)) = transcript_player::snapshot() else {
+        transcript_player::set_poll_running(false);
+        return;
+    };
+    if w.get_progress() != progress {
+        w.set_progress(progress);
+    }
+    if w.get_playing() != playing {
+        w.set_playing(playing);
+    }
+    let time = format!("{} / {}", fmt_offset(pos_ms), fmt_offset(total_ms));
+    if w.get_time_text().as_str() != time {
+        w.set_time_text(time.into());
+    }
+    let active = active_line_for_ms(model, pos_ms);
+    if w.get_active_line() != active {
+        w.set_active_line(active);
+    }
+    transcript_player::set_poll_running(playing);
 }
 
 /// Wire the ТЗ2b mini-player: play/pause, click-line → seek+play, seek-bar, and a
@@ -374,8 +409,9 @@ fn wire_transcript_player(
     // All five actions can be the first one after opening this session.
     let id = session_id.to_owned();
     let weak = win.as_weak();
-    let ensure = move || {
-        let w = weak.upgrade()?;
+    let rows = model.clone();
+    let apply = move |change_position: bool, action: &dyn Fn()| {
+        let Some(w) = weak.upgrade() else { return };
         if !transcript_player::ensure(&id) {
             w.set_playback_status(
                 if ru {
@@ -385,54 +421,41 @@ fn wire_transcript_player(
                 }
                 .into(),
             );
-            return None;
+            return;
         }
         w.set_playback_status(SharedString::default());
-        Some(w)
+        action();
+        // A paused seek has no periodic tick to update the cursor.
+        if change_position || w.get_time_text().is_empty() {
+            refresh_player(&w, &rows);
+        }
     };
     {
-        let ensure = ensure.clone();
-        win.on_toggle_play(move || {
-            if let Some(w) = ensure() {
-                transcript_player::toggle();
-                w.set_playing(transcript_player::is_playing());
-            }
-        });
+        let apply = apply.clone();
+        win.on_toggle_play(move || apply(true, &transcript_player::toggle));
     }
     {
-        let ensure = ensure.clone();
+        let apply = apply.clone();
         let m = model.clone();
         win.on_play_line(move |idx| {
             let Ok(i) = usize::try_from(idx) else { return };
             let Some(row) = m.row_data(i) else { return };
-            if let Some(w) = ensure() {
-                transcript_player::seek_and_play(i64::from(row.start_ms));
-                w.set_playing(transcript_player::is_playing());
-            }
+            apply(true, &|| {
+                transcript_player::seek_and_play(i64::from(row.start_ms))
+            });
         });
     }
     {
-        let ensure = ensure.clone();
+        let apply = apply.clone();
         win.on_seek_fraction(move |fraction| {
-            if let Some(w) = ensure() {
-                transcript_player::seek_fraction(fraction);
-                w.set_playing(transcript_player::is_playing());
-            }
+            apply(true, &|| transcript_player::seek_fraction(fraction))
         });
     }
     {
-        let ensure = ensure.clone();
-        win.on_set_speed(move |s| {
-            if ensure().is_some() {
-                transcript_player::set_speed(s);
-            }
-        });
+        let apply = apply.clone();
+        win.on_set_speed(move |s| apply(true, &|| transcript_player::set_speed(s)));
     }
-    win.on_set_volume(move |v| {
-        if ensure().is_some() {
-            transcript_player::set_volume(v);
-        }
-    });
+    win.on_set_volume(move |v| apply(false, &|| transcript_player::set_volume(v)));
 
     // 200 ms position poll → seek-bar / time / active-line / play state.
     let weak = win.as_weak();
@@ -442,18 +465,10 @@ fn wire_transcript_player(
         slint::TimerMode::Repeated,
         std::time::Duration::from_millis(200),
         move || {
-            let Some(w) = weak.upgrade() else {
-                return;
-            };
-            if let Some((progress, pos_ms, total_ms, playing)) = transcript_player::snapshot() {
-                w.set_progress(progress);
-                w.set_playing(playing);
-                w.set_time_text(SharedString::from(format!(
-                    "{} / {}",
-                    fmt_offset(pos_ms),
-                    fmt_offset(total_ms)
-                )));
-                w.set_active_line(active_line_for_ms(&m, pos_ms));
+            if let Some(w) = weak.upgrade() {
+                refresh_player(&w, &m);
+            } else {
+                transcript_player::set_poll_running(false);
             }
         },
     );
@@ -813,27 +828,43 @@ fn start_diar_install_poll(
     DIAR_INSTALL_TIMER.with(|t| *t.borrow_mut() = Some(poll));
 }
 
-/// Search both the source (also used for copy) and rendered math. Update only
-/// changed flags so a new query doesn't invalidate the entire list.
-fn transcript_search_hits(model: &VecModel<TranscriptLine>, query: &str) -> Vec<usize> {
-    let q = query.trim().to_lowercase();
-    let mut hits = Vec::new();
-    for i in 0..model.row_count() {
-        let Some(mut row) = model.row_data(i) else {
-            continue;
+#[derive(Default)]
+struct TranscriptSearch {
+    query: String,
+    hits: Vec<usize>,
+}
+
+impl TranscriptSearch {
+    /// Source and rendered math are fixed until the next open. Extending a
+    /// query can only remove matches, even when the query matches rendered math.
+    fn edit(&mut self, model: &VecModel<TranscriptLine>, query: &str) -> &[usize] {
+        let q = query.trim().to_lowercase();
+        if self.query == q {
+            return &self.hits;
+        }
+        let matches = |&i: &usize| {
+            let Some(mut row) = model.row_data(i) else {
+                return false;
+            };
+            let matched = !q.is_empty()
+                && (row.text.to_lowercase().contains(&q)
+                    || (row.display_text != row.text
+                        && row.display_text.to_lowercase().contains(&q)));
+            if row.matched != matched {
+                row.matched = matched;
+                model.set_row_data(i, row);
+            }
+            matched
         };
-        let matched = !q.is_empty()
-            && (row.text.to_lowercase().contains(&q)
-                || (row.display_text != row.text && row.display_text.to_lowercase().contains(&q)));
-        if matched {
-            hits.push(i);
+        if q.is_empty() || (!self.query.is_empty() && q.contains(&self.query)) {
+            self.hits.retain(matches);
+        } else {
+            self.hits.clear();
+            self.hits.extend((0..model.row_count()).filter(matches));
         }
-        if row.matched != matched {
-            row.matched = matched;
-            model.set_row_data(i, row);
-        }
+        self.query = q;
+        &self.hits
     }
-    hits
 }
 
 /// I — next hit index from cursor `cur` (-1 = fresh) stepping `dir` (±1) over `n` hits (n > 0).
@@ -859,41 +890,39 @@ fn wire_transcript_search(win: &TranscriptWindow, model: &Rc<VecModel<Transcript
     win.set_search_count(0);
     win.set_search_pos(0);
 
-    let hits: Rc<RefCell<Vec<usize>>> = Rc::new(RefCell::new(Vec::new()));
+    let search = Rc::new(RefCell::new(TranscriptSearch::default()));
     let cursor: Rc<std::cell::Cell<i32>> = Rc::new(std::cell::Cell::new(-1));
 
     {
         let weak = win.as_weak();
         let m = model.clone();
-        let hits = hits.clone();
+        let search = search.clone();
         let cursor = cursor.clone();
         win.on_search_edited(move |query| {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            let found = transcript_search_hits(&m, query.as_str());
-            w.set_search_count(found.len() as i32);
+            let count = search.borrow_mut().edit(&m, query.as_str()).len();
+            w.set_search_count(count as i32);
             w.set_search_pos(0);
-            *hits.borrow_mut() = found;
             cursor.set(-1);
         });
     }
     {
         let weak = win.as_weak();
-        let hits = hits.clone();
-        let cursor = cursor.clone();
         win.on_search_jump(move |dir| {
             let Some(w) = weak.upgrade() else {
                 return;
             };
-            let list = hits.borrow();
-            let n = list.len() as i32;
+            let results = search.borrow();
+            let n = results.hits.len() as i32;
             if n == 0 {
                 return;
             }
             let next = next_hit_index(cursor.get(), dir, n);
             cursor.set(next);
-            let row = list[next as usize] as i32;
+            let row = results.hits[next as usize] as i32;
+            drop(results);
             w.set_search_pos(next + 1);
             w.invoke_scroll_to_line(row); // visual (approximate)
             w.invoke_play_line(row); // audio — seek to the moment + play (exact)
@@ -1425,6 +1454,157 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    fn long_transcript() -> VecModel<TranscriptLine> {
+        (0..TRANSCRIPT_DISPLAY_CAP)
+            .map(|i| TranscriptLine {
+                // Duplicate timecodes are common with simultaneous sources.
+                start_ms: (i as i32 / 2 + 1) * 1000,
+                text: if i % 10 == 0 {
+                    "Budget review"
+                } else {
+                    "Discussion"
+                }
+                .into(),
+                ..TranscriptLine::default()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cpu_cycle_playback_finds_last_tied_line_even_after_backward_seek() {
+        fn previous(model: &VecModel<TranscriptLine>, pos: i64) -> i32 {
+            model
+                .iter()
+                .take_while(|r| i64::from(r.start_ms) <= pos)
+                .count() as i32
+                - 1
+        }
+        let model = long_transcript();
+        assert_eq!(active_line_for_ms(&VecModel::default(), 0), -1);
+        for pos in [-1, 0, 999, 1000, 999_999, i64::MAX, 2000, 1999] {
+            assert_eq!(active_line_for_ms(&model, pos), previous(&model, pos));
+        }
+        if std::env::var_os("SUFLYOR_PERF").is_some() {
+            use std::hint::black_box;
+            for binary in [false, true] {
+                let start = std::time::Instant::now();
+                for pos in (0..=1_000_000).step_by(500) {
+                    let model = black_box(&model);
+                    black_box(if binary {
+                        active_line_for_ms(model, pos)
+                    } else {
+                        previous(model, pos)
+                    });
+                }
+                eprintln!(
+                    "cpu_cycle_playback binary={binary} positions=2001 elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_cycle_transcript_marks_preserve_ranges_and_reading_order() {
+        let model = long_transcript();
+        let mut marks = TranscriptMarks::default();
+        marks.toggle(&model, 100, None);
+        marks.toggle(&model, 98, Some(100));
+        marks.toggle(&model, 102, Some(100));
+        marks.toggle(&model, 100, None);
+        assert_eq!(
+            marks.indices.iter().copied().collect::<Vec<_>>(),
+            [98, 99, 101, 102]
+        );
+        assert!(model
+            .iter()
+            .enumerate()
+            .all(|(i, row)| row.marked == marks.indices.contains(&i)));
+        marks.clear(&model);
+        assert!(marks.indices.is_empty());
+        assert!(model.iter().all(|row| !row.marked));
+        if std::env::var_os("SUFLYOR_PERF").is_some() {
+            use std::hint::black_box;
+            for indexed in [false, true] {
+                let start = std::time::Instant::now();
+                for i in 0..500 {
+                    let index = i / 2;
+                    if indexed {
+                        marks.toggle(&model, index, None);
+                        black_box((marks.indices.len(), marks.indices.first().copied()));
+                    } else {
+                        let mut row = model.row_data(index).unwrap();
+                        row.marked = !row.marked;
+                        model.set_row_data(index, row);
+                        let mut count = 0;
+                        let mut last = None;
+                        for n in 0..model.row_count() {
+                            if model.row_data(n).unwrap().marked {
+                                count += 1;
+                                last = Some(n);
+                            }
+                        }
+                        black_box((count, last));
+                    }
+                }
+                eprintln!(
+                    "cpu_cycle_marks indexed={indexed} clicks=500 elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cpu_cycle_transcript_search_narrows_and_expands_without_stale_rows() {
+        let model = long_transcript();
+        let mut search = TranscriptSearch::default();
+        for q in [
+            "B", "bU", "BU ", "budget", "budget r", "budget s", "u", "i", "",
+        ] {
+            let expected = model
+                .iter()
+                .enumerate()
+                .filter_map(|(i, row)| {
+                    (!q.trim().is_empty()
+                        && row.text.to_lowercase().contains(&q.trim().to_lowercase()))
+                    .then_some(i)
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(search.edit(&model, q), expected);
+            assert!(model
+                .iter()
+                .enumerate()
+                .all(|(i, row)| row.matched == expected.binary_search(&i).is_ok()));
+        }
+        if std::env::var_os("SUFLYOR_PERF").is_some() {
+            for narrow in [false, true] {
+                let start = std::time::Instant::now();
+                for _ in 0..30 {
+                    for q in [
+                        "b",
+                        "bu",
+                        "bud",
+                        "budg",
+                        "budge",
+                        "budget",
+                        "budget r",
+                        "budget re",
+                    ] {
+                        if !narrow {
+                            search.query.clear();
+                        }
+                        std::hint::black_box(search.edit(&model, q));
+                    }
+                }
+                eprintln!(
+                    "cpu_cycle_search narrow={narrow} edits=240 elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
+    }
+
     #[test]
     fn transcript_role_labels_follow_ui_language() {
         let utts: Vec<_> = ["mic", "system"]
@@ -1584,14 +1764,19 @@ mod tests {
             })
             .collect::<Vec<_>>(),
         );
-        assert_eq!(transcript_search_hits(&texts, "α"), vec![3]);
+        let mut search = TranscriptSearch::default();
+        assert_eq!(search.edit(&texts, "α"), [3]);
         assert!(texts.row_data(3).unwrap().matched);
-        assert_eq!(transcript_search_hits(&texts, r"\alpha"), vec![3]);
+        assert_eq!(search.edit(&texts, r"\alpha"), [3]);
         // Case-insensitive substring; Cyrillic folds → rows 0 and 2 match «бюджет».
-        assert_eq!(transcript_search_hits(&texts, "бюджет"), vec![0, 2]);
-        assert_eq!(transcript_search_hits(&texts, "  НАЙМ  "), vec![1]); // trims + folds case
-        assert_eq!(transcript_search_hits(&texts, "xyz"), Vec::<usize>::new()); // no match
-        assert_eq!(transcript_search_hits(&texts, "   "), Vec::<usize>::new()); // blank → none
+        assert_eq!(search.edit(&texts, "бюджет"), [0, 2]);
+        assert_eq!(search.edit(&texts, "бюджету"), [2]);
+        assert!(!texts.row_data(0).unwrap().matched);
+        assert_eq!(search.edit(&texts, "бюдж"), [0, 2]);
+        assert_eq!(search.edit(&texts, "  НАЙМ  "), [1]);
+        assert!(search.edit(&texts, "   ").is_empty());
+        assert!(texts.iter().all(|row| !row.matched));
+        assert!(search.edit(&texts, "xyz").is_empty());
     }
 
     #[test]

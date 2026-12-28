@@ -182,19 +182,55 @@ impl Store {
         Ok(())
     }
 
-    /// All sessions, newest first (by `started_at_ms`, NULLs last). Powers the
-    /// archive list.
+    /// All sessions, newest first (by `started_at_ms`, NULLs last).
     pub fn list_sessions(&self) -> Result<Vec<Session>> {
+        self.list_sessions_up_to(-1)
+    }
+
+    /// Read the visible rows and the full header count from one snapshot.
+    /// Older rows remain available to search and to callers of `list_sessions`.
+    pub fn archive_page(&self, limit: usize) -> Result<(Vec<Session>, usize)> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .context("open archive page")?;
+        let total = self.session_count()?;
+        let rows = self.list_sessions_up_to(i64::try_from(limit).unwrap_or(i64::MAX))?;
+        tx.commit().context("finish archive page")?;
+        Ok((rows, total))
+    }
+
+    pub fn session_count(&self) -> Result<usize> {
+        self.conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .context("count sessions")
+    }
+
+    /// Revalidate a displayed row against the current order before acting on it.
+    pub fn session_id_at(&self, index: usize) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        self.conn
+            .query_row(
+                "SELECT id FROM sessions ORDER BY started_at_ms DESC NULLS LAST, id DESC \
+                 LIMIT 1 OFFSET ?1",
+                [i64::try_from(index).unwrap_or(i64::MAX)],
+                |row| row.get(0),
+            )
+            .optional()
+            .context("read archive row id")
+    }
+
+    fn list_sessions_up_to(&self, limit: i64) -> Result<Vec<Session>> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT id, journal_path, started_at_ms, finished_at_ms, status, ai_model, \
                  transcript_lines, ai_turns_count, total_cost_microcents, indexed_at_ms \
-                 FROM sessions ORDER BY started_at_ms DESC NULLS LAST, id DESC",
+                 FROM sessions ORDER BY started_at_ms DESC NULLS LAST, id DESC LIMIT ?1",
             )
             .context("prepare list_sessions")?;
         let rows = stmt
-            .query_map([], row_to_session)
+            .query_map([limit], row_to_session)
             .context("query list_sessions")?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .context("map session row")
@@ -229,6 +265,15 @@ impl Store {
                 |r| r.get(0),
             )
             .context("count utterances")
+    }
+
+    /// A search result only needs to know whether the transcript can open.
+    /// Stop at the first indexed utterance, even for a multi-hour lecture.
+    pub fn has_utterances(&self, session_id: &str) -> Result<bool> {
+        self.conn
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM utterances WHERE session_id = ?1)")?
+            .query_row([session_id], |r| r.get(0))
+            .context("check transcript availability")
     }
 
     /// AI-turn count for a session.
@@ -1159,6 +1204,45 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(ids, vec!["new".to_string(), "old".to_string()]);
+    }
+
+    #[test]
+    fn archive_page_preserves_total_order_and_older_search_results() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.archive_page(300).unwrap(), (vec![], 0));
+        for id in ["old", "first", "second", "missing-time"] {
+            let mut s = sample_session(id);
+            s.started_at_ms = match id {
+                "old" => Some(1),
+                "missing-time" => None,
+                _ => Some(2),
+            };
+            let text = if id == "old" {
+                vec![utt(id, 1, "system", "distinctive note")]
+            } else {
+                Vec::new()
+            };
+            store.replace_session(&s, &text, &[]).unwrap();
+        }
+        let all = store.list_sessions().unwrap();
+        for n in 0..=5 {
+            let (rows, count) = store.archive_page(n).unwrap();
+            assert_eq!(count, 4);
+            assert_eq!(rows, all[..n.min(4)]);
+            let id = store.session_id_at(n).unwrap();
+            assert_eq!(id.as_deref(), all.get(n).map(|s| s.id.as_str()));
+        }
+        assert_eq!(all[0].id, "second");
+        assert_eq!(all[3].id, "missing-time");
+        assert!(store.has_utterances("old").unwrap());
+        assert!(!store.has_utterances("first").unwrap());
+        assert_eq!(
+            store.search("distinctive", 60).unwrap()[0].session_id,
+            "old"
+        );
+        store.delete_session("second").unwrap();
+        assert_eq!(store.session_count().unwrap(), 3);
+        assert_eq!(store.session_id_at(0).unwrap().as_deref(), Some("first"));
     }
 
     #[test]

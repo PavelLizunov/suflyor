@@ -1299,7 +1299,6 @@ fn swap_backs_up_and_overwrites_keeping_models() {
     let tmp = tempfile::tempdir().unwrap();
     let live = tmp.path().join("llama.cpp");
     let staging = tmp.path().join("staging");
-    let backup = tmp.path().join("backup");
     std::fs::create_dir_all(&live).unwrap();
     std::fs::create_dir_all(&staging).unwrap();
     // Live: old engine + a precious model.
@@ -1310,7 +1309,10 @@ fn swap_backs_up_and_overwrites_keeping_models() {
     std::fs::write(staging.join(server), b"NEW-EXE").unwrap();
     std::fs::write(staging.join(library), b"NEW-DLL").unwrap();
 
-    swap_engine_binaries(&staging, &live, &backup).unwrap();
+    let backup = create_unique_engine_backup(tmp.path(), &live, None)
+        .unwrap()
+        .backup_dir;
+    copy_engine_files_only(&staging, &live).unwrap();
 
     // New binaries are in place.
     assert_eq!(std::fs::read(live.join(server)).unwrap(), b"NEW-EXE");
@@ -1867,7 +1869,7 @@ fn apply_primary_routes_vision_only_when_the_installer_verified_it() {
     );
 }
 
-// P1-2: swap_engine_binaries must install engine files from a NESTED staging
+// P1-2: the updater must install engine files from a NESTED staging
 // layout (verify-before-swap finds llama-server.exe recursively; the swap used to
 // read only direct children → copied 0 files yet returned Ok → phantom "updated").
 #[test]
@@ -1875,27 +1877,96 @@ fn swap_installs_nested_engine_layout() {
     let (server, library) = native_engine_fixture_names();
     let staging = tempfile::tempdir().unwrap();
     let live = tempfile::tempdir().unwrap();
-    let backup_root = tempfile::tempdir().unwrap();
+    let ready = staging.path().join(".candidate-ready");
     let nested = staging.path().join("llama-build-x64");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join(server), b"EXE").unwrap();
     std::fs::write(nested.join(library), b"DLL").unwrap();
-    swap_engine_binaries(staging.path(), live.path(), &backup_root.path().join("bk")).unwrap();
+    prepare_engine_candidate(staging.path(), &ready).unwrap();
+    copy_engine_files_only(&ready, live.path()).unwrap();
     assert!(live.path().join(server).is_file(), "nested exe installed");
     assert!(live.path().join(library).is_file(), "nested dll installed");
+    // The live installation must not alias staging, even if a retry reuses it.
+    std::fs::write(ready.join(library), b"changed").unwrap();
+    assert_eq!(std::fs::read(live.path().join(library)).unwrap(), b"DLL");
 }
 
 #[test]
 fn swap_installs_flat_engine_layout() {
     let (server, library) = native_engine_fixture_names();
-    let staging = tempfile::tempdir().unwrap();
-    let live = tempfile::tempdir().unwrap();
-    let backup_root = tempfile::tempdir().unwrap();
-    std::fs::write(staging.path().join(server), b"EXE").unwrap();
-    std::fs::write(staging.path().join(library), b"DLL").unwrap();
-    swap_engine_binaries(staging.path(), live.path(), &backup_root.path().join("bk")).unwrap();
-    assert!(live.path().join(server).is_file());
-    assert!(live.path().join(library).is_file());
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("binaries");
+    let ready = tmp.path().join("ready");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(staging.join(server), b"EXE").unwrap();
+    std::fs::write(staging.join(library), b"DLL").unwrap();
+    std::fs::write(staging.join("model.gguf"), b"not an engine file").unwrap();
+    prepare_engine_candidate(&staging, &ready).unwrap();
+    assert!(!ready.join("model.gguf").exists());
+    assert!(prepare_engine_candidate(&staging, &ready).is_err());
+    if std::fs::hard_link(staging.join(library), staging.join("probe")).is_ok() {
+        // Check file identity portably on NTFS, APFS and Linux filesystems.
+        std::fs::write(staging.join(library), b"shared").unwrap();
+        assert_eq!(std::fs::read(ready.join(library)).unwrap(), b"shared");
+    }
+    let live = tmp.path().join("live");
+    std::fs::rename(&ready, &live).unwrap();
+    std::fs::remove_dir_all(&staging).unwrap();
+    assert_eq!(std::fs::read(live.join(server)).unwrap(), b"EXE");
+    assert!(live.join(library).is_file());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn engine_library_aliases_share_storage_only_within_each_image() {
+    use std::os::unix::fs::{symlink, MetadataExt};
+    let root = tempfile::tempdir().unwrap();
+    let staging = root.path().join("staging");
+    let ready = root.path().join("ready");
+    let live = root.path().join("live");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::create_dir(&live).unwrap();
+    std::fs::write(staging.join("llama-server"), b"EXE").unwrap();
+    std::fs::write(staging.join("libggml.so.0.1"), b"lib").unwrap();
+    symlink("libggml.so.0.1", staging.join("libggml.so.0")).unwrap();
+    symlink("libggml.so.0", staging.join("libggml.so")).unwrap();
+    prepare_engine_candidate(&staging, &ready).unwrap();
+    std::fs::remove_dir_all(&staging).unwrap();
+    copy_engine_files_only(&ready, &live).unwrap();
+    let snapshot = create_unique_engine_backup(root.path(), &live, Some(1)).unwrap();
+    let check_image = |directory: &Path| {
+        let mut ids = std::collections::HashSet::new();
+        for name in ["libggml.so", "libggml.so.0", "libggml.so.0.1"] {
+            let path = directory.join(name);
+            assert!(!path.is_symlink());
+            assert_eq!(std::fs::read(&path).unwrap(), b"lib");
+            ids.insert(std::fs::metadata(path).unwrap().ino());
+        }
+        assert_eq!(ids.len(), 1);
+        ids.into_iter().next().unwrap()
+    };
+    let candidate_id = check_image(&ready);
+    let live_id = check_image(&live);
+    let backup_id = check_image(&snapshot.backup_dir);
+    assert_ne!(candidate_id, live_id);
+    assert_ne!(live_id, backup_id);
+    std::fs::write(live.join("libggml.so.0"), b"changed").unwrap();
+    restore_engine_backup(&snapshot, &live, &live, None).unwrap();
+    assert_ne!(check_image(&live), backup_id);
+    assert_eq!(check_image(&snapshot.backup_dir), backup_id);
+}
+
+#[cfg(unix)]
+#[test]
+fn engine_candidate_never_links_a_file_outside_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let staging = tmp.path().join("staging");
+    let external = tmp.path().join("keep");
+    std::fs::create_dir(&staging).unwrap();
+    std::fs::write(&external, b"untouched").unwrap();
+    std::os::unix::fs::symlink(&external, staging.join("llama-server")).unwrap();
+    assert!(prepare_engine_candidate(&staging, &tmp.path().join("ready")).is_err());
+    assert_eq!(std::fs::read(external).unwrap(), b"untouched");
 }
 
 #[test]
@@ -1904,30 +1975,28 @@ fn swap_fails_without_llama_server_so_no_phantom_update() {
     // No llama-server binary staged → Err, so update_llama_engine never stamps
     // .llama-build on a copied-nothing "success" (P1-2).
     let staging = tempfile::tempdir().unwrap();
-    let live = tempfile::tempdir().unwrap();
-    let backup_root = tempfile::tempdir().unwrap();
+    let ready = staging.path().join("ready");
     std::fs::write(staging.path().join("readme.txt"), b"x").unwrap();
     std::fs::write(staging.path().join(library), b"DLL").unwrap();
-    let r = swap_engine_binaries(staging.path(), live.path(), &backup_root.path().join("bk"));
+    let r = prepare_engine_candidate(staging.path(), &ready);
     assert!(
         r.is_err(),
         "must fail when no llama-server binary is staged"
     );
-    assert!(!live.path().join(server).is_file());
+    assert!(!ready.join(server).is_file());
 }
 
 #[test]
 fn swap_rejects_ambiguous_duplicate_engine_file() {
     let (server, library) = native_engine_fixture_names();
     let staging = tempfile::tempdir().unwrap();
-    let live = tempfile::tempdir().unwrap();
-    let backup_root = tempfile::tempdir().unwrap();
+    let ready = staging.path().join("ready");
     std::fs::write(staging.path().join(server), b"EXE").unwrap();
     let sub = staging.path().join("dup");
     std::fs::create_dir_all(&sub).unwrap();
     std::fs::write(sub.join(library), b"A").unwrap();
     std::fs::write(staging.path().join(library), b"B").unwrap();
-    let r = swap_engine_binaries(staging.path(), live.path(), &backup_root.path().join("bk"));
+    let r = prepare_engine_candidate(staging.path(), &ready);
     assert!(
         r.is_err(),
         "duplicate engine filename across dirs must be rejected"

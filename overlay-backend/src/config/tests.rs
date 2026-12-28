@@ -2047,12 +2047,12 @@ fn macos_migrates_an_empty_saved_gigaam_dir_to_the_managed_path() {
     cfg.stt_provider = "gigaam".into();
     cfg.stt_gigaam_dir.clear();
 
-    assert!(migrate_macos_gigaam_default(&mut cfg, true));
+    assert!(migrate_gigaam(&mut cfg, |_| true));
     assert!(cfg.stt_gigaam_dir.ends_with("gigaam-v3"));
-    assert!(!migrate_macos_gigaam_default(&mut cfg, true));
+    assert!(!migrate_gigaam(&mut cfg, |_| true));
 
     cfg.stt_gigaam_dir = r"C:\imported\gigaam-v3".into();
-    assert!(migrate_macos_gigaam_default(&mut cfg, true));
+    assert!(migrate_gigaam(&mut cfg, |_| true));
     assert!(!cfg.stt_gigaam_dir.contains(r"C:\"));
 }
 
@@ -2063,8 +2063,8 @@ fn macos_promotes_an_unconfigured_cloud_stt_when_managed_gigaam_is_ready() {
     cfg.stt_provider = "cloud".into();
     cfg.groq_api_key.clear();
 
-    assert!(!migrate_macos_gigaam_default(&mut cfg, false));
-    assert!(migrate_macos_gigaam_default(&mut cfg, true));
+    assert!(!migrate_gigaam(&mut cfg, |_| false));
+    assert!(migrate_gigaam(&mut cfg, |_| true));
     assert_eq!(cfg.stt_provider, "gigaam");
 }
 
@@ -2074,8 +2074,8 @@ fn macos_replaces_a_retired_stt_provider_when_managed_gigaam_is_ready() {
     let mut cfg = Config::defaults();
     cfg.stt_provider = "uap".into();
 
-    assert!(!migrate_macos_gigaam_default(&mut cfg, false));
-    assert!(migrate_macos_gigaam_default(&mut cfg, true));
+    assert!(!migrate_gigaam(&mut cfg, |_| false));
+    assert!(migrate_gigaam(&mut cfg, |_| true));
     assert_eq!(cfg.stt_provider, "gigaam");
     assert!(cfg.stt_gigaam_dir.ends_with("gigaam-v3"));
 }
@@ -2826,29 +2826,34 @@ fn custom_v3_folder_survives_local_saves_but_is_not_exported() {
 #[test]
 fn gigaam_dir_without_a_model_follows_the_complete_managed_install() {
     let tmp = tempfile::tempdir().unwrap();
-    let managed = tmp.path().join("managed");
     let custom = tmp.path().join("custom");
     std::fs::create_dir_all(&custom).unwrap();
     let mut c = Config::defaults();
     c.stt_provider = "gigaam".into();
-    c.stt_gigaam_dir = String::new();
-    assert!(repair_gigaam_dir(&mut c, Some(&managed)));
-    assert_eq!(c.stt_gigaam_dir, managed.to_string_lossy());
+    c.stt_gigaam_dir = custom.to_string_lossy().into_owned();
+    assert!(!migrate_gigaam(&mut c, |_| false));
+    assert_eq!(c.stt_gigaam_dir, custom.to_string_lossy());
+    assert!(migrate_gigaam(&mut c, |_| true));
+    assert_eq!(c.stt_gigaam_dir, default_stt_gigaam_dir());
 
     c.stt_gigaam_dir = custom.to_string_lossy().into_owned();
     std::fs::write(custom.join("model.int8.onnx"), b"model").unwrap();
     assert!(
-        !repair_gigaam_dir(&mut c, Some(&managed)),
+        !migrate_gigaam(&mut c, |_| panic!("unneeded disk probe")),
         "a folder with a model is kept"
     );
-    assert!(!repair_gigaam_dir(&mut c, None));
+}
 
-    c.stt_provider = "cloud".into();
-    c.stt_gigaam_dir = String::new();
-    assert!(
-        !repair_gigaam_dir(&mut c, Some(&managed)),
-        "other STT engines are left alone"
-    );
+#[test]
+fn startup_avoids_model_probes_when_the_choice_cannot_change() {
+    let mut cfg = Config::defaults();
+    cfg.groq_api_key = "configured".into();
+    cfg.stt_gigaam_dir = default_stt_gigaam_dir();
+    for provider in ["gigaam", "subscription", "whisper", "cloud"] {
+        cfg.stt_provider = provider.into();
+        assert!(!migrate_gigaam(&mut cfg, |_| panic!("unneeded disk probe")));
+        assert_eq!(cfg.stt_provider, provider);
+    }
 }
 
 #[test]

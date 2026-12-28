@@ -31,7 +31,11 @@ pub(crate) fn track_path(session_dir: &Path, stem: &str) -> Option<PathBuf> {
         return Some(opus);
     }
     let wav = session_dir.join(format!("{stem}.wav"));
-    has_payload(&wav).then_some(wav)
+    if !has_payload(&wav) {
+        return None;
+    }
+    crate::recorder::wait_for_startup_repair();
+    Some(wav)
 }
 
 /// Sum two i16 PCM channels into one (clamped to i16), padding the shorter with

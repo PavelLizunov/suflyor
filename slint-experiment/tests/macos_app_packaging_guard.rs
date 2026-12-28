@@ -172,6 +172,13 @@ fn script_builds_and_ad_hoc_signs_the_app() {
     let mlx_sign = SCRIPT
         .find("codesign \"${codesign_args[@]}\" \"$macos_dir/suflyor-mlx\"")
         .expect("missing MLX sidecar signature");
+    let strip = SCRIPT
+        .find(r#"xcrun strip -S -x "$macos_dir/suflyor-mlx" "$macos_dir/suflyor-tts" "$macos_dir/suflyor-teratts""#)
+        .expect("strip staged helpers only");
+    assert!(
+        SCRIPT.find("install -m 755 \"$mlx_binary\"").unwrap() < strip && strip < mlx_sign,
+        "strip the copies after staging and before signing"
+    );
     let metallib_sign = SCRIPT
         .find("codesign \"${codesign_args[@]}\" \"$macos_dir/mlx.metallib\"")
         .expect("missing MLX Metal library signature");

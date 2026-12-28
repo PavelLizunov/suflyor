@@ -2,7 +2,6 @@
 
 use overlay_backend::paths::DataMigration;
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Explicit wizard completion marker. First-run detection must not depend on
 /// `config.json`: choosing a mode creates that file while setup is still
@@ -115,14 +114,6 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         log::info!("[overlay-host] relaunch: parent exited, singleton acquired");
     }
 
-    match overlay_backend::recorder::recordings_dir()
-        .and_then(|root| overlay_backend::recorder::repair_unfinalized_in(&root, Duration::ZERO))
-    {
-        Ok(0) => {}
-        Ok(count) => log::info!("[overlay-host] repaired {count} crash-truncated recording(s)"),
-        Err(error) => log::warn!("[overlay-host] startup recording repair failed: {error:#}"),
-    }
-
     let tokio_rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -135,23 +126,21 @@ pub fn run_preflight() -> Result<Option<AppBootstrap>, slint::PlatformError> {
         }
     };
 
-    let config_exists = overlay_backend::config::config_path()
-        .map(|p| p.exists())
-        .unwrap_or(false);
     // First run survives the config file that mode selection creates. An
     // existing install without the new markers keeps its current behavior and
-    // is not sent through onboarding after an upgrade.
-    let first_run = first_run_for(
-        config_exists,
-        setup_completed(),
-        marker_exists(SETUP_PENDING_MARKER),
-    );
+    // is not sent through onboarding after an upgrade. On a completed setup
+    // avoid preparing the config directory a second time just to stat it.
+    let completed = setup_completed();
+    let config_exists =
+        !completed && overlay_backend::config::config_path().is_ok_and(|p| p.exists());
+    let pending = !completed && marker_exists(SETUP_PENDING_MARKER);
+    let first_run = first_run_for(config_exists, completed, pending);
     #[cfg(windows)]
     NEW_PROFILE.store(
-        !config_exists && !setup_completed(),
+        !config_exists && !completed,
         std::sync::atomic::Ordering::Release,
     );
-    if first_run && !setup_completed() && !marker_exists(SETUP_PENDING_MARKER) {
+    if first_run && !pending {
         mark_setup_pending();
     }
 

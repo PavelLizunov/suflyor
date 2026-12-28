@@ -86,6 +86,8 @@ bash "$session" disable
 cp "$root/scripts/install-omarchy-plugin.sh" scripts/
 echo '{"entryPoints":{"bar":"Bar.qml"}}' > omarchy-plugin/manifest.json
 echo 'Item {}' > omarchy-plugin/Bar.qml
+mkdir -p omarchy-plugin/locales
+echo '{}' > omarchy-plugin/locales/ru.json
 mkdir -p build/speech-gpu build/nemotron "$SUFLYOR_PLUGIN_PREFIX"
 mkdir "$SUFLYOR_PLUGIN_PREFIX/.speech-gpu.new"
 echo old > "$SUFLYOR_PLUGIN_PREFIX/.speech-gpu.new/library"
@@ -99,8 +101,31 @@ rm "$SUFLYOR_PLUGIN_PREFIX/suflyord"
 bash scripts/install-omarchy-plugin.sh
 grep -Fxq current "$SUFLYOR_PLUGIN_PREFIX/speech-gpu/library"
 plugin="$XDG_CONFIG_HOME/omarchy/plugins/io.github.pavellizunov.suflyor"
+versions=("$plugin"/ui-*)
+[[ ${#versions[@]} == 1 && -d "${versions[0]}" ]]
+versioned="${versions[0]}"
+grep -Fq "$(basename "$versioned")/Bar.qml" "$plugin/manifest.json"
+cmp omarchy-plugin/manifest.json "$versioned/manifest.json"
+[[ "$plugin/Bar.qml" -ef "$versioned/Bar.qml" && ! "$plugin/Bar.qml" -ef omarchy-plugin/Bar.qml ]]
+[[ "$plugin/locales/ru.json" -ef "$versioned/locales/ru.json" ]]
+[[ -z "$(find "$plugin" -type l -print -quit)" ]]
+"$versioned/bin/suflyord" versioned
+grep -Fxq versioned "$TRACE"
 "$plugin/bin/suflyord" probe
 grep -Fxq probe "$TRACE"
+
+# A filesystem without hard links still gets two working, isolated paths.
+cat > stubs/cp <<'SH'
+#!/bin/sh
+if [ "$1" = -Rl ]; then exit 1; fi
+exec /usr/bin/cp "$@"
+SH
+chmod +x stubs/cp
+XDG_CONFIG_HOME="$tmp/copy" SUFLYOR_PLUGIN_PREFIX="$tmp/copy-bin" bash scripts/install-omarchy-plugin.sh
+copied="$tmp/copy/omarchy/plugins/io.github.pavellizunov.suflyor"
+cmp "$copied/Bar.qml" "$copied/$(basename "$versioned")/Bar.qml"
+[[ ! "$copied/Bar.qml" -ef "$copied/$(basename "$versioned")/Bar.qml" ]]
+rm stubs/cp
 rm "$SUFLYOR_PLUGIN_PREFIX/nemotron/.suflyor-omarchy-runtime"
 echo retained > "$SUFLYOR_PLUGIN_PREFIX/nemotron/user"
 bash scripts/install-omarchy-plugin.sh uninstall

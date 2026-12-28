@@ -453,15 +453,6 @@ pub(crate) fn ensure(session_id: &str) -> bool {
     })
 }
 
-/// True while audio is actually advancing.
-pub(crate) fn is_playing() -> bool {
-    PLAYER.with(|p| {
-        p.borrow()
-            .as_ref()
-            .is_some_and(TranscriptPlayer::is_playing)
-    })
-}
-
 /// Play/pause toggle (no-op if no player is loaded).
 pub(crate) fn toggle() {
     PLAYER.with(|p| {
@@ -516,20 +507,38 @@ pub(crate) fn snapshot() -> Option<(f32, i64, i64, bool)> {
     PLAYER.with(|p| {
         p.borrow().as_ref().map(|pl| {
             let total = pl.total_ms();
-            let pos = pl.position_ms();
+            // Use the same sample for the position and EOF test. The poll
+            // stops at EOF, so there may not be another tick to fix rounding.
+            let sample = pl.position_sample();
+            let pos = ms_for_sample(sample, pl.sample_rate);
             let progress = if total > 0 {
                 (pos as f64 / total as f64).clamp(0.0, 1.0) as f32
             } else {
                 0.0
             };
-            (progress, pos, total, pl.is_playing())
+            let playing = pl.play_started.is_some() && sample < pl.total();
+            (progress, pos, total, playing)
         })
     })
 }
 
-/// Store the repeating poll timer so it outlives the wiring call.
+/// Opening a transcript alone does not need any playback wakeups.
 pub(crate) fn set_poll_timer(timer: slint::Timer) {
+    timer.stop();
     POLL_TIMER.with(|t| *t.borrow_mut() = Some(timer));
+}
+
+/// Called after painting the current position, including paused seeks and EOF.
+pub(crate) fn set_poll_running(playing: bool) {
+    POLL_TIMER.with_borrow(|slot| {
+        if let Some(timer) = slot {
+            if !playing {
+                timer.stop();
+            } else if !timer.running() {
+                timer.restart();
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -538,6 +547,41 @@ mod tests {
 
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn cpu_cycle_player_timer_sleeps_until_play_and_stops_on_pause_or_eof() {
+        use i_slint_backend_testing::{init_no_event_loop, mock_elapsed_time};
+        use std::{cell::Cell, rc::Rc, time::Duration};
+
+        init_no_event_loop();
+        let tick = Duration::from_millis(200);
+        let calls = Rc::new(Cell::new(0));
+        let seen = calls.clone();
+        let timer = slint::Timer::default();
+        timer.start(slint::TimerMode::Repeated, tick, move || {
+            seen.set(seen.get() + 1);
+            set_poll_running(false);
+        });
+        set_poll_timer(timer);
+        mock_elapsed_time(tick);
+        assert_eq!(calls.get(), 0);
+        set_poll_running(true);
+        set_poll_running(false);
+        mock_elapsed_time(tick);
+        assert_eq!(calls.get(), 0);
+        for n in 1..=2 {
+            set_poll_running(true);
+            mock_elapsed_time(tick / 2);
+            set_poll_running(true);
+            mock_elapsed_time(tick / 2);
+            mock_elapsed_time(tick);
+            assert_eq!(calls.get(), n);
+        }
+        set_poll_running(true);
+        reset();
+        mock_elapsed_time(tick);
+        assert_eq!(calls.get(), 2);
+    }
 
     #[test]
     fn seek_keeps_pause_at_eof_and_only_play_restarts() {

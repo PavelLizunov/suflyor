@@ -252,8 +252,7 @@ pub(super) fn wire(win: &ArchiveWindow, store: StoreSlot, slint_rt: SharedSlintR
             }
             let total = lock_store(&store)
                 .as_ref()
-                .and_then(|s| s.list_sessions().ok())
-                .map(|r| r.len());
+                .and_then(|s| s.session_count().ok());
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
                     w.set_storage_busy(false);
