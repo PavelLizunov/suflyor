@@ -43,7 +43,7 @@ Rectangle {
         text: root.view.p("rename-text", "")
         placeholderText: root.view.service ? root.view.service.tr("Session name", []) : ""
         onTextEdited: root.view.set("rename-text", text)
-        onAccepted: root.view.call("rename-confirmed", [root.rowIndex])
+        onAccepted: root.view.call("rename-confirmed", [root.rowIndex, root.row.id, rename.text])
         onVisibleChanged: if (visible) Qt.callLater(function() { if (rename.visible) rename.forceActiveFocus() })
       }
       Ui.Button {
@@ -51,7 +51,7 @@ Rectangle {
         iconText: "\uf00c"
         text: root.view.tr("Save name")
         bordered: true
-        onClicked: root.view.call("rename-confirmed", [root.rowIndex])
+        onClicked: root.view.call("rename-confirmed", [root.rowIndex, root.row.id, rename.text])
       }
       Ui.Button {
         visible: root.renaming
@@ -108,13 +108,13 @@ Rectangle {
         iconText: "\uf0d0"
         text: root.view.tr(root.view.p("name-via-ninitux", false) ? "Name via Ninitux" : "Suggest name")
         tooltipText: root.view.p("name-via-ninitux", false) ? root.view.tr("Suggest name sends transcript excerpts to Ninitux.") : root.view.tr("Regenerate name from transcript")
-        onClicked: root.view.call("regen-name-requested", [root.rowIndex])
+        onClicked: root.view.call("regen-name-requested", [root.rowIndex, root.row.id, root.view.p("name-via-ninitux", false)])
       }
       IconAction {
         visible: root.canRename
         iconText: "\uf040"
         label: root.view.tr("Rename session")
-        onClicked: root.view.call("rename-requested", [root.rowIndex, root.row.name])
+        onClicked: root.view.call("rename-requested", [root.rowIndex, root.row.id])
       }
       // A gap before the destructive action, as in archive.slint.
       Item { implicitWidth: Commons.Style.spacing.sm }

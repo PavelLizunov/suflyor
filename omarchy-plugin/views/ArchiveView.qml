@@ -141,7 +141,7 @@ Item {
       Tile.Label {
         visible: root.p("stt-is-cloud", false) && !root.p("retranscribe-busy", false)
         Layout.fillWidth: true
-        text: root.service ? root.service.tr("Generate sends the saved audio of a session to cloud speech recognition.", []) : ""
+        text: root.service ? root.service.tr("Creating a summary sends saved audio to cloud speech recognition.", []) : ""
         color: Commons.Color.urgent
         horizontalAlignment: Text.AlignHCenter
       }

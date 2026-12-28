@@ -140,9 +140,9 @@ export component ArchiveWindow inherits Window {
     // from the current name); ✓ / Enter confirms; ✗ cancels. Regen re-asks the
     // displayed provider for a suggestion, never saving it automatically.
     callback rename-requested(int, string);
-    callback rename-confirmed(int);
+    callback rename-confirmed(int, string, string);
     callback rename-cancelled();
-    callback regen-name-requested(int);
+    callback regen-name-requested(int, string, bool);
     // ТЗ2a — 🗑 delete: Rust validates (active-session guard), then shows the in-app
     // confirm overlay below. F2: a native modal crashed nested in the event loop.
     callback delete-requested(int);
@@ -303,7 +303,7 @@ export component ArchiveWindow inherits Window {
 
                 // ── Cloud-STT egress note (only when "Summary" would upload) ──
                 if root.stt-is-cloud && !root.retranscribe-busy : Text {
-                    text: @tr("Generate sends the saved audio of a session to cloud speech recognition.");
+                    text: @tr("Creating a summary sends saved audio to cloud speech recognition.");
                     font-size: Metrics.font-label;
                     color: Theme.warning;
                     horizontal-alignment: center;
@@ -386,12 +386,12 @@ export component ArchiveWindow inherits Window {
                                             text <=> root.rename-text;
                                             placeholder-text: @tr("Session name");
                                             horizontal-stretch: 1;
-                                            accepted => { root.rename-confirmed(i); }
+                                            accepted => { root.rename-confirmed(i, row.id, root.rename-text); }
                                         }
                                         if root.renaming-index == i && !root.name-pending : RowIcon {
                                             icon: @image-url("../assets/icons/check.svg");
                                             a11y: @tr("Save name");
-                                            clicked => { root.rename-confirmed(i); }
+                                            clicked => { root.rename-confirmed(i, row.id, root.rename-text); }
                                         }
                                         if root.renaming-index == i : RowIcon {
                                             icon: @image-url("../assets/icons/x.svg");
@@ -442,12 +442,12 @@ export component ArchiveWindow inherits Window {
                                         if root.renaming-index < 0 : RowIcon {
                                             icon: @image-url("../assets/icons/pencil.svg");
                                             a11y: @tr("Rename session");
-                                            clicked => { root.rename-requested(i, row.name); }
+                                            clicked => { root.rename-requested(i, row.id); }
                                         }
                                         if root.renaming-index < 0 : RowIcon {
                                             icon: @image-url("../assets/icons/ai.svg");
                                             a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
-                                            clicked => { root.regen-name-requested(i); }
+                                            clicked => { root.regen-name-requested(i, row.id, root.name-via-ninitux); }
                                         }
                                         Rectangle { width: Metrics.space-sm; }
                                         RowIcon {

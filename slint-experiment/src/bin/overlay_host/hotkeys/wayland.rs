@@ -272,6 +272,9 @@ mod tests {
         assert_eq!(occupied.len(), 1);
         assert!(occupied[0].1.ends_with("-f1"));
         assert!(!keys.iter().any(|(_, cmd)| cmd.ends_with("-pause")));
+        let pause = rows.iter().find(|r| r.action.command == "pause").unwrap();
+        assert_eq!(super::super::help_label(pause, true), "Недоступно");
+        assert_eq!(super::super::help_label(pause, false), "Unavailable");
     }
 
     #[test]

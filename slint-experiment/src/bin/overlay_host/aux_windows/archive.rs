@@ -447,12 +447,12 @@ pub(in super::super) fn open_archive(
                         p,
                         &cfg_c,
                         "There is not enough saved data to build a summary.",
-                        "Недостаточно данных для сводки.",
+                        "Недостаточно данных для конспекта.",
                     );
                     return;
                 };
                 p.set_retranscribe_status(SharedString::from(if ru {
-                    "Составление сводки…"
+                    "Составляю конспект…"
                 } else {
                     "Building summary…"
                 }));
@@ -525,7 +525,7 @@ pub(in super::super) fn open_archive(
                     if let Some(transcript) = saved {
                         on_progress(overlay_backend::re_transcribe::Progress::Step(
                             if ru {
-                                "Аудио неполное. Составляю сводку по сохранённому тексту…"
+                                "Аудио неполное. Составляю конспект по сохранённому тексту…"
                             } else {
                                 "Audio incomplete. Using the saved transcript…"
                             }
@@ -546,7 +546,7 @@ pub(in super::super) fn open_archive(
                         };
                         let _ = events_err.spawn_tile_full(
                             overlay_backend::events::TileSpec {
-                                question: if ru { "Сводка по записи" } else { "Recording summary" }.into(),
+                                question: if ru { "Конспект по записи" } else { "Recording summary" }.into(),
                                 answer: answer.into(),
                                 source: "summary".into(),
                                 is_translation: false,
@@ -635,7 +635,7 @@ pub(in super::super) fn open_archive(
                         &p,
                         &cfg_c,
                         "The saved summary is empty. Build it again from the session row.",
-                        "Сохранённая сводка пуста. Сформируйте её заново из строки сессии.",
+                        "Сохранённый конспект пуст. Создайте его заново в архиве.",
                     );
                 }
             }
@@ -837,7 +837,7 @@ fn show_notice(
 }
 
 fn summary_tile_title(title: &str, ui_is_ru: bool) -> String {
-    format!("{} · {title}", if ui_is_ru { "Сводка" } else { "Summary" })
+    format!("{} · {title}", if ui_is_ru { "Конспект" } else { "Summary" })
 }
 
 /// Turn a free-text archive query into a safe FTS5 MATCH expression: split on
@@ -1177,7 +1177,7 @@ mod tests {
     #[test]
     fn summary_tile_title_follows_ui_language() {
         assert_eq!(summary_tile_title("Meeting", false), "Summary · Meeting");
-        assert_eq!(summary_tile_title("Встреча", true), "Сводка · Встреча");
+        assert_eq!(summary_tile_title("Встреча", true), "Конспект · Встреча");
     }
 
     #[test]

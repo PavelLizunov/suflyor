@@ -809,6 +809,18 @@
               "type": {
                 "prim": "int"
               }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "bool"
+              }
             }
           ],
           "ret": {
@@ -827,6 +839,18 @@
               "name": "",
               "type": {
                 "prim": "int"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
+              }
+            },
+            {
+              "name": "",
+              "type": {
+                "prim": "string"
               }
             }
           ],

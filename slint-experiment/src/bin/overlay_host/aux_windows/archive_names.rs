@@ -35,6 +35,12 @@ fn endpoint(cfg: &Config, displayed_ninitux: bool) -> Result<AiEndpoint, Unavail
     Ok(ep)
 }
 
+// Search can reorder the rows before a click from a remote view arrives.
+// Bind both the request and confirmation to what the user actually saw.
+pub(super) fn displayed(win: &ArchiveWindow, idx: i32, sid: &str) -> Option<ArchiveRow> {
+    archive_row_at(&win.get_results(), idx).filter(|row| !sid.is_empty() && row.id.as_str() == sid)
+}
+
 #[derive(Default)]
 struct Pending(Mutex<Option<AbortHandle>>);
 impl Pending {
@@ -63,12 +69,12 @@ pub(super) fn wire(
     let pending = Arc::new(Pending::default());
     {
         let weak = win.as_weak();
-        win.on_rename_requested(move |idx, _| {
+        win.on_rename_requested(move |idx, shown| {
             let Some(p) = weak.upgrade() else { return };
             if p.get_renaming_index() >= 0 || p.get_storage_open() {
                 return;
             }
-            let Some(row) = archive_row_at(&p.get_results(), idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             p.set_notice(SharedString::default());
@@ -92,8 +98,11 @@ pub(super) fn wire(
         let weak = win.as_weak();
         let cfg = cfg.clone();
         let store = store.clone();
-        win.on_rename_confirmed(move |idx| {
+        win.on_rename_confirmed(move |idx, shown, text| {
             let Some(p) = weak.upgrade() else { return };
+            if displayed(&p, idx, &shown).is_none() || p.get_rename_text() != text {
+                return;
+            }
             submit_rename(
                 &p,
                 &cfg,
@@ -105,15 +114,15 @@ pub(super) fn wire(
     }
 
     let weak = win.as_weak();
-    win.on_regen_name_requested(move |idx| {
+    win.on_regen_name_requested(move |idx, shown, via_ninitux| {
         let Some(p) = weak.upgrade() else { return };
         if p.get_renaming_index() >= 0 || p.get_storage_open() {
             return;
         }
-        let Some(row) = archive_row_at(&p.get_results(), idx) else { return };
+        let Some(row) = displayed(&p, idx, &shown) else { return };
         let sid = row.id.to_string();
         p.set_notice(SharedString::default());
-        if sid.is_empty() || !actions::current(&store, &p.get_query(), idx, &sid) {
+        if !actions::current(&store, &p.get_query(), idx, &sid) {
             p.invoke_query_changed(p.get_query());
             return;
         }
@@ -129,7 +138,11 @@ pub(super) fn wire(
                 "Стенограммы нет. Нажмите карандаш и введите название.");
             return;
         }
-        let route = endpoint(&cfg.read(), p.get_name_via_ninitux());
+        let route = if via_ninitux == p.get_name_via_ninitux() {
+            endpoint(&cfg.read(), via_ninitux)
+        } else {
+            Err(Unavailable::Changed)
+        };
         let ep = match route {
             Ok(ep) => ep,
             Err(reason) => {
@@ -161,7 +174,7 @@ pub(super) fn wire(
                 }
                 p.set_name_pending(false);
                 if p.get_renaming_index() != idx || p.get_storage_open()
-                    || archive_row_at(&p.get_results(), idx).is_none_or(|row| row.id.as_str() != sid)
+                    || displayed(&p, idx, &sid).is_none()
                     || !actions::current(&store, &p.get_query(), idx, &sid)
                 {
                     p.invoke_rename_cancelled();

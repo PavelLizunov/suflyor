@@ -8,6 +8,18 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-233 Help advertises inactive shortcuts   Severity: P2   Status: Candidate
+
+At 5569adc8 the editor shows a conflict, but Help still displays the same
+combination twice when an existing binding occupies the new pause shortcut.
+
+### D-232 A delayed archive click can refer to a different row   Severity: P1   Status: Candidate
+
+At 5569adc8 a remote click contains only an index. A search can replace
+the results before the title request arrives. Validate the displayed
+session id and provider before requesting a title and the id and text
+before saving it. Missing or stale click data must have no effect.
+
 ### D-231 Archive cannot suggest a title with Ninitux selected   Severity: **P1**   Status: Candidate
 
 At `7611e1af` the manual title action rejects the configured Ninitux route

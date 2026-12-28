@@ -357,6 +357,16 @@ pub(super) mod tests {
         assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "A");
         assert_eq!(w.get_summary().as_str(), "2");
         assert!(!current(&store, "bet", 0, "A"));
+        assert!(names::displayed(&w, 0, "A").is_some());
+        // The Omarchy view may still be displaying A when a search has
+        // already put B at the same index in the host model.
+        w.set_query("bet".into());
+        w.invoke_query_changed(w.get_query());
+        assert!(names::displayed(&w, 0, "A").is_none());
+        assert!(names::displayed(&w, 0, "").is_none());
+        assert!(names::displayed(&w, 0, "B").is_some());
+        w.set_query("alp".into());
+        w.invoke_query_changed(w.get_query());
 
         // The first click after a local -> cloud change only shows a warning.
         assert!(audio_route_ready(&w, true, false));

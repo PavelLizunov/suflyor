@@ -161,13 +161,13 @@ msgid "Delete session?"
 msgstr "Удалить сессию?"
 
 msgid "Irreversible — transcript, audio and summary are erased."
-msgstr "Безвозвратно — стенограмма, аудио и сводка будут стёрты."
+msgstr "Стенограмма, запись и конспект будут удалены безвозвратно."
 
 msgid "Recreate summary?"
-msgstr "Пересоздать сводку?"
+msgstr "Пересоздать конспект?"
 
 msgid "A summary already exists — recreate it?"
-msgstr "Сводка уже есть — пересоздать?"
+msgstr "Новый конспект заменит сохранённый."
 
 msgid "Recreate"
 msgstr "Пересоздать"
@@ -2095,8 +2095,8 @@ msgstr "Проверить модель скриншотов"
 msgid "Search transcripts and AI answers…"
 msgstr "Поиск по стенограммам и ответам AI…"
 
-msgid "Generate sends the saved audio of a session to cloud speech recognition."
-msgstr "«Сформировать» отправляет сохранённое аудио сессии в облачное распознавание речи."
+msgid "Creating a summary sends saved audio to cloud speech recognition."
+msgstr "При создании конспекта сохранённая запись отправляется в облако для распознавания."
 
 msgid "Suflyor — screenshot"
 msgstr "Суфлёр — скриншот"

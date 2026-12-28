@@ -851,9 +851,9 @@ struct ArchiveWindowCallbacks {
     drag_start_requested: Handler<dyn FnMut() -> ()>,
     play_recording_requested: Handler<dyn FnMut(i32) -> ()>,
     query_changed: Handler<dyn FnMut(slint::SharedString) -> ()>,
-    regen_name_requested: Handler<dyn FnMut(i32) -> ()>,
+    regen_name_requested: Handler<dyn FnMut(i32, slint::SharedString, bool) -> ()>,
     rename_cancelled: Handler<dyn FnMut() -> ()>,
-    rename_confirmed: Handler<dyn FnMut(i32) -> ()>,
+    rename_confirmed: Handler<dyn FnMut(i32, slint::SharedString, slint::SharedString) -> ()>,
     rename_requested: Handler<dyn FnMut(i32, slint::SharedString) -> ()>,
     result_activated: Handler<dyn FnMut(i32) -> ()>,
     resummary_cancelled: Handler<dyn FnMut() -> ()>,
@@ -1186,18 +1186,28 @@ impl ArchiveWindow {
             .send_invoke("query-changed", vec![arg0.to_json()]);
         Default::default()
     }
-    pub fn on_regen_name_requested(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_regen_name_requested(
+        &self,
+        f: impl FnMut(i32, slint::SharedString, bool) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString, bool) -> ()>> =
+            Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().regen_name_requested = Handler(Some(f));
     }
-    pub fn invoke_regen_name_requested(&self, arg0: i32) -> () {
+    pub fn invoke_regen_name_requested(
+        &self,
+        arg0: i32,
+        arg1: slint::SharedString,
+        arg2: bool,
+    ) -> () {
         let handler = self.0.callbacks.borrow().regen_name_requested.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("regen-name-requested", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "regen-name-requested",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
         Default::default()
     }
     pub fn on_rename_cancelled(&self, f: impl FnMut() -> () + 'static) {
@@ -1212,18 +1222,28 @@ impl ArchiveWindow {
         self.0.base.send_invoke("rename-cancelled", vec![]);
         Default::default()
     }
-    pub fn on_rename_confirmed(&self, f: impl FnMut(i32) -> () + 'static) {
-        let f: Rc<RefCell<dyn FnMut(i32) -> ()>> = Rc::new(RefCell::new(f));
+    pub fn on_rename_confirmed(
+        &self,
+        f: impl FnMut(i32, slint::SharedString, slint::SharedString) -> () + 'static,
+    ) {
+        let f: Rc<RefCell<dyn FnMut(i32, slint::SharedString, slint::SharedString) -> ()>> =
+            Rc::new(RefCell::new(f));
         self.0.callbacks.borrow_mut().rename_confirmed = Handler(Some(f));
     }
-    pub fn invoke_rename_confirmed(&self, arg0: i32) -> () {
+    pub fn invoke_rename_confirmed(
+        &self,
+        arg0: i32,
+        arg1: slint::SharedString,
+        arg2: slint::SharedString,
+    ) -> () {
         let handler = self.0.callbacks.borrow().rename_confirmed.clone();
         if handler.is_set() {
-            return handler.call(|f| f(arg0)).unwrap_or_default();
+            return handler.call(|f| f(arg0, arg1, arg2)).unwrap_or_default();
         }
-        self.0
-            .base
-            .send_invoke("rename-confirmed", vec![arg0.to_json()]);
+        self.0.base.send_invoke(
+            "rename-confirmed",
+            vec![arg0.to_json(), arg1.to_json(), arg2.to_json()],
+        );
         Default::default()
     }
     pub fn on_rename_requested(&self, f: impl FnMut(i32, slint::SharedString) -> () + 'static) {
@@ -1571,11 +1591,17 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "regen-name-requested" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1, a2) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <bool>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
                 let handler = self.callbacks.borrow().regen_name_requested.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1, a2))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }
@@ -1587,11 +1613,17 @@ impl RemoteObject for ArchiveWindowInner {
                     .unwrap_or(Value::Null))
             }
             "rename-confirmed" => {
-                let (a0,) = (<i32>::from_json(args.get(0).unwrap_or(&Value::Null))
-                    .ok_or("bad argument 0")?,);
+                let (a0, a1, a2) = (
+                    <i32>::from_json(args.get(0).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 0")?,
+                    <slint::SharedString>::from_json(args.get(1).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 1")?,
+                    <slint::SharedString>::from_json(args.get(2).unwrap_or(&Value::Null))
+                        .ok_or("bad argument 2")?,
+                );
                 let handler = self.callbacks.borrow().rename_confirmed.clone();
                 Ok(handler
-                    .call(|f| f(a0))
+                    .call(|f| f(a0, a1, a2))
                     .map(|v| v.to_json())
                     .unwrap_or(Value::Null))
             }

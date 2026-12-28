@@ -52,6 +52,16 @@ impl Registration for Platform {
     }
 }
 
+fn help_label(row: &Binding, ru: bool) -> String {
+    if row.active {
+        row.chord.label()
+    } else if ru {
+        "Недоступно".into()
+    } else {
+        "Unavailable".into()
+    }
+}
+
 impl Registry {
     fn install(&mut self) {
         let Some(os) = self.os.as_ref() else { return };
@@ -80,6 +90,16 @@ impl Registry {
         ))
     }
 
+    fn help_labels(&self) -> ModelRc<SharedString> {
+        let ru = self.config.read().ui_is_ru();
+        ModelRc::new(VecModel::from(
+            self.rows
+                .iter()
+                .map(|row| SharedString::from(help_label(row, ru)))
+                .collect::<Vec<_>>(),
+        ))
+    }
+
     fn settings(&self) -> Option<SettingsWindow> {
         self.settings.as_ref()?.upgrade()
     }
@@ -104,7 +124,7 @@ fn refresh() {
             super::diagnostics::populate_hotkey_status(&win, reg.config.read().ui_is_ru());
         }
         if let Some(win) = reg.help.as_ref().and_then(slint::Weak::upgrade) {
-            win.set_shortcut_labels(reg.labels());
+            win.set_shortcut_labels(reg.help_labels());
         }
     });
 }
@@ -113,7 +133,7 @@ pub(crate) fn attach_help(win: &HelpWindow) {
     REGISTRY.with_borrow_mut(|slot| {
         if let Some(reg) = slot {
             reg.help = Some(win.as_weak());
-            win.set_shortcut_labels(reg.labels());
+            win.set_shortcut_labels(reg.help_labels());
         }
     });
 }
