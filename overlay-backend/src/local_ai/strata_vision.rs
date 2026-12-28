@@ -299,11 +299,6 @@ mod tests {
             updated["vision"]["model"],
             t.model.to_string_lossy().as_ref()
         );
-        assert!(!updated["args"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|a| a == "--vram-reserve-mib"));
         let mut expected = t.json["args"].as_array().unwrap().clone();
         expected.push(serde_json::json!("--vision"));
         assert_eq!(updated["args"], serde_json::Value::Array(expected));

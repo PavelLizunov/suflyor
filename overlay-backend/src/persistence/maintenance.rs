@@ -558,7 +558,6 @@ mod tests {
         assert!(health.issues.is_empty());
         // A backup was written and exists on disk.
         let bp = health.backup_path.expect("backup path recorded");
-        assert!(Path::new(&bp).exists(), "backup file exists at {bp}");
         assert_eq!(count_of(Path::new(&bp), "notes"), 3);
         #[cfg(unix)]
         {
@@ -720,35 +719,20 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let backups = tmp.path().join("backups");
         std::fs::create_dir_all(&backups).unwrap();
-        // 8 backup files with strictly increasing millis-stamped names.
+        let snapshot =
+            |i: u64| backups.join(format!("catalog-{}.sqlite", 1_000_000_000_000u64 + i));
         for i in 0..8 {
-            let f = backups.join(format!("catalog-{:013}.sqlite", 1_000_000_000_000u64 + i));
-            std::fs::write(&f, b"x").unwrap();
+            std::fs::write(snapshot(i), b"x").unwrap();
         }
-        // A non-backup file must be left untouched by pruning.
-        let keeper = backups.join("catalog.sqlite");
-        std::fs::write(&keeper, b"live").unwrap();
+        let live = backups.join("catalog.sqlite");
+        std::fs::write(&live, b"live").unwrap();
 
         // A clock rollback can give the current snapshot the oldest stamp.
-        let current = backups.join("catalog-1000000000000.sqlite");
-        prune_backups(&backups, 5, Some(&current));
-
-        let remaining: Vec<String> = std::fs::read_dir(&backups)
-            .unwrap()
-            .filter_map(std::result::Result::ok)
-            .map(|e| e.path())
-            .filter(|p| is_backup_file(p))
-            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .collect();
-        assert_eq!(remaining.len(), 5, "current + newest four: {remaining:?}");
-        assert!(current.exists());
-        assert!(remaining.iter().any(|n| n.contains("1000000000007")));
-        assert!(!remaining.iter().any(|n| n.contains("1000000000003")));
-        // The live DB (not a catalog-<digits> file) survived.
-        assert!(
-            keeper.exists(),
-            "prune must never touch the live catalog.sqlite"
-        );
+        prune_backups(&backups, 5, Some(&snapshot(0)));
+        for i in 0..8 {
+            assert_eq!(snapshot(i).exists(), i == 0 || i >= 4, "snapshot {i}");
+        }
+        assert_eq!(std::fs::read(live).unwrap(), b"live");
     }
 
     /// Seed a DB with the two memory tables (3 candidates + 2 items, all
@@ -760,23 +744,13 @@ mod tests {
             "CREATE TABLE sessions (id INTEGER PRIMARY KEY, title TEXT);
              CREATE TABLE memory_candidates (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, text TEXT, status TEXT NOT NULL DEFAULT 'pending');
              CREATE TABLE memory_items (id INTEGER PRIMARY KEY, profile_id TEXT NOT NULL, text TEXT);
-             INSERT INTO sessions (title) VALUES ('a meeting');",
+             INSERT INTO sessions (title) VALUES ('a meeting');
+             INSERT INTO memory_candidates (profile_id, text) VALUES
+               ('default', 'q1'), ('default', 'q2'), ('default', 'q3');
+             INSERT INTO memory_items (profile_id, text) VALUES
+               ('default', 'fact1'), ('default', 'fact2');",
         )
         .unwrap();
-        for t in ["q1", "q2", "q3"] {
-            conn.execute(
-                "INSERT INTO memory_candidates (profile_id, text) VALUES ('default', ?1)",
-                params![t],
-            )
-            .unwrap();
-        }
-        for t in ["fact1", "fact2"] {
-            conn.execute(
-                "INSERT INTO memory_items (profile_id, text) VALUES ('default', ?1)",
-                params![t],
-            )
-            .unwrap();
-        }
     }
 
     fn count_of(path: &Path, table: &str) -> i64 {
@@ -786,23 +760,21 @@ mod tests {
     }
 
     #[test]
-    fn clear_candidates_clears_only_the_queue_and_backs_up() {
-        let tmp = catalog_fixture_dir();
-        let db = tmp.path().join("catalog.sqlite");
-        let backups = tmp.path().join("backups");
-        seed_memory_db(&db);
-
-        let res = clear_table_at(&db, &backups, "memory_candidates").unwrap();
-
-        assert_eq!(res.cleared, 3, "all 3 pending candidates removed");
-        assert_eq!(
-            count_of(Path::new(&res.backup_path), "memory_candidates"),
-            3
-        );
-        assert_eq!(count_of(&db, "memory_candidates"), 0, "queue emptied");
-        // The OTHER tables are untouched — proves only the queue was cleared.
-        assert_eq!(count_of(&db, "memory_items"), 2, "curated items untouched");
-        assert_eq!(count_of(&db, "sessions"), 1, "sessions untouched");
+    fn clear_backs_up_and_empties_only_the_requested_memory_table() {
+        for (table, rows, other, untouched) in [
+            ("memory_candidates", 3, "memory_items", 2),
+            ("memory_items", 2, "memory_candidates", 3),
+        ] {
+            let tmp = catalog_fixture_dir();
+            let db = tmp.path().join("catalog.sqlite");
+            seed_memory_db(&db);
+            let res = clear_table_at(&db, &tmp.path().join("backups"), table).unwrap();
+            assert_eq!(res.cleared, rows, "{table}");
+            assert_eq!(count_of(Path::new(&res.backup_path), table), rows as i64);
+            assert_eq!(count_of(&db, table), 0, "{table}");
+            assert_eq!(count_of(&db, other), untouched, "{other}");
+            assert_eq!(count_of(&db, "sessions"), 1);
+        }
     }
 
     #[test]
@@ -925,22 +897,6 @@ mod tests {
 
         std::fs::remove_dir(invalid).unwrap();
         assert_eq!(count_of(&db, "memory_candidates"), 3);
-    }
-
-    #[test]
-    fn clear_items_clears_only_curated_memory() {
-        let tmp = catalog_fixture_dir();
-        let db = tmp.path().join("catalog.sqlite");
-        let backups = tmp.path().join("backups");
-        seed_memory_db(&db);
-
-        let res = clear_table_at(&db, &backups, "memory_items").unwrap();
-
-        assert_eq!(res.cleared, 2, "both curated items removed");
-        assert_eq!(count_of(Path::new(&res.backup_path), "memory_items"), 2);
-        assert_eq!(count_of(&db, "memory_items"), 0, "items emptied");
-        assert_eq!(count_of(&db, "memory_candidates"), 3, "queue untouched");
-        assert_eq!(count_of(&db, "sessions"), 1, "sessions untouched");
     }
 
     #[test]

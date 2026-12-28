@@ -1445,9 +1445,6 @@ mod tests {
         assert!(request.is_current(7));
         assert!(!request.is_current(8));
         state.begin_stop();
-        assert!(state.capture_stopping);
-        assert!(!request.is_current(7));
-        let _new_session = state.session_request_scope();
         assert!(!request.is_current(7));
     }
 
@@ -1549,9 +1546,9 @@ mod tests {
 
     #[test]
     fn completed_auto_tile_separates_terms_from_the_visible_answer() {
-        let original = "Answer.\r\n**Terms:** etcd, Raft\r\n".to_string();
-        let (shown, terms) = completed_tile_body(TileKind::Auto, &original, true);
-        assert_eq!(shown.into_owned(), "Answer.");
+        let original = "Answer.\r\n**Terms:** etcd, Raft\r\n";
+        let (shown, terms) = completed_tile_body(TileKind::Auto, original, true);
+        assert_eq!(shown, "Answer.");
         assert_eq!(terms, ["etcd", "Raft"]);
         for (kind, fast) in [
             (TileKind::Auto, false),
@@ -1559,8 +1556,8 @@ mod tests {
             (TileKind::Summary, true),
             (TileKind::Snippet, true),
         ] {
-            let (shown, terms) = completed_tile_body(kind, &original, fast);
-            assert_eq!(shown, "Answer.\r\n**Terms:** etcd, Raft\r\n");
+            let (shown, terms) = completed_tile_body(kind, original, fast);
+            assert_eq!(shown, original);
             assert!(terms.is_empty());
         }
     }

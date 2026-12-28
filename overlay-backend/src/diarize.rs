@@ -739,7 +739,6 @@ mod tests {
         // Unknown / path-carrying chain → generic line, no filesystem leak.
         let g = friendly_error("open C:\\Users\\bob\\recordings\\x\\system.wav: not found");
         assert_eq!(g, "Не удалось определить говорящих.");
-        assert!(!g.contains("bob"));
         assert_eq!(
             friendly_error_localized("failed to read /private/test", false),
             "Could not detect speakers."

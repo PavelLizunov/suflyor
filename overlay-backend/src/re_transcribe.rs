@@ -519,13 +519,9 @@ mod tests {
     fn load_wav_round_trips_recorder_format() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("mic.wav");
-        crate::session_audio::write_test_wav(
-            &path,
-            [100, -100, 200, -200, 32767, -32768],
-            recorder::SAMPLE_RATE,
-        );
-        let pcm = load_wav_pcm(&path).unwrap();
-        assert_eq!(pcm, vec![100, -100, 200, -200, 32767, -32768]);
+        let samples = [100, -100, 200, -200, i16::MAX, i16::MIN];
+        crate::session_audio::write_test_wav(&path, samples, recorder::SAMPLE_RATE);
+        assert_eq!(load_wav_pcm(&path).unwrap(), samples);
     }
 
     #[test]

@@ -787,9 +787,6 @@ mod tests {
             "the next write starts at the second stereo frame"
         );
         // Empty clip → silence, no panic / no div-by-zero.
-        let mut c2 = 0_usize;
-        let z = clip_frames_to_bytes(&[], &mut c2, 2);
-        assert_eq!(z.len(), 16);
-        assert!(z.iter().all(|&x| x == 0));
+        assert_eq!(clip_frames_to_bytes(&[], &mut 0, 2), [0; 16]);
     }
 }

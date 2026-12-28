@@ -196,11 +196,8 @@ mod tests {
     #[test]
     fn selected_result_opens_the_body_from_its_source() {
         let rows = kb_to_palette_results(&kb::search("helm", 2));
-        assert_eq!(rows.len(), 2);
-        for (source, content) in [
-            ("glossary", "Package manager"),
-            ("commands", "helm upgrade"),
-        ] {
+        // Both phrases are outside the first-line preview.
+        for (source, content) in [("glossary", "templated set"), ("commands", "helm upgrade")] {
             assert!(rows
                 .iter()
                 .any(|row| row.source.as_str() == source && row.full_body().contains(content)));

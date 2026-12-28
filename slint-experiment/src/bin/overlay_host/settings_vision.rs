@@ -686,8 +686,12 @@ mod tests {
         ] {
             let en = super::diar_progress(Some(&event), false);
             let ru = super::diar_progress(Some(&event), true);
+            assert!(!en.is_empty());
             assert!(!en.chars().any(|ch| ('А'..='я').contains(&ch)));
             assert!(ru.chars().any(|ch| ('А'..='я').contains(&ch)));
+            let failed = matches!(event, ModelFailed(_));
+            assert_eq!(en.starts_with("Could not install"), failed);
+            assert_eq!(ru.starts_with("Ошибка установки"), failed);
         }
         assert!(super::diar_install_failed(true).contains("Не удалось"));
         assert!(super::diar_install_failed(false).contains("Could not install"));

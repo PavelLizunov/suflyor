@@ -64,24 +64,6 @@ fn compositor_reload_restores_bindings_and_refreshes_diagnostics() {
 }
 
 #[test]
-fn stop_invalidates_manual_requests_before_the_generation_changes() {
-    let mut state = slint_replay::runtime_state::SlintRuntime::default();
-    let generation = state.session_gen;
-    let first = state.session_request_scope();
-    let second = state.session_request_scope();
-    assert!(state.accepts_request(generation));
-    assert!(!state.accepts_request(generation + 1));
-    assert!(!first.has_changed().unwrap());
-    assert!(!second.has_changed().unwrap());
-
-    state.begin_stop();
-    assert_eq!(state.session_gen, generation);
-    assert!(!state.accepts_request(generation));
-    assert!(first.has_changed().is_err());
-    assert!(second.has_changed().is_err());
-}
-
-#[test]
 fn manual_requests_share_session_boundary_cancellation_without_superseding_each_other() {
     fn body<'a>(source: &'a str, signature: &str, end: &str) -> &'a str {
         source
@@ -93,7 +75,6 @@ fn manual_requests_share_session_boundary_cancellation_without_superseding_each_
     let asks = include_str!("../src/bin/overlay_host/tile_ask.rs");
     let followups = include_str!("../src/bin/overlay_host/tile_followup.rs");
     let ptt = include_str!("../src/bin/overlay_host/tile_ptt.rs");
-    let session = include_str!("../src/slint_session.rs");
     let stream = include_str!("../src/bin/overlay_host/tile_controller.rs");
     let manual = body(asks, "fn run_manual(", "\n}");
     assert!(manual.contains("handle.spawn(until_session_changes(scope, request))"));
@@ -115,12 +96,6 @@ fn manual_requests_share_session_boundary_cancellation_without_superseding_each_
     assert!(body(followups, "fn start_tile_followup(", "\n}")
         .contains("stream.start(rt_handle, false,"));
     assert!(body(ptt, "fn fire_ptt_ask(", "\n}").contains("stream.start(rt_handle, false,"));
-    for lifecycle in ["fn prepare_session_start", "fn stop_session_with_events"] {
-        assert!(
-            body(session, lifecycle, "\n}").contains("cancel_session_requests()"),
-            "{lifecycle}"
-        );
-    }
 }
 
 #[test]

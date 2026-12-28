@@ -23,6 +23,9 @@ class NativeGateTests(unittest.TestCase):
         shutil.copyfile(GATE, self.root / "scripts" / GATE.name)
         self.stage(KNOWLEDGE / "glossary.md")
         self.git("add", "scripts")
+        self.commit_fixture()
+
+    def commit_fixture(self):
         self.git("-c", "user.name=Gate", "-c", "user.email=gate@example.invalid",
                  "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
 
@@ -83,6 +86,7 @@ class NativeGateTests(unittest.TestCase):
     def test_selected_tests_build_once_before_directml(self):
         for path, units in [("ui/example.slint", False), ("build.rs", True), ("src/lib.rs", True)]:
             with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", "HEAD")
                 self.stage("slint-experiment/" + path)
                 fmt, check, build, stage, run = self.trace_checks(GATE.name, ("1", "2") if units else None)
                 self.assertTrue(fmt.startswith("fmt ") and check.startswith("check "))
@@ -128,22 +132,16 @@ class NativeGateTests(unittest.TestCase):
         self.stage("overlay-backend/src/lib.rs")
         self.assertIn("tier=targeted files=2 crates=overlay-backend", self.gate("commit", "-ListOnly"))
 
-    def test_missing_manual_base_uses_head_and_includes_untracked_changes(self):
-        self.stage("README.md")
-        path = self.root / "slint-experiment/ui/example.slint"
-        path.parent.mkdir(parents=True)
-        path.touch()
-        result = self.gate("manual", "-ListOnly", "-Base", "missing")
-        self.assertIn("tier=targeted files=2 crates=slint-experiment", result)
-
-    def test_utf8_paths_in_staged_and_untracked_changes(self):
+    def test_manual_base_includes_staged_and_untracked_utf8_paths(self):
         self.stage("overlay-backend/src/словарь.rs")
         self.assertIn("crates=overlay-backend", self.gate("commit", "-ListOnly"))
         path = self.root / "slint-experiment/ui/окно.slint"
         path.parent.mkdir(parents=True)
         path.touch()
-        result = self.gate("manual", "-ListOnly", "-Base", "HEAD")
-        self.assertIn("files=2 crates=overlay-backend,slint-experiment", result)
+        for base in ("HEAD", "missing"):
+            with self.subTest(base=base):
+                result = self.gate("manual", "-ListOnly", "-Base", base)
+                self.assertIn("tier=targeted files=2 crates=overlay-backend,slint-experiment", result)
 
     def test_explicit_full_includes_empty_diff(self):
         self.assertIn("tier=full files=0", self.gate("push", "-ListOnly", "-Base", "HEAD", "-Full"))
@@ -164,8 +162,7 @@ class NativeGateTests(unittest.TestCase):
     def test_push_from_remote_tip_includes_the_whole_range(self):
         for path in ["overlay-backend/src/lib.rs", "README.md"]:
             self.stage(path)
-            self.git("-c", "user.name=Gate", "-c", "user.email=gate@example.invalid",
-                     "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+            self.commit_fixture()
         tip = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
         result = self.gate("push", "-ListOnly", "-Base", "HEAD~2", "-PushTip", tip)
         self.assertIn("files=2 crates=overlay-backend", result)

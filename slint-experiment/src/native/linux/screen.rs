@@ -440,17 +440,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn capture_commands_recognize_timeout_and_killed_process_groups() {
-        use std::process::ExitStatus;
-        for raw in [124 << 8, 137 << 8, 9] {
-            assert!(timed_out(ExitStatus::from_raw(raw)));
-        }
-        for raw in [0, 1 << 8, 9 << 8, 127 << 8, 15] {
-            assert!(!timed_out(ExitStatus::from_raw(raw)));
-        }
-    }
-
-    #[test]
     fn slurp_status_distinguishes_cancellation_from_failures() {
         let output = |code, stdout: &[u8], stderr: &[u8]| Output {
             status: std::process::ExitStatus::from_raw(code << 8),
@@ -480,21 +469,22 @@ mod tests {
             check_slurp_status(&output(126, b"", b"permission denied")),
             Err(RegionSelectionError::SlurpFailed)
         );
-        for code in [124, 137] {
-            assert_eq!(
-                check_slurp_status(&output(code, b"", b"")),
-                Err(RegionSelectionError::TimedOut)
-            );
+        // SIGKILL is a timeout, whereas exit code 9 and SIGTERM are ordinary failures.
+        use RegionSelectionError::{SlurpFailed, TimedOut};
+        for (raw, error) in [
+            (124 << 8, TimedOut),
+            (137 << 8, TimedOut),
+            (9, TimedOut),
+            (9 << 8, SlurpFailed),
+            (15, SlurpFailed),
+        ] {
+            let result = Output {
+                status: std::process::ExitStatus::from_raw(raw),
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            assert_eq!(check_slurp_status(&result), Err(error));
         }
-        let killed = Output {
-            status: std::process::ExitStatus::from_raw(9),
-            stdout: Vec::new(),
-            stderr: Vec::new(),
-        };
-        assert_eq!(
-            check_slurp_status(&killed),
-            Err(RegionSelectionError::TimedOut)
-        );
     }
 
     #[test]

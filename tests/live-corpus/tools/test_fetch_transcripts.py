@@ -108,7 +108,8 @@ class ImportTests(unittest.TestCase):
         source.write_text(SRT, encoding="utf-8")
         args = ("--from-file", source, "--video-id", "test-1")
         self.run_cli(*args)
-        originals = {p: p.read_bytes() for p in self.output.rglob("*") if p.is_file()}
+        case = self.output / "test-1"
+        originals = {p: p.read_bytes() for p in (self.manifest, case / "transcript.txt", case / "transcript.json")}
         source.write_text(SRT.replace("sample", "different"), encoding="utf-8")
         self.run_cli(*args, success=False)
         for path, expected in originals.items():

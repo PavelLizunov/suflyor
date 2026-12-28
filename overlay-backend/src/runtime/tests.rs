@@ -16,13 +16,19 @@ fn hermetic_empty_config() -> crate::config::SharedConfig {
         assert!(!endpoint.is_local);
         assert_eq!(endpoint.protocol, ai::AiProtocol::OpenAiCompatible);
     }
-    Arc::new(parking_lot::RwLock::new(cfg))
+    crate::config::shared_from(cfg)
 }
 
 #[derive(Default)]
 struct CapturedTile {
     tile: Mutex<Option<TileSpec>>,
     cap_blocking: Mutex<Option<bool>>,
+}
+
+impl CapturedTile {
+    fn take_tile(&self) -> TileSpec {
+        self.tile.lock().unwrap().take().expect("expected a tile")
+    }
 }
 
 impl RuntimeEvents for CapturedTile {
@@ -50,7 +56,7 @@ async fn debrief_failure_shows_a_generic_notice() {
     let captured = Arc::new(CapturedTile::default());
     let transcript = vec![line(AudioSource::Mic, "test utterance", 0)];
     run_post_meeting_debrief(captured.clone(), cfg, transcript, String::new()).await;
-    let tile = captured.tile.lock().unwrap().clone().unwrap();
+    let tile = captured.take_tile();
     assert_eq!(tile.source, "debrief");
     assert!(!tile.answer.is_empty());
     assert!(!tile.answer.contains("test utterance"));
@@ -465,7 +471,7 @@ async fn summary_failure_shows_a_generic_notice() {
     let captured = Arc::new(CapturedTile::default());
     // An empty id denotes an ephemeral summary with no disk artifact.
     run_meeting_summary(captured.clone(), cfg, transcript, String::new(), false).await;
-    let tile = captured.tile.lock().unwrap().clone().unwrap();
+    let tile = captured.take_tile();
     assert!(!tile.answer.is_empty());
     assert!(!tile.answer.contains("обсуждаем план"));
 }
@@ -1202,6 +1208,21 @@ async fn ask_stream_loop_p100_remote_journals_zero_cost() {
     );
 }
 
+async fn empty_transcript_notice(cfg: crate::config::SharedConfig) -> TileSpec {
+    let captured = Arc::new(CapturedTile::default());
+    let inputs = ManualSpawnInputs {
+        recent_transcript_labeled: vec![],
+        last_line: None,
+        cost_cap_reason: None,
+        journal: None,
+        health: Arc::new(HealthSignals::default()),
+    };
+    assert!(manual_spawn_tile(captured.clone(), cfg, inputs)
+        .await
+        .is_none());
+    captured.take_tile()
+}
+
 #[tokio::test]
 async fn manual_spawn_empty_notice_follows_ui_not_response_language() {
     for (ui, response, title, body_prefix) in [
@@ -1214,17 +1235,7 @@ async fn manual_spawn_empty_notice_follows_ui_not_response_language() {
             c.ui_language = ui.into();
             c.response_language = response.into();
         }
-        let captured = Arc::new(CapturedTile::default());
-        let sink: Arc<dyn RuntimeEvents> = captured.clone();
-        let inputs = ManualSpawnInputs {
-            recent_transcript_labeled: vec![],
-            last_line: None,
-            cost_cap_reason: None,
-            journal: None,
-            health: Arc::new(HealthSignals::default()),
-        };
-        assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.tile.lock().unwrap().clone().unwrap();
+        let tile = empty_transcript_notice(cfg).await;
         assert_eq!(tile.question, title);
         assert!(
             tile.answer.starts_with(body_prefix),
@@ -1248,17 +1259,7 @@ async fn manual_spawn_deep_lock_precedes_empty_transcript_for_managed_local_only
             c.ai_local_base_url = "http://127.0.0.1:8080/v1".into();
             c.deep_lock = true;
         }
-        let captured = Arc::new(CapturedTile::default());
-        let sink: Arc<dyn RuntimeEvents> = captured.clone();
-        let inputs = ManualSpawnInputs {
-            recent_transcript_labeled: vec![],
-            last_line: None,
-            cost_cap_reason: None,
-            journal: None,
-            health: Arc::new(HealthSignals::default()),
-        };
-        assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.tile.lock().unwrap().clone().unwrap();
+        let tile = empty_transcript_notice(cfg).await;
         assert_eq!(tile.answer, expected);
     }
 
@@ -1278,17 +1279,7 @@ async fn manual_spawn_deep_lock_precedes_empty_transcript_for_managed_local_only
             }
             c.deep_lock = true;
         }
-        let captured = Arc::new(CapturedTile::default());
-        let sink: Arc<dyn RuntimeEvents> = captured.clone();
-        let inputs = ManualSpawnInputs {
-            recent_transcript_labeled: vec![],
-            last_line: None,
-            cost_cap_reason: None,
-            journal: None,
-            health: Arc::new(HealthSignals::default()),
-        };
-        assert!(manual_spawn_tile(sink, cfg, inputs).await.is_none());
-        let tile = captured.tile.lock().unwrap().clone().unwrap();
+        let tile = empty_transcript_notice(cfg).await;
         assert!(
             tile.answer.starts_with("Transcript is empty"),
             "provider={provider}, url={local_url:?}: {:?}",
@@ -1311,7 +1302,7 @@ fn deterministic_summary_and_debrief_chrome_follow_ui_language() {
         }
         let captured = CapturedTile::default();
         spawn_debrief_notice(&captured, &cfg, "body".into());
-        let tile = captured.tile.lock().unwrap().clone().unwrap();
+        let tile = captured.take_tile();
         assert_eq!(tile.question, expected);
     }
 }
@@ -1323,11 +1314,7 @@ async fn manual_spawn_tile_over_budget_warns_but_proceeds() {
     let captured = Arc::new(CapturedTile::default());
     let inputs = ManualSpawnInputs {
         recent_transcript_labeled: vec!["[ПОЛЬЗОВАТЕЛЬ] hello".into()],
-        last_line: Some(TranscriptLine {
-            source: AudioSource::Mic,
-            text: "hello".into(),
-            timestamp_ms: 0,
-        }),
+        last_line: Some(line(AudioSource::Mic, "hello", 0)),
         cost_cap_reason: Some("over budget: $0.50 spent ≥ $0.10".into()),
         journal: Some(journal),
         health: Arc::new(HealthSignals::default()),

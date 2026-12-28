@@ -6,6 +6,7 @@
 //! Mirrors the source-scan approach of `slint-experiment/tests/icon_guard.rs`.
 #![allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
 
+use proc_macro2::{TokenStream, TokenTree};
 use std::fs;
 use std::path::Path;
 
@@ -40,57 +41,26 @@ fn erase(bytes: &mut [u8]) {
 /// In particular a description of creation_flags must never count as a call.
 fn code_only(src: &str) -> String {
     let mut bytes = src.as_bytes().to_vec();
-    let mut i = 0;
-    while i < bytes.len() {
-        let start = i;
-        let tail = &bytes[i..];
-        if tail.starts_with(b"//") {
-            i += tail.iter().position(|&b| b == b'\n').unwrap_or(tail.len());
-        } else if tail.starts_with(b"/*") {
-            let mut depth = 1;
-            i += 2;
-            while i < bytes.len() && depth > 0 {
-                if bytes[i..].starts_with(b"/*") {
-                    depth += 1;
-                    i += 2;
-                } else if bytes[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
-        } else if tail[0] == b'r' && tail.get(1) == Some(&b'#') {
-            let hashes = tail[1..].iter().take_while(|&&b| b == b'#').count();
-            if tail.get(1 + hashes) != Some(&b'"') {
-                i += 1;
+    erase(&mut bytes);
+    let mut streams = vec![src.parse::<TokenStream>().expect("parse Rust source")];
+    while let Some(tokens) = streams.pop() {
+        for token in tokens {
+            let span = token.span().byte_range();
+            let raw = &src.as_bytes()[span.clone()];
+            // Doc comments become synthetic attributes sharing the comment's span.
+            if raw.starts_with(b"//") || raw.starts_with(b"/*") {
                 continue;
             }
-            let end = format!("\"{}", "#".repeat(hashes));
-            i += hashes + 2;
-            i += src[i..]
-                .find(&end)
-                .map_or(bytes.len() - i, |p| p + end.len());
-        } else if tail[0] == b'"' {
-            i += 1;
-            while i < bytes.len() {
-                let byte = bytes[i];
-                i += 1;
-                if byte == b'\\' {
-                    i = (i + 1).min(bytes.len());
-                } else if byte == b'"' {
-                    break;
+            match token {
+                TokenTree::Literal(_) => {}
+                TokenTree::Group(group) => {
+                    bytes[span.start] = raw[0];
+                    bytes[span.end - 1] = raw[raw.len() - 1];
+                    streams.push(group.stream());
                 }
+                _ => bytes[span].copy_from_slice(raw),
             }
-        } else if tail[0] == b'\'' && tail.get(2) == Some(&b'\'') {
-            i += 3;
-        } else if tail.starts_with(b"'\\") && tail.get(3) == Some(&b'\'') {
-            i += 4;
-        } else {
-            i += 1;
-            continue;
         }
-        erase(&mut bytes[start..i]);
     }
     // A test/helper/OS-specific block can be followed by more production code.
     // Skip its own item only, retaining every following function.
@@ -268,7 +238,8 @@ fn comments_strings_and_other_commands_cannot_hide_a_missing_flag() {
 mod tests { fn mock() { Command::new("ignored"); } }
 fn live() {
     let mut cmd = Command::new("first");
-    // cmd.creation_flags(CREATE_NO_WINDOW);
+    /// cmd.creation_flags(CREATE_NO_WINDOW);
+    // no_window(&mut cmd);
     /* nested /* no_window(&mut cmd) */ */
     let _comment = r#"no_window(&mut cmd)"#;
     no_window(&mut another);
@@ -285,23 +256,18 @@ fn hidden() {
 #[test]
 fn removing_real_window_flags_breaks_the_guard() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for (file, marker) in [
-        (
-            "src/codex_subscription.rs",
-            "crate::download::no_window(&mut command)",
-        ),
-        ("src/tts.rs", "crate::download::no_window(&mut cmd)"),
-        ("src/diarize.rs", "crate::download::no_window(&mut cmd)"),
-        (
-            "src/nemotron_diar.rs",
-            "crate::download::no_window(&mut cmd)",
-        ),
-        ("src/local_ai.rs", "crate::download::no_window(&mut cmd)"),
+    for module in [
+        "codex_subscription",
+        "tts",
+        "diarize",
+        "nemotron_diar",
+        "local_ai",
     ] {
-        let src = fs::read_to_string(root.join(file)).unwrap();
-        let altered = src.replace(marker, "/* no_window(&mut cmd) */");
+        let file = format!("src/{module}.rs");
+        let src = fs::read_to_string(root.join(&file)).unwrap();
+        let altered = src.replace("crate::download::no_window(", "/* no_window */ unguarded(");
         assert!(
-            !failures(file, &altered).is_empty(),
+            !failures(&file, &altered).is_empty(),
             "missing protection went unnoticed in {file}"
         );
     }

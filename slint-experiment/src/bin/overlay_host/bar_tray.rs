@@ -90,6 +90,7 @@ fn a_new_confirmation_gets_its_own_four_seconds() -> Result<(), slint::PlatformE
     assert!(!bar.get_quit_armed());
     assert!(bar.get_restart_armed());
     mock_elapsed_time(Duration::from_secs(2));
+    assert!(bar.get_restart_armed());
     bar.invoke_quit_clicked();
     assert!(!bar.get_restart_armed());
     mock_elapsed_time(Duration::from_secs(3));

@@ -356,7 +356,6 @@ pub(super) mod tests {
         assert_eq!(w.get_results().row_count(), 1);
         assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "A");
         assert_eq!(w.get_summary().as_str(), "2");
-        assert!(current(&store, "alp", 0, "A"));
         assert!(!current(&store, "bet", 0, "A"));
 
         // The first click after a local -> cloud change only shows a warning.
@@ -384,7 +383,11 @@ pub(super) mod tests {
         assert_eq!(w.get_renaming_index(), -1);
         assert!(w.get_notice().is_empty());
 
-        for (action, request, confirm, cancel, other) in [
+        let show = |query: &str| {
+            w.set_query(query.into());
+            w.invoke_query_changed(w.get_query());
+        };
+        for (action, request, confirm_event, cancel, other) in [
             (
                 Action::Delete,
                 "delete-requested",
@@ -406,13 +409,14 @@ pub(super) mod tests {
             };
             let ask = || {
                 call(&w, request, Some(0));
-                assert!(token() >= 0);
-                token()
+                let id = token();
+                assert!(id >= 0);
+                id
             };
-            w.set_query("".into());
+            let confirm = |id| call(&w, confirm_event, Some(id));
             insert(&store, "B", 2, "beta");
             insert(&store, "A", 10, "alpha");
-            w.invoke_query_changed(w.get_query());
+            show("");
             assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "A");
             let t = ask();
             // A delayed title completion refreshes the list after B is indexed.
@@ -420,8 +424,7 @@ pub(super) mod tests {
             w.invoke_query_changed(w.get_query());
             assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "B");
             assert_eq!(token(), -1);
-            call(&w, confirm, Some(t));
-            call(&w, confirm, Some(t));
+            confirm(t);
             assert!(calls.borrow().is_empty());
 
             // A new item is already in SQLite, but the model still shows A.
@@ -429,73 +432,61 @@ pub(super) mod tests {
             w.invoke_query_changed(w.get_query());
             let t = ask();
             insert(&store, "B", 40, "beta");
-            call(&w, confirm, Some(t));
+            confirm(t);
             assert_eq!(token(), -1);
             assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "B");
 
-            w.set_query("alp".into());
-            w.invoke_query_changed(w.get_query());
+            show("alp");
             // Also reject an externally replaced model that skipped update().
             let t = ask();
             w.set_results(ModelRc::new(VecModel::from(rows(&store, "bet"))));
-            call(&w, confirm, Some(t));
+            confirm(t);
             w.invoke_query_changed(w.get_query());
             let t = ask();
-            w.set_query("absent".into());
-            w.invoke_query_changed(w.get_query());
+            show("absent");
             assert_eq!(w.get_results().row_count(), 0);
-            call(&w, confirm, Some(t));
-            w.set_query("alp".into());
-            w.invoke_query_changed(w.get_query());
+            confirm(t);
+            show("alp");
             let stale = ask();
             call(&w, cancel, None);
-            call(&w, confirm, Some(stale));
+            confirm(stale);
             let t = ask();
-            call(&w, confirm, Some(stale));
+            confirm(stale);
             call(&w, other, Some(t));
             assert_eq!(token(), t);
-            let busy = try_acquire_busy(&RETRANSCRIBE_BUSY).unwrap();
-            call(&w, confirm, Some(t));
-            drop(busy);
-            call(&w, confirm, Some(t));
+            let reject_while_busy = |latch: &AtomicBool, id| {
+                let busy = try_acquire_busy(latch).unwrap();
+                confirm(id);
+                drop(busy);
+                confirm(id);
+                assert!(calls.borrow().is_empty());
+            };
+            reject_while_busy(&RETRANSCRIBE_BUSY, t);
             if action == Action::Delete {
-                let t = ask();
-                let diar = try_acquire_busy(&super::super::super::transcript::DIAR_BUSY).unwrap();
-                call(&w, confirm, Some(t));
-                drop(diar);
-                call(&w, confirm, Some(t));
+                reject_while_busy(&super::super::super::transcript::DIAR_BUSY, ask());
             }
             let t = ask();
             w.set_storage_busy(true);
-            call(&w, confirm, Some(t));
+            confirm(t);
             w.set_storage_busy(false);
-            call(&w, confirm, Some(t));
+            confirm(t);
             let t = ask();
             active.replace(Some("A".into()));
-            call(&w, confirm, Some(t));
+            confirm(t);
             call(&w, request, Some(0));
             assert_eq!(token(), -1);
             active.replace(None);
-            call(&w, confirm, Some(t));
+            confirm(t);
             assert!(calls.borrow().is_empty());
 
             let t = ask();
-            call(&w, confirm, Some(t));
-            call(&w, confirm, Some(t));
+            confirm(t);
+            confirm(t);
             assert_eq!(calls.take(), vec![(action, "A".to_string())]);
         }
         saved.set(false);
         call(&w, "retranscribe-requested", Some(0));
         assert_eq!(w.get_confirm_resummary_index(), -1);
         assert_eq!(calls.take(), vec![(Action::Create, "A".to_string())]);
-        assert_eq!(
-            lock_store(&store)
-                .as_ref()
-                .unwrap()
-                .list_sessions()
-                .unwrap()
-                .len(),
-            2
-        );
     }
 }

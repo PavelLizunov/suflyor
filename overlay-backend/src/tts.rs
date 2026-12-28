@@ -1844,9 +1844,8 @@ mod tests {
         let b64 = command.strip_prefix("SPEAK ").unwrap();
         let decoded = base64::engine::general_purpose::STANDARD
             .decode(b64)
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok());
-        assert_eq!(decoded.as_deref(), Some(text));
+            .unwrap();
+        assert_eq!(decoded, text.as_bytes());
     }
 
     #[test]
@@ -2209,7 +2208,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn live_engines_share_speed_and_only_the_previous_target_receives_stop() {
-        use std::io::Read;
         let _lock = SPEAKING_GLOBAL_LOCK.lock().unwrap();
         clear_speaking();
         let tts = Tts::spawn(EngineKind::Piper, None, 0, "ru");
@@ -2234,15 +2232,9 @@ mod tests {
         ] {
             let mut s = sidecar.lock().unwrap();
             s.stdin = None;
-            let mut echo = s.proc.take().unwrap();
-            let mut output = String::new();
-            echo.stdout
-                .take()
-                .unwrap()
-                .read_to_string(&mut output)
-                .unwrap();
-            assert!(echo.wait().unwrap().success());
-            assert_eq!(output, expected);
+            let output = s.proc.take().unwrap().wait_with_output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(output.stdout, expected.as_bytes());
         }
         tts.set_rate(0);
         tts.set_playback_speed(1.0);

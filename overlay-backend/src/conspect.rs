@@ -718,13 +718,12 @@ mod tests {
             .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000))
             .unwrap();
         prune_in(dir, 2, "txt", &current);
-        assert!(session_ids_in(dir, &[".txt"]).contains("s0"));
-        let remaining = std::fs::read_dir(dir)
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "txt"))
-            .count();
-        assert_eq!(remaining, 2, "debrief prune keeps exactly the newest 2");
+        let remaining = session_ids_in(dir, &[".txt"]);
+        assert_eq!(remaining.len(), 2);
+        assert!(
+            remaining.contains("s0"),
+            "the current debrief must survive pruning"
+        );
     }
 
     #[test]
@@ -884,12 +883,9 @@ mod tests {
             save_in(tmp.path(), &c).unwrap();
         }
         prune_in(tmp.path(), 2, "json", &tmp.path().join("s4.json"));
-        let remaining = std::fs::read_dir(tmp.path())
-            .unwrap()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .count();
-        assert_eq!(remaining, 2, "prune keeps exactly the newest 2");
+        let remaining = session_ids_in(tmp.path(), &[".json"]);
+        assert_eq!(remaining.len(), 2);
+        assert!(remaining.contains("s4"));
     }
 
     #[test]

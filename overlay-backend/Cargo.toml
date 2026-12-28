@@ -149,6 +149,9 @@ ort = { version = "=2.0.0-rc.12", default-features = false }
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"
 
+[dev-dependencies]
+proc-macro2 = { version = "1.0.106", features = ["span-locations"] }
+
 [lints.clippy]
 # Tier 3 lint baseline — mirrors slint-experiment. These restriction lints are
 # allow-by-default, so `clippy -- -D warnings` (the git-gate) does NOT catch a

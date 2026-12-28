@@ -96,6 +96,11 @@ fn windows_mirror_to_the_shell_socket() {
     );
 
     // Models edited in place after set_* are diffed and sent.
+    let poll_models = || {
+        for object in live_objects() {
+            object.poll_models();
+        }
+    };
     let tile = TileWindow::new().expect("tile");
     let tile_id = next(&mut lines)["win"].as_str().unwrap().to_owned();
     let blocks = Rc::new(VecModel::<MarkdownBlock>::default());
@@ -105,9 +110,7 @@ fn windows_mirror_to_the_shell_socket() {
         text: "answer".into(),
         ..Default::default()
     });
-    for object in live_objects() {
-        object.poll_models();
-    }
+    poll_models();
     let changed = next(&mut lines);
     assert_eq!(changed["win"].as_str(), Some(tile_id.as_str()));
     assert_eq!(changed["value"][0]["text"], "answer");
@@ -125,19 +128,22 @@ fn windows_mirror_to_the_shell_socket() {
             ..original.clone()
         },
     );
-    for object in live_objects() {
-        object.poll_models();
-    }
+    poll_models();
     assert_eq!(tile.get_marked_count(), 1);
     assert_eq!(tile.get_capture_text(), "edited");
-    for name in [
-        "marked-count",
-        "capture-block-index",
-        "capture-text",
-        "blocks",
-    ] {
-        assert_eq!(next(&mut lines)["name"], name);
-    }
+    let check_capture = |lines: &mut _| {
+        for name in [
+            "marked-count",
+            "capture-block-index",
+            "capture-text",
+            "blocks",
+        ] {
+            let update = next(lines);
+            assert_eq!(update["win"], tile_id.as_str());
+            assert_eq!(update["name"], name);
+        }
+    };
+    check_capture(&mut lines);
     // A follow-up appends a row, then changes just its text. Each poll
     // must send the updated blocks without clearing the editor in QML.
     let mut followup = MarkdownBlock {
@@ -150,9 +156,7 @@ fn windows_mirror_to_the_shell_socket() {
             followup.text = text.into();
             blocks.set_row_data(1, followup.clone());
         }
-        for object in live_objects() {
-            object.poll_models();
-        }
+        poll_models();
         let update = next(&mut lines);
         assert_eq!(update["t"], "prop");
         assert_eq!(update["win"], tile_id.as_str());
@@ -166,16 +170,9 @@ fn windows_mirror_to_the_shell_socket() {
     assert_eq!(tile.get_marked_count(), 0);
     assert_eq!(tile.get_capture_block_index(), -1);
     assert!(tile.get_capture_text().is_empty());
-    for name in [
-        "marked-count",
-        "capture-block-index",
-        "capture-text",
-        "blocks",
-    ] {
-        assert_eq!(next(&mut lines)["name"], name);
-    }
+    check_capture(&mut lines);
 
-    // A reconnecting shell gets the full state, including capture in progress.
+    // A reconnecting shell receives the visible window and concealment state.
     conceal(true);
     assert_eq!(next(&mut lines), json!({"t": "conceal", "value": true}));
     dispatch(&json!({ "t": "hello" }));

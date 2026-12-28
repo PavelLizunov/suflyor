@@ -1107,38 +1107,28 @@ mod tests {
     }
 
     #[test]
-    fn backfill_mode_wins_and_ignores_empty() {
+    fn backfill_ignores_blank_models_and_uses_recency_only_for_ties() {
         let mut store = Store::open_in_memory().unwrap();
-        let s = sample_session("sess-mode");
-        // Neither the most recent non-empty model nor the most frequent blank wins.
-        let turns = vec![
-            model_turn(&s.id, 10, "gemma-4-12B"),
-            model_turn(&s.id, 20, "gemma-4-12B"),
-            model_turn(&s.id, 30, "claude-sonnet-4-6"),
-            model_turn(&s.id, 40, ""),
-            model_turn(&s.id, 50, ""),
-            model_turn(&s.id, 60, ""),
-        ];
-        store.replace_session(&s, &[], &turns).unwrap();
-        store.backfill_session_models().unwrap();
-        let got = store.get_session(&s.id).unwrap().unwrap();
-        assert_eq!(got.ai_model.as_deref(), Some("gemma-4-12B"));
-    }
-
-    #[test]
-    fn backfill_tie_breaks_toward_most_recent() {
-        let mut store = Store::open_in_memory().unwrap();
-        let s = sample_session("sess-tie");
-        // One turn each → a 1–1 tie; `ORDER BY COUNT(*) DESC, MAX(unix_ms) DESC`
-        // breaks it toward the model used most recently.
-        let turns = vec![
-            model_turn(&s.id, 10, "older-model"),
-            model_turn(&s.id, 20, "newer-model"),
-        ];
-        store.replace_session(&s, &[], &turns).unwrap();
-        store.backfill_session_models().unwrap();
-        let got = store.get_session(&s.id).unwrap().unwrap();
-        assert_eq!(got.ai_model.as_deref(), Some("newer-model"));
+        for (id, models, expected) in [
+            (
+                "sess-mode",
+                &["gemma", "gemma", "claude", "", "", ""][..],
+                "gemma",
+            ),
+            ("sess-tie", &["older", "newer"][..], "newer"),
+        ] {
+            let turns: Vec<_> = models
+                .iter()
+                .enumerate()
+                .map(|(ms, model)| model_turn(id, ms as i64, model))
+                .collect();
+            store
+                .replace_session(&sample_session(id), &[], &turns)
+                .unwrap();
+            store.backfill_session_models().unwrap();
+            let got = store.get_session(id).unwrap().unwrap();
+            assert_eq!(got.ai_model.as_deref(), Some(expected), "{id}");
+        }
     }
 
     #[test]

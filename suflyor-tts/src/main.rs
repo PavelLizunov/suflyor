@@ -405,27 +405,16 @@ mod tests {
     }
 
     #[test]
-    fn emit_playback_failure_formats_playback_error() {
-        let mut out = Vec::new();
-        emit_result(&mut out, 1, true, false);
-        assert_eq!(
-            String::from_utf8(out).unwrap(),
-            "FAILED id=1 reason=playback\n"
-        );
-    }
-
-    #[test]
-    fn successful_device_drain_cannot_mask_a_synthesis_failure() {
-        let mut out = Vec::new();
-        emit_result(&mut out, 7, false, true);
-        assert_eq!(out, b"FAILED id=7 reason=synth\n");
-    }
-
-    #[test]
-    fn emit_playback_done_formats_done_event() {
-        let mut out = Vec::new();
-        emit_result(&mut out, 1, false, false);
-        assert_eq!(String::from_utf8(out).unwrap(), "DONE id=1\n");
+    fn playback_result_distinguishes_device_failure_synthesis_failure_and_done() {
+        for (id, playback_failed, synth_failed, expected) in [
+            (1, true, false, "FAILED id=1 reason=playback\n"),
+            (7, false, true, "FAILED id=7 reason=synth\n"),
+            (1, false, false, "DONE id=1\n"),
+        ] {
+            let mut out = Vec::new();
+            emit_result(&mut out, id, playback_failed, synth_failed);
+            assert_eq!(String::from_utf8(out).unwrap(), expected);
+        }
     }
 
     #[test]

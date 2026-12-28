@@ -1197,34 +1197,20 @@ mod tests {
 
     #[test]
     fn reason_tokens_are_protocol_safe() {
-        assert_eq!(
-            reason_token(&anyhow::anyhow!("not-installed: marker missing"), "x"),
-            "not-installed"
-        );
-        assert_eq!(
-            reason_token(&anyhow::anyhow!("synth: sampler failed: ORT error"), "x"),
-            "synth"
-        );
-        assert_eq!(
-            reason_token(&anyhow::anyhow!("SYNTH bad"), "synth"),
-            "synth"
-        );
-        assert_eq!(
-            reason_token(
-                &anyhow::anyhow!("read npy /private/example/style.npy: error"),
-                "synth"
-            ),
-            "synth"
-        );
-        assert_eq!(
-            reason_token(
-                &anyhow::anyhow!("load C:\\private\\model.onnx: error"),
-                "load"
-            ),
-            "load"
-        );
-        // Nothing usable falls back to the generic token.
-        assert_eq!(reason_token(&anyhow::anyhow!("ошибка"), "x"), "x");
-        assert_eq!(reason_token(&anyhow::anyhow!(""), "fallback"), "fallback");
+        for (message, expected) in [
+            ("not-installed: marker missing", "not-installed"),
+            ("synth: sampler failed: ORT error", "synth"),
+            ("SYNTH bad", "fallback"),
+            ("read npy /private/example/style.npy: error", "fallback"),
+            (r"load C:\private\model.onnx: error", "fallback"),
+            ("ошибка", "fallback"),
+            ("", "fallback"),
+        ] {
+            assert_eq!(
+                reason_token(&anyhow::anyhow!("{message}"), "fallback"),
+                expected,
+                "{message}"
+            );
+        }
     }
 }

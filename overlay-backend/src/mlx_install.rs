@@ -824,6 +824,22 @@ mod tests {
         }
     }
 
+    // A complete snapshot for the fixture is a single file containing b"abc".
+    const TEST_FILE: CatalogFile = CatalogFile {
+        path: "config.json",
+        size: 3,
+        sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    };
+
+    const TEST_MODEL: CatalogModel = CatalogModel {
+        id: "test/model",
+        revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        supports_text: true,
+        supports_images: false,
+        license: "test",
+        files: &[TEST_FILE],
+    };
+
     #[test]
     fn disk_math_parser_and_overflow_fail_closed() {
         assert_eq!(required_with_headroom(100), Some(110));
@@ -833,20 +849,8 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         std::fs::write(root.path().join("config.json.part"), b"oversized").unwrap();
-        let model = CatalogModel {
-            id: "test/model",
-            revision: "cccccccccccccccccccccccccccccccccccccccc",
-            supports_text: true,
-            supports_images: false,
-            license: "test",
-            files: &[CatalogFile {
-                path: "config.json",
-                size: 3,
-                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            }],
-        };
         assert_eq!(
-            resume_status(&model, root.path(), &AtomicBool::new(false))
+            resume_status(&TEST_MODEL, root.path(), &AtomicBool::new(false))
                 .unwrap()
                 .remaining,
             3
@@ -857,8 +861,7 @@ mod tests {
     fn resume_counts_all_partials_for_disk_and_only_the_first_for_progress() {
         const FILE: CatalogFile = CatalogFile {
             path: "ready",
-            size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ..TEST_FILE
         };
         let model = CatalogModel {
             files: &[
@@ -917,14 +920,7 @@ mod tests {
 
     #[test]
     fn cancelled_download_does_not_publish_a_complete_partial() {
-        let model = CatalogModel {
-            files: &[CatalogFile {
-                path: "config.json",
-                size: 3,
-                sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-            }],
-            ..CATALOG[0]
-        };
+        let model = TEST_MODEL;
         let root = tempfile::tempdir().unwrap();
         let cancel = AtomicBool::new(false);
         assert!(install_model_in(
@@ -956,19 +952,7 @@ mod tests {
 
     #[test]
     fn tiny_install_resumes_verifies_and_publishes() {
-        static FILES: &[CatalogFile] = &[CatalogFile {
-            path: "config.json",
-            size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        }];
-        let model = CatalogModel {
-            id: "test/model",
-            revision: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            supports_text: true,
-            supports_images: false,
-            license: "test",
-            files: FILES,
-        };
+        let model = TEST_MODEL;
         let root = tempfile::tempdir().unwrap();
         let staging = snapshot_path_in(root.path(), &model)
             .with_file_name(format!("{}.staging", model.revision));
@@ -988,7 +972,6 @@ mod tests {
                 progress(3);
                 Ok(())
             };
-        // Use the same engine with an injectable one-entry model.
         let final_dir =
             install_model_in(root.path(), &model, &cancel, &|_, _| {}, &download).unwrap();
         assert!(final_dir.join(MARKER).is_file());
@@ -1000,19 +983,7 @@ mod tests {
 
     #[test]
     fn cancel_preserves_partial_and_bad_download_removes_only_bad_file() {
-        static FILES: &[CatalogFile] = &[CatalogFile {
-            path: "config.json",
-            size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        }];
-        let model = CatalogModel {
-            id: "test/model",
-            revision: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-            supports_text: true,
-            supports_images: false,
-            license: "test",
-            files: FILES,
-        };
+        let model = TEST_MODEL;
         let root = tempfile::tempdir().unwrap();
         let staging = snapshot_path_in(root.path(), &model)
             .with_file_name(format!("{}.staging", model.revision));
@@ -1051,19 +1022,7 @@ mod tests {
 
     #[test]
     fn complete_corrupt_partial_is_restarted_and_fast_marker_is_exact() {
-        static FILES: &[CatalogFile] = &[CatalogFile {
-            path: "config.json",
-            size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        }];
-        let model = CatalogModel {
-            id: "test/model",
-            revision: "dddddddddddddddddddddddddddddddddddddddd",
-            supports_text: true,
-            supports_images: false,
-            license: "test",
-            files: FILES,
-        };
+        let model = TEST_MODEL;
         let root = tempfile::tempdir().unwrap();
         let staging = snapshot_path_in(root.path(), &model)
             .with_file_name(format!("{}.staging", model.revision));
@@ -1115,19 +1074,7 @@ mod tests {
 
     #[test]
     fn invalid_final_recovers_verified_files_without_broken_snapshots() {
-        static FILES: &[CatalogFile] = &[CatalogFile {
-            path: "config.json",
-            size: 3,
-            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        }];
-        let model = CatalogModel {
-            id: "test/model",
-            revision: "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
-            supports_text: true,
-            supports_images: false,
-            license: "test",
-            files: FILES,
-        };
+        let model = TEST_MODEL;
         let root = tempfile::tempdir().unwrap();
         let final_dir = snapshot_path_in(root.path(), &model);
         let staging = final_dir.with_file_name(format!("{}.staging", model.revision));

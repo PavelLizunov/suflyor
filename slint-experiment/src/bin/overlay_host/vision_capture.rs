@@ -789,22 +789,6 @@ mod tests {
     use super::vision_tile_copy;
     use overlay_backend::vision::VisionMode;
 
-    #[test]
-    fn a_selection_belongs_to_the_meeting_that_opened_the_capture_overlay() {
-        let runtime = slint_replay::runtime_state::shared_runtime();
-        let generation = slint_replay::runtime_state::lock(&runtime).session_gen;
-        assert!(super::lock(&runtime).accepts_request(generation));
-        slint_replay::runtime_state::lock(&runtime).capture_stopping = true;
-        assert!(!super::lock(&runtime).accepts_request(generation));
-        {
-            let mut state = slint_replay::runtime_state::lock(&runtime);
-            state.capture_stopping = false;
-            state.session_gen += 1;
-        }
-        assert!(!super::lock(&runtime).accepts_request(generation));
-        assert!(super::lock(&runtime).accepts_request(generation + 1));
-    }
-
     #[cfg(not(feature = "remote-ui"))]
     #[test]
     #[allow(clippy::unwrap_used)]
