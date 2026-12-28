@@ -207,7 +207,9 @@ export component HelpWindow inherits Window {
                     }
                     Rectangle { height: Metrics.space-md / 2; }
                     Text {
-                        text: @tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles.", root.shortcut-labels[0]);
+                        text: root.shortcut-labels[0] == @tr("Unavailable")
+                            ? @tr("2) Hold ask to ask by voice or grab to send the other person's last words to AI.")
+                            : @tr("2) Get help — hold ask to ask by voice, hold grab to send the other side's last words to AI, or press {}. Answers appear in tiles.", root.shortcut-labels[0]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;
@@ -215,6 +217,13 @@ export component HelpWindow inherits Window {
                     Rectangle { height: Metrics.space-md / 2; }
                     Text {
                         text: @tr("3) Stop and review — click the timer with the stop icon ('Stop session'), then open the session archive ({}) for transcripts and summaries.", root.shortcut-labels[12]);
+                        font-size: Metrics.font-label;
+                        color: Theme.text-secondary;
+                        wrap: word-wrap;
+                    }
+
+                    if root.shortcut-labels.length > 16 && root.shortcut-labels[16] != @tr("Unavailable") : Text {
+                        text: @tr("Taking a break? {} pauses and resumes the same session. Pause the video separately.", root.shortcut-labels[16]);
                         font-size: Metrics.font-label;
                         color: Theme.text-secondary;
                         wrap: word-wrap;

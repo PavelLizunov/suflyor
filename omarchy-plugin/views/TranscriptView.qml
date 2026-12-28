@@ -30,18 +30,30 @@ Item {
     if (root.p("confirm-rediar", false)) root.set("confirm-rediar", false)
     else root.call("close-requested")
   }
-  function focusWindow() { root.forceActiveFocus() }
+  readonly property bool speakerTools: p("can-diarize", false) || p("has-diarization", false) || p("needs-diar-models", false)
+  readonly property bool speakerJob: p("diarizing", false) || p("installing-diar-models", false)
+  property bool showSpeakers: false
+  function focusWindow() {
+    if (search.visible) search.forceActiveFocus()
+    else root.forceActiveFocus()
+  }
   readonly property bool confirming: p("confirm-rediar", false)
   onConfirmingChanged: if (!confirming) Qt.callLater(root.focusWindow)
   implicitWidth: Commons.Style.space(900)
   implicitHeight: Commons.Style.space(640)
   focus: true
   Keys.onEscapePressed: function(event) { root.dismiss(); event.accepted = true }
-  onWinChanged: if (win) Qt.callLater(root.focusWindow)
+  onWinChanged: {
+    showSpeakers = false
+    if (win) Qt.callLater(root.focusWindow)
+  }
   Connections {
     target: root.win || null
     function onFocusRequested() { root.focusWindow() }
-    function onVisibleChanged() { if (root.win.visible) root.focusWindow() }
+    function onVisibleChanged() {
+      if (root.win.visible) Qt.callLater(root.focusWindow)
+      else root.showSpeakers = false
+    }
   }
   Connections {
     target: root.service ? root.service.client : null
@@ -93,28 +105,12 @@ Item {
           onClicked: root.set("with-timecodes", !root.p("with-timecodes", false))
         }
       }
-      // Keep every diarization state reachable without letting an eight-speaker
-      // toolbar or long backend status consume the transcript's viewport.
-      Controls.ScrollView {
-        id: diarization
-        visible: !root.p("empty", false) && (root.p("can-diarize", false) || root.p("has-diarization", false) || root.p("needs-diar-models", false))
-        Layout.fillWidth: true
-        Layout.preferredHeight: Math.min(diarControls.implicitHeight, root.height * 0.36)
-        Layout.minimumHeight: 0
-        contentWidth: availableWidth
-        clip: true
-        Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
-        Archive.Diarization {
-          id: diarControls
-          width: Math.max(0, diarization.availableWidth - Commons.Style.spacing.xxl)
-          view: root
-        }
-      }
       RowLayout {
         visible: !root.p("empty", false)
         Layout.fillWidth: true
         spacing: Commons.Style.spacing.sm
         Ui.TextField {
+          id: search
           Layout.fillWidth: true
           Layout.minimumWidth: 0
           text: root.p("search-query", "")
@@ -129,7 +125,7 @@ Item {
           visible: root.p("search-query", "") !== ""
           // The source formats this language-neutral counter without @tr.
           text: root.p("search-pos", 0) + " / " + root.p("search-count", 0)
-          color: Commons.Color.muted
+          color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
           font.pixelSize: Commons.Style.font.caption
         }
         Tile.ActionButton {
@@ -141,6 +137,33 @@ Item {
           iconText: "\uf105"
           label: root.service ? root.service.tr("Next match", []) : ""
           onClicked: root.call("search-jump", [1])
+        }
+        Ui.Button {
+          visible: root.speakerTools || root.speakerJob
+          enabled: !root.speakerJob
+          focusable: true
+          bordered: true
+          selected: diarization.visible
+          text: root.service ? root.service.tr("Speaker detection", []) : ""
+          iconText: diarization.visible ? "\uf106" : "\uf107"
+          onClicked: root.showSpeakers = !root.showSpeakers
+        }
+      }
+      // Keep every diarization state reachable without letting an eight-speaker
+      // toolbar or long backend status consume the transcript's viewport.
+      Controls.ScrollView {
+        id: diarization
+        visible: !root.p("empty", false) && (root.speakerJob || (root.speakerTools && root.showSpeakers))
+        Layout.fillWidth: true
+        Layout.preferredHeight: Math.min(diarControls.implicitHeight, root.height * 0.36)
+        Layout.minimumHeight: 0
+        contentWidth: availableWidth
+        clip: true
+        Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
+        Archive.Diarization {
+          id: diarControls
+          width: Math.max(0, diarization.availableWidth - Commons.Style.spacing.xxl)
+          view: root
         }
       }
       Ui.Button {
@@ -161,7 +184,7 @@ Item {
         Layout.fillWidth: true
         Layout.fillHeight: true
         text: root.service ? root.service.tr("Transcript not saved", []) : ""
-        color: Commons.Color.muted
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
       }
@@ -194,7 +217,7 @@ Item {
         visible: root.p("overflow-count", 0) > 0
         Layout.fillWidth: true
         text: root.service ? root.service.tr("{} more lines not shown - use 'Copy all' for the full transcript", [root.p("overflow-count", 0)]) : ""
-        color: Commons.Color.muted
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
         font.pixelSize: Commons.Style.font.caption
         horizontalAlignment: Text.AlignHCenter
       }
@@ -215,7 +238,7 @@ Item {
         text: root.service ? root.service.tr(root.p("audio-archived", false)
           ? "Audio is compressed in the archive. Restore it in Session archive to play."
           : "Audio not saved", []) : ""
-        color: Commons.Color.muted
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
         font.pixelSize: Commons.Style.font.caption
         horizontalAlignment: Text.AlignHCenter
       }

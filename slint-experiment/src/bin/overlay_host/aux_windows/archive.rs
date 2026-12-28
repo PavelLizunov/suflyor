@@ -1016,6 +1016,7 @@ fn session_to_row(
         // usable summary (the from_jsonl_prompts fallback is too thin — the tester saw
         // a "Сформировать" that then failed), so they now read "Недостаточно данных".
         has_data: has_recordings || s.transcript_lines > 0 || conspects.contains(&s.id),
+        has_transcript: s.transcript_lines > 0,
         has_summary: conspects.contains(&s.id),
         has_debrief: debriefs.contains(&s.id),
     }
@@ -1085,6 +1086,7 @@ fn hit_to_row(
         has_data: has_transcript
             || recordings.contains(&h.session_id)
             || conspects.contains(&h.session_id),
+        has_transcript,
         has_summary: conspects.contains(&h.session_id),
         has_debrief: debriefs.contains(&h.session_id),
     }
@@ -1263,6 +1265,7 @@ mod tests {
             row.title
         );
         // UX-clarity — short LOCALIZED labels instead of code-like metadata.
+        assert!(row.has_transcript);
         assert!(row.subtitle.as_str().contains("Стенограмма: 12"));
         assert!(row.subtitle.as_str().contains("AI: 3"));
         assert!(row.subtitle.as_str().contains("gemma"));
@@ -1414,6 +1417,7 @@ mod tests {
         assert_eq!(row.subtitle.as_str(), "a key value structure"); // whitespace collapsed
 
         assert!(!row.has_data);
+        assert!(!row.has_transcript);
         let en = hit_to_row(
             &h,
             true,

@@ -19,6 +19,7 @@ pub struct ArchiveRow {
     pub has_debrief: bool,
     pub has_recordings: bool,
     pub has_summary: bool,
+    pub has_transcript: bool,
     pub id: slint::SharedString,
     pub meta: slint::SharedString,
     pub name: slint::SharedString,
@@ -36,6 +37,7 @@ impl RemoteValue for ArchiveRow {
         m.insert("has-debrief".into(), self.has_debrief.to_json());
         m.insert("has-recordings".into(), self.has_recordings.to_json());
         m.insert("has-summary".into(), self.has_summary.to_json());
+        m.insert("has-transcript".into(), self.has_transcript.to_json());
         m.insert("id".into(), self.id.to_json());
         m.insert("meta".into(), self.meta.to_json());
         m.insert("name".into(), self.name.to_json());
@@ -64,6 +66,10 @@ impl RemoteValue for ArchiveRow {
                 .unwrap_or_default(),
             has_summary: o
                 .get("has-summary")
+                .and_then(<bool>::from_json)
+                .unwrap_or_default(),
+            has_transcript: o
+                .get("has-transcript")
                 .and_then(<bool>::from_json)
                 .unwrap_or_default(),
             id: o

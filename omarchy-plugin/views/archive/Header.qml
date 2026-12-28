@@ -33,7 +33,7 @@ RowLayout {
     visible: root.note !== ""
     Layout.maximumWidth: root.width * 0.4
     text: root.note
-    color: Commons.Color.muted
+    color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
     wrapMode: Text.NoWrap
     elide: Text.ElideRight
   }

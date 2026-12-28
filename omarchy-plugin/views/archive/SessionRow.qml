@@ -74,7 +74,7 @@ Rectangle {
         visible: !root.renaming
         Layout.maximumWidth: content.width * 0.3
         text: root.view.managing ? root.view.p("storage-labels", [])[root.rowIndex] || "" : root.row.meta
-        color: Commons.Color.muted
+        color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
         font.pixelSize: Commons.Style.font.caption
         wrapMode: Text.NoWrap
         elide: Text.ElideRight
@@ -83,7 +83,7 @@ Rectangle {
     Tile.Label {
       Layout.fillWidth: true
       text: root.row.subtitle
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
       font.pixelSize: Commons.Style.font.caption
       wrapMode: Text.NoWrap
       elide: Text.ElideRight
@@ -99,17 +99,19 @@ Rectangle {
         onClicked: root.view.call("play-recording-requested", [root.rowIndex])
       }
       Action {
+        visible: !!root.row["has-transcript"]
         iconText: "\uf075"
         text: root.view.tr("Transcript")
         onClicked: root.view.call("transcript-requested", [root.rowIndex])
       }
       Action {
-        visible: root.canRename
+        visible: root.canRename && !!root.row["has-transcript"]
         iconText: "\uf0d0"
         text: root.view.tr(root.view.p("name-via-ninitux", false) ? "Name via Ninitux" : "Suggest name")
         tooltipText: root.view.p("name-via-ninitux", false) ? root.view.tr("Suggest name sends transcript excerpts to Ninitux.") : root.view.tr("Regenerate name from transcript")
         onClicked: root.view.call("regen-name-requested", [root.rowIndex, root.row.id, root.view.p("name-via-ninitux", false)])
       }
+      Item { visible: !root.row["has-recordings"] && !root.row["has-transcript"]; Layout.fillWidth: true }
       IconAction {
         visible: root.canRename
         iconText: "\uf040"
@@ -153,7 +155,7 @@ Rectangle {
       Layout.fillWidth: true
       text: root.view.service ? root.view.service.tr("Not enough data", []) : ""
       horizontalAlignment: Text.AlignHCenter
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
     }
   }
 }

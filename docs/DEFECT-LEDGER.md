@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-234 Transcript controls crowd out the lecture on Omarchy   Severity: P2   Status: Candidate
+
+On 4255d950 a session with one recorded speaker shows a model picker and
+download controls before search. The playback label is clipped in Russian,
+long transcript rows are capped at 120 pixels, and even an empty session
+offers transcript and title actions. Keep speaker tools available on demand.
+
 ### D-233 Help advertises inactive shortcuts   Severity: P2   Status: Candidate
 
 At 5569adc8 the editor shows a conflict, but Help still displays the same

@@ -13,7 +13,7 @@ RowLayout {
     iconText: root.view.p("playing", false) ? "\uf04c" : "\uf04b"
     text: root.view.service ? root.view.service.tr(root.view.p("playing", false) ? "Pause recording" : "Play recording", []) : ""
     label: text
-    implicitWidth: Commons.Style.space(150)
+    implicitWidth: Commons.Style.space(198)
     selected: true
     onClicked: root.view.call("toggle-play")
   }
@@ -32,7 +32,7 @@ RowLayout {
   Tile.Label {
     text: root.view.p("time-text", "")
     font.pixelSize: Commons.Style.font.caption
-    color: Commons.Color.muted
+    color: Commons.Color.foreground
   }
   Ui.Dropdown {
     Layout.preferredWidth: Commons.Style.space(90)

@@ -39,7 +39,7 @@ ColumnLayout {
     visible: root.view.p("use-nemotron", false)
     Layout.fillWidth: true
     text: root.view.service ? root.view.service.tr("Up to 8 speakers automatically. GPU preferred, CPU fallback.", []) : ""
-    color: Commons.Color.muted
+    color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
   }
   RowLayout {
     visible: root.hasResult
@@ -71,7 +71,7 @@ ColumnLayout {
     Tile.Label {
       Layout.fillWidth: true
       text: root.view.service ? root.view.service.tr(root.view.p("use-nemotron", false) ? "Nemotron requires a one-time model download (~102 MB)." : "Speaker detection needs a one-time model download (~30 MB).", []) : ""
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
     }
     Action {
       enabled: !root.view.p("installing-diar-models", false)
@@ -88,7 +88,7 @@ ColumnLayout {
     Tile.Label {
       visible: !root.view.p("use-nemotron", false)
       text: root.view.service ? root.view.service.tr("Speakers (besides you):", []) : ""
-      color: Commons.Color.muted
+      color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
     }
     // Count is an editable field: its stepper buttons intentionally stay compact.
     Tile.ActionButton {
@@ -125,7 +125,7 @@ ColumnLayout {
     visible: root.view.p("diar-status", "") !== ""
     Layout.fillWidth: true
     text: root.view.p("diar-status", "")
-    color: Commons.Color.muted
+    color: Commons.Util.alpha(Commons.Color.foreground, 0.82)
   }
   Controls.ScrollView {
     id: speakers

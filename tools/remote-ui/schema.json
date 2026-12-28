@@ -420,6 +420,9 @@
         "has-summary": {
           "prim": "bool"
         },
+        "has-transcript": {
+          "prim": "bool"
+        },
         "id": {
           "prim": "string"
         },

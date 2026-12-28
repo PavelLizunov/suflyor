@@ -30,6 +30,7 @@ export struct ArchiveRow {
     has-archived-audio: bool, // compressed copy in archived-recordings/<id>/
     name: string,      // v0.22.0 — the raw editable session name ("" if unnamed) — pre-fills the inline rename field
     has-data: bool,    // F4 — has a saved transcript OR recording → "↻ Summary" is actionable
+    has-transcript: bool, // indexed speech is available for title suggestions and review
     has-summary: bool, // a conspect sidecar exists → row offers "Просмотреть", else "Сформировать"
     has-debrief: bool, // a debrief sidecar exists → row offers a "Коучинг" view button
 }
@@ -434,7 +435,7 @@ export component ArchiveWindow inherits Window {
                                             a11y: @tr("Play recording");
                                             clicked => { root.play-recording-requested(i); }
                                         }
-                                        RowIcon {
+                                        if row.has-transcript : RowIcon {
                                             icon: @image-url("../assets/icons/bubble.svg");
                                             a11y: @tr("View transcript");
                                             clicked => { root.transcript-requested(i); }
@@ -444,7 +445,7 @@ export component ArchiveWindow inherits Window {
                                             a11y: @tr("Rename session");
                                             clicked => { root.rename-requested(i, row.id); }
                                         }
-                                        if root.renaming-index < 0 : RowIcon {
+                                        if root.renaming-index < 0 && row.has-transcript : RowIcon {
                                             icon: @image-url("../assets/icons/ai.svg");
                                             a11y: root.name-via-ninitux ? @tr("Name via Ninitux") : @tr("Suggest name");
                                             clicked => { root.regen-name-requested(i, row.id, root.name-via-ninitux); }
