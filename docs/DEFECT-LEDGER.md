@@ -8,6 +8,12 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-235 Hour-long lectures lose seconds on the Omarchy play button   Severity: P2   Status: Candidate
+
+On 53906ad6 a recorded transcript line at 5,025 seconds shows `1:23…`.
+The 76-pixel column includes the play icon and its padding. Reserve space
+for hours while keeping the speaker and text columns aligned across rows.
+
 ### D-234 Transcript controls crowd out the lecture on Omarchy   Severity: P2   Status: Candidate
 
 On 4255d950 a session with one recorded speaker shows a model picker and

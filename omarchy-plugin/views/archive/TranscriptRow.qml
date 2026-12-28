@@ -36,7 +36,8 @@ Rectangle {
       visible: root.line["offset-label"] !== ""
       enabled: root.view.p("has-audio", false)
       Layout.alignment: Qt.AlignTop
-      implicitWidth: Commons.Style.space(76)
+      // Keep the play icon and hh:mm:ss visible without shifting later rows.
+      implicitWidth: Commons.Style.space(104)
       implicitHeight: Commons.Style.space(24)
       text: root.line["offset-label"]
       iconText: enabled ? "\uf04b" : ""
