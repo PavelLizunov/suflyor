@@ -25,6 +25,7 @@ const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this plat
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_v4;
 pub mod overlap;
+mod silent_tail;
 
 /// Isolate the transcribe-rs dependency on supported desktop platforms.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -662,11 +663,20 @@ pub fn spawn_live(
 
             let dur_sec = utt.samples.len() as f32 / TARGET_SAMPLE_RATE as f32;
             let cap_sec = utterance_cap_sec(chunk.source);
-            let (should_flush, forced_by_size) =
+            let (mut should_flush, forced_by_size) =
                 utterance_flush_decision(dur_sec, utt.silent_run_ms, utt.had_voice, cap_sec);
             if chunk.source == AudioSource::System {
                 if let Some(model) = &gigaam {
                     plan.observe(utt, model, &slots, should_flush, &chunk.pcm_i16);
+                    if should_flush
+                        && !forced_by_size
+                        && utt
+                            .work
+                            .wait_for_continuation(utt.silent_run_ms, &utt.samples)
+                    {
+                        log::info!("live-bench holding open clause at {} ms", utt.silent_run_ms);
+                        should_flush = false;
+                    }
                 }
             }
             if forced_by_size {

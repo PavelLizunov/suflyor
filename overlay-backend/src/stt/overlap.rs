@@ -1,7 +1,8 @@
 //! Experimental local-only work. A hypothesis is not a transcript. Only the
 //! original VAD gate can promote a recognition, and only for identical PCM.
+use super::silent_tail::SilentTail;
 use super::*;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 use tokio::sync::{oneshot, watch};
 use transcribe_rs::onnx::gigaam::PreparedPrefix;
@@ -28,6 +29,8 @@ pub(super) struct Plan {
     mode: Mode,
     offer: Option<Offer>,
     elapsed: Arc<AtomicU64>,
+    start_after_ms: u64,
+    hold_pauses: bool,
 }
 
 impl Plan {
@@ -43,6 +46,13 @@ impl Plan {
             mode,
             offer,
             elapsed: Arc::default(),
+            hold_pauses: std::env::var("SUFLYOR_QA_LIVE_JOIN").as_deref() == Ok("1"),
+            start_after_ms: match std::env::var("SUFLYOR_QA_LIVE_START").as_deref() {
+                Ok("edge") => 0,
+                Ok("400") => 400,
+                Ok("600") => 600,
+                _ => 200,
+            },
         }
     }
 
@@ -58,11 +68,7 @@ impl Plan {
             return;
         }
         let state = &mut utt.work;
-        if state.end.is_some() && last.iter().any(|&s| s != 0) {
-            state.end = None;
-            state.claim = None;
-            log::info!("live-bench discard continuation");
-        }
+        state.note_extension(last);
         if flushing || utt.samples.len() < TARGET_SAMPLE_RATE as usize {
             return;
         }
@@ -90,29 +96,48 @@ impl Plan {
                 &self.offer,
             );
         }
-        if quiet == 0
+        if quiet < self.start_after_ms
             || state.end.is_some()
-            || !last.iter().all(|&s| s == 0)
+            || state.ends_started >= 2
             || self.elapsed.load(Ordering::Relaxed) > 500
             || quiet >= VAD_HANG_MS
         {
             return;
         }
+        let last = if quiet == 0 {
+            let Some(trailing) = SilentTail::silence(last, TARGET_SAMPLE_RATE as usize / 10) else {
+                return;
+            };
+            trailing
+        } else {
+            last
+        };
         let tail = (VAD_HANG_MS - quiet) as usize * TARGET_SAMPLE_RATE as usize / 1000;
-        let len = utt.samples.len() + tail;
-        if len >= SYSTEM_MAX_UTTERANCE_SEC as usize * TARGET_SAMPLE_RATE as usize {
+        let Some(plan) = SilentTail::predict(
+            utt.samples.len(),
+            last,
+            tail,
+            SYSTEM_MAX_UTTERANCE_SEC as usize * TARGET_SAMPLE_RATE as usize,
+        ) else {
             return;
-        }
+        };
         let Ok(permit) = slots.clone().try_acquire_owned() else {
             return;
         };
         let mut pcm = utt.samples.clone();
-        pcm.resize(len, 0);
+        pcm.resize(plan.padded_len(), 0);
         if !buffer_likely_speech(&pcm) {
             return;
         }
         let (tx, rx) = oneshot::channel();
-        state.end = Some(Early { len, rx });
+        state.ends_started += 1;
+        let incomplete = Arc::new(AtomicBool::new(false));
+        let hold = self.hold_pauses;
+        state.end = Some(Early {
+            plan,
+            rx,
+            incomplete: incomplete.clone(),
+        });
         let (claim, commit) = watch::channel(None);
         state.claim = Some(claim);
         let model = model.clone();
@@ -142,20 +167,68 @@ impl Plan {
             if text.trim().is_empty() || is_likely_hallucination(&text) || tx.is_closed() {
                 return;
             }
-            if let Some(offer) = offer {
-                offer(Preview {
-                    text: text.clone(),
-                    prefix: false,
-                    commit,
-                });
+            if hold && incomplete_tail(&text) {
+                incomplete.store(true, Ordering::Release);
+                let _ = tx.send(text);
+                return;
             }
-            let _ = tx.send(text);
+            // A speculative read of context or a busy local server must never
+            // block delivery of the recognized text to the regular VAD path.
+            if tx.send(text.clone()).is_ok() {
+                if let Some(offer) = offer {
+                    offer(Preview {
+                        text,
+                        prefix: false,
+                        commit,
+                    });
+                }
+            }
         });
     }
 }
 
+fn incomplete_tail(text: &str) -> bool {
+    if crate::semantic_engine::speech_needs_continuation(text) {
+        return true;
+    }
+    // Common case where the speaker has supplied a pronoun but no predicate.
+    let lower = text.to_lowercase();
+    let mut words = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .rev()
+        .filter(|w| !w.is_empty());
+    let pronoun = words.next();
+    matches!(
+        (words.next(), pronoun),
+        (
+            Some("если"),
+            Some(
+                "он" | "она"
+                    | "оно"
+                    | "её"
+                    | "ее"
+                    | "его"
+                    | "их"
+                    | "я"
+                    | "мы"
+                    | "вы"
+                    | "ты"
+                    | "они"
+                    | "это"
+                    | "мне"
+                    | "нам"
+                    | "вам"
+            )
+        ) | (
+            Some("if"),
+            Some("it" | "we" | "i" | "you" | "he" | "she" | "they")
+        )
+    )
+}
+
 struct Early {
-    len: usize,
+    plan: SilentTail,
+    incomplete: Arc<AtomicBool>,
     rx: oneshot::Receiver<String>,
 }
 
@@ -166,9 +239,28 @@ pub(super) struct Work {
     claim: Option<watch::Sender<Option<u64>>>,
     first: Option<oneshot::Receiver<String>>,
     samples_taken: u8,
+    ends_started: u8,
 }
 
 impl Work {
+    fn note_extension(&mut self, last: &[i16]) {
+        if self.end.is_some() && last.iter().any(|&s| s != 0) {
+            self.end = None;
+            self.claim = None;
+            log::info!("live-bench discard continuation");
+        }
+    }
+
+    pub(super) fn wait_for_continuation(&self, quiet_ms: u64, audio: &[i16]) -> bool {
+        (VAD_HANG_MS..2000).contains(&quiet_ms)
+            && self.end.as_ref().is_some_and(|e| {
+                e.incomplete.load(Ordering::Acquire)
+                    && audio.len() >= e.plan.padded_len()
+                    && e.plan.matches(&audio[..e.plan.padded_len()])
+                    && audio[e.plan.padded_len()..].iter().all(|&s| s == 0)
+            })
+    }
+
     fn prefix(
         &mut self,
         pcm: &[i16],
@@ -212,7 +304,7 @@ impl Work {
                 let stable = agreement(&old, &text);
                 if stable.split_whitespace().count() >= 2
                     && !tx.is_closed()
-                    && !commit.has_changed().is_err()
+                    && commit.has_changed().is_ok()
                 {
                     offer(Preview {
                         text: stable,
@@ -234,7 +326,7 @@ impl Work {
         if let Some(early) = self
             .end
             .take()
-            .filter(|e| e.len == audio.len() && metadata.flush_reason == FlushReason::Silence)
+            .filter(|e| metadata.flush_reason == FlushReason::Silence && e.plan.matches(&audio))
         {
             if let Ok(text) = early.rx.await {
                 if let Some(claim) = self.claim.take() {
@@ -282,4 +374,82 @@ fn agreement(a: &str, b: &str) -> String {
         .map(|(_, b)| b)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+
+    #[test]
+    fn partial_word_agreement_preserves_only_confirmed_words() {
+        assert_eq!(agreement("Can we keep it", "Can we stop?"), "Can we");
+        assert_eq!(
+            agreement("Как ускорить?", "как ускорить запуск"),
+            "как ускорить"
+        );
+        assert_eq!(agreement("можно оставить", "нельзя оставить"), "");
+        assert_eq!(agreement("five seconds", "seven seconds"), "");
+        assert_eq!(agreement("пять минут", "five minutes"), "");
+    }
+
+    #[test]
+    fn an_open_clause_is_not_a_completed_question() {
+        for text in [
+            "Как запустить, если",
+            "Сколько будет, если её?",
+            "What if it...",
+        ] {
+            assert!(incomplete_tail(text), "{text}");
+        }
+        for text in [
+            "Что если её нельзя закрывать?",
+            "What if it fails?",
+            "Какая столица Германии?",
+        ] {
+            assert!(!incomplete_tail(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_extend_a_real_pause_for_a_bounded_time() {
+        let mut work = Work::default();
+        assert!(!work.wait_for_continuation(800, &[0; 8]));
+        let active = Arc::new(AtomicBool::new(true));
+        let (_tx, rx) = oneshot::channel();
+        work.end = Some(Early {
+            plan: SilentTail::predict(2, &[0], 4, 10).unwrap(),
+            rx,
+            incomplete: active.clone(),
+        });
+        assert!(work.wait_for_continuation(800, &[0; 6]));
+        assert!(work.wait_for_continuation(1600, &[0; 9]));
+        assert!(!work.wait_for_continuation(2000, &[0; 10]));
+        assert!(!work.wait_for_continuation(800, &[0; 5]));
+        assert!(!work.wait_for_continuation(800, &[0, 0, 0, 0, 0, 1]));
+        assert!(!work.wait_for_continuation(1200, &[0, 0, 0, 0, 0, 0, 1]));
+        active.store(false, Ordering::Release);
+        assert!(!work.wait_for_continuation(800, &[0; 6]));
+    }
+
+    #[tokio::test]
+    async fn changing_speech_revokes_an_unpublished_result() {
+        let (tx, rx) = oneshot::channel();
+        let (claim, mut decision) = watch::channel(None);
+        let mut work = Work {
+            end: Some(Early {
+                plan: SilentTail::predict(2, &[0], 4, 10).unwrap(),
+                rx,
+                incomplete: Arc::default(),
+            }),
+            claim: Some(claim),
+            ..Work::default()
+        };
+        work.note_extension(&[0, 0]);
+        assert!(!tx.is_closed());
+        work.note_extension(&[0, -1]);
+        assert!(decision.changed().await.is_err());
+        assert!(decision.borrow().is_none());
+        assert!(tx.send("late answer".into()).is_err());
+    }
 }

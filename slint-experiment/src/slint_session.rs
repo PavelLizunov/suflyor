@@ -154,7 +154,13 @@ async fn stream_auto_tile_answer(
             )
         };
         let mut answer = String::new();
-        let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
+        let mut repaint = AUTO_TILE_STREAM_PUSH;
+        if cfg!(feature = "ui-mcp")
+            && std::env::var("SUFLYOR_QA_LIVE_REDRAW").as_deref() == Ok("25")
+        {
+            repaint = Duration::from_millis(25);
+        }
+        let mut frames = backend_runtime::StreamFrames::new(rx, repaint);
         let outcome = loop {
             if label.is_some_and(|label| !events.tile_request_open(label)) {
                 return Ok((String::new(), "cancelled".into()));
@@ -1226,7 +1232,7 @@ async fn transcript_forwarder(
         if legacy_detect {
             let proposal = lock(&rt)
                 .pending_preview
-                .take_if(|p| *p.commit.borrow() == Some(segment_id));
+                .take_if(|p| p.confirms(line.source, segment_id));
             tokio::spawn(maybe_spawn_auto_tile(
                 events.clone(),
                 cfg.clone(),
