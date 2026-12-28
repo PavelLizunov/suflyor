@@ -79,6 +79,7 @@ Item {
           placeholderText: root.service ? root.service.tr("Search transcripts and AI answers…", []) : ""
           text: root.p("query", "")
           onTextEdited: {
+            results.positionViewAtBeginning()
             root.set("query", text)
             root.set("notice", "")
             root.call("query-changed", [text])
@@ -165,13 +166,22 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         keyNavigationEnabled: false
         spacing: Commons.Style.spacing.sm
-        // Editing and selection live on the host. Keep visible delegates
-        // and the scroll position when a refreshed array has the same size.
-        model: root.p("results", []).length
+        // A press must never finish on a different session. Replace the
+        // delegate model on identity changes, even for equal-sized pages.
+        // A title or selection update keeps the editor and scroll position.
+        readonly property var rows: root.p("results", [])
+        property var rowIds: []
+        onRowsChanged: {
+          if (rows.length !== rowIds.length || rows.some((row, i) => row.id !== rowIds[i]))
+            rowIds = rows.map(row => row.id)
+        }
+        model: rowIds
         Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
         Tile.Label {
           visible: results.count === 0
           width: Math.max(0, results.width - Commons.Style.spacing.xxl)
+          wrapMode: Text.NoWrap
+          elide: Text.ElideRight
           text: !root.service ? "" : root.p("query", "") === "" ? root.service.tr("No archived sessions yet.", [])
             : root.service.tr("No matches for \"{}\".", [root.p("query", "")])
           color: Commons.Color.muted
@@ -181,7 +191,7 @@ Item {
           required property int index
           width: Math.max(0, results.width - Commons.Style.spacing.xxl)
           view: root
-          row: root.p("results", [])[index] || ({})
+          row: results.rows[index] || ({})
           rowIndex: index
         }
       }

@@ -8,6 +8,27 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-238 Archive controls can outlive the row under the pointer   Severity: P2   Status: Candidate
+
+In 29c03b6a the Omarchy list uses the result count as its model. A change
+of session at the same index can redirect a pending click. Recreate the
+delegates when session identities change. Keep a rename or selection on
+the same session through ordinary scrolling.
+
+### D-237 Archive search and scrollbar layout   Severity: P2   Status: Candidate
+
+In 29c03b6a a new search can leave the first selected result above the
+viewport. A long miss can exceed the available width. The native list
+also centres rows inside the intended scrollbar gutter. Reset the scroll
+position on a new query, elide long misses and anchor the rows at the left.
+
+### D-236 Shared model and player lifetimes   Severity: P2   Status: Candidate
+
+In 4c99ed3e a queued recognition request can retain a retired model after
+a session ends. Closing an unrelated recording can also stop the current
+player's progress timer. Invalidate stale generations and tie the timer
+to the recording currently playing.
+
 ### D-235 Hour-long lectures lose seconds on the Omarchy play button   Severity: P2   Status: Candidate
 
 On 53906ad6 a recorded transcript line at 5,025 seconds shows `1:23…`.

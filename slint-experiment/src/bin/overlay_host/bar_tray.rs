@@ -1,11 +1,15 @@
+#[cfg(windows)]
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::ui::{OverlayBarWindow, TrayMenuWindow};
+use crate::ui::OverlayBarWindow;
+#[cfg(windows)]
+use crate::ui::TrayMenuWindow;
 #[cfg(windows)]
 use overlay_backend::config;
 use slint::{ComponentHandle, SharedString};
+#[cfg(windows)]
 use slint_replay::lock_menu::FocusState;
 
 #[allow(unused_imports)]
@@ -290,10 +294,10 @@ pub(super) fn tray_menu_action(index: i32) -> Option<slint_replay::tray::TrayAct
     }
 }
 
+#[cfg(windows)]
 pub(super) fn dismiss_tray_menu(menu: &TrayMenuWindow, focus_armed: &RefCell<FocusState>) {
     focus_armed.borrow_mut().close();
     let _ = menu.hide();
-    #[cfg(windows)]
     slint_replay::tray::return_focus();
 }
 

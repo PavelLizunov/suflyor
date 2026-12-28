@@ -1225,6 +1225,13 @@ mod tests {
         slint::platform::update_timers_and_animations();
         assert!(visible("Session 299"));
         assert!(!visible("Session 0"));
+        // Refining the search can leave the number of matches unchanged.
+        // The default action still targets row zero, so it must be visible.
+        win.set_query("Session".into());
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        assert!(visible("Session 0"));
+        assert!(!visible("Session 299"));
     }
 
     #[test]

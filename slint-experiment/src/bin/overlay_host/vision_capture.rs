@@ -392,9 +392,15 @@ pub(crate) fn fire_f8_vision_capture(
                 .collect::<Vec<_>>()
         );
 
-        // Reuse the PERSISTENT, pre-stealthed overlay (created at startup). Its
-        // WDA_EXCLUDEFROMCAPTURE + WS_EX_TOOLWINDOW persist across hide/show, so it
-        // shows flash-free: never visible on a screen-share, never in the taskbar.
+        // Keep the pre-stealthed Win32 picker. AppKit needs no off-screen
+        // preparation, so create its picker only after a successful capture.
+        #[cfg(target_os = "macos")]
+        if capture_overlay.borrow().is_none() {
+            let Ok(picker) = CaptureOverlay::new() else {
+                return show_capture_failure();
+            };
+            *capture_overlay.borrow_mut() = Some(picker);
+        }
         let b = capture_overlay.borrow();
         let Some(win) = b.as_ref() else {
             return show_capture_failure();

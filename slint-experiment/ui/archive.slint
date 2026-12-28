@@ -88,6 +88,9 @@ export component ArchiveWindow inherits Window {
     in-out property <string> query: "";
     in-out property <[ArchiveRow]> results: [];
     in-out property <int> selected-index: 0;
+    // Enter opens the first hit of a new query. An edit to a session
+    // title or a storage update must not move the viewport.
+    changed query => { result-list.content-y = 0px; }
     // Header count (Rust-built, language-neutral number, e.g. "128"). Rendered
     // INSIDE the "Session archive" heading so it reads as one label, not a
     // detached number; empty until the catalog lists → plain heading.
@@ -337,17 +340,21 @@ export component ArchiveWindow inherits Window {
                         : @tr("No matches for \"{}\".", root.query);
                     font-size: Metrics.font-label;
                     color: Theme.text-muted;
+                    overflow: elide;
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
                 // The model owns edits and selections even when their rows
                 // scroll away. Only instantiate controls for the current view.
-                if !root.unavailable && root.results.length > 0 : ListView {
+                result-list := ListView {
+                    visible: !root.unavailable && root.results.length > 0;
                     vertical-stretch: 1;
                     for row[i] in root.results : Rectangle {
                         height: 52px;
                         Rectangle {
                             // Keep the 2px row gap and 14px scrollbar gutter.
+                            x: 0px;
+                            y: 0px;
                             width: max(0px, parent.width - 14px);
                             background: (root.storage-open ? root.storage-marks[i] : i == root.selected-index) ? Theme.accent-subtle : transparent;
                             border-radius: 4px;

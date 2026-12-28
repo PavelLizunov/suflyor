@@ -35,7 +35,7 @@ use ui::{
     ArchiveRow, ArchiveWindow, CaptureOverlay, ComponentRow, FoundModel, HelpWindow,
     LockModeMenuWindow, MarkdownBlock, MemoryRow, OverlayBarWindow, PaletteResult, PaletteWindow,
     RecoverOfferWindow, SettingsWindow, SpeakerRow, TextAskWindow, TileWindow, TranscriptLine,
-    TranscriptWindow, TrayMenuWindow, WizardWindow,
+    TranscriptWindow, WizardWindow,
 };
 
 #[path = "overlay_host/window_lifecycle.rs"]
@@ -2529,14 +2529,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // applied via grab_hwnd RIGHT AFTER show(), which fails (HWND not realized) —
     // so the capture overlay used to be visible on screen-share + in the taskbar.
     let capture_overlay: Rc<RefCell<Option<CaptureOverlay>>> = Rc::new(RefCell::new(None));
-    // AppKit has neither a Windows capture affinity nor a taskbar flag to
-    // prime. Keep the same component for tile-idle tracking and F8, but
-    // don't create and paint an off-screen native window on every launch.
-    #[cfg(target_os = "macos")]
-    match CaptureOverlay::new() {
-        Ok(co) => *capture_overlay.borrow_mut() = Some(co),
-        Err(e) => eprintln!("[overlay-host] F8 capture overlay pre-create failed: {e}"),
-    }
+    // Only Win32 needs to prime the window and its capture affinity.
     #[cfg(windows)]
     match CaptureOverlay::new() {
         Ok(co) => {
@@ -4966,8 +4959,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // EXISTING bar callbacks below — no duplicated session lifecycle. A failed
     // install is logged and non-fatal. The bar stays usable, while its hide
     // callback refuses to strand the user without a restore surface.
-    let tray_menu = Rc::new(TrayMenuWindow::new()?);
+    // Only Windows uses the Slint tray menu. The other platforms have
+    // their own status item or shell, so avoid creating a renderer for it.
+    #[cfg(windows)]
+    let tray_menu = Rc::new(ui::TrayMenuWindow::new()?);
+    #[cfg(windows)]
     let tray_menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
+    #[cfg(windows)]
     {
         use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
         use winit::event::WindowEvent;
@@ -4986,6 +4984,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             EventResult::Propagate
         });
     }
+    #[cfg(windows)]
     {
         let menu_weak = Rc::downgrade(&tray_menu);
         let focus = tray_menu_focus.clone();
