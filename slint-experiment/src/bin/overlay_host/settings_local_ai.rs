@@ -2142,11 +2142,29 @@ fn listed_servers() -> Vec<overlay_backend::local_ai::RunningServer> {
         .clone()
 }
 
-fn listed_auth_servers() -> Vec<overlay_backend::local_ai::AuthRequiredServer> {
+// Unrelated local services also return an authentication challenge. Keep
+// known engines and the user's saved connection editable, in the same order
+// for display and dispatch (including the separate macOS picker).
+fn recognized_server(
+    auth: &overlay_backend::local_ai::AuthRequiredServer,
+    cfg: &overlay_backend::config::Config,
+) -> bool {
+    !auth.name.is_empty()
+        || (cfg.ai_provider == "local"
+            && overlay_backend::ai::normalize_compatible_base_url(&cfg.ai_local_base_url)
+                .is_ok_and(|url| url == auth.base_url))
+}
+
+fn listed_auth_servers(
+    cfg: &overlay_backend::config::Config,
+) -> Vec<overlay_backend::local_ai::AuthRequiredServer> {
     FOUND_AUTH_SERVERS
         .lock()
         .unwrap_or_else(|p| p.into_inner())
-        .clone()
+        .iter()
+        .filter(|auth| recognized_server(auth, cfg))
+        .cloned()
+        .collect()
 }
 
 fn discovery_incomplete() -> bool {
@@ -2259,9 +2277,9 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
         };
         let more = server.models.len().saturating_sub(1);
         let mut detail = if ru {
-            format!("{name} · уже запущен · порт {}", server.port)
+            format!("{name} · в списке сервера · порт {}", server.port)
         } else {
-            format!("{name} · already running · port {}", server.port)
+            format!("{name} · listed by server · port {}", server.port)
         };
         if more > 0 {
             detail.push_str(&if ru {
@@ -2285,7 +2303,7 @@ fn show_found_models(win: &SettingsWindow, cfg: &overlay_backend::config::Config
             active: current,
         });
     }
-    for auth in listed_auth_servers() {
+    for auth in listed_auth_servers(cfg) {
         let name = if auth.name.is_empty() {
             if ru {
                 "Совместимый сервер"
@@ -2591,11 +2609,7 @@ fn discover_models(
         if cancel_disk.load(Ordering::Relaxed) {
             return;
         }
-        if let Some(file) = ai::valid_custom_gguf_path(&custom_file) {
-            if !disk.ggufs.contains(&file) {
-                disk.ggufs.push(file);
-            }
-        }
+        disk.include_custom_gguf(&custom_file);
         disk.configs
             .extend(ai::strata_in_folder(&ai::strata_dir(&root)));
         for dir in chosen {
@@ -3470,7 +3484,8 @@ pub(crate) fn wire_strata(
             }
             let servers = listed_servers();
             let Some(server) = servers.get(index).cloned() else {
-                if let Some(auth) = listed_auth_servers()
+                let auth_servers = listed_auth_servers(&cfg_c.read());
+                if let Some(auth) = auth_servers
                     .get(index.saturating_sub(servers.len()))
                     .cloned()
                 {
@@ -4263,9 +4278,9 @@ fn show_found_models_macos(
             server.name.clone()
         };
         let detail = if ru {
-            format!("{name} · уже запущен · порт {}", server.port)
+            format!("{name} · в списке сервера · порт {}", server.port)
         } else {
-            format!("{name} · already running · port {}", server.port)
+            format!("{name} · listed by server · port {}", server.port)
         };
         let shared_models = std::sync::Arc::new(
             server
@@ -4297,7 +4312,7 @@ fn show_found_models_macos(
             });
         }
     }
-    for auth in listed_auth_servers() {
+    for auth in listed_auth_servers(cfg) {
         let name = if auth.name.is_empty() {
             if ru {
                 "Совместимый сервер"

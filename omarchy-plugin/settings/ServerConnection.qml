@@ -1,6 +1,5 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import qs.Commons
 import "controls" as C
 
 // Only the shared server-request callback commits a new route, after a real answer.
@@ -16,30 +15,6 @@ C.SettingsCard {
   readonly property bool showForm: page === 1 || (page === 2 && p("cloud-service-index", 0) === 0)
   readonly property bool canCheck: !busy && p("server-url", "").trim() !== ""
   readonly property var options: p("server-options", [])
-  function open(page) {
-    view.call("model-source-browse", [page])
-    if (page === 2) {
-      set("cloud-service-index", 0)
-      edited(true)
-    }
-  }
-  C.SettingsButtonsRow {
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("Connect by address…")
-      onClicked: root.open(1)
-    }
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("OpenAI-compatible bridge")
-      onClicked: root.open(2)
-    }
-    C.SettingsButton {
-      enabled: root.view.idle && !root.busy
-      text: root.tr("Ninitux AI")
-      onClicked: root.view.openP100()
-    }
-  }
   C.WrapBlock {
     visible: root.showForm
     C.SectionTitle { text: root.tr(root.page === 1 ? "Model server" : "OpenAI-compatible bridge") }
@@ -110,7 +85,7 @@ C.SettingsCard {
         enabled: !root.busy && root.view.idle
         onClicked: root.view.call("server-apply-text-only")
       }
-      C.SettingsButton { text: root.tr("Close"); onClicked: root.open(0) }
+      C.SettingsButton { text: root.tr(root.page === 1 ? "Back to servers" : "Back to models"); onClicked: root.view.browse(root.page === 1 ? 4 : 0) }
     }
     C.StatusLine { text: root.p("server-status", "") }
   }

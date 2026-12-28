@@ -191,6 +191,12 @@ fn model_sources_keep_a_single_form_and_wrap_errors_in_both_languages() {
         );
         let cancel = tr("Cancel", "Отмена");
         win.set_model_advanced_open(false);
+        let empty = tr(
+            "No local answer models found. Choose a server or download a model.",
+            "На этом ПК нет моделей для ответов. Выберите сервер или скачайте модель.",
+        );
+        assert!(!page_matches(&win, 480.0, &[empty])[0].is_empty());
+        win.set_model_search("unknown".into());
         assert!(!page_matches(&win, 480.0, &[none])[0].is_empty());
         win.set_catalogue_rows(ModelRc::from([ui::CatalogueRow {
             title: "Fixture GGUF".into(),

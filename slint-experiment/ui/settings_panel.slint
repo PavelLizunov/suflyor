@@ -357,6 +357,8 @@ export component SettingsWindow inherits Window {
     in-out property <bool> ai-prompt-cache: false;
     // Local AI provider (Phase 1): 0 = cloud bridge, 1 = local (Ollama/llama.cpp).
     in-out property <int> ai-provider-index: 0;
+    // 0 installed, 1 server editor, 2 cloud, 3 downloads, 4 server list.
+    // Browsing never changes the applied provider.
     in-out property <int> model-source-page;
     in-out property <bool> model-advanced-open;
     callback model-source-browse(int);
@@ -579,11 +581,10 @@ export component SettingsWindow inherits Window {
     // checkpoint 1df0ed82 / 30917aca). View-only state: applying a filter
     // never changes the selected provider, route, or an active download.
     in-out property <string> model-search: "";
-    in-out property <bool> models-installed-only: false;
     pure callback model-options-with-prompt([string], string) -> [string];
     changed show-unavailable-models => { root.catalogue-state-changed(); }
     changed model-search => { root.catalogue-state-changed(); }
-    changed models-installed-only => { root.catalogue-state-changed(); }
+    changed model-source-page => { root.catalogue-state-changed(); }
     changed ai-provider-index => { root.catalogue-state-changed(); }
     changed ai-local-model-profile-index => { root.catalogue-state-changed(); }
     changed llama-installed => { root.catalogue-state-changed(); }
@@ -2952,33 +2953,49 @@ export component SettingsWindow inherits Window {
                             if (root.ai-provider-index == 1 || root.ai-provider-index == 5) && root.ai-local-test-result != "" : Text { text: root.ai-local-test-result; min-width: 0px; font-size: Metrics.font-label; color: Theme.text-secondary; wrap: word-wrap; }
                             if root.now-notice != "" : Text { text: root.now-notice; min-width: 0px; font-size: Metrics.font-caption; color: Theme.warning; wrap: word-wrap; }
                         }
-                        if !Platform.is-macos : Button {
-                            text: @tr("Set up this computer");
-                            enabled: !root.builtin-busy && !root.strata-busy;
-                            clicked => { root.open-wizard-clicked(); }
-                        }
                         if !Platform.is-macos : SettingsComboBox {
                             accessible-label: @tr("Choose a model source");
-                            model: [@tr("This computer"), @tr("Model server"), @tr("Cloud services")];
-                            private property <int> page: root.model-source-page;
+                            model: [@tr("This computer"), @tr("Servers"), @tr("Cloud services"), @tr("Download models")];
+                            private property <int> page: root.model-source-page == 4 ? 1 : root.model-source-page;
                             current-index: self.page;
                             changed page => { self.current-index = self.page; }
                             selected => {
-                                root.model-source-browse(self.current-index);
-                                if self.current-index == 0 { root.found-models-search(); }
+                                root.model-source-browse(self.current-index == 1 ? 4 : self.current-index);
                             }
                         }
-                        if !Platform.is-macos && root.model-source-page == 0 : SettingsCard {
-                            title: root.ai-provider-index == 1 ? @tr("Choose a model") : @tr("Models on this PC");
-                            Text { text: root.local-hardware-line; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            HorizontalLayout {
+                        if !Platform.is-macos && root.model-source-page == 1 : Button {
+                            text: @tr("Back to servers");
+                            clicked => { root.model-source-browse(4); }
+                        }
+                        if !Platform.is-macos : DarkCheck {
+                            text: @tr("Advanced model settings");
+                            checked <=> root.model-advanced-open;
+                        }
+                        if !Platform.is-macos && (root.model-source-page == 0 || root.model-source-page >= 3 || (root.catalogue-rows.length > 0 && root.catalogue-rows[0].job != 0)) : SettingsCard {
+                            title: root.model-source-page == 0 ? @tr("Models on this PC")
+                                : root.model-source-page == 4 ? @tr("Servers")
+                                : root.model-source-page == 3 ? @tr("Available to download") : "";
+                            if root.model-source-page == 4 : Button {
+                                text: @tr("Connect by address…");
+                                enabled: !root.server-busy && !root.builtin-busy && !root.strata-busy;
+                                clicked => { root.model-source-browse(1); }
+                            }
+                            if root.model-source-page == 3 : Button {
+                                text: @tr("Set up this computer");
+                                enabled: !root.builtin-busy && !root.strata-busy;
+                                clicked => { root.open-wizard-clicked(); }
+                            }
+                            if root.model-source-page == 3 && root.model-advanced-open : Text {
+                                text: root.local-hardware-line;
+                                font-size: Metrics.font-caption;
+                                color: Theme.text-muted;
+                                wrap: word-wrap;
+                            }
+                            if root.model-source-page == 0 || root.model-source-page == 4 : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 alignment: start;
                                 Button {
-                                    primary: true;
-                                    text: root.found-models-searching
-                                        ? @tr("Looking for local models…")
-                                        : @tr("Find local models on this computer");
+                                    text: root.found-models-searching ? @tr("Searching…") : @tr("Refresh");
                                     enabled: !root.found-models-searching;
                                     clicked => { root.catalogue-refresh(); }
                                 }
@@ -2987,27 +3004,21 @@ export component SettingsWindow inherits Window {
                                     clicked => { root.found-models-cancel(); }
                                 }
                             }
-                            SettingsLineEdit { min-width: 0px; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
-                            HorizontalLayout {
+                            if root.catalogue-rows.length > 4 || root.model-search != "" : HorizontalLayout {
                                 spacing: Metrics.space-sm;
-                                alignment: start;
-                                DarkCheck { text: @tr("Installed only"); checked <=> root.models-installed-only; }
-                                Button {
-                                    text: @tr("Clear filters");
-                                    enabled: root.model-search != "" || root.models-installed-only;
-                                    clicked => {
-                                        root.model-search = "";
-                                        root.models-installed-only = false;
-                                    }
+                                SettingsLineEdit { min-width: 0px; horizontal-stretch: 1; accessible-label: @tr("Search models…"); text <=> root.model-search; placeholder-text: @tr("Search models…"); }
+                                if root.model-search != "" : Button {
+                                    text: @tr("Clear");
+                                    clicked => { root.model-search = ""; }
                                 }
                             }
-                            if root.hub-search-available : Button {
+                            if root.model-source-page == 3 && root.hub-search-available : Button {
                                 text: @tr("Find a specific local model");
                                 enabled: !root.builtin-busy && !root.strata-busy;
                                 clicked => { root.open-model-search(root.model-search); }
                             }
                             if root.local-choice-status != "" : Text { text: root.local-choice-status; font-size: Metrics.font-label; color: Theme.accent; wrap: word-wrap; }
-                            if root.basalt-quarantine-size != "" : HorizontalLayout {
+                            if root.model-source-page == 3 && root.basalt-quarantine-size != "" : HorizontalLayout {
                                 spacing: Metrics.space-sm;
                                 Text {
                                     text: @tr("Rejected Basalt downloads take {}.", root.basalt-quarantine-size);
@@ -3045,7 +3056,15 @@ export component SettingsWindow inherits Window {
                                 }
                             }
                             if root.catalogue-note != "" : Text { text: root.catalogue-note; font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
-                            if root.catalogue-rows.length == 0 && !root.found-models-searching : Text { text: @tr("No models match this filter."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.catalogue-rows.length == 0 && !root.found-models-searching : Text {
+                                text: root.model-search != "" ? @tr("No models match this filter.")
+                                    : root.model-source-page == 4 ? @tr("No model servers found.")
+                                    : root.model-source-page == 3 ? @tr("No downloads available for this computer.")
+                                    : @tr("No local answer models found. Choose a server or download a model.");
+                                font-size: Metrics.font-label;
+                                color: Theme.text-secondary;
+                                wrap: word-wrap;
+                            }
                             for m[i] in root.catalogue-rows : WrapBlock {
                                 if m.section != "" : Text {
                                     text: m.section.to-uppercase();
@@ -3064,13 +3083,16 @@ export component SettingsWindow inherits Window {
                                     cancel-clicked => { root.cancel-local-ai-clicked(); }
                                 }
                             }
-                            if root.unavailable-model-count > 0 && !root.models-installed-only && root.model-search == "" : DarkCheck {
+                            if root.model-source-page == 3 && root.unavailable-model-count > 0 && root.model-search == "" : DarkCheck {
                                 text: @tr("Show unavailable models ({})", root.unavailable-model-count);
                                 checked <=> root.show-unavailable-models;
                             }
-                            if root.found-models-searching : Text { text: @tr("Looking for models on this PC…"); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }
+                            if root.model-source-page == 4 && root.model-advanced-open : DarkCheck {
+                                text: @tr("Show connection templates");
+                                checked <=> root.show-unavailable-models;
+                            }
                         }
-                        if Platform.is-macos || root.model-source-page != 0 || root.ai-provider-index == 1 : SettingsCard {
+                        if Platform.is-macos || root.model-source-page == 1 || root.model-source-page == 2 || root.ai-provider-index == 1 : SettingsCard {
                         frameless: !Platform.is-macos;
                         if Platform.is-macos : Text {
                             text: @tr("Where answers come from");
@@ -3753,10 +3775,6 @@ export component SettingsWindow inherits Window {
                         }
 
 
-                        if !Platform.is-macos : DarkCheck {
-                            text: @tr("Advanced model settings");
-                            checked <=> root.model-advanced-open;
-                        }
                         if Platform.is-macos || root.model-advanced-open : SettingsCard {
                             title: @tr("Model storage");
                             Text { text: @tr("Choose the Suflyor model folder on any mounted disk. AI, speech models and voices use it after restarting Suflyor. Existing files are not moved."); font-size: Metrics.font-caption; color: Theme.text-muted; wrap: word-wrap; }

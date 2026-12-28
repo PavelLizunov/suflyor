@@ -83,30 +83,13 @@ pub(crate) fn apply_tile_idle_seconds(tiles: &TileWindows, seconds: i32) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn active_source_page(c: &overlay_backend::config::Config) -> i32 {
-    if c.ai_provider == "cloud" && c.has_factory_bridge_example() {
-        return 0;
-    }
-    if c.ai_provider != "local" {
-        return 2;
-    }
-    if overlay_backend::local_ai::is_managed_llama_config(c)
-        || overlay_backend::local_ai::is_managed_strata_config(c)
-        || overlay_backend::local_ai::is_managed_basalt_config(c)
-        || overlay_backend::local_ai::is_managed_polystrata_config(c)
-    {
-        0
-    } else {
-        1
-    }
-}
-
 fn open_model_source(win: &SettingsWindow, cfg: &overlay_backend::config::SharedConfig) {
     #[cfg(not(target_os = "macos"))]
     {
         let c = cfg.read();
-        super::settings_ai::open_server_form(win, &c, active_source_page(&c));
+        // Opening Settings is not an invitation to edit the saved connection.
+        win.set_model_advanced_open(false);
+        super::settings_ai::open_server_form(win, &c, 0);
     }
     #[cfg(target_os = "macos")]
     let _ = (win, cfg);

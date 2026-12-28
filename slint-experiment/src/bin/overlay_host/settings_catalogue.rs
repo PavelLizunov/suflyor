@@ -1,5 +1,5 @@
 //! The native Settings catalogue. Discovery supplies identities and paths.
-//! A filtered row retains its original action, including the exact server ID.
+//! A filtered row retains its original action and exact connection identity.
 use super::{discovery_incomplete, listed_auth_servers, listed_servers, SettingsWindow};
 use crate::ui::CatalogueRow;
 use local_ai::catalog::{self as catalog, EngineId, FitGrade, Goal, SwitchErrorKind};
@@ -27,6 +27,7 @@ enum Action {
     },
     AuthServer {
         address: String,
+        id: String,
     },
     Variant(PathBuf, StrataVariant),
     None,
@@ -312,83 +313,95 @@ fn server_rows(
             .or_insert_with(|| (None, source_label(address, *cloud)));
     }
     let mut rows = Vec::new();
-    let mut verified_local_urls = std::collections::HashSet::new();
+    let mut listed = std::collections::HashSet::new();
     for ((address, cloud), (listing, detail)) in lists {
-        if !cloud && listing.is_some() {
-            verified_local_urls.insert(address.clone());
+        if !cloud {
+            listed.insert(address.clone());
         }
         let selected_id = selected
             .as_ref()
             .filter(|(a, c, _)| a == &address && *c == cloud)
             .map(|(_, _, id)| *id);
         let mut seen = std::collections::HashSet::new();
-        for id in listing
+        let ids: Vec<_> = listing
             .unwrap_or_default()
             .iter()
             .map(String::as_str)
             .take(local_ai::MAX_MODELS_PER_SERVER)
-        {
-            if id.trim().is_empty() || !seen.insert(id) {
-                continue;
-            }
-            let display_title = local_ai::safe_model_display_name(id);
-            let mut row = Row::new(
-                display_title,
-                detail.clone(),
-                true,
-                Action::Server {
-                    address: address.clone(),
-                    id: id.to_owned(),
-                    cloud,
-                },
-            );
-            row.active = Some(id) == selected_id;
-            row.group = 0;
-            if !row.active {
-                row.button = tr("Connect", "Подключить").into();
-            }
-            rows.push(row);
-        }
-        if let Some(id) = selected_id.filter(|id| !seen.contains(id)) {
-            let state = if listing.is_some() {
-                tr(
-                    "Saved model · absent from server list",
-                    "Сохранённая модель · отсутствует в списке сервера",
+            .filter(|id| !id.trim().is_empty() && seen.insert(*id))
+            .collect();
+        // One choice per connection. Only the connection editor presents all
+        // its advertised IDs. A saved manual ID must survive an empty list.
+        let locked =
+            !cloud && listing.is_none() && auth_servers.iter().any(|a| a.base_url == address);
+        let saved = selected_id.map(local_ai::safe_model_display_name);
+        let (title, subtitle) = match (selected_id, ids.as_slice()) {
+            (Some(id), _) if !seen.contains(id) => {
+                let state = if locked {
+                    tr("API key required", "Нужен ключ доступа")
+                } else if listing.is_some() {
+                    tr(
+                        "Saved model absent from list",
+                        "Сохранённой модели нет в списке",
+                    )
+                } else {
+                    tr("Server list unconfirmed", "Список сервера не подтверждён")
+                };
+                (
+                    local_ai::safe_model_display_name(id),
+                    format!("{detail} · {state}"),
                 )
-            } else {
-                tr(
-                    "Saved model · server list unconfirmed",
-                    "Сохранённая модель · список сервера не подтверждён",
-                )
-            };
-            let display_title = local_ai::safe_model_display_name(id);
-            let mut row = Row::new(
-                display_title,
-                format!("{detail} · {state}"),
-                true,
-                Action::None,
-            );
-            row.active = true;
-            row.group = 0;
-            row.button = tr("Selected", "Выбрана").into();
-            rows.push(row);
+            }
+            (_, [only]) => (local_ai::safe_model_display_name(only), detail),
+            (_, _) => {
+                let count = if ru {
+                    format!("Моделей в списке: {}", ids.len())
+                } else {
+                    format!("Models listed: {}", ids.len())
+                };
+                let subtitle = saved.map_or(count.clone(), |name| format!("{name} · {count}"));
+                (detail, subtitle)
+            }
+        };
+        let id = selected_id
+            .or_else(|| match ids.as_slice() {
+                [only] => Some(*only),
+                _ => None,
+            })
+            .unwrap_or_default()
+            .to_owned();
+        let action = if locked {
+            Action::AuthServer { address, id }
+        } else {
+            Action::Server { address, id, cloud }
+        };
+        let mut row = Row::new(title, subtitle, false, action);
+        row.active = selected_id.is_some();
+        row.group = 0;
+        row.button = if locked {
+            tr("Enter key", "Указать ключ")
+        } else {
+            tr("Choose", "Выбрать")
         }
+        .into();
+        rows.push(row);
     }
     for auth in auth_servers {
-        if verified_local_urls.contains(&auth.base_url) {
+        if !super::recognized_server(auth, cfg) || !listed.insert(auth.base_url.clone()) {
             continue;
         }
         let label = if auth.name.is_empty() {
-            tr("Compatible server", "Совместимый сервер")
+            tr("Saved server", "Сохранённый сервер")
         } else {
             &auth.name
         };
         let mut row = Row::new(
             format!("{} · {} {}", label, tr("port", "порт"), auth.port),
             tr("Server requires an API key", "Сервер требует ключ доступа"),
-            true,
+            false,
             Action::AuthServer {
                 address: auth.base_url.clone(),
+                id: String::new(),
             },
         );
         row.group = 0;
@@ -745,6 +758,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
     let tr = |en, russian| if ru { russian } else { en };
     let is_local = cfg.ai_provider == "local";
     let managed = is_local && local_ai::is_managed_llama_config(cfg);
+    let page = w.get_model_source_page();
     let mut rows = Vec::new();
     let (catalog_busy, quarantined_bytes) = INVENTORY.with_borrow(|i| {
         for item in &i.engines {
@@ -813,7 +827,9 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
         row.job = if busy { 2 } else { 0 };
         rows.push(row);
     }
-    if (w.get_llama_installed() && w.get_quality_model_present()) || w.get_vision12b_downloading() {
+    if (w.get_llama_installed() && w.get_quality_model_present() && !w.get_quality_vision_present())
+        || w.get_vision12b_downloading()
+    {
         let mut row = Row::new(
             tr("Vision for 26B", "Зрение для 26B"),
             tr("Projector · 1.1 GiB", "Проектор · 1,1 ГиБ"),
@@ -842,6 +858,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 Action::Bootstrap,
             );
             if !w.get_strata_hardware_fits() {
+                row.group = 3;
                 row.action = Action::None;
                 row.button = tr("Unavailable", "Недоступно").into();
             }
@@ -851,7 +868,7 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             rows.push(row);
         }
         let running = listed_servers();
-        let auth_servers = listed_auth_servers();
+        let auth_servers = listed_auth_servers(cfg);
         let conflict_index = local_ai::RunningModelIndex::new(&running);
         let chosen = PathBuf::from(&cfg.ai_local_custom_gguf);
         for path in &i.disk.ggufs {
@@ -919,7 +936,9 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        rows.extend(server_rows(cfg, &running, &auth_servers, i));
+        if page == 4 {
+            rows.extend(server_rows(cfg, &running, &auth_servers, i));
+        }
         let mut variants: Vec<_> = i
             .upstream
             .rows
@@ -972,47 +991,46 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
             }
             rows.push(row);
         }
-        let mut note = match i.upstream.feed.as_str() {
-            "release" | "unavailable" => tr(
-                "Showing the Strata 0.2.23 release catalogue. Install or select Strata to check available downloads.",
-                "Показан каталог релиза Strata 0.2.23. Установите или выберите Strata, чтобы проверить доступные загрузки.",
+        let note = match page {
+            4 if discovery_incomplete() => tr(
+                "Some servers may be missing. You can enter an address manually.",
+                "Найдены не все серверы. Можно указать адрес вручную.",
             ),
-            "cache" if i.upstream.runtime.is_none() => tr(
-                "Strata catalogue unavailable. Showing the last saved list.",
-                "Каталог Strata недоступен. Показан последний сохранённый список.",
-            ),
-            "cache" | "none" => tr(
-                "Strata's online feed is unavailable. Showing this installation's catalogue.",
-                "Сетевой каталог Strata недоступен. Показан каталог установленной версии.",
+            3 if w.get_show_unavailable_models() && i.upstream.feed == "cache" => tr(
+                "Showing the last saved Strata catalogue.",
+                "Показан последний сохранённый каталог Strata.",
             ),
             _ => "",
-        }
-        .to_owned();
-        if discovery_incomplete() {
-            let partial = tr(
-                "Could not read all local listening ports — checked standard ports. For a custom port, enter its address under Model server.",
-                "Не удалось прочитать список всех локальных портов — проверены стандартные порты. Если сервер на другом порту, укажите его адрес в разделе «Сервер моделей».",
-            );
-            if !note.is_empty() {
-                note.push(' ');
-            }
-            note.push_str(partial);
-        }
+        };
         w.set_catalogue_note(note.into());
     });
     let query = w.get_model_search().trim().to_lowercase();
-    let unavailable = rows.iter().filter(|row| row.group == 3).count();
+    let unavailable = rows
+        .iter()
+        .filter(|row| row.group == 3 && !row.installed)
+        .count();
     w.set_unavailable_model_count(unavailable as i32);
+    let show_more = w.get_show_unavailable_models();
     rows.retain(|r| {
-        r.job != 0
-            || ((r.group != 3 || !query.is_empty() || w.get_show_unavailable_models())
-                && (!w.get_models_installed_only() || r.installed)
-                && (query.is_empty()
-                    || format!("{} {}", r.title, r.detail)
-                        .to_lowercase()
-                        .contains(&query)))
+        // Keep the job and its own Cancel action reachable on every page.
+        if r.job != 0 {
+            return true;
+        }
+        let in_page = match page {
+            0 => r.installed,
+            3 => {
+                !r.installed && (r.group == 2 || (r.group == 3 && (show_more || !query.is_empty())))
+            }
+            4 => r.group == 0 || (r.group == 4 && show_more),
+            _ => false,
+        };
+        in_page
+            && (query.is_empty()
+                || format!("{} {}", r.title, r.detail)
+                    .to_lowercase()
+                    .contains(&query))
     });
-    rows.sort_by_key(|r| r.group);
+    rows.sort_by_key(|r| (r.job == 0, r.group));
     let mut previous = None;
     let mut actions = Vec::new();
     let visible: Vec<_> = rows
@@ -1029,15 +1047,15 @@ pub(super) fn render(w: &SettingsWindow, cfg: &Config) {
                 tr("Download model", "Скачать модель").into()
             };
             actions.push(if enabled { r.action } else { Action::None });
-            let section = if previous.replace(r.group) == Some(r.group) {
+            let section = if r.job != 0 {
+                tr("In progress", "Выполняется")
+            } else if previous.replace(r.group) == Some(r.group) {
                 ""
             } else {
                 match r.group {
-                    0 => tr("Running model servers", "Работающие серверы моделей"),
-                    1 => tr("On this PC", "На этом ПК"),
-                    2 => tr("Available to download", "Доступно для загрузки"),
+                    0..=2 => "",
                     3 => tr("Unavailable on this PC", "Недоступно на этом ПК"),
-                    _ => tr("External engines", "Внешние движки"),
+                    _ => tr("Connection templates", "Шаблоны подключения"),
                 }
             };
             CatalogueRow {
@@ -1146,10 +1164,10 @@ pub(super) fn wire(
                 );
                 w.invoke_server_request(false);
             }
-            Action::AuthServer { address } => {
+            Action::AuthServer { address, id } => {
                 let c = shared.read();
                 let ru = c.ui_is_ru();
-                super::super::settings_ai::open_discovered_server(&w, &c, false, &address, "");
+                super::super::settings_ai::open_discovered_server(&w, &c, false, &address, &id);
                 w.set_server_status(
                     if ru {
                         "Укажите ключ доступа к этому серверу и нажмите «Загрузить модели»."
@@ -1289,9 +1307,9 @@ mod server_catalogue_tests {
         inventory.publish_server_list(list(Some(vec!["stale"]), 2), true);
         inventory.publish_server_list(list(Some(vec!["fresh"]), 3), false);
         let changed = displayed(&inventory);
-        assert_eq!(changed.len(), 2);
-        assert_eq!(changed[0].0, "fresh");
-        assert!(changed[1].1.contains("absent") && changed[1].2);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, "manual-id");
+        assert!(changed[0].1.contains("absent") && changed[0].2);
         inventory.publish_server_list(list(Some(Vec::new()), 4), false);
         inventory.publish_server_list(list(Some(vec!["older-request"]), 2), true);
         assert_eq!(displayed(&inventory).len(), 1);
@@ -1323,7 +1341,7 @@ mod server_catalogue_tests {
     }
 
     #[test]
-    fn unknown_compatible_and_auth_servers_render_in_top_server_group() {
+    fn one_row_per_server_hides_aliases_and_unconfirmed_auth_challenges() {
         let cfg = Config {
             ui_language: "en".into(),
             ..Config::defaults()
@@ -1348,21 +1366,30 @@ mod server_catalogue_tests {
         }];
         let inventory = Inventory::default();
         let rows = server_rows(&cfg, &running, &auth, &inventory);
-        assert_eq!(rows.len(), 3);
+        assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].group, 0);
-        assert_eq!(rows[0].title, "custom-model-7b");
-        assert_eq!(rows[0].detail, "Compatible server · port 9123");
-        assert_eq!(rows[0].button, "Connect");
-        // Path-like model ID hides username/directory in title while keeping raw ID in Action.
-        assert_eq!(rows[1].title, "secret-model.gguf");
+        assert!(!rows[0].installed);
+        assert_eq!(rows[0].title, "Compatible server · port 9123");
+        assert_eq!(rows[0].detail, "Models listed: 2");
         assert!(matches!(
-            &rows[1].action,
-            Action::Server { id, .. } if id == r"C:\Users\alice\private\secret-model.gguf"
+            &rows[0].action, Action::Server { id, .. } if id.is_empty()
         ));
-        assert_eq!(rows[2].group, 0);
-        assert_eq!(rows[2].title, "Compatible server · port 9444");
-        assert_eq!(rows[2].detail, "Server requires an API key");
-        assert_eq!(rows[2].button, "Enter key");
+
+        let mut servers = running.clone();
+        servers[0].models.remove(0);
+        let mut second = servers[0].clone();
+        second.port = 9124;
+        second.base_url = "http://127.0.0.1:9124/v1".into();
+        servers.push(second);
+        let rows = server_rows(&cfg, &servers, &[], &inventory);
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].detail, rows[1].detail);
+        for row in rows {
+            assert_eq!(row.title, "secret-model.gguf");
+            assert!(matches!(
+                &row.action, Action::Server { id, .. } if id == r"C:\Users\alice\private\secret-model.gguf"
+            ));
+        }
     }
 
     #[test]
@@ -1383,9 +1410,13 @@ mod server_catalogue_tests {
         }];
         let inventory = Inventory::default();
         let rows = server_rows(&cfg, &[], &auth, &inventory);
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].installed);
         assert!(
-            rows.iter()
-                .any(|r| matches!(r.action, Action::AuthServer { .. }) && r.button == "Enter key"),
+            rows.iter().any(
+                |r| matches!(&r.action, Action::AuthServer { id, .. } if id == "locked-model")
+                    && r.button == "Enter key"
+            ),
             "saved local server whose list failed (401) must still offer Enter key"
         );
     }
@@ -1395,6 +1426,64 @@ mod server_catalogue_tests {
 mod tests {
     use super::*;
     use slint::Model;
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn source_pages_do_not_mix_files_aliases_templates_and_downloads() {
+        i_slint_backend_testing::init_no_event_loop();
+        let win = SettingsWindow::new().expect("create Settings");
+        let cfg = Config {
+            ui_language: "en".into(),
+            ai_provider: "local".into(),
+            ai_local_base_url: "http://127.0.0.1:9095/v1".into(),
+            ai_local_model: "chosen".into(),
+            ai_local_ownership: overlay_backend::config::LocalServerOwnership::External,
+            ..Config::defaults()
+        };
+        INVENTORY.with_borrow_mut(|i| {
+            i.disk.ggufs = vec![PathBuf::from("chat.gguf")];
+            i.applied_server = Some(ServerList {
+                address: cfg.ai_local_base_url.clone(),
+                cloud: false,
+                ids: Some(vec!["chosen".into(), "alias".into(), "alias".into()]),
+                ticket: 1,
+            });
+        });
+        let page = |index| {
+            win.set_model_source_page(index);
+            render(&win, &cfg);
+            win.get_catalogue_rows().iter().collect::<Vec<_>>()
+        };
+        let disk = page(0);
+        assert_eq!(disk.len(), 1);
+        assert!(disk[0].installed && disk[0].title == "chat.gguf");
+        assert!(win.get_catalogue_note().is_empty());
+        let servers = page(4);
+        assert_eq!(servers.len(), 1);
+        assert!(servers[0].active && servers[0].enabled && !servers[0].installed);
+        assert!(servers[0].detail.contains("Models listed: 2"));
+        assert!(INVENTORY.with_borrow(|i| matches!(i.actions.as_slice(),
+            [Action::Server { id, .. }] if id == "chosen")));
+        let downloads = page(3);
+        assert!(!downloads.is_empty());
+        assert!(downloads.iter().all(|row| !row.installed && !row.active));
+        assert!(page(1).is_empty() && page(2).is_empty());
+        win.set_llama_installed(true);
+        win.set_quality_model_present(true);
+        win.set_quality_vision_present(true);
+        let disk = page(0);
+        assert_eq!(disk.len(), 2);
+        assert!(disk.iter().all(|row| !row.title.contains("Vision")));
+        win.set_model_search("zzz".into());
+        assert!(page(0).is_empty());
+        win.set_quality_downloading(true);
+        win.set_local_download_profile(1);
+        for index in 0..=4 {
+            let rows = page(index);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].job, 2);
+        }
+    }
 
     #[test]
     #[allow(clippy::expect_used)]
@@ -1429,16 +1518,19 @@ mod tests {
                 .iter()
                 .any(|row| row.title.contains("Catalogue fixture") && !row.enabled)
         };
-        assert_eq!(win.get_unavailable_model_count(), 1);
+        assert!(win.get_unavailable_model_count() >= 1);
         assert!(!visible());
         win.set_show_unavailable_models(true);
+        render(&win, &cfg);
+        assert!(!visible());
+        win.set_model_source_page(3);
         render(&win, &cfg);
         assert!(visible());
         win.set_show_unavailable_models(false);
         win.set_model_search("fixture".into());
         render(&win, &cfg);
         assert!(visible());
-        win.set_models_installed_only(true);
+        win.set_model_source_page(0);
         win.set_local_ai_installing(true);
         render(&win, &cfg);
         assert!(!visible());

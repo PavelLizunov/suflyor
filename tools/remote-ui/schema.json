@@ -6035,13 +6035,6 @@
             "prim": "string"
           }
         },
-        "models-installed-only": {
-          "default": false,
-          "dir": "in-out",
-          "type": {
-            "prim": "bool"
-          }
-        },
         "now-detail": {
           "default": "",
           "dir": "in-out",

@@ -154,6 +154,9 @@ fn saved_server_vision(c: &Config, target: ModelTarget) -> bool {
 
 pub(crate) fn open_server_form(win: &SettingsWindow, c: &Config, page: i32) {
     reset_server_form(win);
+    win.set_model_search("".into());
+    win.set_show_unavailable_models(false);
+    win.set_basalt_quarantine_pending(false);
     win.set_model_source_page(page);
     win.set_ai_bridge_test_result("".into());
     win.set_direct_apply_status("".into());
@@ -803,7 +806,7 @@ pub(super) fn wire(
     let shared = cfg.clone();
     win.on_model_source_browse(move |page| {
         if let Some(w) = weak.upgrade() {
-            if page != w.get_model_source_page() {
+            if (0..=4).contains(&page) && page != w.get_model_source_page() {
                 open_server_form(&w, &shared.read(), page);
             }
         }

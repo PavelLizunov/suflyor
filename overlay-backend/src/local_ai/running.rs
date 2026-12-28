@@ -580,8 +580,10 @@ async fn probe_candidate(
                     server_header.as_deref(),
                 )
             {
+                // A conventional port and an auth challenge alone do not
+                // identify an engine. Keep only independent engine evidence.
                 let name = engine_name_from_hint(
-                    &candidate.hint_name,
+                    "",
                     candidate.process_name.as_deref(),
                     server_header.as_deref(),
                     None,

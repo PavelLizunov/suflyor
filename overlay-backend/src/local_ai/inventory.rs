@@ -15,6 +15,73 @@ pub struct DiskModels {
     pub mlx_dirs: Vec<PathBuf>,
 }
 
+// The model disk is shared by chat, speech, diarization and question detection.
+// Limit directory exclusions to the library's own component folders.
+fn component_directory(name: &str) -> bool {
+    matches!(
+        name,
+        "tts" | "diar" | "semantic-t-decision" | "stt" | "whisper.cpp" | "gigaam-v3"
+    )
+}
+
+/// Also used for Hub results and for copies outside the managed folders.
+pub(super) fn auxiliary_gguf(lower: &str) -> bool {
+    let name = lower.rsplit('/').next().unwrap_or(lower);
+    matches!(name, "nini-work.gguf" | "zac-keep2.gguf")
+        || name.starts_with("t-decision-")
+        || name.starts_with("nemotron-3-diarization.")
+        || [
+            "mmproj",
+            "projector",
+            "adapter",
+            "drafter",
+            "mtp-",
+            "whisper",
+        ]
+        .iter()
+        .any(|part| lower.contains(part))
+}
+
+fn is_component(path: &Path, root: &Path) -> bool {
+    path.strip_prefix(root)
+        .ok()
+        .and_then(|relative| relative.iter().next())
+        .is_some_and(|name| component_directory(&name.to_string_lossy().to_ascii_lowercase()))
+        || path
+            .file_name()
+            .is_some_and(|name| auxiliary_gguf(&name.to_string_lossy().to_ascii_lowercase()))
+}
+
+impl DiskModels {
+    /// An explicitly selected file may be outside the scanned roots. Never
+    /// reinsert a component or a second alias of an already discovered file.
+    pub fn include_custom_gguf(&mut self, value: &str) {
+        let Some(path) = valid_custom_gguf_path(value) else {
+            return;
+        };
+        let Ok(target) = path.canonicalize() else {
+            return;
+        };
+        let root = self
+            .library
+            .canonicalize()
+            .unwrap_or_else(|_| self.library.clone());
+        if is_component(&path, &self.library) || is_component(&target, &root) {
+            return;
+        }
+        if let Some(existing) = self
+            .ggufs
+            .iter_mut()
+            .find(|p| **p == path || p.canonicalize().is_ok_and(|canonical| canonical == target))
+        {
+            // Preserve the exact spelling used by the active selection.
+            *existing = path;
+        } else {
+            self.ggufs.push(path);
+        }
+    }
+}
+
 /// Standard user-owned local model roots checked alongside the configured
 /// Suflyor library: LM Studio caches and Hugging Face Hub snapshots.
 #[must_use]
@@ -68,12 +135,12 @@ pub fn scan_local_model_directories_cancellable(
         }
         let part = scan_model_directory_cancellable(&root, runtime_root, cancel)?;
         for g in part.ggufs {
-            if seen_gguf.insert(g.clone()) {
+            if seen_gguf.insert(g.canonicalize().unwrap_or_else(|_| g.clone())) {
                 combined.ggufs.push(g);
             }
         }
         for m in part.mlx_dirs {
-            if seen_mlx.insert(m.clone()) {
+            if seen_mlx.insert(m.canonicalize().unwrap_or_else(|_| m.clone())) {
                 combined.mlx_dirs.push(m);
             }
         }
@@ -177,6 +244,7 @@ fn scan_model_directory_cancellable(
             if kind.is_dir() {
                 has_terminal |= matches!(name.as_str(), "serve" | "terminal");
                 if depth < MAX_SCAN_DEPTH
+                    && !(depth == 0 && component_directory(&name))
                     && !name.starts_with('.')
                     && !matches!(
                         name.as_str(),
@@ -206,16 +274,12 @@ fn scan_model_directory_cancellable(
                     has_tokenizer = true;
                 }
                 if name.ends_with(".gguf")
-                    && ![
-                        "mmproj",
-                        "projector",
-                        "adapter",
-                        "drafter",
-                        "mtp-",
-                        "whisper",
-                    ]
-                    .iter()
-                    .any(|part| name.contains(part))
+                    && !auxiliary_gguf(&name)
+                    && !path
+                        .canonicalize()
+                        .ok()
+                        .zip(canonical_library.as_ref())
+                        .is_some_and(|(target, root)| is_component(&target, root))
                     && ![
                         ManagedModel::Legacy4B,
                         ManagedModel::Fallback12B,
@@ -564,6 +628,38 @@ mod tests {
         std::fs::remove_file(nested.join("test.gguf")).unwrap();
         std::fs::write(nested.join("large-00002-of-00002.gguf"), b"GGUF").unwrap();
         assert_eq!(scan(), vec![nested.join("large-00001-of-00002.gguf")]);
+    }
+
+    #[test]
+    fn shared_storage_lists_chat_weights_but_not_speech_or_question_detection() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let assets = [
+            "tts/zonos3-mini-nini-work/nini-work.gguf",
+            "TTS/new-voice.gguf",
+            "diar/nemotron-v3/Nemotron-3-Diarization.q8_0.gguf",
+            "semantic-t-decision/T-Decision-1-0.8B-Q4_K_M-systemone.gguf",
+            "stt/new-engine/model.gguf",
+            "copies/NINI-WORK.gguf",
+            "copies/zac-keep2.gguf",
+            "copies/Nemotron-3-Diarization.q8_0.gguf",
+            "copies/T-Decision-1-2B-Q6_K.gguf",
+            "copies/mmproj-Gemma.gguf",
+        ];
+        let chat = ["chat/Nemotron-3-Nano.gguf", "chat/Qwen-Vision.gguf"];
+        for path in assets.iter().chain(&chat) {
+            let file = root.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"GGUF").unwrap();
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(root.join(assets[0]), root.join("alias.gguf")).unwrap();
+        let mut disk = scan_model_directory(root, root);
+        for path in assets.iter().chain(&chat) {
+            disk.include_custom_gguf(&root.join(path).to_string_lossy());
+        }
+        disk.ggufs.sort();
+        assert_eq!(disk.ggufs, chat.map(|name| root.join(name)));
     }
 
     #[test]
