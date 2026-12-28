@@ -8,6 +8,14 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-225 The local answer model picker lists unrelated files and server aliases   Severity: **P1**   Status: Candidate
+
+In 0.42.0 on Omarchy, the installed-only list included two voices, a diarizer,
+a question detector, multiple IDs per service and unconfirmed login prompts.
+At `ff95d6b1` the shared inventory accepts these GGUF files and the Windows
+and Omarchy catalogue marks server entries installed. The Omarchy page
+also opens the complete download list and all engine settings together.
+
 ### D-224 The Windows gate can abort on an unknown base   Severity: P2   Status: Candidate
 
 Audit 395, Windows PowerShell 5.1. An unresolved revision wrote a fatal diagnostic before the gate could select its fallback. A separate offline setup fixture described a busy port with the wrong object type. Both failures reproduced on `07eedaa6`. The 11 native gate cases, including an unknown base and an untracked file, and both PowerShell fixture suites passed on `511636dc`.
