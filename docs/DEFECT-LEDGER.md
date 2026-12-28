@@ -8,6 +8,13 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-227 An old Strata profile makes a placeholder look installed   Severity: P2   Status: Candidate
+
+On Windows at `ff95d6b1` a Strata profile appeared in an empty library. Its
+`--native` file was a 39-byte placeholder without a GGUF header. The settings
+scan checked only that the path existed. Picking a folder could also select
+the first run configuration before checking the model it referenced.
+
 ### D-226 Model browsing can change the active route or hide ongoing work   Severity: P2   Status: Candidate
 
 During the D-225 review at `4cad3ba1`, editing Codex options in the Linux

@@ -2204,11 +2204,17 @@ fn select_strata_folder(
     let folder = folder.to_path_buf();
     let generation = FOUND_STRATA_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
-        let mut found = overlay_backend::local_ai::strata_in_folder(&folder);
+        use overlay_backend::local_ai::{strata_in_folder, FoundStrata};
+        let ready = |dir: &std::path::Path| {
+            strata_in_folder(dir)
+                .into_iter()
+                .filter(FoundStrata::has_configured_weights)
+        };
+        let mut found: Vec<_> = ready(&folder).collect();
         if found.is_empty() {
             if let Ok(entries) = std::fs::read_dir(&folder) {
                 for sub in entries.flatten().map(|e| e.path()).filter(|p| p.is_dir()) {
-                    found.extend(overlay_backend::local_ai::strata_in_folder(&sub));
+                    found.extend(ready(&sub));
                 }
             }
         }
@@ -2625,14 +2631,17 @@ fn discover_models(
         for dir in chosen {
             disk.configs.extend(ai::strata_in_folder(&dir));
         }
-        let legacy = ai::find_existing_strata(&root);
-        let first = legacy.first().cloned();
-        disk.configs.extend(legacy);
         if let Some(found) = adopted {
             disk.configs.extend(ai::strata_in_folder(&found.dir));
             disk.configs.push(found);
         }
         disk.configs.retain(ai::FoundStrata::has_configured_weights);
+        let mut legacy = ai::find_existing_strata(&root)
+            .into_iter()
+            .filter(ai::FoundStrata::has_configured_weights)
+            .peekable();
+        let first = legacy.peek().cloned();
+        disk.configs.extend(legacy);
         disk.configs.sort_by(|a, b| a.config.cmp(&b.config));
         disk.configs.dedup_by(|a, b| a.config == b.config);
         let cancel_ui = cancel_disk.clone();
