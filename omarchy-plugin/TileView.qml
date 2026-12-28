@@ -10,13 +10,11 @@ Item {
   id: root
   property var win
   property var service
-  signal moveBy(real dx, real dy)
   property int openMenus: 0
-  property bool dragging: false
   property bool autoCloseEnabled: false
   property bool autoClosePaused: false
   property real idleSecondsRemaining: 0
-  readonly property bool idleHeld: interactionPoint.active || dragging || openMenus > 0
+  readonly property bool idleHeld: interactionPoint.active || header.dragging || openMenus > 0
     || answerScrollBar.pressed || selectionScrollBar.pressed || definition.holdingScroll
   function interact() { if (root.win) root.win.interacted() }
 
@@ -83,9 +81,9 @@ Item {
       anchors.margins: Commons.Style.spacing.xxl
       spacing: Commons.Style.spacing.lg
       Tile.Header {
+        id: header
         Layout.fillWidth: true
         view: root
-        onMoveBy: function(dx, dy) { root.moveBy(dx, dy) }
       }
       Ui.PanelSeparator { Layout.fillWidth: true }
       Tile.Label {

@@ -36,7 +36,6 @@ Item {
   }
 
   signal invoked(var win, string name, var args)
-  signal moveRequested(string winId, real dx, real dy)
 
   function first(type) {
     return client.windowList.find(w => w.type === type) || null
@@ -125,10 +124,6 @@ Item {
       break
     case "conceal":
       client.concealed = !!message.value
-      break
-    case "move":
-      if (w && Array.isArray(message.value) && message.value.length === 2)
-        client.moveRequested(w.winId, message.value[0], message.value[1])
       break
     case "focus":
       if (w) w.focusRequested()

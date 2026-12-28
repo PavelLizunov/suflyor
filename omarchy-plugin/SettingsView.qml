@@ -147,7 +147,7 @@ Item {
         font.pixelSize: Commons.Style.font.heading
         font.bold: true
         color: Commons.Color.popups.text
-        WindowDrag { anchors.fill: parent; win: root.win; service: root.service }
+        WindowDrag { anchors.fill: parent; win: root.win }
       }
       C.SettingsButton {
         objectName: "settings-close"

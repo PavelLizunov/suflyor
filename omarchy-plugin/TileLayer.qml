@@ -143,7 +143,12 @@ PanelWindow {
     autoCloseEnabled: surface.idleSeconds > 0
     autoClosePaused: !surface.idleAllowed
     idleSecondsRemaining: surface.idleRemaining
-    onMoveBy: function (dx, dy) {
+  }
+
+  Connections {
+    target: surface.win
+    function onMoveBy(dx, dy) {
+      if (!surface.shown || !surface.screen) return
       var x = Math.round(surface.originX + surface.margins.left + dx)
       var y = Math.round(surface.originY + surface.margins.top + dy)
       surface.service.client.reportGeometry(surface.win.winId, { x: x, y: y, width: surface.tileWidth, height: surface.tileHeight })
