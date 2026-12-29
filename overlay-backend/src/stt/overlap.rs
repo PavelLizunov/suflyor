@@ -1,7 +1,7 @@
 //! Overlap local work with the normal VAD hang time. A prediction is never
 //! a transcript. Only the original, gated audio can authorize its reuse.
 use super::*;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{oneshot, watch};
 
 pub struct Preview {
@@ -44,6 +44,24 @@ impl Plan {
         self.enabled
     }
 
+    /// A short question after a long silent stretch can be dropped as noise,
+    /// or cut in two at the ten-second limit. Keep a full VAD tail in front
+    /// of the first sound. Never trim quiet speech, pauses or recorded audio.
+    pub(super) fn before_first_voice(&self, samples: &mut Vec<i16>) {
+        // Only change segmentation for the local fast path. In particular,
+        // this cannot turn a dropped buffer into an additional paid request.
+        if self.offer.is_none() {
+            return;
+        }
+        let block = TARGET_SAMPLE_RATE as usize / 5;
+        let keep = TARGET_SAMPLE_RATE as usize * VAD_HANG_MS as usize / 1000;
+        if samples.len() >= keep + block {
+            let silence = samples.iter().take_while(|&&sample| sample == 0).count();
+            let trim = silence.saturating_sub(keep) / block * block;
+            samples.drain(..trim);
+        }
+    }
+
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     pub(super) fn try_begin(
         &self,
@@ -84,12 +102,12 @@ impl Plan {
         let predicted = Arc::new(pcm);
         let (tx, rx) = oneshot::channel();
         let (claim, commit) = watch::channel(None);
-        let incomplete = Arc::new(AtomicBool::new(false));
+        let hold_ms = Arc::new(AtomicU64::new(0));
         utt.work.attempts += 1;
         utt.work.early = Some(Early {
             predicted: predicted.clone(),
             verify_room_tone: self.verify_room_tone,
-            incomplete: incomplete.clone(),
+            hold_ms: hold_ms.clone(),
             claim,
             rx,
             _cancel: CancelRun(options.clone()),
@@ -121,13 +139,17 @@ impl Plan {
                 let _ = tx.send(text);
                 return;
             }
-            let open = incomplete_tail(&text);
-            incomplete.store(open, Ordering::Release);
+            let limit = if offer.is_some() {
+                continuation_limit_ms(&text)
+            } else {
+                0
+            };
+            hold_ms.store(limit, Ordering::Release);
             // Context lookup or a busy answer model must not delay the transcript.
             // Playback can start while ORT is busy, before the next captured
             // block gets a chance to drop the buffer at the ingestion gate.
             if tx.send(text.clone()).is_ok()
-                && !open
+                && limit == 0
                 && matches!(commit.has_changed(), Ok(false))
                 && !crate::tts::should_suppress_stt()
             {
@@ -163,10 +185,12 @@ fn predicted_len(
     (size < SYSTEM_MAX_UTTERANCE_SEC as usize * TARGET_SAMPLE_RATE as usize).then_some(size)
 }
 
-fn incomplete_tail(text: &str) -> bool {
-    if crate::semantic_engine::speech_needs_continuation(text) {
-        return true;
-    }
+// Never shorten the acoustic boundary. A dangling condition gives stronger
+// evidence of a pause than a preposition or comma. The 10 s cap still wins.
+const OPEN_CONDITION_MS: u64 = 4000;
+const OPEN_PHRASE_MS: u64 = 2000;
+
+fn continuation_limit_ms(text: &str) -> u64 {
     // Common case where the speaker has supplied a pronoun but no predicate.
     let lower = text.to_lowercase();
     let mut words = lower
@@ -174,32 +198,42 @@ fn incomplete_tail(text: &str) -> bool {
         .rev()
         .filter(|w| !w.is_empty());
     let pronoun = words.next();
-    matches!(
-        (words.next(), pronoun),
-        (
-            Some("если"),
-            Some(
-                "он" | "она"
-                    | "оно"
-                    | "её"
-                    | "ее"
-                    | "его"
-                    | "их"
-                    | "я"
-                    | "мы"
-                    | "вы"
-                    | "ты"
-                    | "они"
-                    | "это"
-                    | "мне"
-                    | "нам"
-                    | "вам"
+    if matches!(pronoun, Some("если" | "if"))
+        || matches!(
+            (words.next(), pronoun),
+            (
+                Some("если"),
+                Some(
+                    "он" | "она"
+                        | "оно"
+                        | "её"
+                        | "ее"
+                        | "его"
+                        | "их"
+                        | "я"
+                        | "мы"
+                        | "вы"
+                        | "ты"
+                        | "они"
+                        | "это"
+                        | "мне"
+                        | "нам"
+                        | "вам"
+                )
+            ) | (
+                Some("if"),
+                Some("it" | "we" | "i" | "you" | "he" | "she" | "they")
             )
-        ) | (
-            Some("if"),
-            Some("it" | "we" | "i" | "you" | "he" | "she" | "they")
         )
-    )
+    {
+        OPEN_CONDITION_MS
+    } else if !text.trim_end().ends_with('?')
+        && crate::semantic_engine::speech_needs_continuation(text)
+    {
+        OPEN_PHRASE_MS
+    } else {
+        0
+    }
 }
 
 // Each attempt owns a fresh RunOptions. Termination affects neither the
@@ -217,7 +251,7 @@ impl Drop for CancelRun {
 struct Early {
     predicted: Arc<Vec<i16>>,
     verify_room_tone: bool,
-    incomplete: Arc<AtomicBool>,
+    hold_ms: Arc<AtomicU64>,
     claim: watch::Sender<Option<u64>>,
     rx: oneshot::Receiver<String>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -228,14 +262,14 @@ struct Early {
 pub(super) struct Work {
     early: Option<Early>,
     attempts: u8,
-    open_clause: bool,
+    hold_ms: u64,
 }
 
 impl Work {
     pub(super) fn mic_interrupted(&mut self) {
         // A nod from the listener doesn't complete the speaker's clause.
         if let Some(early) = self.early.take() {
-            self.open_clause |= early.incomplete.load(Ordering::Acquire);
+            self.hold_ms = self.hold_ms.max(early.hold_ms.load(Ordering::Acquire));
         }
     }
 
@@ -244,9 +278,9 @@ impl Work {
         // the VAD threshold. Revoke the prediction immediately, but retain the
         // evidence of an open clause until real voice resumes or we time out.
         if quiet_ms == 0 {
-            self.open_clause = false;
+            self.hold_ms = 0;
         } else if let Some(e) = &self.early {
-            self.open_clause |= e.incomplete.load(Ordering::Acquire);
+            self.hold_ms = self.hold_ms.max(e.hold_ms.load(Ordering::Acquire));
         }
         if self.early.as_ref().is_some_and(|e| {
             samples.iter().any(|&s| s != 0) && !(e.verify_room_tone && background(samples))
@@ -256,7 +290,7 @@ impl Work {
     }
 
     pub(super) fn wait_for_continuation(&self, quiet_ms: u64) -> bool {
-        self.open_clause && (VAD_HANG_MS..2000).contains(&quiet_ms)
+        (VAD_HANG_MS..self.hold_ms).contains(&quiet_ms)
     }
 
     /// Called before the normal job queues for the one recognizer slot.
@@ -361,20 +395,52 @@ mod tests {
     }
 
     #[test]
+    fn real_speech_after_silence_survives_without_admitting_isolated_clicks() {
+        let mut plan = Plan {
+            enabled: true,
+            offer: None,
+            verify_room_tone: false,
+            last_cost_ms: Arc::default(),
+        };
+        let block = TARGET_SAMPLE_RATE as usize / 5;
+        let mut samples = vec![0; block * 20];
+        plan.before_first_voice(&mut samples);
+        assert_eq!(samples.len(), block * 20);
+        plan.offer = Some(Arc::new(|_| {}));
+        samples.extend([0, 0, 1, -4, 0, 2]); // keep a sub-threshold onset
+        plan.before_first_voice(&mut samples);
+        assert_eq!(samples.len(), block * 4 + 6);
+        assert_eq!(&samples[block * 4..], [0, 0, 1, -4, 0, 2]);
+        for voiced in [1, 2, 6] {
+            let mut audio = vec![0; block * 21];
+            let mut untrimmed = audio.clone();
+            plan.before_first_voice(&mut audio);
+            for buf in [&mut audio, &mut untrimmed] {
+                buf.resize(buf.len() + block * voiced, 500);
+                buf.resize(buf.len() + block * 4, 0);
+            }
+            assert!(!buffer_likely_speech(&untrimmed));
+            assert_eq!(buffer_likely_speech(&audio), voiced == 6);
+        }
+    }
+
+    #[test]
     fn an_open_clause_is_not_a_completed_question() {
+        assert_eq!(continuation_limit_ms("Сколько секунд в"), OPEN_PHRASE_MS);
         for text in [
             "Как запустить, если",
             "Сколько будет, если её?",
             "What if it...",
         ] {
-            assert!(incomplete_tail(text), "{text}");
+            assert_eq!(continuation_limit_ms(text), OPEN_CONDITION_MS, "{text}");
         }
         for text in [
             "Что если её нельзя закрывать?",
             "What if it fails?",
+            "What is it for?",
             "Какая столица Германии?",
         ] {
-            assert!(!incomplete_tail(text), "{text}");
+            assert_eq!(continuation_limit_ms(text), 0, "{text}");
         }
     }
 
@@ -400,7 +466,7 @@ mod tests {
         let early = Early {
             predicted: Arc::new(vec![52, -12, 0, 0]),
             verify_room_tone: false,
-            incomplete: Arc::default(),
+            hold_ms: Arc::default(),
             rx,
             claim,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -410,7 +476,7 @@ mod tests {
             Work {
                 early: Some(early),
                 attempts: 1,
-                open_clause: false,
+                hold_ms: 0,
             },
             tx,
             decision,
@@ -474,8 +540,8 @@ mod tests {
         work.early
             .as_ref()
             .unwrap()
-            .incomplete
-            .store(true, Ordering::Release);
+            .hold_ms
+            .store(OPEN_CONDITION_MS, Ordering::Release);
         work.mic_interrupted();
         assert!(decision.has_changed().is_err());
         assert!(tx.send("late".to_string()).is_err());
@@ -486,14 +552,14 @@ mod tests {
 
     #[test]
     fn quiet_onset_revokes_prediction_without_splitting_the_open_clause() {
-        for onset_ms in [600, 800, 1200, 1600, 1800] {
+        for onset_ms in [600, 800, 1200, 1600, 1800, 2400, 3200, 3800] {
             let (mut work, sender, decision) = pending();
             assert!(!work.wait_for_continuation(800));
             work.early
                 .as_ref()
                 .unwrap()
-                .incomplete
-                .store(true, Ordering::Release);
+                .hold_ms
+                .store(OPEN_CONDITION_MS, Ordering::Release);
             for ms in (400..onset_ms).step_by(200) {
                 work.extend(&[0, 0], ms);
                 assert_eq!(work.wait_for_continuation(ms), ms >= VAD_HANG_MS);
@@ -502,7 +568,7 @@ mod tests {
             assert!(sender.is_closed());
             assert!(decision.borrow().is_none());
             assert!(work.wait_for_continuation(onset_ms.max(VAD_HANG_MS)));
-            assert!(!work.wait_for_continuation(2000));
+            assert!(!work.wait_for_continuation(OPEN_CONDITION_MS));
             work.extend(&[200, 20], 0);
             assert!(!work.wait_for_continuation(800));
         }

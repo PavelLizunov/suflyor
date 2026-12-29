@@ -665,6 +665,9 @@ pub fn spawn_live(
             }
             let chunk_duration_ms = (chunk.pcm_i16.len() as u64 * 1000) / TARGET_SAMPLE_RATE as u64;
 
+            if !utt.had_voice && chunk.source == AudioSource::System && rms >= VAD_RMS_THRESHOLD {
+                plan.before_first_voice(&mut utt.samples);
+            }
             utt.samples.extend_from_slice(&chunk.pcm_i16);
             if rms < VAD_RMS_THRESHOLD {
                 utt.silent_run_ms = utt.silent_run_ms.saturating_add(chunk_duration_ms);
