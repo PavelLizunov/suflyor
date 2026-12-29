@@ -12,24 +12,12 @@ pub struct Preview {
 }
 pub type Offer = Arc<dyn Fn(Preview) + Send + Sync>;
 
-/// The trial used CPU recognition with GigaAM v3 and v4 int8. Keep
-/// accelerators out of the speculative path until both interruption and
-/// contention with the answer model have been measured there.
-pub fn enabled_for(backend: &SttBackendCfg) -> bool {
-    let SttBackendCfg::Gigaam { model_dir } = backend else {
-        return false;
-    };
-    if std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() != Ok("1")
-        || !std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
-    {
-        return false;
-    }
-    use crate::local_ai::GigaamV4Precision;
-    match GigaamV4Precision::installed_precision(std::path::Path::new(model_dir)) {
-        // v4 uses dedicated CPU sessions regardless of the v3 preference.
-        Some(precision) => precision == GigaamV4Precision::Int8,
-        None => gigaam_accelerator() == Some(GigaamAccelerator::Cpu),
-    }
+/// Common trial switch. A recognizer may support only complete utterances,
+/// even when live answering and cancellation are available.
+#[must_use]
+pub fn enabled() -> bool {
+    std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() == Ok("1")
+        && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4)
 }
 
 pub(super) struct Plan {
@@ -42,7 +30,7 @@ impl Plan {
     pub(super) fn new(backend: &SttBackendCfg, offer: Option<Offer>) -> Self {
         // A loopback Whisper URL may itself be a proxy. No HTTP or
         // subscription recognizer is eligible, even with a local answer model.
-        let enabled = enabled_for(backend);
+        let enabled = enabled() && supports_early_recognition(backend);
         Self {
             enabled,
             offer: offer.filter(|_| enabled),

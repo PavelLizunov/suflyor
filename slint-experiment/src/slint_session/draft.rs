@@ -27,7 +27,7 @@ pub(super) fn allowed(c: &Config) -> bool {
 
 pub(super) fn format(c: &Config) -> backend_runtime::FastAnswerFormat {
     use backend_runtime::FastAnswerFormat;
-    if c.stt_provider == "gigaam" && allowed(c) && stt::overlap::enabled_for(&c.stt_backend()) {
+    if stt::overlap::enabled() && allowed(c) {
         FastAnswerFormat::Concise
     } else {
         FastAnswerFormat::Standard

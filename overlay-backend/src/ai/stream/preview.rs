@@ -1,8 +1,8 @@
 //! Speculative work has no event sender. HTTP may start on an idle, managed
-//! llama.cpp server. Only the confirmed caller supplies an output channel.
+//! local server. Only the confirmed caller supplies an output channel.
 use super::*;
-use crate::ai::local_server::{self, ServerKind};
-use crate::local_ai::{LiveLlama, LLAMA_BASE_URL};
+use crate::ai::local_server;
+use crate::local_ai::{port_auth::LiveServer, private_answer_port};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
@@ -18,19 +18,22 @@ pub struct PreparedLiveRequest {
 fn eligible(endpoint: &AiEndpoint) -> bool {
     endpoint.is_local
         && endpoint.protocol == AiProtocol::OpenAiCompatible
-        && endpoint.base_url == LLAMA_BASE_URL
-        && endpoint.model == crate::local_ai::GEMMA_FILE
+        && private_answer_port(&endpoint.base_url).is_some()
+        && !endpoint.model.trim().is_empty()
         && endpoint.bearer.is_empty()
         && endpoint.is_cost_free()
         && !crate::deep_lock::deep_lock_active()
         && !crate::ai::tools::web_enabled()
-        && local_server::known_kind(&endpoint.base_url) == Some(ServerKind::LlamaCpp)
+        && local_server::known_kind(&endpoint.base_url).is_some()
 }
 
 fn request(endpoint: &AiEndpoint, messages: &[ChatMessage], limit: u32) -> Option<Value> {
     let mut body = plain_body(endpoint, messages, limit, RequestMode::FastLive).ok()?;
-    // Never probe an unknown server for an unconfirmed request.
-    local_server::apply_kind_hints(&mut body, ServerKind::LlamaCpp);
+    // Reuse ordinary live request policy and the hints collected at warmup.
+    // Never trigger a discovery request on behalf of tentative speech.
+    if let Some(kind) = local_server::known_kind(&endpoint.base_url) {
+        local_server::apply_kind_hints(&mut body, kind);
+    }
     Some(body)
 }
 
@@ -147,11 +150,15 @@ pub fn try_preview(
     {
         return None;
     }
-    let server = LiveLlama::recorded()?;
+    let server = LiveServer::for_url(&endpoint.base_url)?;
     let (permit, preempted) = crate::ai::queue::try_preview()?;
     let body = request(&endpoint, &messages, limit)?;
     let http = client(move || server.current())?
-        .post(format!("{LLAMA_BASE_URL}/chat/completions"))
+        .post(format!(
+            "{}/{}",
+            endpoint.base_url,
+            provider::endpoint_path(endpoint.protocol).ok()?
+        ))
         .timeout(Duration::from_secs(120))
         .json(&body);
     let (activate, approved) = oneshot::channel::<mpsc::Sender<AiEvent>>();
@@ -238,6 +245,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
     use crate::ai::MessageContent;
+    use crate::local_ai::LLAMA_BASE_URL;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
@@ -246,7 +254,7 @@ mod tests {
             protocol: AiProtocol::OpenAiCompatible,
             base_url: LLAMA_BASE_URL.into(),
             bearer: String::new(),
-            model: crate::local_ai::GEMMA_FILE.into(),
+            model: "local-a".into(),
             is_local: true,
             reasoning_effort: None,
             local_policy: None,
@@ -264,29 +272,93 @@ mod tests {
     }
 
     #[test]
-    fn preview_never_selects_a_different_model_or_a_custom_profile() {
+    fn profiles_keep_user_selected_weights_and_reject_nonlocal_routes() {
         use crate::config::{Config, LocalServerOwnership};
-        use crate::local_ai::{supports_live_preview, GEMMA_FILE};
+        use crate::local_ai::{supports_live_preview, STRATA_BASE_URL};
         let mut cfg = Config {
             ai_provider: "local".into(),
             ai_local_base_url: LLAMA_BASE_URL.into(),
-            ai_local_model: GEMMA_FILE.into(),
+            ai_local_model: "local-a".into(),
             ai_local_ownership: LocalServerOwnership::Managed,
             ai_local_recipe: None,
             ..Config::default()
         };
         assert!(supports_live_preview(&cfg));
         cfg.ai_local_custom_gguf = "custom.gguf".into();
+        assert!(supports_live_preview(&cfg));
+        for (base, model) in [
+            (LLAMA_BASE_URL, "another.gguf"),
+            (STRATA_BASE_URL, "local-b"),
+            ("http://127.0.0.1:41812/v1", "local-c"),
+        ] {
+            cfg.ai_local_base_url = base.into();
+            cfg.ai_local_model = model.into();
+            assert!(supports_live_preview(&cfg));
+            let endpoint = cfg.ai_endpoint(false);
+            let body = request(&endpoint, &input("S", "Q"), 256).unwrap();
+            assert_eq!(body["model"], model);
+            assert_eq!(body["stream"], true);
+            assert_eq!(endpoint.base_url, base);
+        }
+        cfg.ai_local_model.clear();
         assert!(!supports_live_preview(&cfg));
-        cfg.ai_local_custom_gguf.clear();
-        cfg.ai_local_model = "another.gguf".into();
-        assert!(!supports_live_preview(&cfg));
-        cfg.ai_local_model = GEMMA_FILE.into();
+        cfg.ai_local_model = "user-selected".into();
         cfg.ai_local_bearer = "not-a-credential".into();
         assert!(!supports_live_preview(&cfg));
         cfg.ai_local_bearer.clear();
         cfg.ai_local_ownership = LocalServerOwnership::External;
         assert!(!supports_live_preview(&cfg));
+        cfg.ai_local_ownership = LocalServerOwnership::Managed;
+        for base in [
+            "http://127.0.0.1:8081/v1",
+            "http://127.0.0.1:8080/v1/proxy",
+            "http://127.0.0.1:8080@other.invalid/v1",
+            "http://localhost:8080/v1",
+            "https://example.invalid/v1",
+        ] {
+            cfg.ai_local_base_url = base.into();
+            assert!(!supports_live_preview(&cfg));
+        }
+        cfg.ai_local_base_url = LLAMA_BASE_URL.into();
+        for provider in ["cloud", "p100", "subscription", "codex", "mlx"] {
+            cfg.ai_provider = provider.into();
+            assert!(!supports_live_preview(&cfg));
+        }
+    }
+
+    #[tokio::test]
+    async fn request_matches_warmed_server_hints_but_discovery_cannot_grant_access() {
+        use crate::ai::local_server::ServerKind;
+        for kind in [ServerKind::LlamaCpp, ServerKind::Strata, ServerKind::Other] {
+            let srv = tiny_http::Server::http("127.0.0.1:0").unwrap();
+            let mut ep = endpoint();
+            ep.base_url = format!("http://{}/v1", srv.server_addr().to_ip().unwrap());
+            let handler = std::thread::spawn(move || {
+                for _ in 0..3 {
+                    let req = srv.recv_timeout(Duration::from_secs(10)).unwrap().unwrap();
+                    assert_eq!(req.method(), &tiny_http::Method::Get);
+                    let reply = match (kind, req.url()) {
+                        (ServerKind::LlamaCpp, "/props") => r#"{"default_generation_settings":{}}"#,
+                        (ServerKind::Strata, "/health") => r#"{"service":"strata"}"#,
+                        _ => "{}",
+                    };
+                    req.respond(tiny_http::Response::from_string(reply))
+                        .unwrap();
+                }
+                srv
+            });
+            assert_eq!(local_server::detect_kind(&ep.base_url).await, kind);
+            let server = handler.join().unwrap();
+            let messages = input("Instructions", "One question");
+            let mut ordinary = plain_body(&ep, &messages, 256, RequestMode::FastLive).unwrap();
+            local_server::apply_server_hints(&mut ordinary, &ep).await;
+            assert_eq!(request(&ep, &messages, 256), Some(ordinary));
+            assert!(LiveServer::for_url(&ep.base_url).is_none());
+            let (_claim, commit) = watch::channel(None);
+            let (_stop, session) = watch::channel(());
+            assert!(try_preview(ep, messages, 256, commit, session).is_none());
+            assert!(server.try_recv().unwrap().is_none());
+        }
     }
 
     #[test]

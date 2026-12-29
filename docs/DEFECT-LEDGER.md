@@ -8,6 +8,24 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-246 Live preparation depends on a model filename   Severity: P2   Status: Candidate
+
+On 5ee960b2 two checks require the exact 12B file and one requires one
+specific server type. Even another model loaded by the same process loses
+the early start. Base private work on a verified local launch, a compatible
+request and available capacity. The final model, settings and complete
+request must still match. Never opt an attached service or proxy into
+receiving tentative speech.
+
+### D-245 A language change can hide the last spoken question   Severity: P2   Status: Open
+
+In a Russian question about Italy followed after 200 ms by an English
+question about Spain, the recorded signal contained both parts. On
+5ee960b2 a direct decode of the entire recording without overlap lost Spain
+on both GigaAM versions at all 20 alignments. The v4 recognizer got Spain
+in isolation each time. Keep this case in the live comparison. Matching
+two transcripts cannot detect a word omitted by both recognitions.
+
 ### D-244 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
 
 The same audio (“Стоп, другой вопрос. Какая столица Италии?”) produced

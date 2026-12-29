@@ -532,6 +532,24 @@ pub fn spawn(
     spawn_live(audio_rx, backend, language, whisper_prompt, health, None)
 }
 
+fn supports_early_recognition(backend: &SttBackendCfg) -> bool {
+    // Only the in-process recognizer exposes cancellable, isolated decoding.
+    // The CPU sessions below have been measured with concurrent generation.
+    // An HTTP URL, even on loopback, cannot establish these properties.
+    use crate::local_ai::GigaamV4Precision;
+    match backend {
+        SttBackendCfg::Gigaam { model_dir } => {
+            match GigaamV4Precision::installed_precision(std::path::Path::new(model_dir)) {
+                Some(precision) => precision == GigaamV4Precision::Int8,
+                None => gigaam_accelerator() == Some(GigaamAccelerator::Cpu),
+            }
+        }
+        SttBackendCfg::Cloud { .. }
+        | SttBackendCfg::Subscription { .. }
+        | SttBackendCfg::Whisper { .. } => false,
+    }
+}
+
 pub fn spawn_live(
     mut audio_rx: mpsc::Receiver<AudioChunk>,
     backend: SttBackendCfg,

@@ -1474,35 +1474,28 @@ fn pid_matches_owned_record(root: &Path, port: &str, pid: u32) -> bool {
         .is_some_and(|rec| rec.pid == pid && process_start_time_token(pid) == Some(rec.start_time))
 }
 
-/// Identity of one managed server launch, not just a configured URL.
-/// The connector revalidates the listener after connecting and before any
-/// unconfirmed text can be written. A restart invalidates the old identity.
-#[derive(Clone, Copy)]
-pub(crate) struct LiveLlama(OwnedProcessRecord);
+/// A private connection must use a literal loopback address and the plain
+/// API root, without DNS, alternate paths, user info or query parameters.
+pub(crate) fn private_answer_port(base: &str) -> Option<u16> {
+    let port = base
+        .strip_prefix("http://127.0.0.1:")?
+        .strip_suffix("/v1")?;
+    let number = port.parse::<u16>().ok()?;
+    (number != 0 && port != WHISPER_PORT && number.to_string() == port).then_some(number)
+}
 
-/// Restrict speculative answers to the local profile exercised with the
-/// live recognizer. Never switch models or start a server to qualify.
+/// A compatible profile is necessary but never sufficient. The live transport
+/// also requires the same running, host-launched listener through confirmation.
 #[must_use]
 pub fn supports_live_preview(cfg: &crate::config::Config) -> bool {
     cfg.ai_provider == "local"
-        && cfg.ai_local_base_url == LLAMA_BASE_URL
+        && cfg.ai_local_ownership != crate::config::LocalServerOwnership::External
+        && private_answer_port(&cfg.ai_local_base_url).is_some()
         && cfg.ai_local_bearer.is_empty()
-        && cfg.ai_local_model == GEMMA_FILE
-        && cfg.ai_local_custom_gguf.trim().is_empty()
-        && is_managed_llama_config(cfg)
-}
-
-impl LiveLlama {
-    pub(crate) fn recorded() -> Option<Self> {
-        load_owned_process(&default_root(), LLAMA_PORT).map(Self)
-    }
-
-    pub(crate) fn current(self) -> bool {
-        let rec = self.0;
-        load_owned_process(&default_root(), LLAMA_PORT) == Some(rec)
-            && process_start_time_token(rec.pid) == Some(rec.start_time)
-            && pid_solely_owns_port(rec.pid, 8080)
-    }
+        && !cfg.ai_local_model.trim().is_empty()
+        && !is_external_catalog_config(cfg)
+        && (cfg.ai_local_ownership == crate::config::LocalServerOwnership::Managed
+            || port_auth::LiveServer::for_url(&cfg.ai_local_base_url).is_some())
 }
 
 /// True only when Suflyor has a confirmed live `llama-server` launch record
