@@ -18,6 +18,12 @@ static RETRANSCRIBE_BUSY: AtomicBool = AtomicBool::new(false);
 // Session archive (Phase 3a) — browse + FTS-search the SQLite catalog.
 // ============================================================================
 
+// Search can reorder the rows before a click from a remote view arrives.
+// Bind both the request and confirmation to what the user actually saw.
+fn displayed(win: &ArchiveWindow, idx: i32, sid: &str) -> Option<ArchiveRow> {
+    archive_row_at(&win.get_results(), idx).filter(|row| !sid.is_empty() && row.id.as_str() == sid)
+}
+
 fn current_active_session_id(slint_rt: &SharedSlintRuntime) -> Option<String> {
     slint_replay::runtime_state::lock(slint_rt)
         .journal
@@ -99,25 +105,25 @@ pub(in super::super) fn open_archive(
     let store: StoreSlot = Arc::new(Mutex::new(None));
     let review = Rc::new(actions::Review::default());
 
-    // Cache audio availability for search results. The first list is made
-    // independently on the worker. Check the selected recording again on use.
-    let recordings = Rc::new(RefCell::new(recording_ids_snapshot()));
-    let archived_recordings = Rc::new(RefCell::new(
-        overlay_backend::recording_storage::archived_session_ids(),
-    ));
+    // The worker publishes this snapshot with the store. Scanning twice,
+    // especially on the UI thread, delays even the empty archive window.
+    let audio = Arc::new(Mutex::new(ArchiveAudio::default()));
 
     // Row wording language, snapshotted for this browse session (mirrors the
     // other per-open snapshots; a language switch applies on the next open).
     let ru = cfg.read().ui_language == "ru";
 
-    storage::wire(&win, store.clone(), slint_rt.clone(), ru);
+    storage::wire(
+        &win,
+        store.clone(),
+        slint_rt.clone(),
+        transcript_slot.clone(),
+        ru,
+    );
 
-    // Баг5-class guard: the archive results render in an UN-VIRTUALIZED 50px-row
-    // `for` inside a ScrollView (archive.slint:299), so cap the DISPLAYED rows —
-    // content must stay under the Slint SW-renderer's i16 (32767px) coordinate
-    // limit or a rounded-rect row's wrapped coordinate panics/corrupts (like the
-    // Memory tab). The DB keeps every session (the count shows the true total);
-    // older sessions are reachable via search (itself capped at 60).
+    // The views instantiate only visible rows. Still bound the initial query,
+    // the model sent to Omarchy, and the software renderer's coordinate range.
+    // The heading counts every session. Search includes the entire catalog.
     const ARCHIVE_LIST_CAP: usize = 300;
     const _: () = assert!(ARCHIVE_LIST_CAP * 60 + 200 < 32_767);
 
@@ -125,8 +131,10 @@ pub(in super::super) fn open_archive(
         let weak_load = win.as_weak();
         let slot_load = store.clone();
         let active_id_load = active_id.clone();
+        let audio_load = audio.clone();
         let archive_enabled = cfg.read().session_archive_enabled;
         std::thread::spawn(move || {
+            overlay_backend::recorder::wait_for_startup_repair();
             // Reindex SWEEP first (gated on the archive toggle), so the list below
             // catches anything finished since the launch-time sweep.
             if archive_enabled {
@@ -147,19 +155,10 @@ pub(in super::super) fn open_archive(
                     None
                 }
             };
-            let initial: Option<(Vec<ArchiveRow>, usize)> = opened.as_ref().and_then(|st| {
-                let sessions = st.list_sessions().ok()?;
-                let total = sessions.len();
-                let recordings = recording_ids_snapshot();
-                let archived = overlay_backend::recording_storage::archived_session_ids();
-                let conspects = overlay_backend::conspect::session_ids();
-                let debriefs = overlay_backend::conspect::debrief_session_ids();
-                let rows = sessions
-                    .iter()
-                    .take(ARCHIVE_LIST_CAP)
-                    .map(|s| session_to_row(s, &recordings, &archived, &conspects, &debriefs, ru))
-                    .collect();
-                Some((rows, total))
+            let snapshot = ArchiveAudio::read();
+            let initial = opened.as_ref().and_then(|st| {
+                let (sessions, total) = st.archive_page(ARCHIVE_LIST_CAP).ok()?;
+                Some((session_rows(&sessions, &snapshot, ru), total))
             });
             let _ = slint::invoke_from_event_loop(move || {
                 let Some(p) = weak_load.upgrade() else {
@@ -169,6 +168,7 @@ pub(in super::super) fn open_archive(
                     p.set_unavailable(true);
                     return;
                 };
+                *audio_load.lock().unwrap_or_else(|e| e.into_inner()) = snapshot;
                 *lock_store(&slot_load) = Some(st);
                 publish_initial(&p, initial);
             });
@@ -180,8 +180,6 @@ pub(in super::super) fn open_archive(
     {
         let weak = win.as_weak();
         let store_q = store.clone();
-        let recordings_q = recordings.clone();
-        let archived_q = archived_recordings.clone();
         let review_q = review.clone();
         let cfg_q = cfg.clone();
         win.on_query_changed(move |q| {
@@ -189,66 +187,42 @@ pub(in super::super) fn open_archive(
                 return;
             };
             if p.get_storage_changed() {
-                *recordings_q.borrow_mut() = recording_ids_snapshot();
-                *archived_q.borrow_mut() =
-                    overlay_backend::recording_storage::archived_session_ids();
+                let updated = ArchiveAudio::read();
+                *audio.lock().unwrap_or_else(|e| e.into_inner()) = updated;
                 p.set_storage_changed(false);
             }
-            let recordings_q = recordings_q.borrow();
-            let archived_q = archived_q.borrow();
             let trimmed = q.trim();
-            // Fresh conspect snapshot per rebuild (A2): after a summary completes we
-            // invoke_query_changed, and this re-read flips the row to "Просмотреть".
-            let conspects = overlay_backend::conspect::session_ids();
-            let debriefs = overlay_backend::conspect::debrief_session_ids();
             let rows = {
                 let slot = lock_store(&store_q);
                 let Some(st) = slot.as_ref() else {
                     return;
                 };
+                let audio = audio.lock().unwrap_or_else(|e| e.into_inner());
                 if trimmed.is_empty() {
-                    st.list_sessions().map(|sessions| {
-                        sessions
-                            .iter()
-                            .take(ARCHIVE_LIST_CAP)
-                            .map(|s| {
-                                session_to_row(
-                                    s,
-                                    &recordings_q,
-                                    &archived_q,
-                                    &conspects,
-                                    &debriefs,
-                                    ru,
-                                )
-                            })
-                            .collect::<Vec<_>>()
-                    })
+                    st.archive_page(ARCHIVE_LIST_CAP)
+                        .map(|(sessions, _)| session_rows(&sessions, &audio, ru))
                 } else {
                     let fts = fts_query(trimmed);
                     if fts.is_empty() {
                         Ok(Vec::new())
                     } else {
                         st.search(&fts, 60).and_then(|hits| {
+                            if hits.is_empty() {
+                                return Ok(Vec::new());
+                            }
+                            let notes = ArchiveNotes::read();
                             let mut transcripts = std::collections::HashMap::new();
                             hits.iter()
                                 .map(|h| {
                                     let has_lines = match transcripts.get(&h.session_id) {
                                         Some(known) => *known,
                                         None => {
-                                            let present = st.count_utterances(&h.session_id)? > 0;
+                                            let present = st.has_utterances(&h.session_id)?;
                                             transcripts.insert(h.session_id.clone(), present);
                                             present
                                         }
                                     };
-                                    Ok(hit_to_row(
-                                        h,
-                                        has_lines,
-                                        &recordings_q,
-                                        &archived_q,
-                                        &conspects,
-                                        &debriefs,
-                                        ru,
-                                    ))
+                                    Ok(hit_to_row(h, has_lines, &audio, &notes, ru))
                                 })
                                 .collect()
                         })
@@ -270,7 +244,7 @@ pub(in super::super) fn open_archive(
                 }
             }
             p.set_results(ModelRc::new(VecModel::from(rows)));
-            p.invoke_storage_select(-1);
+            p.invoke_storage_select(-1, SharedString::default());
         });
     }
 
@@ -282,12 +256,11 @@ pub(in super::super) fn open_archive(
         let tiles_c = tiles_ref.clone();
         let state_c = state.clone();
         let wov = weak_overlay.clone();
-        win.on_result_activated(move |idx| {
+        win.on_result_activated(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
@@ -315,8 +288,9 @@ pub(in super::super) fn open_archive(
     let delete_session = {
         let store_d = store.clone();
         let cfg_n = cfg.clone();
+        let transcript = transcript_slot.clone();
         move |p: &ArchiveWindow, sid: String| {
-            transcript_player::reset();
+            super::transcript::unload_for_storage(&transcript);
             // CRITICAL: drop the store lock BEFORE rebuilding. invoke_query_changed
             // dispatches the search handler SYNCHRONOUSLY (Slint callbacks run inline)
             // and that handler locks the SAME slot — holding the guard across it
@@ -325,7 +299,7 @@ pub(in super::super) fn open_archive(
                 let mut slot = lock_store(&store_d);
                 match slot.as_mut() {
                     Some(st) => overlay_backend::session_admin::delete_session_everywhere(st, &sid)
-                        .map(|()| st.list_sessions().map(|all| all.len()).ok()),
+                        .map(|()| st.session_count().ok()),
                     None => return,
                 }
             };
@@ -362,18 +336,14 @@ pub(in super::super) fn open_archive(
         let store_t = store.clone();
         let tslot = transcript_slot.clone();
         let rt_t = rt_handle.clone();
-        let open = Rc::new(move |idx, play| {
+        let open = Rc::new(move |idx, shown: SharedString, play| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             let (session, utts) = {
                 let slot = lock_store(&store_t);
                 let Some(st) = slot.as_ref() else { return };
@@ -395,8 +365,8 @@ pub(in super::super) fn open_archive(
             }
         });
         let view = open.clone();
-        win.on_transcript_requested(move |idx| view(idx, false));
-        win.on_play_recording_requested(move |idx| open(idx, true));
+        win.on_transcript_requested(move |idx, shown| view(idx, shown, false));
+        win.on_play_recording_requested(move |idx, shown| open(idx, shown, true));
     }
 
     // v0.14.0 — "↻ Summary": re-transcribe a session's saved recordings OFFLINE
@@ -597,19 +567,15 @@ pub(in super::super) fn open_archive(
         let weak = win.as_weak();
         let events_c = events.clone();
         let cfg_c = cfg.clone();
-        win.on_view_summary_requested(move |idx| {
+        win.on_view_summary_requested(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            p.set_notice(SharedString::default());
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
+            p.set_notice(SharedString::default());
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             match overlay_backend::conspect::load(&sid).and_then(|c| c.final_summary) {
                 Some(text) if !text.trim().is_empty() => {
                     let (stealth, ui_is_ru) = {
@@ -649,18 +615,14 @@ pub(in super::super) fn open_archive(
         let weak = win.as_weak();
         let events_c = events.clone();
         let cfg_c = cfg.clone();
-        win.on_view_debrief_requested(move |idx| {
+        win.on_view_debrief_requested(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             if let Some(text) =
                 overlay_backend::conspect::load_debrief(&sid).filter(|t| !t.trim().is_empty())
             {
@@ -782,7 +744,7 @@ fn publish_initial(p: &ArchiveWindow, initial: Option<(Vec<ArchiveRow>, usize)>)
     let query = p.get_query();
     if query.trim().is_empty() {
         p.set_results(ModelRc::new(VecModel::from(rows)));
-        p.invoke_storage_select(-1);
+        p.invoke_storage_select(-1, SharedString::default());
     } else {
         p.invoke_query_changed(query);
     }
@@ -837,7 +799,14 @@ fn show_notice(
 }
 
 fn summary_tile_title(title: &str, ui_is_ru: bool) -> String {
-    format!("{} · {title}", if ui_is_ru { "Конспект" } else { "Summary" })
+    format!(
+        "{} · {title}",
+        if ui_is_ru {
+            "Конспект"
+        } else {
+            "Summary"
+        }
+    )
 }
 
 /// Turn a free-text archive query into a safe FTS5 MATCH expression: split on
@@ -909,6 +878,51 @@ fn status_label(status: &str, ru: bool) -> &'static str {
     }
 }
 
+#[derive(Default)]
+struct ArchiveAudio {
+    recordings: std::collections::HashSet<String>,
+    archived: std::collections::HashSet<String>,
+}
+
+impl ArchiveAudio {
+    fn read() -> Self {
+        Self {
+            recordings: recording_ids_snapshot(),
+            archived: overlay_backend::recording_storage::archived_session_ids(),
+        }
+    }
+}
+
+#[derive(Default)]
+struct ArchiveNotes {
+    names: overlay_backend::session_names::Snapshot,
+    conspects: std::collections::HashSet<String>,
+    debriefs: std::collections::HashSet<String>,
+}
+
+impl ArchiveNotes {
+    // An edit, generated title or completed summary re-invokes query_changed.
+    // Keep this snapshot local to that one rebuild.
+    fn read() -> Self {
+        Self {
+            names: overlay_backend::session_names::Snapshot::read(),
+            conspects: overlay_backend::conspect::session_ids(),
+            debriefs: overlay_backend::conspect::debrief_session_ids(),
+        }
+    }
+}
+
+fn session_rows(sessions: &[Session], audio: &ArchiveAudio, ru: bool) -> Vec<ArchiveRow> {
+    if sessions.is_empty() {
+        return Vec::new();
+    }
+    let notes = ArchiveNotes::read();
+    sessions
+        .iter()
+        .map(|s| session_to_row(s, audio, &notes, ru))
+        .collect()
+}
+
 /// v0.17.1 (мега-аудит) — snapshot the recordings dir ONCE per archive open.
 /// The per-row `is_dir()` probe ran for EVERY row on EVERY list rebuild —
 /// with 160+ sessions that was 160+ filesystem stats per keystroke in the
@@ -947,28 +961,21 @@ pub(super) fn session_title(started_at_ms: Option<i64>, id: &str, ru: bool) -> S
 /// `lines N · ai N` metadata, no placeholder dash for an unknown model, and
 /// no raw `crashed` / `active` token. The cost shows only when non-zero
 /// (local runs are $0 → blank).
-fn session_to_row(
-    s: &Session,
-    recordings: &std::collections::HashSet<String>,
-    archived: &std::collections::HashSet<String>,
-    conspects: &std::collections::HashSet<String>,
-    debriefs: &std::collections::HashSet<String>,
-    ru: bool,
-) -> ArchiveRow {
+fn session_to_row(s: &Session, audio: &ArchiveAudio, notes: &ArchiveNotes, ru: bool) -> ArchiveRow {
     let time = archive_time_label(s.started_at_ms, &s.id, ru);
-    let name = overlay_backend::session_names::get(&s.id);
+    let name = notes.names.get(&s.id);
     // Prefer the session NAME (v0.22.0) as the row title; fall back to the
     // time. The title carries NO status prefix — an abnormal state is flagged
     // in the subtitle instead (localized, next to the counts).
-    let title = name.clone().unwrap_or_else(|| time.clone());
+    let title = name.map_or_else(|| SharedString::from(time.as_str()), SharedString::from);
     let transcript_word = if ru {
         "Стенограмма"
     } else {
         "Transcript"
     };
     let ai_word = "AI";
-    let has_recordings = recordings.contains(&s.id);
-    let has_archived_audio = archived.contains(&s.id);
+    let has_recordings = audio.recordings.contains(&s.id);
+    let has_archived_audio = audio.archived.contains(&s.id);
     // Subtitle = time (when a NAME is the title) · transcript count · AI count
     // · model (only when known) · archived audio flag · status (only when abnormal).
     let mut parts: Vec<String> = Vec::new();
@@ -1004,7 +1011,7 @@ fn session_to_row(
     };
     ArchiveRow {
         id: SharedString::from(s.id.clone()),
-        title: SharedString::from(title),
+        title,
         subtitle: SharedString::from(subtitle),
         meta: SharedString::from(meta),
         has_recordings,
@@ -1015,10 +1022,10 @@ fn session_to_row(
         // recording/transcript) were counted before, yet in practice they yield no
         // usable summary (the from_jsonl_prompts fallback is too thin — the tester saw
         // a "Сформировать" that then failed), so they now read "Недостаточно данных".
-        has_data: has_recordings || s.transcript_lines > 0 || conspects.contains(&s.id),
+        has_data: has_recordings || s.transcript_lines > 0 || notes.conspects.contains(&s.id),
         has_transcript: s.transcript_lines > 0,
-        has_summary: conspects.contains(&s.id),
-        has_debrief: debriefs.contains(&s.id),
+        has_summary: notes.conspects.contains(&s.id),
+        has_debrief: notes.debriefs.contains(&s.id),
     }
 }
 
@@ -1029,18 +1036,16 @@ fn session_to_row(
 fn hit_to_row(
     h: &SearchHit,
     has_transcript: bool,
-    recordings: &std::collections::HashSet<String>,
-    archived: &std::collections::HashSet<String>,
-    conspects: &std::collections::HashSet<String>,
-    debriefs: &std::collections::HashSet<String>,
+    audio: &ArchiveAudio,
+    notes: &ArchiveNotes,
     ru: bool,
 ) -> ArchiveRow {
     // Prefer the session NAME (v0.22.0) so a named session reads the same in
     // search results as in the full list; fall back to the МСК time. Keep the
     // raw name too, to pre-fill the inline rename field.
-    let name = overlay_backend::session_names::get(&h.session_id);
+    let name = notes.names.get(&h.session_id);
     let label = name
-        .clone()
+        .map(str::to_owned)
         .unwrap_or_else(|| archive_time_label(None, &h.session_id, ru));
     let kind_word = match h.kind.as_str() {
         "question" => {
@@ -1079,16 +1084,16 @@ fn hit_to_row(
         title: SharedString::from(format!("{search_word}: {label}")),
         subtitle: SharedString::from(snippet),
         meta: SharedString::from(kind_word),
-        has_recordings: recordings.contains(&h.session_id),
-        has_archived_audio: archived.contains(&h.session_id),
+        has_recordings: audio.recordings.contains(&h.session_id),
+        has_archived_audio: audio.archived.contains(&h.session_id),
         name: SharedString::from(name.unwrap_or_default()),
         // An answer can match FTS even if no transcript or recording survives.
         has_data: has_transcript
-            || recordings.contains(&h.session_id)
-            || conspects.contains(&h.session_id),
+            || audio.recordings.contains(&h.session_id)
+            || notes.conspects.contains(&h.session_id),
         has_transcript,
-        has_summary: conspects.contains(&h.session_id),
-        has_debrief: debriefs.contains(&h.session_id),
+        has_summary: notes.conspects.contains(&h.session_id),
+        has_debrief: notes.debriefs.contains(&h.session_id),
     }
 }
 
@@ -1176,6 +1181,52 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
 
+    #[cfg(not(feature = "remote-ui"))]
+    #[test]
+    fn archive_scroll_instantiates_visible_rows_and_reaches_last_session() {
+        use i_slint_backend_testing::ElementHandle;
+        use slint::{LogicalPosition, LogicalSize, ModelExt};
+
+        i_slint_backend_testing::init_no_event_loop();
+        let win = ArchiveWindow::new().unwrap();
+        let visited = Rc::new(RefCell::new(std::collections::BTreeSet::new()));
+        let seen = visited.clone();
+        let rows = Rc::new(VecModel::from((0..300).collect::<Vec<i32>>()));
+        win.set_results(ModelRc::new(rows.map(move |i| {
+            seen.borrow_mut().insert(i);
+            ArchiveRow {
+                title: format!("Session {i}").into(),
+                ..Default::default()
+            }
+        })));
+        win.window().set_size(LogicalSize::new(720.0, 540.0));
+        win.show().unwrap();
+        let visible = |name| {
+            ElementHandle::find_by_accessible_label(&win, name)
+                .next()
+                .is_some()
+        };
+        assert!(visible("Session 0"));
+        assert!(visited.borrow().len() < 30);
+        win.window()
+            .dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(360.0, 300.0),
+                delta_x: 0.0,
+                delta_y: -100_000.0,
+            });
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        assert!(visible("Session 299"));
+        assert!(!visible("Session 0"));
+        // Refining the search can leave the number of matches unchanged.
+        // The default action still targets row zero, so it must be visible.
+        win.set_query("Session".into());
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(300));
+        slint::platform::update_timers_and_animations();
+        assert!(visible("Session 0"));
+        assert!(!visible("Session 299"));
+    }
+
     #[test]
     fn summary_tile_title_follows_ui_language() {
         assert_eq!(summary_tile_title("Meeting", false), "Summary · Meeting");
@@ -1242,18 +1293,12 @@ mod tests {
         }
     }
 
-    fn no_recordings() -> std::collections::HashSet<String> {
-        std::collections::HashSet::new()
-    }
-
     #[test]
     fn session_row_uses_localized_human_counts() {
         let row = session_to_row(
             &sample_session(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
+            &ArchiveAudio::default(),
+            &ArchiveNotes::default(),
             true,
         );
         // v0.17.2 — the label is МСК wall-clock from started_at_ms, not the UTC id.
@@ -1273,10 +1318,8 @@ mod tests {
 
         let en = session_to_row(
             &sample_session(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
+            &ArchiveAudio::default(),
+            &ArchiveNotes::default(),
             false,
         );
         assert!(en.title.as_str().starts_with("24.05.2026 03:00:00 (MSK)"));
@@ -1287,27 +1330,14 @@ mod tests {
     #[test]
     fn session_row_marks_compressed_audio_in_subtitle() {
         let s = sample_session();
-        let archived: std::collections::HashSet<String> = [s.id.clone()].into_iter().collect();
-        let ru = session_to_row(
-            &s,
-            &no_recordings(),
-            &archived,
-            &no_recordings(),
-            &no_recordings(),
-            true,
-        );
+        let mut audio = ArchiveAudio::default();
+        audio.archived.insert(s.id.clone());
+        let ru = session_to_row(&s, &audio, &ArchiveNotes::default(), true);
         assert!(!ru.has_recordings);
         assert!(ru.has_archived_audio);
         assert!(ru.subtitle.as_str().contains("Звук в архиве"));
 
-        let en = session_to_row(
-            &s,
-            &no_recordings(),
-            &archived,
-            &no_recordings(),
-            &no_recordings(),
-            false,
-        );
+        let en = session_to_row(&s, &audio, &ArchiveNotes::default(), false);
         assert!(en.subtitle.as_str().contains("Audio archived"));
     }
 
@@ -1320,14 +1350,8 @@ mod tests {
                 let mut s = sample_session();
                 s.status = status.into();
                 s.ai_model = None; // the old code showed a "—" dash here
-                let row = session_to_row(
-                    &s,
-                    &no_recordings(),
-                    &no_recordings(),
-                    &no_recordings(),
-                    &no_recordings(),
-                    ru,
-                );
+                let row =
+                    session_to_row(&s, &ArchiveAudio::default(), &ArchiveNotes::default(), ru);
                 let visible = format!("{} | {} | {}", row.title, row.subtitle, row.meta);
                 for raw in ["lines ", "ai ", "—", "crashed", "active"] {
                     assert!(!visible.contains(raw), "raw token {raw:?} in {visible:?}");
@@ -1340,14 +1364,7 @@ mod tests {
     fn session_row_flags_abnormal_status_with_a_localized_word() {
         let mut s = sample_session();
         s.status = "crashed".into();
-        let ru = session_to_row(
-            &s,
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            true,
-        );
+        let ru = session_to_row(&s, &ArchiveAudio::default(), &ArchiveNotes::default(), true);
         // The title stays clean; the status reads as a word in the subtitle.
         assert!(ru.title.as_str().starts_with("24.05.2026 03:00:00 (МСК)"));
         assert!(
@@ -1359,10 +1376,8 @@ mod tests {
         s.status = "active".into();
         let en = session_to_row(
             &s,
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
+            &ArchiveAudio::default(),
+            &ArchiveNotes::default(),
             false,
         );
         assert!(
@@ -1376,14 +1391,7 @@ mod tests {
     fn session_row_shows_cost_when_nonzero() {
         let mut s = sample_session();
         s.total_cost_microcents = 2_400_000; // $0.024
-        let row = session_to_row(
-            &s,
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            true,
-        );
+        let row = session_to_row(&s, &ArchiveAudio::default(), &ArchiveNotes::default(), true);
         assert_eq!(row.meta.as_str(), "$0.024");
     }
 
@@ -1399,10 +1407,8 @@ mod tests {
         let row = hit_to_row(
             &h,
             false,
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
+            &ArchiveAudio::default(),
+            &ArchiveNotes::default(),
             true,
         );
         // Hits carry only the UTC id stamp → parsed + shifted to МСК (+3h).
@@ -1421,10 +1427,8 @@ mod tests {
         let en = hit_to_row(
             &h,
             true,
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
-            &no_recordings(),
+            &ArchiveAudio::default(),
+            &ArchiveNotes::default(),
             false,
         );
         assert!(

@@ -137,13 +137,22 @@ for name in speech-gpu nemotron; do
 done
 
 # A fresh source URL avoids Qt retaining old nested types in the shared shell.
-# The stable manifest points into a versioned copy with its own runtime and assets.
+# The stable manifest points into a versioned tree. Both paths must work, but
+# identical files can share storage within this new installation.
 ui_revision="$(find "$root/omarchy-plugin" -type f -name '*.qml' -print0 | sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)"
 ui_name="ui-$ui_revision"
 cp -R "$root/omarchy-plugin" "$staging"
-mkdir -p "$staging/$ui_name"
-cp -R "$root/omarchy-plugin/." "$staging/$ui_name/"
-rm -f "$staging/$ui_name/AGENTS.md"
+rm -f "$staging/AGENTS.md"
+mkdir -p "$staging/bin"
+printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$prefix/suflyord" > "$staging/bin/suflyord"
+chmod 0755 "$staging/bin/suflyord"
+# Never hard-link the source checkout, downloaded files or previous install.
+# Fall back to a real copy on filesystems without hard links.
+if ! cp -Rl -- "$staging" "$ui_stage/versioned" 2>/dev/null; then
+    rm -rf -- "$ui_stage/versioned"
+    cp -R -- "$staging" "$ui_stage/versioned"
+fi
+mv -T -- "$ui_stage/versioned" "$staging/$ui_name"
 python3 - "$staging/manifest.json" "$ui_name" <<'PY'
 import json, sys
 from pathlib import Path
@@ -156,14 +165,9 @@ def valid(name):
 if not m.get("entryPoints") or not all(valid(v) for v in m["entryPoints"].values()):
     raise SystemExit("Incomplete plugin entry points")
 m["entryPoints"] = {key: f"{sys.argv[2]}/{value}" for key, value in m["entryPoints"].items()}
+p.unlink()  # Only the outer manifest points into the versioned tree.
 p.write_text(json.dumps(m, indent=2) + "\n")
 PY
-# Service resolves bin and locale files relative to its versioned source.
-rm -f "$staging/AGENTS.md"
-mkdir -p "$staging/bin"
-printf '#!/usr/bin/env bash\nexec %q "$@"\n' "$prefix/suflyord" > "$staging/bin/suflyord"
-chmod 0755 "$staging/bin/suflyord"
-cp -R "$staging/bin" "$staging/$ui_name/bin"
 
 publish() {
     local src=$1 dst=$2 identity

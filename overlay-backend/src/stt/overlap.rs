@@ -61,18 +61,25 @@ impl Plan {
     /// A short question after a long silent stretch can be dropped as noise,
     /// or cut in two at the ten-second limit. Keep a full VAD tail in front
     /// of the first sound. Never trim quiet speech, pauses or recorded audio.
-    pub(super) fn before_first_voice(&self, samples: &mut Vec<i16>) {
+    pub(super) fn before_first_voice(&self, utt: &mut Utterance, new_samples: usize) {
         // Only change segmentation for the local fast path. In particular,
         // this cannot turn a dropped buffer into an additional paid request.
         if self.offer.is_none() {
             return;
         }
-        let block = TARGET_SAMPLE_RATE as usize / 5;
         let keep = TARGET_SAMPLE_RATE as usize * VAD_HANG_MS as usize / 1000;
-        if samples.len() >= keep + block {
-            let silence = samples.iter().take_while(|&&sample| sample == 0).count();
-            let trim = silence.saturating_sub(keep) / block * block;
-            samples.drain(..trim);
+        let preceding = utt.samples.len().saturating_sub(new_samples);
+        if preceding >= keep + GATE_BLOCK {
+            let silence = utt.samples[..preceding]
+                .iter()
+                .take_while(|&&s| s == 0)
+                .count();
+            let trim = silence.saturating_sub(keep) / GATE_BLOCK * GATE_BLOCK;
+            // append() has already updated the running gate. Whole blocks of
+            // zero energy change only the count, never the voiced block total,
+            // block boundaries or residual energy of a partial block.
+            utt.samples.drain(..trim);
+            utt.gate.sample_count -= trim;
         }
     }
 
@@ -82,7 +89,8 @@ impl Plan {
         utt: &mut Utterance,
         model: &SharedGigaamModel,
         slots: &Arc<tokio::sync::Semaphore>,
-        last: &[i16],
+        last_len: usize,
+        rms: f32,
     ) {
         if !utt.had_voice
             || utt.work.early.is_some()
@@ -94,9 +102,13 @@ impl Plan {
         // Non-zero background always costs a second, independent recognition.
         // It's only useful when a local answer can start while we wait.
         let verify_room_tone = self.offer.is_some();
-        let Some(size) =
-            predicted_len(utt.samples.len(), utt.silent_run_ms, last, verify_room_tone)
-        else {
+        let Some(size) = predicted_len(
+            utt.samples.len(),
+            utt.silent_run_ms,
+            last_len,
+            rms,
+            verify_room_tone,
+        ) else {
             return;
         };
         // No queue, no second model. A real recognition always comes first.
@@ -190,20 +202,21 @@ impl Plan {
 
 // A quiet background can still contain new speech. It can only authorize
 // an early *guess*, never reuse of the decoded audio.
-fn background(samples: &[i16]) -> bool {
-    rms_i16(samples) < VAD_RMS_THRESHOLD * 0.4
+fn can_continue(rms: f32, verify_room_tone: bool) -> bool {
+    rms == 0.0 || (verify_room_tone && rms < VAD_RMS_THRESHOLD * 0.4)
 }
 
 fn predicted_len(
     heard: usize,
     quiet_ms: u64,
-    last: &[i16],
+    last_len: usize,
+    rms: f32,
     verify_room_tone: bool,
 ) -> Option<usize> {
     if !(200..VAD_HANG_MS).contains(&quiet_ms)
-        || last.is_empty()
-        || last.len() > heard
-        || (last.iter().any(|&s| s != 0) && !(verify_room_tone && background(last)))
+        || last_len == 0
+        || last_len > heard
+        || !can_continue(rms, verify_room_tone)
     {
         return None;
     }
@@ -302,7 +315,7 @@ impl Work {
         }
     }
 
-    pub(super) fn extend(&mut self, samples: &[i16], quiet_ms: u64) {
+    pub(super) fn extend(&mut self, rms: f32, quiet_ms: u64) {
         // A soft onset can break digital silence a block before it crosses
         // the VAD threshold. Revoke the prediction immediately, but retain the
         // evidence of an open clause until real voice resumes or we time out.
@@ -311,9 +324,11 @@ impl Work {
         } else if let Some(e) = &self.early {
             self.hold_ms = self.hold_ms.max(e.hold_ms.load(Ordering::Acquire));
         }
-        if self.early.as_ref().is_some_and(|e| {
-            samples.iter().any(|&s| s != 0) && !(e.verify_room_tone && background(samples))
-        }) {
+        if self
+            .early
+            .as_ref()
+            .is_some_and(|e| !can_continue(rms, e.verify_room_tone))
+        {
             self.early = None;
         }
     }
@@ -432,25 +447,50 @@ mod tests {
             offer: None,
             last_cost_ms: Arc::default(),
         };
-        let block = TARGET_SAMPLE_RATE as usize / 5;
-        let mut samples = vec![0; block * 20];
-        plan.before_first_voice(&mut samples);
-        assert_eq!(samples.len(), block * 20);
+        let mut idle = Utterance::default();
+        idle.append(&vec![0; GATE_BLOCK * 20]);
+        assert!(idle.samples.is_empty());
+        idle.append(&[200, 30]);
+        plan.before_first_voice(&mut idle, 2);
+        assert_eq!(idle.samples.len(), GATE_BLOCK * 20 + 2);
         plan.offer = Some(Arc::new(|_| {}));
-        samples.extend([0, 0, 1, -4, 0, 2]); // keep a sub-threshold onset
-        plan.before_first_voice(&mut samples);
-        assert_eq!(samples.len(), block * 4 + 6);
-        assert_eq!(&samples[block * 4..], [0, 0, 1, -4, 0, 2]);
         for voiced in [1, 2, 6] {
-            let mut audio = vec![0; block * 21];
-            let mut untrimmed = audio.clone();
-            plan.before_first_voice(&mut audio);
-            for buf in [&mut audio, &mut untrimmed] {
-                buf.resize(buf.len() + block * voiced, 500);
-                buf.resize(buf.len() + block * 4, 0);
-            }
-            assert!(!buffer_likely_speech(&untrimmed));
-            assert_eq!(buffer_likely_speech(&audio), voiced == 6);
+            let mut u = Utterance::default();
+            u.append(&vec![0; GATE_BLOCK * 21]);
+            let phrase = vec![500; GATE_BLOCK * voiced];
+            u.append(&phrase);
+            assert!(!buffer_likely_speech(&u.samples));
+            plan.before_first_voice(&mut u, phrase.len());
+            u.append(&vec![0; GATE_BLOCK * 4]);
+            assert_eq!(u.gate.likely_speech(), voiced == 6);
+            assert_eq!(u.gate.likely_speech(), buffer_likely_speech(&u.samples));
+            assert_eq!(u.gate.sample_count, u.samples.len());
+        }
+    }
+
+    #[test]
+    fn trimming_idle_audio_preserves_soft_onsets_and_the_partial_gate_block() {
+        let plan = Plan {
+            enabled: true,
+            offer: Some(Arc::new(|_| {})),
+            last_cost_ms: Arc::default(),
+        };
+        let mut u = Utterance::default();
+        u.append(&vec![0; GATE_BLOCK * 12 + 37]);
+        u.append(&[0, 0, 1, -4, 0, 2]);
+        let chunk = [250; 1250];
+        u.append(&chunk);
+        plan.before_first_voice(&mut u, chunk.len());
+        assert_eq!(&u.samples[GATE_BLOCK * 4 + 37..][..6], [0, 0, 1, -4, 0, 2]);
+        for more in [&[21; 935][..], &[71; 2031], &[0; 3200]] {
+            u.append(more);
+            let mut full = SpeechGate::default();
+            full.push(&u.samples);
+            assert_eq!(u.gate.sample_count, full.sample_count);
+            assert_eq!(u.gate.voiced_blocks, full.voiced_blocks);
+            assert_eq!(u.gate.energy, full.energy);
+            assert_eq!(u.gate.partial_energy, full.partial_energy);
+            assert_eq!(u.gate.likely_speech(), full.likely_speech());
         }
     }
 
@@ -476,7 +516,7 @@ mod tests {
 
     #[test]
     fn skip_noise_short_silence_and_forced_cuts() {
-        assert_eq!(predicted_len(32000, 200, &[0; 3200], false), Some(41600));
+        assert_eq!(predicted_len(32000, 200, 3200, 0.0, false), Some(41600));
         for (n, ms, sample) in [
             (32000, 0, 0),
             (32000, 199, 0),
@@ -486,7 +526,7 @@ mod tests {
             (150400, 200, 0),
             (usize::MAX, 200, 0),
         ] {
-            assert_eq!(predicted_len(n, ms, &[sample], false), None);
+            assert_eq!(predicted_len(n, ms, 1, rms_i16(&[sample]), false), None);
         }
     }
 
@@ -527,16 +567,19 @@ mod tests {
     #[test]
     fn quiet_background_is_only_an_opportunity_to_predict() {
         let background = [12; 3200];
-        assert!(predicted_len(32000, 200, &background, false).is_none());
-        assert_eq!(predicted_len(32000, 200, &background, true), Some(41600));
+        assert!(predicted_len(32000, 200, background.len(), rms_i16(&background), false).is_none());
+        assert_eq!(
+            predicted_len(32000, 200, background.len(), rms_i16(&background), true),
+            Some(41600)
+        );
         for level in [20, -20, 45, 250] {
-            assert!(predicted_len(32000, 200, &[level; 3200], true).is_none());
+            assert!(predicted_len(32000, 200, 3200, rms_i16(&[level; 3200]), true).is_none());
         }
         let (mut work, tx, decision) = pending();
         work.early.as_mut().unwrap().verify_room_tone = true;
-        work.extend(&background, 400);
+        work.extend(rms_i16(&background), 400);
         assert!(!tx.is_closed());
-        work.extend(&[64; 3200], 0);
+        work.extend(rms_i16(&[64; 3200]), 0);
         assert!(tx.is_closed());
         assert!(decision.has_changed().is_err());
     }
@@ -577,7 +620,7 @@ mod tests {
         assert!(decision.has_changed().is_err());
         assert!(tx.send("late".to_string()).is_err());
         assert!(work.wait_for_continuation(800));
-        work.extend(&[81, 65], 0);
+        work.extend(rms_i16(&[81, 65]), 0);
         assert!(!work.wait_for_continuation(800));
     }
 
@@ -592,15 +635,15 @@ mod tests {
                 .hold_ms
                 .store(OPEN_CONDITION_MS, Ordering::Release);
             for ms in (400..onset_ms).step_by(200) {
-                work.extend(&[0, 0], ms);
+                work.extend(rms_i16(&[0, 0]), ms);
                 assert_eq!(work.wait_for_continuation(ms), ms >= VAD_HANG_MS);
             }
-            work.extend(&[0, 1], onset_ms);
+            work.extend(rms_i16(&[0, 1]), onset_ms);
             assert!(sender.is_closed());
             assert!(decision.borrow().is_none());
             assert!(work.wait_for_continuation(onset_ms.max(VAD_HANG_MS)));
             assert!(!work.wait_for_continuation(OPEN_CONDITION_MS));
-            work.extend(&[200, 20], 0);
+            work.extend(rms_i16(&[200, 20]), 0);
             assert!(!work.wait_for_continuation(800));
         }
     }
@@ -641,11 +684,11 @@ mod tests {
                 pcm_i16: vec![0, 0],
                 timestamp_ms: 800,
             };
-            work.extend(&chunk.pcm_i16, 800);
+            work.extend(rms_i16(&chunk.pcm_i16), 800);
             assert!(!tx.is_closed());
             if more {
                 chunk.pcm_i16[1] = -1;
-                work.extend(&chunk.pcm_i16, 800);
+                work.extend(rms_i16(&chunk.pcm_i16), 800);
             } else {
                 drop(work);
             }
@@ -688,7 +731,7 @@ mod tests {
         };
         let slots = Arc::new(Semaphore::new(1));
         let busy = slots.clone().try_acquire_owned().unwrap();
-        let start = |utt: &mut Utterance| plan.try_begin(utt, &model, &slots, &[0; 3200]);
+        let start = |utt: &mut Utterance| plan.try_begin(utt, &model, &slots, 3200, 0.0);
         start(&mut utterance);
         assert!(utterance.work.early.is_none());
         drop(busy);
@@ -717,7 +760,7 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert_eq!(slots.available_permits(), 0);
         let cancelled_at = Instant::now();
-        utterance.work.extend(&[90; 3200], 0);
+        utterance.work.extend(rms_i16(&[90; 3200]), 0);
         let available = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
             .await
             .unwrap()

@@ -589,7 +589,7 @@ pub(crate) struct OverlayBarBridge {
     /// dialog" feature, keyed by the tile's `convo-id`. Seeded when an
     /// F9/PTT answer completes; read+extended on each follow-up.
     pub(crate) conversations: std::sync::Mutex<std::collections::HashMap<i32, ConvoState>>,
-    pub(crate) semantic_tiles: std::sync::Mutex<Option<(u64, Vec<OpenTileSummary>)>>,
+    pub(crate) semantic_tiles: std::sync::Mutex<Option<(u64, Vec<PublishedTile>)>>,
     /// Last time a cap event spawned a visible notice tile.
     pub(crate) last_cap_notice: std::sync::Mutex<std::time::Instant>,
 }
@@ -642,6 +642,7 @@ pub(crate) struct ConvoState {
     pub(crate) retry_prefix: String,
     pub(crate) question: String,
     pub last_updated_ms: u64,
+    revision: u64,
 }
 
 impl ConvoState {
@@ -653,12 +654,16 @@ impl ConvoState {
     }
 
     pub(crate) fn new(messages: Vec<ai::ChatMessage>, rendered: String) -> Self {
+        // A retry can replace a conversation within the same clock millisecond.
+        // Stored messages are immutable, and every replacement gets a fresh id.
+        static NEXT_REVISION: AtomicU64 = AtomicU64::new(0);
         Self {
             messages,
             rendered,
             retry_prefix: String::new(),
             question: String::new(),
             last_updated_ms: 0,
+            revision: NEXT_REVISION.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
@@ -684,53 +689,108 @@ pub(crate) fn sync_live_tile_registry(runtime: &SharedSlintRuntime, bridge: &Ove
     });
 }
 
-pub(crate) fn collect_open_tile_summaries(
+pub(crate) type PublishedTile = (u64, OpenTileSummary);
+
+#[derive(Clone)]
+struct TileInput<'a> {
+    tile_id: u64,
+    convo_id: i32,
+    tile_number: i32,
+    title: SharedString,
+    busy: bool,
+    convo: &'a ConvoState,
+}
+
+impl TileInput<'_> {
+    fn unchanged(&self, (revision, old): &PublishedTile) -> bool {
+        self.convo.revision == *revision
+            && self.convo.last_updated_ms == old.last_updated_ms
+            && self.tile_id == old.tile_id
+            && self.convo_id == old.convo_id
+            && self.tile_number == old.tile_number
+            && self.busy == old.busy
+            && self.title.as_str() == old.title
+    }
+
+    fn summary(self) -> PublishedTile {
+        let question = compact_excerpt(
+            last_turn(self.convo, "user")
+                .and_then(question_from_prompt)
+                .unwrap_or(&self.title),
+            100,
+        );
+        let reply = compact_excerpt(
+            last_turn(self.convo, "assistant").unwrap_or_default(),
+            239 - question.chars().count(),
+        );
+        let excerpt = if reply.is_empty() {
+            question
+        } else {
+            format!("{question}\n{reply}")
+        };
+        (
+            self.convo.revision,
+            OpenTileSummary {
+                tile_id: self.tile_id,
+                convo_id: self.convo_id,
+                tile_number: self.tile_number,
+                title: self.title.to_string(),
+                excerpt,
+                last_updated_ms: self.convo.last_updated_ms,
+                busy: self.busy,
+            },
+        )
+    }
+}
+
+// Most 50 ms polls see exactly the same windows. Compare their cheap live
+// properties before walking prompts or allocating titles and excerpts.
+fn changed_summaries<'a>(
+    inputs: impl Iterator<Item = TileInput<'a>> + Clone,
+    previous: Option<&[PublishedTile]>,
+) -> Option<Vec<PublishedTile>> {
+    if let Some(previous) = previous {
+        let mut old = previous.iter();
+        if inputs
+            .clone()
+            .all(|input| old.next().is_some_and(|tile| input.unchanged(tile)))
+            && old.next().is_none()
+        {
+            return None;
+        }
+    }
+    Some(inputs.map(TileInput::summary).collect())
+}
+
+fn collect_open_tile_summaries(
     tiles: &[TileWindow],
     bridge: &OverlayBarBridge,
-) -> Vec<OpenTileSummary> {
+    previous: Option<&[PublishedTile]>,
+) -> Option<Vec<PublishedTile>> {
     let conversations = bridge
         .conversations
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    tiles
-        .iter()
-        .filter_map(|tile| {
-            let tile_id = u64::try_from(tile.get_tile_id()).ok()?;
-            let convo_id = tile.get_convo_id();
-            if convo_id < 0 || !super::tile_request_open(tile.get_tile_id()) {
-                return None;
-            }
-            let convo = conversations
-                .get(&convo_id)
-                .filter(|state| state.supports_question_queue())?;
-            let busy = tile.get_followup_busy() || tile.get_voice_recording();
-            let title = tile.get_tile_title().to_string();
-            let question = compact_excerpt(
-                last_turn(convo, "user")
-                    .and_then(question_from_prompt)
-                    .unwrap_or(&title),
-                100,
-            );
-            let reply = compact_excerpt(
-                last_turn(convo, "assistant").unwrap_or_default(),
-                239 - question.chars().count(),
-            );
-            let excerpt = if reply.is_empty() {
-                question
-            } else {
-                format!("{question}\n{reply}")
-            };
-            Some(OpenTileSummary {
-                tile_id,
-                convo_id,
-                tile_number: tile.get_sequence(),
-                title,
-                excerpt,
-                last_updated_ms: convo.last_updated_ms,
-                busy,
-            })
+    let inputs = tiles.iter().filter_map(|tile| {
+        let id = tile.get_tile_id();
+        let tile_id = u64::try_from(id).ok()?;
+        let convo_id = tile.get_convo_id();
+        if convo_id < 0 || !super::tile_request_open(id) {
+            return None;
+        }
+        let convo = conversations
+            .get(&convo_id)
+            .filter(|state| state.supports_question_queue())?;
+        Some(TileInput {
+            tile_id,
+            convo_id,
+            tile_number: tile.get_sequence(),
+            title: tile.get_tile_title(),
+            busy: tile.get_followup_busy() || tile.get_voice_recording(),
+            convo,
         })
-        .collect()
+    });
+    changed_summaries(inputs, previous)
 }
 
 fn last_turn<'a>(state: &'a ConvoState, role: &str) -> Option<&'a str> {
@@ -791,21 +851,21 @@ pub(crate) fn sync_open_tiles_to_semantic(
             .take();
         return;
     };
-    let snapshots = collect_open_tile_summaries(tiles, bridge);
     let mut previous = bridge
         .semantic_tiles
         .lock()
         .unwrap_or_else(|p| p.into_inner());
-    if previous
+    let old = previous
         .as_ref()
-        .is_some_and(|(gen, old)| *gen == generation && old == &snapshots)
-    {
+        .filter(|(gen, _)| *gen == generation)
+        .map(|(_, tiles)| tiles.as_slice());
+    let Some(snapshots) = collect_open_tile_summaries(tiles, bridge, old) else {
         return;
-    }
+    };
     let state = lock(runtime);
     if state.session_gen == generation {
         if let Some(semantic) = state.active_semantic() {
-            semantic.set_open_tiles(snapshots.clone());
+            semantic.set_open_tiles(snapshots.iter().map(|(_, tile)| tile.clone()).collect());
             *previous = Some((generation, snapshots));
         }
     }
@@ -1518,6 +1578,105 @@ mod tests {
         assert_eq!(health_tone(false, false, true, true), StatusTone::Warning);
         assert_eq!(health_tone(false, false, false, false), StatusTone::Warning);
         assert_eq!(health_tone(false, false, false, true), StatusTone::Ok);
+    }
+
+    #[test]
+    fn cpu_cycle_semantic_tiles_rebuild_on_every_relevant_change_only() {
+        fn conversation(answer: &str) -> ConvoState {
+            ConvoState::new(
+                vec![
+                    ai::ChatMessage {
+                        role: "user".into(),
+                        content: ai::MessageContent::Text(
+                            "Помоги ответить: Что такое   TCP?".into(),
+                        ),
+                    },
+                    ai::ChatMessage {
+                        role: "assistant".into(),
+                        content: ai::MessageContent::Text(answer.into()),
+                    },
+                ],
+                String::new(),
+            )
+        }
+        let first = conversation("Reliable    stream.");
+        let next = conversation("Reply after retry.");
+        assert_eq!(first.last_updated_ms, next.last_updated_ms);
+        let input = TileInput {
+            tile_id: 11,
+            convo_id: 3,
+            tile_number: 1,
+            title: "Network".into(),
+            busy: false,
+            convo: &first,
+        };
+        let published = changed_summaries(std::iter::once(input.clone()), None).unwrap();
+        assert_eq!(published[0].1.excerpt, "Что такое TCP?\nReliable stream.");
+        let update = |tile| changed_summaries(std::iter::once(tile), Some(&published));
+        assert!(update(input.clone()).is_none());
+        assert_eq!(
+            update(TileInput {
+                convo: &next,
+                ..input.clone()
+            })
+            .unwrap()[0]
+                .1
+                .excerpt,
+            "Что такое TCP?\nReply after retry."
+        );
+        for changed in [
+            TileInput {
+                busy: true,
+                ..input.clone()
+            },
+            TileInput {
+                tile_id: 12,
+                ..input.clone()
+            },
+            TileInput {
+                convo_id: 4,
+                ..input.clone()
+            },
+            TileInput {
+                tile_number: 2,
+                ..input.clone()
+            },
+            TileInput {
+                title: "Renamed".into(),
+                ..input.clone()
+            },
+        ] {
+            assert!(update(changed).is_some());
+        }
+        assert!(changed_summaries(std::iter::empty(), Some(&published))
+            .unwrap()
+            .is_empty());
+        let tiles: Vec<_> = (1..=16)
+            .map(|tile_id| TileInput {
+                tile_id,
+                ..input.clone()
+            })
+            .collect();
+        assert!(changed_summaries(tiles.iter().cloned(), Some(&published)).is_some());
+        let published = changed_summaries(tiles.iter().cloned(), None).unwrap();
+        assert!(changed_summaries(tiles.iter().rev().cloned(), Some(&published)).is_some());
+        assert!(changed_summaries(tiles.iter().cloned(), Some(&published)).is_none());
+
+        if std::env::var_os("SUFLYOR_PERF").is_some() {
+            use std::hint::black_box;
+            for reuse in [false, true] {
+                let previous = reuse.then_some(published.as_slice());
+                let start = std::time::Instant::now();
+                for _ in 0..2000 {
+                    let snapshots = changed_summaries(black_box(&tiles).iter().cloned(), previous);
+                    black_box(snapshots);
+                }
+                eprintln!(
+                    "cpu_cycle_tiles reuse={reuse} tiles=16 polls=2000 elapsed_us={}",
+                    start.elapsed().as_micros()
+                );
+            }
+        }
     }
 
     #[test]

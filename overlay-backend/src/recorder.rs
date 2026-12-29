@@ -137,8 +137,12 @@ impl SessionRecorder {
         let rec = Self::spawn_writer(session_dir)?;
         // A maintenance failure must never block a fresh recording.
         let grace = Duration::from_secs(30);
-        if let Err(e) = repair_unfinalized_in(&root, grace) {
-            log::warn!("recorder: WAV repair sweep failed (non-fatal): {e:#}");
+        // Never start a second sweep or prune old files during the startup
+        // repair. A later session still catches newly imported legacy WAVs.
+        if !join_overlapping_repair() {
+            if let Err(e) = repair_unfinalized_in(&root, grace) {
+                log::warn!("recorder: WAV repair sweep failed (non-fatal): {e:#}");
+            }
         }
         match prune_recordings_at(
             &root,
@@ -455,6 +459,84 @@ pub fn recordings_dir() -> Result<PathBuf> {
     Ok(root.join("recordings"))
 }
 
+// The new recorder only creates Opus. Startup can expose the bar and hotkeys
+// while old WAV headers are inspected. The archive, direct WAV readers and
+// destructive operations must all see the finished repair.
+static STARTUP_REPAIR: parking_lot::Mutex<Option<JoinHandle<bool>>> = parking_lot::Mutex::new(None);
+
+/// Start once after acquiring the application singleton. Drop the returned
+/// guard before releasing the singleton, including on failed UI setup.
+#[must_use]
+pub fn start_legacy_repair() -> impl Drop {
+    start_legacy_repair_in(recordings_dir().ok())
+}
+
+fn start_legacy_repair_in(root: Option<PathBuf>) -> impl Drop {
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            wait_for_startup_repair();
+        }
+    }
+
+    let Some(root) = root else {
+        return Guard;
+    };
+    if !root.exists() {
+        return Guard;
+    }
+    let mut worker = STARTUP_REPAIR.lock();
+    if worker.is_none() {
+        let path = root.clone();
+        match std::thread::Builder::new()
+            .name("recording-repair".into())
+            .spawn(move || repair_at_startup(&path))
+        {
+            Ok(job) => *worker = Some(job),
+            Err(_) => {
+                repair_at_startup(&root);
+            }
+        }
+    }
+    Guard
+}
+
+fn repair_at_startup(root: &Path) -> bool {
+    match repair_unfinalized_in(root, Duration::ZERO) {
+        Ok(count) => {
+            if count != 0 {
+                log::info!("recorder: repaired {count} crash-truncated recording(s)");
+            }
+            true
+        }
+        Err(_) => {
+            log::warn!("recorder: startup recording repair failed");
+            false
+        }
+    }
+}
+
+/// Also safe for simultaneous readers. Hold the slot through the join so a
+/// second caller cannot observe an empty slot while the first is waiting.
+pub fn wait_for_startup_repair() {
+    join_overlapping_repair();
+}
+
+fn join_overlapping_repair() -> bool {
+    let mut worker = STARTUP_REPAIR.lock();
+    let Some(job) = worker.take() else {
+        return false;
+    };
+    let overlapped = !job.is_finished();
+    match job.join() {
+        Ok(success) => success && overlapped,
+        Err(_) => {
+            log::warn!("recorder: startup recording repair interrupted");
+            false
+        }
+    }
+}
+
 fn is_archived_session(root: &Path, id: &std::ffi::OsStr) -> bool {
     root.parent()
         .is_some_and(|data_root| crate::recording_storage::has_archive(data_root, id))
@@ -622,15 +704,29 @@ pub fn repair_unfinalized_in(root: &Path, min_age: std::time::Duration) -> Resul
     plain_metadata(root, true)?;
     let sessions = std::fs::read_dir(root)?;
     for session in sessions.flatten() {
+        if !session.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
         let sdir = session.path();
+        // Reject junctions before looking inside on Windows. Unix dirent
+        // already excluded symlinks without a separate metadata syscall.
+        #[cfg(windows)]
         if plain_metadata(&sdir, true).is_err() {
+            continue;
+        }
+        let wavs = [sdir.join(MIC_WAV), sdir.join(SYSTEM_WAV)];
+        // Do not even briefly reserve an empty new recording directory. A
+        // concurrent Opus writer must always be able to claim its own lease.
+        if !wavs.iter().any(|p| plain_metadata(p, false).is_ok()) {
             continue;
         }
         let Some(_lease) = RecordingLease::acquire(&sdir) else {
             continue;
         };
-        for name in [MIC_WAV, SYSTEM_WAV] {
-            let p = sdir.join(name);
+        if plain_metadata(&sdir, true).is_err() {
+            continue;
+        }
+        for p in wavs {
             let Ok(modified) = plain_metadata(&p, false).and_then(|m| m.modified()) else {
                 continue;
             };
@@ -640,10 +736,10 @@ pub fn repair_unfinalized_in(root: &Path, min_age: std::time::Duration) -> Resul
             match repair_wav_header(&p) {
                 Ok(true) => {
                     repaired += 1;
-                    log::info!("recorder: repaired crash-truncated WAV {}", p.display());
+                    log::info!("recorder: repaired crash-truncated WAV");
                 }
                 Ok(false) => {}
-                Err(e) => log::warn!("recorder: cannot inspect {}: {e}", p.display()),
+                Err(_) => log::warn!("recorder: cannot inspect legacy WAV"),
             }
         }
     }
@@ -1156,6 +1252,33 @@ mod tests {
 
     fn test_recording(path: &Path, samples: i16) {
         crate::session_audio::write_test_wav(path, 0..samples, SAMPLE_RATE);
+    }
+
+    #[test]
+    fn startup_repair_finishes_before_legacy_playback_and_leaves_new_recordings_alone() -> Result<()>
+    {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("recordings");
+        let old = root.join("old");
+        std::fs::create_dir_all(&old)?;
+        let wav = old.join(SYSTEM_WAV);
+        test_recording(&wav, 1600);
+        let mut bytes = std::fs::read(&wav)?;
+        bytes[4..8].fill(0);
+        bytes[40..44].fill(0);
+        std::fs::write(&wav, bytes)?;
+        let guard = start_legacy_repair_in(Some(root.clone()));
+        let session = SessionRecorder::start_in(root.join("new"))?;
+        session.feed(&chunk_ts(AudioSource::Mic, &[7; 320], 20));
+        assert_eq!(
+            crate::session_audio::system_recording_ms_in_dir(&old),
+            Some(100)
+        );
+        drop(guard);
+        assert!(session.finish());
+        assert_eq!(read_recording(&root.join("new").join(MIC_OPUS)).len(), 320);
+        assert_eq!(repair_unfinalized_in(&root, Duration::ZERO)?, 0);
+        Ok(())
     }
 
     #[test]

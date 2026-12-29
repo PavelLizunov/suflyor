@@ -149,13 +149,15 @@ fn read_u64(source: &mut impl Read) -> Result<u64> {
     Ok(u64::from_le_bytes(bytes))
 }
 
-fn skip_string(source: &mut (impl Read + Seek)) -> Result<()> {
+fn skip_string(source: &mut BufReader<impl Read + Seek>) -> Result<()> {
     let length = read_u64(source)?;
-    source.seek(SeekFrom::Current(i64::try_from(length)?))?;
+    // Tokenizer arrays contain thousands of short strings. Keep the rest of
+    // the input buffer instead of discarding and refilling it for every token.
+    source.seek_relative(i64::try_from(length)?)?;
     Ok(())
 }
 
-fn skip_values(source: &mut (impl Read + Seek), kind: u32, count: u64) -> Result<()> {
+fn skip_values(source: &mut BufReader<impl Read + Seek>, kind: u32, count: u64) -> Result<()> {
     let width = match kind {
         0 | 1 | 7 => 1,
         2 | 3 => 2,
@@ -178,7 +180,7 @@ fn skip_values(source: &mut (impl Read + Seek), kind: u32, count: u64) -> Result
     let bytes = count
         .checked_mul(width)
         .context("GGUF metadata length overflow")?;
-    source.seek(SeekFrom::Current(i64::try_from(bytes)?))?;
+    source.seek_relative(i64::try_from(bytes)?)?;
     Ok(())
 }
 
@@ -211,11 +213,60 @@ pub fn patch_systemone_metadata(
     output: &Path,
     expected_source_sha256: &str,
 ) -> Result<String> {
-    patch_with_cancel(source, output, expected_source_sha256, || Ok(()))
+    patch_with_cancel(
+        Input::Original(source),
+        output,
+        expected_source_sha256,
+        || Ok(()),
+    )
 }
 
-pub(crate) fn patch_with_cancel(
-    source: &Path,
+enum Input<'a> {
+    Original(&'a Path),
+    Download(tempfile::NamedTempFile, &'a str),
+}
+
+/// Only an owned, disposable download can be patched in place. The public
+/// converter always leaves the caller's source unchanged.
+pub(crate) fn patch_download(
+    download: tempfile::NamedTempFile,
+    output: &Path,
+    expected_source_sha256: &str,
+    expected_patched_sha256: &str,
+    check_cancel: impl Fn() -> Result<()>,
+) -> Result<String> {
+    patch_with_cancel(
+        Input::Download(download, expected_patched_sha256),
+        output,
+        expected_source_sha256,
+        check_cancel,
+    )
+}
+
+/// Keep the last `pending` bytes in memory. Each write ends exactly where
+/// the corresponding read ended, so it never overwrites unread input.
+fn copy_with_delay(
+    source: &mut impl Read,
+    dest: &mut impl Write,
+    buffer: &mut [u8],
+    pending: usize,
+    mut length: u64,
+    check_cancel: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    ensure!(pending < buffer.len(), "GGUF insertion exceeds buffer");
+    while length > 0 {
+        check_cancel()?;
+        let count = length.min((buffer.len() - pending) as u64) as usize;
+        source.read_exact(&mut buffer[pending..pending + count])?;
+        dest.write_all(&buffer[..count])?;
+        buffer.copy_within(count..count + pending, 0);
+        length -= count as u64;
+    }
+    Ok(())
+}
+
+fn patch_with_cancel(
+    input: Input<'_>,
     output: &Path,
     expected_source_sha256: &str,
     check_cancel: impl Fn() -> Result<()>,
@@ -225,7 +276,13 @@ pub(crate) fn patch_with_cancel(
         valid_sha256(expected_source_sha256),
         "invalid expected source SHA-256"
     );
-    let mut source = BufReader::with_capacity(256 * 1024, File::open(source)?);
+    let file = match &input {
+        Input::Original(path) => File::open(path)?,
+        // An independent cursor is essential when reading and writing the
+        // same file. NamedTempFile::reopen also checks the file identity.
+        Input::Download(file, _) => file.reopen()?,
+    };
+    let mut source = BufReader::with_capacity(256 * 1024, file);
     let stamp = model_stamp(&source.get_ref().metadata()?)?;
     let mut digest = Sha256::new();
     let mut buffer = vec![0; 1024 * 1024];
@@ -282,7 +339,7 @@ pub(crate) fn patch_with_cancel(
         skip_string(&mut source)?;
         let dimensions = read_u32(&mut source)?;
         ensure!(dimensions <= 4, "invalid GGUF tensor dimensions");
-        source.seek(SeekFrom::Current(i64::from(dimensions) * 8 + 12))?;
+        source.seek_relative(i64::from(dimensions) * 8 + 12)?;
     }
     let tensor_info_end = source.stream_position()?;
     let data_start = tensor_info_end.next_multiple_of(ALIGNMENT);
@@ -298,7 +355,18 @@ pub(crate) fn patch_with_cancel(
         extra.write_all(&8u32.to_le_bytes())?;
         write_string(&mut extra, value)?;
     }
-    let mut temporary = tempfile::NamedTempFile::new_in(parent_dir(output))?;
+    ensure!(
+        stamp == model_stamp(&source.get_ref().metadata()?)?,
+        "source GGUF changed during verification"
+    );
+    check_cancel()?;
+    let (mut temporary, expected_patch) = match input {
+        Input::Original(_) => (tempfile::NamedTempFile::new_in(parent_dir(output))?, None),
+        Input::Download(mut file, expected) => {
+            file.rewind()?;
+            (file, Some(expected))
+        }
+    };
     let patched_sha = {
         let mut dest = DigestWriter {
             inner: BufWriter::new(temporary.as_file_mut()),
@@ -313,32 +381,74 @@ pub(crate) fn patch_with_cancel(
             io::copy(&mut (&mut source).take(metadata_len), &mut dest)? == metadata_len,
             "truncated GGUF metadata"
         );
-        dest.write_all(&extra)?;
         let tensors_len = tensor_info_end - metadata_end;
-        ensure!(
-            io::copy(&mut (&mut source).take(tensors_len), &mut dest)? == tensors_len,
-            "truncated GGUF tensor header"
-        );
         let end = tensor_info_end + extra.len() as u64;
-        dest.write_all(
-            &[0; ALIGNMENT as usize][..(end.next_multiple_of(ALIGNMENT) - end) as usize],
-        )?;
-        source.seek(SeekFrom::Start(data_start))?;
-        loop {
-            check_cancel()?;
-            let count = source.read(&mut buffer)?;
-            if count == 0 {
-                break;
+        let padding = (end.next_multiple_of(ALIGNMENT) - end) as usize;
+        if expected_patch.is_some() {
+            // The metadata before the insertion has the same length. Move the
+            // tensor directory and payload forward in one pass, replacing the
+            // old padding with exactly enough zeros for the new alignment.
+            let padded = extra.len() + padding;
+            let old_padding = (data_start - tensor_info_end) as usize;
+            ensure!(
+                old_padding <= padded && padded < buffer.len(),
+                "invalid GGUF insertion length"
+            );
+            buffer[..extra.len()].copy_from_slice(&extra);
+            copy_with_delay(
+                &mut source,
+                &mut dest,
+                &mut buffer,
+                extra.len(),
+                tensors_len,
+                &check_cancel,
+            )?;
+            source.seek(SeekFrom::Start(data_start))?;
+            buffer[extra.len()..padded].fill(0);
+            dest.write_all(&buffer[..old_padding])?;
+            buffer.copy_within(old_padding..padded, 0);
+            let shift = padded - old_padding;
+            copy_with_delay(
+                &mut source,
+                &mut dest,
+                &mut buffer,
+                shift,
+                stamp.0 - data_start,
+                &check_cancel,
+            )?;
+            dest.write_all(&buffer[..shift])?;
+        } else {
+            dest.write_all(&extra)?;
+            ensure!(
+                io::copy(&mut (&mut source).take(tensors_len), &mut dest)? == tensors_len,
+                "truncated GGUF tensor header"
+            );
+            dest.write_all(&[0; ALIGNMENT as usize][..padding])?;
+            source.seek(SeekFrom::Start(data_start))?;
+            loop {
+                check_cancel()?;
+                let count = source.read(&mut buffer)?;
+                if count == 0 {
+                    break;
+                }
+                dest.write_all(&buffer[..count])?;
             }
-            dest.write_all(&buffer[..count])?;
         }
         dest.flush()?;
         crate::download::hex(&dest.digest.finalize())
     };
-    ensure!(
-        stamp == model_stamp(&source.get_ref().metadata()?)?,
-        "source GGUF changed during patching"
-    );
+    if let Some(expected) = expected_patch {
+        ensure!(
+            patched_sha == expected,
+            "unexpected patched semantic model checksum"
+        );
+    } else {
+        ensure!(
+            stamp == model_stamp(&source.get_ref().metadata()?)?,
+            "source GGUF changed during patching"
+        );
+    }
+    drop(source);
     temporary.as_file().sync_all()?;
     check_cancel()?;
     require_new_output(output)?;
@@ -365,19 +475,24 @@ mod tests {
 
     use super::*;
 
-    fn fixture(path: &Path) -> String {
+    fn fixture_header(tensor_name: &str) -> Vec<u8> {
         let mut bytes = b"GGUF\x03\0\0\0".to_vec();
         bytes.extend_from_slice(&1u64.to_le_bytes());
         bytes.extend_from_slice(&1u64.to_le_bytes());
         write_string(&mut bytes, "general.alignment").unwrap();
         bytes.extend_from_slice(&4u32.to_le_bytes());
         bytes.extend_from_slice(&32u32.to_le_bytes());
-        write_string(&mut bytes, "fake_tensor").unwrap();
+        write_string(&mut bytes, tensor_name).unwrap();
         bytes.extend_from_slice(&1u32.to_le_bytes());
         bytes.extend_from_slice(&4u64.to_le_bytes());
         bytes.extend_from_slice(&0u32.to_le_bytes());
         bytes.extend_from_slice(&0u64.to_le_bytes());
         bytes.resize(bytes.len().next_multiple_of(32), 0);
+        bytes
+    }
+
+    fn fixture(path: &Path) -> String {
+        let mut bytes = fixture_header("fake_tensor");
         bytes.extend_from_slice(b"tensor data here");
         fs::write(path, bytes).unwrap();
         crate::local_ai::sha256_hex_of(path).unwrap()
@@ -410,9 +525,108 @@ mod tests {
         let output = directory.path().join("patched.gguf");
         let expected = fixture(&source);
         assert!(patch_systemone_metadata(&source, &output, &"0".repeat(64)).is_err());
-        assert!(patch_with_cancel(&source, &output, &expected, || bail!("cancelled")).is_err());
+        assert!(
+            patch_with_cancel(Input::Original(&source), &output, &expected, || bail!(
+                "cancelled"
+            ))
+            .is_err()
+        );
         assert!(!output.exists());
         assert!(!sidecar_path(&output).exists());
+    }
+
+    #[test]
+    fn staged_patch_matches_separate_conversion_without_a_second_model_file() {
+        // Vary the old padding so both possible aligned shifts are exercised.
+        for (name, payload) in [
+            ("fake_tensor", 0),
+            ("fake_tensor", 543),
+            ("fake_tensor", 544),
+            ("fake_tensor", 545),
+            ("a_longer_tensor_name", 1),
+            ("a_longer_tensor_name", 575),
+            ("a_longer_tensor_name", 576),
+            ("a_longer_tensor_name", 577),
+            ("a_longer_tensor_name", 2 * 1024 * 1024 + 31),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let source = directory.path().join("source.gguf");
+            let mut bytes = fixture_header(name);
+            bytes.extend((0..payload).map(|n| (n % 251) as u8));
+            fs::write(&source, &bytes).unwrap();
+            let sha = crate::local_ai::sha256_hex_of(&source).unwrap();
+            let reference = directory.path().join("reference.gguf");
+            let expected = patch_systemone_metadata(&source, &reference, &sha).unwrap();
+            assert_eq!(fs::read(&source).unwrap(), bytes);
+
+            let work = tempfile::tempdir_in(directory.path()).unwrap();
+            let staged = tempfile::NamedTempFile::new_in(work.path()).unwrap();
+            // As with curl, write through a second handle.
+            fs::write(staged.path(), &bytes).unwrap();
+            let output = work.path().join("ready.gguf");
+            let actual = patch_download(staged, &output, &sha, &expected, || {
+                assert_eq!(fs::read_dir(work.path())?.count(), 1);
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(fs::read(&output).unwrap(), fs::read(reference).unwrap());
+            assert!(Verification::load(&output).unwrap().matches_file(&output));
+        }
+    }
+
+    #[test]
+    fn failed_staged_patch_drops_partial_download_and_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("ready.gguf");
+        let bad = "0".repeat(64);
+        for (reject_download, cancel_during_write) in [(true, false), (false, false), (false, true)]
+        {
+            let staged = tempfile::NamedTempFile::new_in(dir.path()).unwrap();
+            let path = staged.path().to_owned();
+            fixture(&path);
+            staged.as_file().set_len(2 * 1024 * 1024).unwrap();
+            let sha = crate::local_ai::sha256_hex_of(&path).unwrap();
+            let expected = if reject_download { &bad } else { &sha };
+            let error = patch_download(staged, &output, expected, &bad, || {
+                if cancel_during_write {
+                    let mut input = File::open(&path)?;
+                    input.seek(SeekFrom::Start(16))?;
+                    if read_u64(&mut input)? == 3 {
+                        bail!("cancelled during write");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                if reject_download {
+                    "semantic source checksum mismatch"
+                } else if cancel_during_write {
+                    "cancelled during write"
+                } else {
+                    "unexpected patched semantic model checksum"
+                }
+            );
+            assert!(!path.exists());
+            assert!(!output.exists());
+            assert!(!sidecar_path(&output).exists());
+        }
+    }
+
+    #[test]
+    fn tokenizer_strings_do_not_discard_the_read_buffer() {
+        let mut tokens = Vec::new();
+        for _ in 0..4096 {
+            write_string(&mut tokens, "token").unwrap();
+        }
+        let end = tokens.len();
+        tokens.extend_from_slice(b"next");
+        let mut reader = BufReader::with_capacity(64 * 1024, io::Cursor::new(tokens));
+        skip_values(&mut reader, 8, 4096).unwrap();
+        assert_eq!(reader.stream_position().unwrap(), end as u64);
+        assert_eq!(reader.buffer(), b"next");
     }
 
     #[test]

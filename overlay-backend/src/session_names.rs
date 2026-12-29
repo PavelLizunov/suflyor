@@ -139,15 +139,38 @@ pub(crate) fn remove_in(root: &Path, session_id: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// The human title for a session, if one was set. An empty stored title reads
-/// as `None` (so clearing the rename field reverts the archive to the time).
+/// Read once per list or search result, not once per row. A new snapshot sees
+/// the latest rename without a process-wide cache or an invalidation protocol.
+#[derive(Default)]
+pub struct Snapshot(Map);
+
+impl Snapshot {
+    fn read_in(root: &Path) -> Self {
+        Self(load_in(root).unwrap_or_default())
+    }
+
+    #[must_use]
+    pub fn read() -> Self {
+        crate::paths::data_root()
+            .as_deref()
+            .map(Self::read_in)
+            .unwrap_or_default()
+    }
+
+    /// A cleared title falls back to the timestamp, as does a missing entry.
+    #[must_use]
+    pub fn get(&self, session_id: &str) -> Option<&str> {
+        self.0
+            .get(session_id)
+            .map(|e| e.name.as_str())
+            .filter(|n| !n.is_empty())
+    }
+}
+
+/// The human title for a single session, if one was set.
 #[must_use]
 pub fn get_in(root: &Path, session_id: &str) -> Option<String> {
-    load_in(root)
-        .ok()?
-        .get(session_id)
-        .map(|e| e.name.clone())
-        .filter(|n| !n.is_empty())
+    Snapshot::read_in(root).get(session_id).map(str::to_owned)
 }
 
 /// Convenience: set against `%APPDATA%\suflyor`. Best-effort — a failed write is
@@ -175,6 +198,27 @@ pub fn get(session_id: &str) -> Option<String> {
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn list_titles_use_one_consistent_snapshot_and_refresh_after_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        assert_eq!(Snapshot::read_in(root).get("a"), None);
+        set_in(root, "a", "first", 1).unwrap();
+        set_in(root, "b", "other", 2).unwrap();
+        let before = Snapshot::read_in(root);
+        set_in(root, "a", "second", 3).unwrap();
+        set_in(root, "b", "", 4).unwrap();
+        let after = Snapshot::read_in(root);
+        assert_eq!(before.get("a"), Some("first"));
+        assert_eq!(before.get("b"), Some("other"));
+        assert_eq!(after.get("a"), Some("second"));
+        assert_eq!(after.get("b"), None);
+        remove_in(root, "a").unwrap();
+        assert_eq!(Snapshot::read_in(root).get("a"), None);
+        std::fs::write(file_path_in(root), b"{").unwrap();
+        assert_eq!(Snapshot::read_in(root).get("a"), None);
+    }
 
     #[test]
     fn unreadable_or_malformed_map_is_never_replaced_on_edit_or_delete() {

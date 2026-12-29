@@ -156,7 +156,14 @@ pub(crate) fn is_transferring(root: &Path, id: &std::ffi::OsStr) -> bool {
 }
 
 pub(crate) fn has_archive(root: &Path, id: &std::ffi::OsStr) -> bool {
-    dir_has_archived_audio(&root.join("archived-recordings").join(id))
+    let dir = root.join("archived-recordings").join(id);
+    // Most sessions were never archived. One directory lookup instead of
+    // probing both channels in all three formats on every retention pass.
+    match normal(&dir, true) {
+        Ok(true) => dir_has_archived_audio(&dir),
+        Ok(false) => false,
+        Err(_) => true, // unreadable paths and links still protect live data
+    }
 }
 
 #[must_use]
@@ -199,6 +206,7 @@ pub fn inspect(id: &str) -> Result<Size> {
     )
 }
 pub fn change(id: &str, op: Operation) -> Result<()> {
+    crate::recorder::wait_for_startup_repair();
     apply(
         &crate::paths::data_root().context("storage unavailable")?,
         id,
@@ -723,6 +731,25 @@ mod tests {
         assert_eq!(fs::read(live.join("mic.wav"))?, b"precious");
         assert!(apply(root, "keep", Operation::Restore).is_err());
         assert_eq!(fs::read(live.join("mic.wav"))?, b"precious");
+        Ok(())
+    }
+
+    #[test]
+    fn archive_probe_skips_missing_dirs_but_keeps_each_cold_format() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path().join("archived-recordings/session");
+        let id = std::ffi::OsStr::new("session");
+        assert!(!has_archive(tmp.path(), id));
+        fs::create_dir_all(&dir)?;
+        assert!(!has_archive(tmp.path(), id));
+        for name in ["mic.flac", "system.wav.gz", "system.opus"] {
+            fs::write(dir.join(name), b"archive")?;
+            assert!(has_archive(tmp.path(), id));
+            fs::remove_file(dir.join(name))?;
+        }
+        fs::remove_dir(&dir)?;
+        fs::write(&dir, b"unexpected file")?;
+        assert!(has_archive(tmp.path(), id));
         Ok(())
     }
 

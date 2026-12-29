@@ -35,7 +35,7 @@ use ui::{
     ArchiveRow, ArchiveWindow, CaptureOverlay, ComponentRow, FoundModel, HelpWindow,
     LockModeMenuWindow, MarkdownBlock, MemoryRow, OverlayBarWindow, PaletteResult, PaletteWindow,
     RecoverOfferWindow, SettingsWindow, SpeakerRow, TextAskWindow, TileWindow, TranscriptLine,
-    TranscriptWindow, TrayMenuWindow, WizardWindow,
+    TranscriptWindow, WizardWindow,
 };
 
 #[path = "overlay_host/window_lifecycle.rs"]
@@ -452,6 +452,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         return Ok(());
     };
     let _singleton = bootstrap.singleton;
+    let _recording_repair = overlay_backend::recorder::start_legacy_repair();
     // After the singleton, so a second instance never replaces the live socket,
     // and before any window exists: windows go to the Omarchy shell.
     #[cfg(feature = "remote-ui")]
@@ -636,18 +637,27 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         let cfg_w = cfg.clone();
         rt_handle.spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
-            let (ai_local, ai_ep, stt_local, stt_backend) = {
+            let (ai_ep, stt_backend) = {
                 let c = cfg_w.read();
                 (
                     // A deep-locked managed server is deliberately unloaded —
                     // don't warm what the user asked to keep out of RAM/VRAM.
-                    c.ai_provider == "local" && !c.deep_lock,
-                    c.ai_endpoint(false),
-                    c.stt_provider == "gigaam" || c.stt_provider == "whisper",
-                    c.stt_backend(),
+                    (c.ai_provider == "local" && !c.deep_lock).then(|| c.ai_endpoint(false)),
+                    c.stt_is_local().then(|| c.stt_backend()),
                 )
             };
-            if ai_local {
+            // Speech must not wait up to three minutes for the LLM to boot.
+            if let Some(backend) = stt_backend {
+                tokio::spawn(async move {
+                    let t = std::time::Instant::now();
+                    match stt::warm_local_at_startup(backend).await {
+                        Ok(true) => diag!("local STT warmed in {:?}", t.elapsed()),
+                        Ok(false) => {}
+                        Err(e) => diag!("local STT warm-up skipped: {e}"),
+                    }
+                });
+            }
+            if let Some(ai_ep) = ai_ep {
                 // UI-audit 2026-06-13 (user: "Gemma works only after I press
                 // Install local AI"): the old code did ONE test_connection and
                 // gave up on the first HTTP 503 "Loading model" — but a freshly
@@ -678,13 +688,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                             break;
                         }
                     }
-                }
-            }
-            if stt_local {
-                let t = std::time::Instant::now();
-                match overlay_backend::stt::test_connection_backend(&stt_backend).await {
-                    Ok(_) => diag!("local STT warmed in {:?}", t.elapsed()),
-                    Err(e) => diag!("local STT warm-up skipped: {e}"),
                 }
             }
         });
@@ -2526,7 +2529,16 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // applied via grab_hwnd RIGHT AFTER show(), which fails (HWND not realized) —
     // so the capture overlay used to be visible on screen-share + in the taskbar.
     let capture_overlay: Rc<RefCell<Option<CaptureOverlay>>> = Rc::new(RefCell::new(None));
-    #[cfg(not(target_os = "linux"))]
+    // On macOS only prepare the renderer for users who can take a screenshot.
+    // Never show the picker, request permission or capture a frame at launch.
+    #[cfg(target_os = "macos")]
+    if slint_replay::native::screen::has_screen_capture_access() {
+        if let Ok(picker) = CaptureOverlay::new() {
+            *capture_overlay.borrow_mut() = Some(picker);
+        }
+    }
+    // Only Win32 needs to prime the window and its capture affinity.
+    #[cfg(windows)]
     match CaptureOverlay::new() {
         Ok(co) => {
             co.window().set_size(slint::PhysicalSize::new(1, 1));
@@ -3871,28 +3883,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         });
     }
 
-    // The menu selects a mode directly. Deep lock blocks requests and stops
-    // app-owned models only. Unlock waits for confirmed readiness.
-    {
-        // The menu must be its own native window: PopupWindow is clipped by the
-        // intentionally 64px-high overlay bar on winit/Win32.
-        enum BarMenu {
-            Lock,
-            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
-            TileIdle,
-        }
-
-        const MENU_WIDTH: f32 = 210.0;
-        const TILE_IDLE_ERROR_HEIGHT: f32 = 32.0;
-        let menu = match LockModeMenuWindow::new() {
-            Ok(menu) => Rc::new(menu),
-            Err(e) => {
-                eprintln!("[overlay-host] LockModeMenuWindow::new failed: {e}");
-                return Err(e);
-            }
-        };
-        *lock_menu.borrow_mut() = Some(menu.clone());
-        let menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
+    const MENU_WIDTH: f32 = 210.0;
+    fn create_bar_menu(
+        overlay: &OverlayBarWindow,
+        menu_focus: &Rc<RefCell<LockMenuFocusState>>,
+    ) -> Result<Rc<LockModeMenuWindow>, slint::PlatformError> {
+        let menu = Rc::new(LockModeMenuWindow::new()?);
         {
             // This is a top-level native window, so it needs ordinary drop-down
             // dismissal semantics instead of the old in-bar popup behaviour.
@@ -3952,51 +3948,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 EventResult::Propagate
             });
         }
-        #[cfg(all(windows, not(feature = "remote-ui")))]
         {
-            use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
-            use slint::winit_030::{EventResult, WinitWindowAccessor};
-
             let menu_weak = Rc::downgrade(&menu);
-            let focus_for_release = menu_focus.clone();
-            overlay.window().on_winit_window_event(move |_, event| {
-                if let WindowEvent::MouseInput {
-                    state: ElementState::Released,
-                    button: MouseButton::Left,
-                    ..
-                } = event
-                {
-                    let (_, generation) = focus_for_release.borrow().diagnostic_snapshot();
-                    if focus_for_release.borrow().is_current_open(generation) {
-                        let menu_weak = menu_weak.clone();
-                        let focus = focus_for_release.clone();
-                        // The filter runs before Slint dispatches clicked. Give that
-                        // dispatch the same input turn to close or switch the menu.
-                        Timer::single_shot(Duration::ZERO, move || {
-                            if !focus.borrow().is_current_open(generation) {
-                                return;
-                            }
-                            focus.borrow_mut().close();
-                            diag!(
-                                "[overlay-host] lock-menu event=dismiss reason=owner-click-outside generation={generation}"
-                            );
-                            if let Some(menu) = menu_weak.upgrade() {
-                                if let Err(e) = menu.hide() {
-                                    diag!("[overlay-host] lock-menu event=error stage=hide-owner-click error={e}");
-                                }
-                            }
-                        });
-                    }
-                }
-                EventResult::Propagate
-            });
-        }
-        {
-            let menu = menu.clone();
-            let menu_for_callback = menu.clone();
             let focus_for_callback = menu_focus.clone();
             let weak = overlay.as_weak();
             menu.on_mode_selected(move |mode| {
+                let Some(menu_for_callback) = menu_weak.upgrade() else {
+                    return;
+                };
                 if menu_for_callback.get_show_tile_idle() {
                     return;
                 }
@@ -4040,10 +3999,12 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             });
         }
         {
-            let menu = menu.clone();
-            let menu_for_callback = menu.clone();
+            let menu_weak = Rc::downgrade(&menu);
             let focus_for_callback = menu_focus.clone();
             menu.on_dismissed(move || {
+                let Some(menu_for_callback) = menu_weak.upgrade() else {
+                    return;
+                };
                 focus_for_callback.borrow_mut().close();
                 diag!("[overlay-host] lock-menu event=dismiss reason=escape");
                 if let Err(e) = menu_for_callback.hide() {
@@ -4051,12 +4012,97 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
             });
         }
+        Ok(menu)
+    }
+
+    // The menu selects a mode directly. Deep lock blocks requests and stops
+    // app-owned models only. Unlock waits for confirmed readiness.
+    {
+        // The menu must be its own native window: PopupWindow is clipped by the
+        // intentionally 64px-high overlay bar on winit/Win32.
+        enum BarMenu {
+            Lock,
+            #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
+            TileIdle,
+        }
+
+        const TILE_IDLE_ERROR_HEIGHT: f32 = 32.0;
+        let menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
+        // The Omarchy shell references this window by type from startup. On
+        // macOS the first click would otherwise compile a second set of GL
+        // shaders on the UI thread before the menu could open.
+        #[cfg(any(feature = "remote-ui", target_os = "macos"))]
         {
-            let menu = menu.clone();
+            *lock_menu.borrow_mut() = Some(create_bar_menu(&overlay, &menu_focus)?);
+        }
+        #[cfg(all(windows, not(feature = "remote-ui")))]
+        {
+            use slint::winit_030::winit::event::{ElementState, MouseButton, WindowEvent};
+            use slint::winit_030::{EventResult, WinitWindowAccessor};
+
+            let menu_slot = Rc::downgrade(&lock_menu);
+            let focus_for_release = menu_focus.clone();
+            overlay.window().on_winit_window_event(move |_, event| {
+                if let WindowEvent::MouseInput {
+                    state: ElementState::Released,
+                    button: MouseButton::Left,
+                    ..
+                } = event
+                {
+                    let (_, generation) = focus_for_release.borrow().diagnostic_snapshot();
+                    if focus_for_release.borrow().is_current_open(generation) {
+                        let menu_slot = menu_slot.clone();
+                        let focus = focus_for_release.clone();
+                        // The filter runs before Slint dispatches clicked. Give that
+                        // dispatch the same input turn to close or switch the menu.
+                        Timer::single_shot(Duration::ZERO, move || {
+                            if !focus.borrow().is_current_open(generation) {
+                                return;
+                            }
+                            focus.borrow_mut().close();
+                            diag!(
+                                "[overlay-host] lock-menu event=dismiss reason=owner-click-outside generation={generation}"
+                            );
+                            if let Some(menu) = menu_slot.upgrade().and_then(|slot| slot.borrow().clone()) {
+                                if let Err(e) = menu.hide() {
+                                    diag!("[overlay-host] lock-menu event=error stage=hide-owner-click error={e}");
+                                }
+                            }
+                        });
+                    }
+                }
+                EventResult::Propagate
+            });
+        }
+        {
+            let menu_slot = lock_menu.clone();
             let weak = overlay.as_weak();
             let cfg_for_menu = cfg.clone();
             let focus_for_open = menu_focus.clone();
             let open_menu = Rc::new(move |kind: BarMenu, anchor_x: f32, anchor_y: f32| {
+                let Some(bar) = weak.upgrade() else {
+                    diag!("[overlay-host] lock-menu event=error stage=open reason=bar-dropped");
+                    return;
+                };
+                // Creating a native menu also initializes its renderer.
+                // Cache it on first use without holding a slot borrow across UI calls.
+                let existing = menu_slot.borrow().clone();
+                let menu = if let Some(menu) = existing {
+                    menu
+                } else {
+                    match create_bar_menu(&bar, &focus_for_open) {
+                        Ok(menu) => {
+                            *menu_slot.borrow_mut() = Some(menu.clone());
+                            menu
+                        }
+                        Err(error) => {
+                            diag!(
+                                "[overlay-host] lock-menu event=error stage=create error={error}"
+                            );
+                            return;
+                        }
+                    }
+                };
                 let show_tile_idle = match kind {
                     BarMenu::Lock => false,
                     #[cfg(all(any(windows, target_os = "macos"), not(feature = "remote-ui")))]
@@ -4087,10 +4133,6 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                         return;
                     }
                 }
-                let Some(bar) = weak.upgrade() else {
-                    diag!("[overlay-host] lock-menu event=error stage=open reason=bar-dropped");
-                    return;
-                };
                 let snap = cfg_for_menu.read();
                 let managed = overlay_backend::deep_lock::cfg_is_managed_local(&snap);
                 let mode = if managed && snap.deep_lock {
@@ -4955,8 +4997,13 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // EXISTING bar callbacks below — no duplicated session lifecycle. A failed
     // install is logged and non-fatal. The bar stays usable, while its hide
     // callback refuses to strand the user without a restore surface.
-    let tray_menu = Rc::new(TrayMenuWindow::new()?);
+    // Only Windows uses the Slint tray menu. The other platforms have
+    // their own status item or shell, so avoid creating a renderer for it.
+    #[cfg(windows)]
+    let tray_menu = Rc::new(ui::TrayMenuWindow::new()?);
+    #[cfg(windows)]
     let tray_menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
+    #[cfg(windows)]
     {
         use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
         use winit::event::WindowEvent;
@@ -4975,6 +5022,7 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             EventResult::Propagate
         });
     }
+    #[cfg(windows)]
     {
         let menu_weak = Rc::downgrade(&tray_menu);
         let focus = tray_menu_focus.clone();

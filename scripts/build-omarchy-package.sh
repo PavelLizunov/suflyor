@@ -94,7 +94,7 @@ grep -aq 'remote-ui platform is not installed' "$pkg/bin/overlay-host"
 
 archive="$out_dir/${stem}.tar.zst"
 tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner -cf - "$stem" \
-  | zstd -T2 -8 -q -f -o "$archive"
+  | zstd -T2 -12 -q -f -o "$archive"
 zstd -tq "$archive"
 
 hash="$(sha256sum "$archive" | awk '{print $1}')"

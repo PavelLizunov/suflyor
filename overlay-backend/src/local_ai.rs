@@ -2713,8 +2713,7 @@ fn install_engine_build(
     // Publish a complete image, including CUDA libraries, as a unit. Existing weights
     // and interrupted older layouts in the parent directory stay in place.
     let prepared = staging.path().join("ready");
-    std::fs::create_dir(&prepared)?;
-    swap_engine_binaries(&binaries, &prepared, staging.path())?;
+    prepare_engine_candidate(&binaries, &prepared)?;
     let exe = find_exe(&prepared, "llama-server.exe").context("missing llama.cpp server")?;
     anyhow::ensure!(
         run_capture(&exe.to_string_lossy(), &["--version"])?
@@ -2875,8 +2874,7 @@ pub fn update_llama_engine_with_choice(
     // Normalize staged binaries into a clean candidate directory before
     // stopping the live server, rejecting missing server images or duplicates.
     let candidate_dir = staging.join(".candidate-ready");
-    std::fs::create_dir_all(&candidate_dir).context("create candidate engine dir")?;
-    if let Err(err) = copy_engine_files_only(&staging, &candidate_dir) {
+    if let Err(err) = prepare_engine_candidate(&staging, &candidate_dir) {
         let _ = std::fs::remove_dir_all(&staging);
         return Ok((
             EngineUpdate::Skipped {
@@ -3228,6 +3226,7 @@ fn create_unique_engine_backup(
     std::fs::create_dir_all(&backup_dir).context("create unique engine backup dir")?;
 
     let mut original_files = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     let entries = std::fs::read_dir(live_bin_dir).with_context(|| {
         format!(
             "read live engine dir {} before backup",
@@ -3244,9 +3243,7 @@ fn create_unique_engine_backup(
         let p = entry.path();
         if p.is_file() && is_engine_binary_file(&p) {
             if let Some(name) = p.file_name().map(|n| n.to_os_string()) {
-                std::fs::copy(&p, backup_dir.join(&name)).with_context(|| {
-                    format!("snapshot existing engine file {}", name.to_string_lossy())
-                })?;
+                files.push(p);
                 original_files.insert(name);
             }
         }
@@ -3264,6 +3261,7 @@ fn create_unique_engine_backup(
             live_bin_dir.display()
         );
     }
+    copy_engine_image(&files, &backup_dir).context("snapshot existing engine files")?;
     Ok(EngineBackupSnapshot {
         backup_dir,
         original_files,
@@ -3455,10 +3453,9 @@ fn verify_engine_runs_for_choice(
     ok
 }
 
-/// Collect engine files recursively from `staging`, verify there are no
-/// duplicate basenames and that `llama-server` is present, and copy them into
-/// `live` (executables first) WITHOUT touching any backup directory.
-fn copy_engine_files_only(staging: &Path, live: &Path) -> Result<()> {
+/// Validate the entire extracted tree before creating a candidate or replacing
+/// any files. Library aliases may point at files, never traverse linked dirs.
+fn staged_engine_files(staging: &Path) -> Result<Vec<PathBuf>> {
     let mut by_name: std::collections::BTreeMap<std::ffi::OsString, PathBuf> = Default::default();
     let mut stack = vec![staging.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -3468,7 +3465,7 @@ fn copy_engine_files_only(staging: &Path, live: &Path) -> Result<()> {
             let e =
                 e.with_context(|| format!("read entry in staged engine dir {}", d.display()))?;
             let p = e.path();
-            if p.is_dir() {
+            if e.file_type()?.is_dir() {
                 stack.push(p);
             } else if is_engine_binary_file(&p) {
                 if let Some(name) = p.file_name().map(|n| n.to_os_string()) {
@@ -3500,61 +3497,95 @@ fn copy_engine_files_only(staging: &Path, live: &Path) -> Result<()> {
             .is_some_and(|name| name.ends_with(".exe") || is_known_executable_basename(name));
         !is_exec
     });
+    Ok(files)
+}
+
+/// Both paths are private to the current download. Share the already extracted
+/// bytes until publication or cleanup. Never link a live file to a backup.
+fn prepare_engine_candidate(staging: &Path, candidate: &Path) -> Result<()> {
+    let files = staged_engine_files(staging)?;
+    let root = staging.canonicalize()?;
+    std::fs::create_dir(candidate).context("create candidate engine dir")?;
     for src in files {
-        let Some(name) = src.file_name() else {
-            continue;
-        };
-        let dst = live.join(name);
-        #[cfg(target_os = "linux")]
+        let name = src.file_name().context("missing staged engine filename")?;
+        let dst = candidate.join(name);
+        let file = src.canonicalize()?;
+        anyhow::ensure!(
+            file.starts_with(&root) && file.is_file(),
+            "invalid staged engine file"
+        );
+        anyhow::ensure!(!dst.try_exists()?, "duplicate candidate filename");
+        // Linux replaces individual paths by rename. On systems that update in
+        // place, a library alias needs independent storage for future updates.
+        if (!cfg!(target_os = "linux") && src.is_symlink())
+            || std::fs::hard_link(&file, &dst).is_err()
         {
-            let next = dst.with_file_name(format!(".{}.next", name.to_string_lossy()));
-            std::fs::copy(&src, &next).context("stage native engine replacement")?;
-            std::fs::rename(&next, &dst).context("replace native engine image")?;
+            std::fs::copy(&file, &dst)
+                .with_context(|| format!("stage engine file {}", name.to_string_lossy()))?;
         }
-        #[cfg(not(target_os = "linux"))]
-        std::fs::copy(&src, &dst)
-            .with_context(|| format!("install engine file {}", name.to_string_lossy()))?;
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&src) {
-                let mut perms = meta.permissions();
-                let mode = perms.mode();
-                let is_exec =
-                    is_known_executable_basename(&name.to_string_lossy()) || (mode & 0o111 != 0);
-                if is_exec {
-                    perms.set_mode(mode | 0o755);
-                }
-                let _ = std::fs::set_permissions(&dst, perms);
-            }
-        }
+        ensure_engine_permissions(&dst, name);
     }
     Ok(())
 }
 
-/// Copy the staged engine files over the live install dir, backing up each live
-/// file we overwrite into `backup` BEFORE writing any replacement.
-fn swap_engine_binaries(staging: &Path, live: &Path, backup: &Path) -> Result<()> {
-    std::fs::create_dir_all(backup).context("create engine backup dir")?;
-    let entries = std::fs::read_dir(live)
-        .with_context(|| format!("read live engine dir {} before swap", live.display()))?;
-    for entry in entries {
-        let entry = entry.with_context(|| {
-            format!(
-                "read entry in live engine dir {} before swap",
-                live.display()
-            )
-        })?;
-        let p = entry.path();
-        if p.is_file() && is_engine_binary_file(&p) {
-            if let Some(name) = p.file_name() {
-                std::fs::copy(&p, backup.join(name)).with_context(|| {
-                    format!("backup existing engine file {}", name.to_string_lossy())
-                })?;
-            }
+#[cfg(unix)]
+fn ensure_engine_permissions(path: &Path, name: &std::ffi::OsStr) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path) {
+        let mut perms = meta.permissions();
+        let mode = perms.mode();
+        if (is_known_executable_basename(&name.to_string_lossy()) || mode & 0o111 != 0)
+            && mode & 0o755 != 0o755
+        {
+            perms.set_mode(mode | 0o755);
+            let _ = std::fs::set_permissions(path, perms);
         }
     }
-    copy_engine_files_only(staging, live)
+}
+
+/// Preserve aliases within the new image only. Snapshot, live engine and
+/// candidate stay independent even if a launch or a subsequent retry fails.
+fn copy_engine_image(files: &[PathBuf], target: &Path) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let mut copies = HashMap::<(u64, u64), PathBuf>::new();
+    #[cfg(target_os = "linux")]
+    let pending = tempfile::tempdir_in(target)?;
+    for src in files {
+        let name = src.file_name().context("missing engine filename")?;
+        let dst = target.join(name);
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(src)?;
+            let id = (meta.dev(), meta.ino());
+            let next = pending.path().join("next");
+            if !copies
+                .get(&id)
+                .is_some_and(|first| std::fs::hard_link(first, &next).is_ok())
+            {
+                std::fs::copy(src, &next).context("stage native engine replacement")?;
+            }
+            std::fs::rename(&next, &dst).context("replace native engine image")?;
+            copies.insert(id, dst);
+        }
+        #[cfg(not(target_os = "linux"))]
+        std::fs::copy(src, &dst)
+            .with_context(|| format!("install engine file {}", name.to_string_lossy()))?;
+    }
+    Ok(())
+}
+
+fn copy_engine_files_only(staging: &Path, live: &Path) -> Result<()> {
+    let files = staged_engine_files(staging)?;
+    copy_engine_image(&files, live)?;
+    #[cfg(unix)]
+    for src in files {
+        if let Some(name) = src.file_name() {
+            ensure_engine_permissions(&live.join(name), name);
+        }
+    }
+    Ok(())
 }
 
 fn is_known_executable_basename(name: &str) -> bool {

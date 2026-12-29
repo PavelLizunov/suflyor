@@ -2283,18 +2283,7 @@ pub fn load() -> Config {
     // so migrate only the untouched legacy state.
     dirty |= migrate_legacy_tts_default(&mut cfg);
     dirty |= migrate_legacy_vision_same(&mut cfg);
-    let managed_gigaam_ready = cfg!(target_os = "macos")
-        && crate::local_ai::gigaam_model_present(&crate::local_ai::gigaam_default_dir(
-            &crate::local_ai::default_root(),
-        ));
-    dirty |= migrate_macos_gigaam_default(&mut cfg, managed_gigaam_ready);
-    if cfg.stt_provider == "gigaam" {
-        let managed = crate::local_ai::gigaam_default_dir(&crate::local_ai::default_root());
-        dirty |= repair_gigaam_dir(
-            &mut cfg,
-            crate::local_ai::gigaam_model_present(&managed).then_some(managed.as_path()),
-        );
-    }
+    dirty |= migrate_gigaam(&mut cfg, crate::local_ai::gigaam_model_present);
     // v2: CoreML was slower and retained substantially more RSS than CPU on
     // Apple Silicon. Migrate the former implicit-on default once; users can
     // still opt back in through Settings after this version is stamped.
@@ -2354,43 +2343,39 @@ fn migrate_macos_gigaam_cpu_default(cfg: &mut Config) -> bool {
     true
 }
 
-/// Point GigaAM STT at the complete managed install when the saved folder has
-/// no model file. Settings already shows the managed folder in that case, so
-/// the check and the session load the folder the person sees.
-fn repair_gigaam_dir(cfg: &mut Config, managed_complete: Option<&std::path::Path>) -> bool {
-    let saved = std::path::Path::new(cfg.stt_gigaam_dir.trim());
-    let saved_has_model = crate::local_ai::gigaam_model_file_exists(saved);
-    match managed_complete {
-        Some(managed) if cfg.stt_provider == "gigaam" && !saved_has_model => {
-            cfg.stt_gigaam_dir = managed.to_string_lossy().into_owned();
-            true
+/// Only probe the managed model disk if it could change the selection. The
+/// usual saved GigaAM path already points there. Actual loads still validate
+/// the package, including the v4 integrity checks.
+fn migrate_gigaam(cfg: &mut Config, ready: impl FnOnce(&std::path::Path) -> bool) -> bool {
+    let selected = cfg.stt_provider == "gigaam";
+    if !selected {
+        let mac_fallback = cfg!(target_os = "macos")
+            && match cfg.stt_provider.as_str() {
+                "cloud" => cfg.groq_api_key.trim().is_empty(),
+                "whisper" | "subscription" => false,
+                _ => true, // retired provider
+            };
+        if !mac_fallback {
+            return false;
         }
-        _ => false,
     }
-}
-
-fn migrate_macos_gigaam_default(cfg: &mut Config, managed_ready: bool) -> bool {
-    if !cfg!(target_os = "macos") {
-        return false;
-    }
-    let unknown_provider = !matches!(
-        cfg.stt_provider.as_str(),
-        "cloud" | "gigaam" | "whisper" | "subscription"
-    );
-    let unconfigured_cloud = cfg.stt_provider == "cloud" && cfg.groq_api_key.trim().is_empty();
-    if managed_ready && (unconfigured_cloud || unknown_provider) {
-        cfg.stt_provider = "gigaam".into();
-        cfg.stt_gigaam_dir = default_stt_gigaam_dir();
-        return true;
-    }
+    let managed = crate::local_ai::gigaam_default_dir(&crate::local_ai::default_root());
     let saved = cfg.stt_gigaam_dir.trim();
-    let windows_path = saved.as_bytes().get(1) == Some(&b':');
-    if cfg.stt_provider == "gigaam" && (saved.is_empty() || windows_path) {
-        cfg.stt_gigaam_dir = default_stt_gigaam_dir();
-        true
-    } else {
-        false
+    let imported = saved.is_empty() || saved.as_bytes().get(1) == Some(&b':');
+    // A Mac cannot use an imported Windows path. Restore its default even
+    // before download, just as on a fresh Mac.
+    if !(selected && cfg!(target_os = "macos") && imported) {
+        let saved = std::path::Path::new(saved);
+        if selected && (saved == managed || crate::local_ai::gigaam_model_file_exists(saved)) {
+            return false;
+        }
+        if !ready(&managed) {
+            return false;
+        }
     }
+    cfg.stt_provider = "gigaam".into();
+    cfg.stt_gigaam_dir = managed.to_string_lossy().into_owned();
+    true
 }
 
 static CONFIG_SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -3160,7 +3145,7 @@ mod subscription_stt_tests {
         };
         let mut reloaded = parse_config_bytes(&serde_json::to_vec(&cfg).unwrap()).unwrap();
 
-        assert!(!migrate_macos_gigaam_default(&mut reloaded, true));
+        assert!(!migrate_gigaam(&mut reloaded, |_| true));
         assert!(reloaded.has_selected_stt());
         assert!(reloaded.has_subscription_stt_consent());
         assert!(!reloaded.stt_is_local());

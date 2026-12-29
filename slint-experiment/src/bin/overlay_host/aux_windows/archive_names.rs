@@ -35,12 +35,6 @@ fn endpoint(cfg: &Config, displayed_ninitux: bool) -> Result<AiEndpoint, Unavail
     Ok(ep)
 }
 
-// Search can reorder the rows before a click from a remote view arrives.
-// Bind both the request and confirmation to what the user actually saw.
-pub(super) fn displayed(win: &ArchiveWindow, idx: i32, sid: &str) -> Option<ArchiveRow> {
-    archive_row_at(&win.get_results(), idx).filter(|row| !sid.is_empty() && row.id.as_str() == sid)
-}
-
 #[derive(Default)]
 struct Pending(Mutex<Option<AbortHandle>>);
 impl Pending {
