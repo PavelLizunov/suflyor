@@ -5,6 +5,8 @@ use std::ffi::{c_int, c_void};
 
 extern "C" {
     fn suflyor_macos_configure_floating_window(view: *mut c_void) -> c_int;
+    fn suflyor_macos_hide_window(view: *mut c_void) -> c_int;
+    fn suflyor_macos_show_window(view: *mut c_void) -> c_int;
     fn suflyor_macos_begin_window_drag(view: *mut c_void) -> c_int;
     fn suflyor_macos_raise_window_key_front(view: *mut c_void) -> c_int;
     fn suflyor_macos_tile_is_visible(view: *mut c_void) -> c_int;
@@ -53,6 +55,27 @@ pub fn configure_floating_by_id(view_id: isize) -> Result<(), Box<dyn std::error
         Ok(())
     } else {
         Err("AppKit view has no window".into())
+    }
+}
+
+/// Hide a window directly through AppKit (`orderOut:`), keeping macOS tray hide
+/// reliable even after the status menu restored the window via AppKit.
+pub fn hide_window(window: &slint::Window) -> Result<(), Box<dyn std::error::Error>> {
+    let hidden = unsafe { suflyor_macos_hide_window(appkit_view(window)?) };
+    if hidden == 1 {
+        Ok(())
+    } else {
+        Err("AppKit window hide failed".into())
+    }
+}
+
+/// Show a floating window directly through AppKit (`orderFrontRegardless`).
+pub fn show_window(window: &slint::Window) -> Result<(), Box<dyn std::error::Error>> {
+    let shown = unsafe { suflyor_macos_show_window(appkit_view(window)?) };
+    if shown == 1 {
+        Ok(())
+    } else {
+        Err("AppKit window show failed".into())
     }
 }
 

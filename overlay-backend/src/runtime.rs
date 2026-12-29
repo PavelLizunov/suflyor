@@ -1033,11 +1033,9 @@ fn spawn_summary_error_tile(
     session_id: Option<String>,
 ) {
     let msg = if ui_is_ru {
-        "Не получилось составить summary — AI недоступен. \
-         Проверьте Настройки → AI-провайдеры и попробуйте ещё раз."
+        "Не удалось составить сводку. Проверьте подключение к ИИ в Настройках → AI-провайдеры и повторите."
     } else {
-        "Couldn't build the summary — the AI endpoint is unavailable. \
-         Check Settings → AI providers and try again."
+        "Could not create the summary. Check your AI connection in Settings → AI providers and try again."
     };
     if let Err(e2) = events.spawn_tile_full(
         TileSpec {

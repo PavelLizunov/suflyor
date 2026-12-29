@@ -246,7 +246,7 @@ export component HelpWindow inherits Window {
                         { ico: @image-url("../assets/icons/system-audio.svg"), hasicon: true, glyph: @tr("grab"), desc: @tr("Hold to send the other side's last words to AI; swipe up so you do not have to hold") },
                         { ico: @image-url("../assets/icons/session-start.svg"), hasicon: true, glyph: "", desc: @tr("Start or end the session: transcript and auto-tips") },
                         { ico: @image-url("../assets/icons/x.svg"), hasicon: false, glyph: "$0.000", desc: @tr("Session cost (cloud AI only)") },
-                        { ico: @image-url("../assets/icons/stealth.svg"), hasicon: true, glyph: "", desc: @tr("Stealth: hide Suflyor windows from screen capture") },
+                        { ico: @image-url("../assets/icons/stealth.svg"), hasicon: true, glyph: "", desc: Platform.is-macos ? @tr("Stealth: hide from own screenshots only (other screen-share apps may still show windows)") : @tr("Stealth: hide Suflyor windows from screen capture") },
                         { ico: @image-url("../assets/icons/flame.svg"), hasicon: true, glyph: "", desc: @tr("Frequent auto-tiles: answer more phrases") },
                         { ico: @image-url("../assets/icons/unlock.svg"), hasicon: true, glyph: "", desc: @tr("Tile lock: keep listening without opening new tiles") },
                         { ico: @image-url("../assets/icons/archive.svg"), hasicon: true, glyph: "", desc: @tr("Session archive (also {})", root.shortcut-labels[12]) },

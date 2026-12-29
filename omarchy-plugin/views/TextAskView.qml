@@ -35,6 +35,7 @@ Item {
         Layout.fillWidth: true
         Layout.minimumWidth: 0
         Layout.alignment: Qt.AlignTop
+        Accessible.name: root.tr("Your question")
         placeholderText: root.tr("Type your question…")
         text: root.p("query", "")
         onTextEdited: root.set("query", text)

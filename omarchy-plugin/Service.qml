@@ -150,6 +150,25 @@ Item {
     locale: root.shellLocale
     autoConnect: !root.userStopped || pendingStop.running
     onConnectedChanged: if (connected) root.startAttempts = 0
+    onWindowClosed: function(winId) { root.clearTileScroll(winId) }
+  }
+
+  // Preserve reading scroll positions across daemon socket reconnects.
+  // Entries are keyed by winId + sequence + question and cleared on explicit close.
+  property var savedTileScroll: ({})
+  property var savedStripScroll: ({ seq: -1, contentY: 0 })
+  function saveTileScroll(winId, seq, question, contentY) {
+    if (!winId) return
+    savedTileScroll[winId] = { seq: seq, question: question || "", contentY: contentY }
+  }
+  function restoreTileScroll(winId, seq, question) {
+    const entry = winId ? savedTileScroll[winId] : null
+    if (!entry) return -1
+    if (entry.seq !== seq || entry.question !== (question || "")) return -1
+    return entry.contentY
+  }
+  function clearTileScroll(winId) {
+    if (winId && savedTileScroll[winId] !== undefined) delete savedTileScroll[winId]
   }
 
   Core.Settings {

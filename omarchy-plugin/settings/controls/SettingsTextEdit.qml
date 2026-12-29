@@ -29,6 +29,15 @@ Controls.TextArea {
   padding: Style.space(8)
   opacity: enabled ? 1 : 0.5
   Accessible.name: placeholderText
+  // Move keyboard focus out of the multi-line context editor on Tab so
+  // keyboard-only users are never trapped inside the field.
+  Keys.onTabPressed: function(event) {
+    const next = root.nextItemInFocusChain(true)
+    if (next) {
+      next.forceActiveFocus(Qt.TabFocusReason)
+      event.accepted = true
+    }
+  }
   // TextArea has no textEdited signal. Binding-driven changes arrive with their
   // remote mirror already updated; only a differing value is a local edit.
   onTextChanged: root.edited(text)

@@ -96,12 +96,16 @@ Rectangle {
         visible: !!root.row["has-recordings"]
         iconText: "\uf04b"
         text: root.view.service ? root.view.service.tr("Play recording", []) : ""
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("play-recording-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-transcript"]
         iconText: "\uf075"
         text: root.view.tr("Transcript")
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("transcript-requested", [root.rowIndex, root.row.id])
       }
       Action {
@@ -109,13 +113,16 @@ Rectangle {
         iconText: "\uf0d0"
         text: root.view.tr(root.view.p("name-via-ninitux", false) ? "Name via Ninitux" : "Suggest name")
         tooltipText: root.view.p("name-via-ninitux", false) ? root.view.tr("Suggest name sends transcript excerpts to Ninitux.") : root.view.tr("Regenerate name from transcript")
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("regen-name-requested", [root.rowIndex, root.row.id, root.view.p("name-via-ninitux", false)])
       }
       Item { visible: !root.row["has-recordings"] && !root.row["has-transcript"]; Layout.fillWidth: true }
       IconAction {
         visible: root.canRename
         iconText: "\uf040"
-        label: root.view.tr("Rename session")
+        label: root.row.title ? root.view.tr("Rename session") + ": " + root.row.title : root.view.tr("Rename session")
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("rename-requested", [root.rowIndex, root.row.id])
       }
       // A gap before the destructive action, as in archive.slint.
@@ -123,7 +130,11 @@ Rectangle {
       IconAction {
         iconText: "\uf1f8"
         foreground: Commons.Color.urgent
-        label: root.view.service ? root.view.service.tr("Delete session", []) : ""
+        label: {
+          const base = root.view.service ? root.view.service.tr("Delete session", []) : ""
+          return root.row.title ? base + ": " + root.row.title : base
+        }
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("delete-requested", [root.rowIndex, root.row.id])
       }
     }
@@ -135,18 +146,24 @@ Rectangle {
         iconText: root.row["has-summary"] ? "\uf15c" : "\uf021"
         text: root.view.service ? root.view.service.tr(root.row["has-summary"] ? "Open summary" : "Create summary", []) : ""
         foreground: Commons.Color.accent
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call(root.row["has-summary"] ? "view-summary-requested" : "retranscribe-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-summary"]
         iconText: "\uf021"
         text: root.view.service ? root.view.service.tr("Recreate", []) : ""
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("retranscribe-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-debrief"]
         iconText: "\uf086"
         text: root.view.service ? root.view.service.tr("Coaching", []) : ""
+        Accessible.name: root.row.title ? text + ": " + root.row.title : text
+        onActiveFocusChanged: if (activeFocus) root.view.ensureRowVisible(root.rowIndex)
         onClicked: root.view.call("view-debrief-requested", [root.rowIndex, root.row.id])
       }
     }

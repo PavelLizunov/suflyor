@@ -821,11 +821,12 @@ fn start_session_inner(
             // the AI-down notice — no new notification path. The health dot
             // (audio → degraded/down via the per-source fold) covers the
             // transient case; the tile fires only on a sustained "down".
-            let notify_mic_down = {
+            let (notify_mic_down, mic_recovered) = {
                 let mut s = lock(&rt_for_tick);
-                let (notify, latch) = mic_notice_decision(snap.mic, s.mic_down_notified);
+                let was_notified = s.mic_down_notified;
+                let (notify, latch) = mic_notice_decision(snap.mic, was_notified);
                 s.mic_down_notified = latch;
-                notify
+                (notify, was_notified && !latch)
             };
             if notify_mic_down {
                 log_info("mic health DOWN (no mic frames) — spawning one generic notice tile");
@@ -840,13 +841,17 @@ fn start_session_inner(
                         answer: answer.into(),
                         source: "mic_error".into(),
                         is_translation: false,
-                        highlights: vec!["mic down".into()],
+                        highlights: Vec::new(),
                         summary_session: None,
                     },
                     MonitorHint::Auto,
                     stealth,
                     TileKind::Error,
                 );
+            } else if mic_recovered {
+                log_info("mic health recovered (mic frames resumed)");
+                let ui_is_ru = cfg_for_tick.read().ui_is_ru();
+                events_for_tick.emit("mic:recovered", serde_json::json!({ "ru": ui_is_ru }));
             }
             let payload = serde_json::to_value(&snap).unwrap_or(serde_json::Value::Null);
             events_for_tick.emit("health:update", payload);

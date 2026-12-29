@@ -3318,3 +3318,21 @@ msgstr "2) Чтобы задать вопрос голосом, удержива
 
 msgid "Taking a break? {} pauses and resumes the same session. Pause the video separately."
 msgstr "Для перерыва нажмите {}. Повторное нажатие продолжит ту же сессию. Видео поставьте на паузу отдельно."
+
+msgid "mic unavailable"
+msgstr "микрофон недоступен"
+
+msgid "Hide on own screenshots (screen share may still show windows)"
+msgstr "Скрывать на своих снимках (при показе экрана окна могут быть видны)"
+
+msgid "Stealth: hide from own screenshots only (other screen-share apps may still show windows)"
+msgstr "Скрытность: скрывать только на своих снимках (другие программы показа экрана могут видеть окна)"
+
+msgid "visible in capture"
+msgstr "виден при захвате"
+
+msgid "stealth"
+msgstr "скрыт от захвата"
+
+msgid "Remove question from queue"
+msgstr "Убрать вопрос из очереди"

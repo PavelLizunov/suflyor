@@ -32,12 +32,39 @@ PanelWindow {
   readonly property int latestSeq: tiles.length > 0 ? tiles[0].prop("sequence", 0) : -1
   property int seenSeq: -1
   property bool hasUnreadAbove: false
+  property real pendingRestoreY: -1
+  property bool restoringScroll: false
+
+  function maybeRestoreScroll() {
+    if (pendingRestoreY < 0) return
+    const maxY = Math.max(0, stack.implicitHeight - feed.height)
+    if (stack.implicitHeight <= 0) return
+    restoringScroll = true
+    feed.contentY = Math.min(pendingRestoreY, maxY)
+    restoringScroll = false
+    if (maxY >= pendingRestoreY - 1 || (service && service.client.ready && stack.implicitHeight > feed.height)) {
+      if (maxY >= pendingRestoreY - 1) pendingRestoreY = -1
+    }
+  }
 
   onLatestSeqChanged: {
     if (latestSeq < 0) {
       seenSeq = -1
       hasUnreadAbove = false
+      // Preserve saved scroll across daemon reconnects; only clear when connected.
+      if (service && service.client.connected && service.client.ready) {
+        service.savedStripScroll = ({ seq: -1, contentY: 0 })
+        pendingRestoreY = -1
+      }
       feed.contentY = 0
+      return
+    }
+    const saved = service ? service.savedStripScroll : null
+    if (seenSeq < 0 && saved && saved.seq === latestSeq && saved.contentY > 0) {
+      seenSeq = latestSeq
+      hasUnreadAbove = false
+      pendingRestoreY = saved.contentY
+      Qt.callLater(panel.maybeRestoreScroll)
       return
     }
     if (latestSeq > seenSeq) {
@@ -53,6 +80,7 @@ PanelWindow {
   function jumpToTop() {
     hasUnreadAbove = false
     seenSeq = latestSeq
+    pendingRestoreY = -1
     feed.contentY = 0
   }
   function tr(msg) { return service.tr(msg, []) }
@@ -64,47 +92,60 @@ PanelWindow {
     RowLayout {
       Layout.fillWidth: true
       Tile.Label {
+        visible: !panel.hasUnreadAbove || panel.width >= Commons.Style.space(220)
         Layout.fillWidth: true
+        Layout.minimumWidth: 0
         text: "Suflyor"
         font.bold: true
         elide: Text.ElideRight
+      }
+      // Keep the "New answer" trigger inside the fixed header row so showing
+      // it never shifts the feed viewport down by 29 px while the user reads.
+      Rectangle {
+        visible: panel.hasUnreadAbove
+        Layout.fillWidth: true
+        Layout.minimumWidth: 0
+        implicitHeight: Commons.Style.space(30)
+        radius: Commons.Style.cornerRadius
+        color: Commons.Style.selectedAccentFill
+        border.width: 1
+        border.color: Commons.Color.accent
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: panel.tr("New answer")
+        Accessible.onPressAction: if (visible) panel.jumpToTop()
+        Keys.onReturnPressed: panel.jumpToTop()
+        Keys.onSpacePressed: panel.jumpToTop()
+        RowLayout {
+          anchors.fill: parent
+          anchors.leftMargin: Commons.Style.spacing.sm
+          anchors.rightMargin: Commons.Style.spacing.sm
+          spacing: Commons.Style.spacing.xs
+          Tile.Label {
+            text: "\uf062"
+            color: Commons.Color.accent
+            font.bold: true
+          }
+          Tile.Label {
+            Layout.fillWidth: true
+            Layout.minimumWidth: 0
+            text: panel.tr("New answer")
+            color: Commons.Color.accent
+            font.bold: true
+            elide: Text.ElideRight
+            wrapMode: Text.NoWrap
+          }
+        }
+        MouseArea {
+          anchors.fill: parent
+          cursorShape: Qt.PointingHandCursor
+          onClicked: panel.jumpToTop()
+        }
       }
       Tile.ActionButton {
         iconText: "\uf00d"
         label: panel.tr("Floating tiles")
         onClicked: panel.service.setStrip(0)
-      }
-    }
-    Rectangle {
-      visible: panel.hasUnreadAbove
-      Layout.fillWidth: true
-      implicitHeight: unreadRow.implicitHeight + Commons.Style.spacing.sm * 2
-      radius: Commons.Style.cornerRadius
-      color: Commons.Style.selectedAccentFill
-      border.width: 1
-      border.color: Commons.Color.accent
-      RowLayout {
-        id: unreadRow
-        anchors.fill: parent
-        anchors.margins: Commons.Style.spacing.sm
-        spacing: Commons.Style.spacing.sm
-        Tile.Label {
-          text: "\uf062"
-          color: Commons.Color.accent
-          font.bold: true
-        }
-        Tile.Label {
-          Layout.fillWidth: true
-          text: panel.tr("New answer")
-          color: Commons.Color.accent
-          font.bold: true
-          elide: Text.ElideRight
-        }
-      }
-      MouseArea {
-        anchors.fill: parent
-        cursorShape: Qt.PointingHandCursor
-        onClicked: panel.jumpToTop()
       }
     }
     Tile.Label {
@@ -124,6 +165,9 @@ PanelWindow {
       contentHeight: stack.implicitHeight
       property real lastHeight: 0
       onContentYChanged: {
+        if (!panel.restoringScroll && panel.pendingRestoreY < 0 && panel.latestSeq >= 0 && panel.service) {
+          panel.service.savedStripScroll = ({ seq: panel.latestSeq, contentY: contentY })
+        }
         if (contentY <= 24 && panel.hasUnreadAbove) {
           panel.hasUnreadAbove = false
           panel.seenSeq = panel.latestSeq
@@ -136,6 +180,10 @@ PanelWindow {
         onImplicitHeightChanged: {
           const delta = implicitHeight - feed.lastHeight
           feed.lastHeight = implicitHeight
+          if (panel.pendingRestoreY >= 0) {
+            panel.maybeRestoreScroll()
+            return
+          }
           if (panel.hasUnreadAbove && feed.contentY > 24 && delta > 0 && !feed.dragging && !feed.flicking) {
             feed.contentY = Math.min(Math.max(0, implicitHeight - feed.height), feed.contentY + delta)
           }
@@ -150,24 +198,29 @@ PanelWindow {
             width: stack.width
             spacing: Commons.Style.spacing.sm
             Rectangle { width: card.width; height: 1; color: Commons.Style.normalBorderColor }
-            Row {
+            RowLayout {
+              width: card.width
               spacing: Commons.Style.spacing.sm
               Tile.ActionButton {
+                compact: true
                 iconText: card.expanded ? "\uf066" : "\uf065"
                 label: panel.tr(card.expanded ? "Return to sidebar" : "Expand answer")
                 onClicked: panel.service.expandedTile = card.expanded ? "" : card.modelData.winId
               }
               Tile.ActionButton {
+                compact: true
                 visible: card.modelData.prop("can-copy", false)
                 iconText: card.modelData.prop("copied", false) ? "\uf00c" : "\uf0c5"
                 label: panel.tr("Copy")
                 onClicked: panel.service.client.call(card.modelData.winId, "copy-clicked", [])
               }
               Tile.ActionButton {
+                compact: true
                 iconText: "\uf00d"
                 label: panel.tr("Close")
                 onClicked: panel.service.client.call(card.modelData.winId, "close-clicked", [])
               }
+              Item { Layout.fillWidth: true }
             }
             Tile.Label {
               width: card.width

@@ -604,6 +604,10 @@ export component OverlayBarWindow inherits Window {
     // apply_bar_stealth); the pill TEXT is translated here so RU follows
     // ui_language (the pill's colour stays Rust-owned — colours don't translate).
     in-out property <bool> stealth-fault: false;
+    // Per-source microphone health ("idle" | "ok" | "degraded" | "down"),
+    // kept in sync with `health:update` so the bar and Omarchy plugin never
+    // claim "recording" after the mic stops delivering frames.
+    in-out property <string> mic-health: "idle";
     property <string> presented-status: root.stealth-fault
         ? @tr("[!] stealth unavailable")
         : root.localized-status(root.status-text);
@@ -615,6 +619,7 @@ export component OverlayBarWindow inherits Window {
                s == "recording" ? @tr("recording") :
                s == "mic only" ? @tr("mic only") :
                s == "mic muted" ? @tr("mic muted") :
+               s == "mic unavailable" ? @tr("mic unavailable") :
                s == "paused" ? @tr("paused") :
                s == "wrapping up" ? @tr("wrapping up") :
                s == "start failed" ? @tr("start failed") :
@@ -924,7 +929,9 @@ export component OverlayBarWindow inherits Window {
             Chip {
                 icon: @image-url("../assets/icons/stealth.svg");
                 has-icon: true;
-                a11y: @tr("Stealth (hide from capture)");
+                a11y: Platform.is-macos
+                    ? @tr("Hide on own screenshots (screen share may still show windows)")
+                    : @tr("Stealth (hide from capture)");
                 active: root.stealth-active;
                 checkable: true;
                 accent: #ec4899;

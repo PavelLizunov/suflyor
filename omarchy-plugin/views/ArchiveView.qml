@@ -24,6 +24,18 @@ Item {
   readonly property string confirmation: p("storage-confirmation", "")
   function tr(text) { return root.service ? root.service.tr(text, []) : "" }
   function focusSearch() { search.forceActiveFocus() }
+  function ensureRowVisible(idx) {
+    if (idx < 0 || idx >= results.count) return
+    results.positionViewAtIndex(idx, ListView.Contain)
+    if (!root.managing && root.p("selected-index", 0) !== idx) root.set("selected-index", idx)
+  }
+  readonly property bool transcriptOpen: {
+    const t = root.service ? root.service.client.first("TranscriptWindow") : null
+    return !!t && t.visible
+  }
+  onTranscriptOpenChanged: {
+    if (!transcriptOpen && root.win && root.win.visible) Qt.callLater(root.focusSearch)
+  }
   function dismiss() {
     if (root.confirmation !== "") call("storage-confirm", [false])
     else if (p("confirm-resummary-index", -1) !== -1) call("resummary-cancelled")

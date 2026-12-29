@@ -1241,6 +1241,50 @@ fn transcript_preview(payload: &serde_json::Value) -> (String, &'static str) {
     (text, source)
 }
 
+thread_local! {
+    static MIC_ERROR_TILE: std::cell::RefCell<Option<slint::Weak<TileWindow>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn register_mic_error_tile(tile: &TileWindow) {
+    MIC_ERROR_TILE.with(|slot| {
+        *slot.borrow_mut() = Some(tile.as_weak());
+    });
+}
+
+fn update_mic_error_tile_recovered(is_ru: bool) {
+    let weak = MIC_ERROR_TILE.with(|slot| slot.borrow_mut().take());
+    let Some(tile) = weak.and_then(|w| w.upgrade()) else {
+        return;
+    };
+    if !tile.window().is_visible() {
+        return;
+    }
+    let (title, body) = if is_ru {
+        (
+            "Микрофон снова работает",
+            "Микрофон снова передаёт звук. Ваша речь расшифровывается.",
+        )
+    } else {
+        (
+            "Microphone restored",
+            "The microphone is providing audio again. Your speech is being transcribed.",
+        )
+    };
+    tile.set_tile_title(SharedString::from(title));
+    tile.set_question_text(SharedString::default());
+    tile.set_blocks(ModelRc::new(VecModel::from(super::to_md_blocks(body))));
+}
+
+fn close_mic_error_tile() {
+    let weak = MIC_ERROR_TILE.with(|slot| slot.borrow_mut().take());
+    if let Some(tile) = weak.and_then(|w| w.upgrade()) {
+        if tile.window().is_visible() {
+            tile.invoke_close_clicked();
+        }
+    }
+}
+
 fn health_tone(down: bool, degraded: bool, paused: bool, mic: bool) -> crate::ui::StatusTone {
     use crate::ui::StatusTone;
     if down {
@@ -1306,14 +1350,22 @@ impl SlintUiBridge for OverlayBarBridge {
             };
             match channel.as_str() {
                 "session:started" => {
+                    o.set_mic_health(SharedString::from("idle"));
+                    close_mic_error_tile();
                     if o.get_timer_active() {
                         super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
                     }
                 }
                 "session:stopped" => {
                     o.set_timer_active(false);
+                    o.set_mic_health(SharedString::from("idle"));
                     o.set_status_text(SharedString::from("idle"));
                     o.set_status_tone(crate::ui::StatusTone::Neutral);
+                    close_mic_error_tile();
+                }
+                "mic:recovered" => {
+                    let is_ru = payload.get("ru").and_then(serde_json::Value::as_bool).unwrap_or(false);
+                    update_mic_error_tile_recovered(is_ru);
                 }
                 "health:update" => {
                     // Crude: collapse 3-subsystem state to single
@@ -1321,7 +1373,10 @@ impl SlintUiBridge for OverlayBarBridge {
                     let st = |k: &str| -> Option<&str> {
                         payload.get(k).and_then(serde_json::Value::as_str)
                     };
+                    let mic_state = st("mic").unwrap_or("idle");
+                    o.set_mic_health(SharedString::from(mic_state));
                     let ai_down = matches!(st("ai"), Some("down"));
+                    let mic_down = matches!(mic_state, "down");
                     let any_down = matches!(st("audio"), Some("down"))
                         || matches!(st("stt"), Some("down"))
                         || ai_down;
@@ -1332,9 +1387,14 @@ impl SlintUiBridge for OverlayBarBridge {
                         return;
                     }
                     const AI_DOWN_MARK: &str = "AI unavailable";
+                    const MIC_DOWN_MARK: &str = "mic unavailable";
                     if ai_down {
                         o.set_status_text(AI_DOWN_MARK.into());
-                    } else if o.get_status_text() == AI_DOWN_MARK {
+                    } else if mic_down && !o.get_session_paused() && o.get_mic_active() {
+                        o.set_status_text(MIC_DOWN_MARK.into());
+                    } else if o.get_status_text() == AI_DOWN_MARK
+                        || o.get_status_text() == MIC_DOWN_MARK
+                    {
                         super::refresh_status(&o, o.get_mic_active(), o.get_sys_active());
                     }
                     // Recovering AI must not clear a continuing audio fault.

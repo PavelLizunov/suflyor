@@ -106,6 +106,19 @@ Item {
   function dismiss() {
     if (win && service) service.client.call(win.winId, "close-clicked", [])
   }
+  function ensureNavVisible(item) {
+    const flick = navigation.contentItem
+    if (!flick || !item) return
+    const pos = item.mapToItem(navColumn, 0, 0)
+    const pad = Commons.Style.spacing.sm
+    const top = pos.y - pad
+    const bottom = pos.y + item.height + pad
+    if (top < flick.contentY) {
+      flick.contentY = Math.max(0, top)
+    } else if (bottom > flick.contentY + navigation.height) {
+      flick.contentY = Math.min(Math.max(0, flick.contentHeight - navigation.height), bottom - navigation.height)
+    }
+  }
 
   Ui.BorderSurface {
     id: frame
@@ -173,6 +186,7 @@ Item {
         rightPadding: root.scrollGutter
         ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
         Column {
+          id: navColumn
           width: navigation.availableWidth
           spacing: Commons.Style.spacing.xxs
           Repeater {
@@ -204,6 +218,7 @@ Item {
                 selected: root.activeTab === entry.modelData[1]
                 bordered: false
                 foreground: selected ? Commons.Color.accent : Commons.Color.popups.text
+                onActiveFocusChanged: if (activeFocus) root.ensureNavVisible(this)
                 onClicked: root.choose(entry.modelData[1])
                 Accessible.role: Accessible.PageTab
                 Accessible.checkable: true

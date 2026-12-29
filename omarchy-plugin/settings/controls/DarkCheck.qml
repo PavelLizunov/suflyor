@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Layouts
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui as Ui
@@ -11,7 +12,9 @@ Item {
   property string text: ""
   property bool checked: false
   signal toggled(bool checked)
-  width: parent ? parent.width : implicitWidth
+  readonly property bool layoutManaged: parent instanceof RowLayout || parent instanceof ColumnLayout || parent instanceof GridLayout
+  implicitWidth: label.implicitWidth + toggle.implicitWidth + Style.space(24)
+  width: layoutManaged ? implicitWidth : parent ? parent.width : implicitWidth
   implicitHeight: Math.max(label.implicitHeight + Style.space(8), toggle.implicitHeight)
   height: implicitHeight
   opacity: enabled ? 1 : 0.5

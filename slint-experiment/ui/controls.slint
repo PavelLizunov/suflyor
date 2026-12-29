@@ -170,6 +170,8 @@ export component WindowHeader inherits HorizontalLayout {
 }
 
 export component SelectableText inherits Rectangle {
+    min-width: root.wrap == TextWrap.no-wrap ? ti.min-width : 0px;
+    clip: root.wrap != TextWrap.no-wrap;
     height: ti.preferred-height;
     in property <string> text;
     // Scrollable selection fields track the cursor during drags and Page Up/Down.

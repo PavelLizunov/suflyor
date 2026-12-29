@@ -976,7 +976,20 @@ export component SettingsWindow inherits Window {
     in-out property <string> update-download-url: "";
     callback check-updates-clicked();
     callback install-update-clicked();
+    forward-focus: keyboard;
 
+    keyboard := FocusScope {
+        key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.shortcut-edit >= 0) {
+                    root.shortcut-cancel();
+                } else {
+                    root.close-clicked();
+                }
+                return accept;
+            }
+            return reject;
+        }
     Rectangle {
         clip: true;
 
@@ -1236,11 +1249,14 @@ export component SettingsWindow inherits Window {
                 Rectangle { background: Theme.border; height: 1px; }
             }
             content-scroll := ScrollView {
-                // Keep the hovered scrollbar track within the bottom-right arc.
+                // Keep the hovered scrollbar track within the bottom-right arc
+                // and constrain content width to the viewport so narrow windows
+                // (480×320) wrap instead of clipping buttons off the right edge.
                 x: 0px;
                 y: page-head.height;
                 width: parent.width - 2 * Metrics.border-thin;
                 height: parent.height - self.y - 2 * Metrics.border-thin;
+                viewport-width: self.visible-width;
                 VerticalLayout {
                     padding: Metrics.space-lg;
                     padding-top: 0;
@@ -1290,7 +1306,7 @@ export component SettingsWindow inherits Window {
                                     : Platform.is-linux ? @tr("Hyprland masks Suflyor windows and its bar mark with black rectangles in supported captures. It does not reveal the desktop behind them. Suflyor hides its own surfaces for its own screenshots. Other capture methods may ignore the rule.")
                                     : @tr("Hides the overlay from screen capture and sharing (Print Screen, Teams, Meet, OBS).");
                                 font-size: Metrics.font-label;
-                                color: Theme.text-muted;
+                                color: Theme.text-secondary;
                                 wrap: word-wrap;
                             }
                             // Report verified capture exclusion, not just the toggle intent.
@@ -1581,11 +1597,10 @@ export component SettingsWindow inherits Window {
                             }
                             SettingsRow {
                                 label: @tr("Setup");
-                                HorizontalLayout {
-                                    Button {
-                                        text: @tr("Run setup wizard");
-                                        clicked => { root.open-wizard-clicked(); }
-                                    }
+                                Button {
+                                    min-width: 0px;
+                                    text: @tr("Run setup wizard");
+                                    clicked => { root.open-wizard-clicked(); }
                                 }
                             }
                         }
@@ -2008,17 +2023,20 @@ export component SettingsWindow inherits Window {
                         }
                         // Phase E6 v23 — real device list from
                         // audio::list_devices().inputs, wired by Rust.
+                        // Keep the picker full-width on its own row so narrow
+                        // windows (480px) never collapse the device name.
+                        SettingsComboBox {
+                            min-width: 0px;
+                            accessible-label: @tr("Microphone device");
+                            model: root.mic-devices;
+                            current-index <=> root.mic-device-index;
+                            enabled: !root.audio-devices-loading && !root.audio-devices-failed;
+                            selected(val) => { root.mic-device-index-selected(root.mic-device-index); }
+                        }
                         HorizontalLayout {
-                            spacing: Metrics.space-sm;
-                            SettingsComboBox {
-                                accessible-label: @tr("Microphone device");
-                                horizontal-stretch: 1;
-                                model: root.mic-devices;
-                                current-index <=> root.mic-device-index;
-                                enabled: !root.audio-devices-loading && !root.audio-devices-failed;
-                                selected(val) => { root.mic-device-index-selected(root.mic-device-index); }
-                            }
+                            alignment: start;
                             Button {
+                                min-width: 0px;
                                 text: root.audio-devices-loading ? @tr("Loading audio devices...") : @tr("Refresh devices");
                                 enabled: !root.audio-devices-loading;
                                 clicked => { root.audio-devices-refresh(); }
@@ -2719,21 +2737,26 @@ export component SettingsWindow inherits Window {
                             enabled: root.profile-ready;
                             selected => { root.profile-selected(self.current-index); }
                         }
+                        // Keep the profile name field on its own full-width row
+                        // so typed characters remain legible at 480px minimum width.
+                        SettingsLineEdit {
+                            min-width: 0px;
+                            text <=> root.profile-name-input;
+                            placeholder-text: @tr("profile name");
+                            accessible-label: @tr("profile name");
+                        }
                         HorizontalLayout {
                             spacing: Metrics.space-sm;
-                            SettingsLineEdit {
-                                min-width: 0px;
-                                text <=> root.profile-name-input;
-                                placeholder-text: @tr("profile name");
-                                accessible-label: @tr("profile name");
-                                horizontal-stretch: 1;
-                            }
                             Button {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
                                 text: @tr("Rename");
                                 enabled: root.profile-ready && root.active-profile-index >= 0 && root.profile-name-input != "";
                                 clicked => { root.profile-rename(root.profile-name-input); }
                             }
                             Button {
+                                min-width: 0px;
+                                horizontal-stretch: 1;
                                 text: @tr("Move to trash");
                                 enabled: root.profile-ready && root.active-profile-index >= 0;
                                 clicked => { root.profile-delete(); }
@@ -5353,6 +5376,7 @@ export component SettingsWindow inherits Window {
             y: 12px;
             clicked => { root.close-clicked(); }
         }
+    }
     }
 
     pure function tab-name-for(idx: int) -> string {

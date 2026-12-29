@@ -349,12 +349,26 @@ pub(crate) fn present_window_stealth_aware_at<W, F>(
         // reveal it at the RESTORED position when one is saved and still visible
         // (ТЗ 2026-07-06 C), else centered on the picked monitor using the real
         // HiDPI-aware size, so the first ON-SCREEN frame is already complete.
-        let (_x, _y, w_px, h_px) = get_window_rect(hwnd).unwrap_or((0, 0, 460, 360));
+        let (_x, _y, mut w_px, mut h_px) = get_window_rect(hwnd).unwrap_or((0, 0, 460, 360));
         let monitors = enum_monitors();
         if let Some((sx, sy)) = saved_pos.filter(|p| pos_on_visible_monitor(*p, &monitors)) {
             let _ = move_window_pos_only(hwnd, sx, sy);
             set_platform_window_position(w.window(), sx, sy);
         } else if let Some(mon) = pick_monitor(&monitors) {
+            // Clamp oversized auxiliary windows (e.g. Help/Settings at 150–200%
+            // DPI) to the monitor work area so bottom actions stay reachable.
+            let max_w = (mon.width() - 16).max(320);
+            let max_h = (mon.height() - 16).max(240);
+            if w_px > max_w || h_px > max_h {
+                w_px = w_px.min(max_w);
+                h_px = h_px.min(max_h);
+                #[cfg(windows)]
+                w.window()
+                    .set_size(slint::PhysicalSize::new(w_px as u32, h_px as u32));
+                #[cfg(not(windows))]
+                w.window()
+                    .set_size(slint::LogicalSize::new(w_px as f32, h_px as f32));
+            }
             let cx = (mon.left + (mon.width() - w_px) / 2).max(mon.left + 8);
             let cy = (mon.top + (mon.height() - h_px) / 2).max(mon.top + 8);
             let _ = move_window_pos_only(hwnd, cx, cy);
@@ -567,10 +581,25 @@ impl WindowRegistry {
     /// re-applies + verifies WDA on every show (I4, vision_capture.rs).
     pub(crate) fn apply_stealth(&self, on: bool) {
         let on = on && stealth_supported();
-        // All tiles.
+        // All tiles — update verified per-tile stealth badge immediately on
+        // both ON and OFF toggles so stale badges never linger and failures
+        // surface directly on the affected tile.
         for t in self.tiles.borrow().iter() {
-            if let Ok(hwnd) = grab_hwnd(t.window()) {
-                apply_stealth_one(hwnd, on);
+            if !on {
+                if let Ok(hwnd) = grab_hwnd(t.window()) {
+                    apply_stealth_one(hwnd, false);
+                }
+                t.set_stealth_state(0);
+            } else if let Ok(hwnd) = grab_hwnd(t.window()) {
+                match set_stealth(hwnd, true) {
+                    Ok(()) => t.set_stealth_state(1),
+                    Err(e) => {
+                        diag!("[overlay-host] stealth apply failed (window stays capturable): {e}");
+                        t.set_stealth_state(2);
+                    }
+                }
+            } else {
+                t.set_stealth_state(2);
             }
         }
         // Settings — also reflect the new state in its in-window Switch + the

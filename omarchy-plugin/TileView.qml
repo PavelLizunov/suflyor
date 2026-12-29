@@ -11,6 +11,30 @@ Item {
   property var win
   property var service
   property int openMenus: 0
+  property real pendingRestoreY: -1
+  property bool restoringScroll: false
+  function maybeRestoreScroll() {
+    if (pendingRestoreY < 0 || !answer || !answer.contentItem) return
+    const fl = answer.contentItem
+    const maxY = Math.max(0, fl.contentHeight - fl.height)
+    if (fl.contentHeight <= 0) return
+    restoringScroll = true
+    fl.contentY = Math.min(pendingRestoreY, maxY)
+    restoringScroll = false
+    if (maxY >= pendingRestoreY - 1) pendingRestoreY = -1
+  }
+  function seedPendingRestore() {
+    if (pendingRestoreY >= 0) return
+    if (root.win && root.service && typeof root.service.restoreTileScroll === "function") {
+      const saved = root.service.restoreTileScroll(root.win.winId, root.p("sequence", 0), root.p("question-text", ""))
+      if (saved > 0) {
+        pendingRestoreY = saved
+        Qt.callLater(root.maybeRestoreScroll)
+      }
+    }
+  }
+  Component.onCompleted: seedPendingRestore()
+  onWinChanged: seedPendingRestore()
   property bool autoCloseEnabled: false
   property bool autoClosePaused: false
   property real idleSecondsRemaining: 0
@@ -105,7 +129,7 @@ Item {
           width: parent.width - x * 2
           text: root.p("question-text", "")
           font.bold: true
-          maximumLineCount: 5
+          maximumLineCount: root.height <= Commons.Style.space(240) ? 2 : 5
           elide: Text.ElideRight
         }
       }
@@ -142,6 +166,18 @@ Item {
         contentWidth: availableWidth
         Controls.ScrollBar.horizontal.policy: Controls.ScrollBar.AlwaysOff
         Controls.ScrollBar.vertical: Controls.ScrollBar { id: answerScrollBar }
+        Connections {
+          target: answer.contentItem || null
+          function onContentYChanged() {
+            if (!root.restoringScroll && root.pendingRestoreY < 0 && root.win && root.service
+                && typeof root.service.saveTileScroll === "function" && answer.contentItem) {
+              root.service.saveTileScroll(root.win.winId, root.p("sequence", 0), root.p("question-text", ""), answer.contentItem.contentY)
+            }
+          }
+          function onContentHeightChanged() {
+            if (root.pendingRestoreY >= 0) Qt.callLater(root.maybeRestoreScroll)
+          }
+        }
         Tile.MarkdownBlocks {
           width: Math.max(0, answer.availableWidth - root.gutter)
           bottomPadding: root.p("speak-active", false) ? Commons.Style.space(44) : 0

@@ -468,6 +468,9 @@ export component TileWindow inherits Window {
     in-out property <bool> speak-paused: false;
     in-out property <bool> speak-loading: false;
     in-out property <bool> speak-error: false;
+    // Verified per-tile capture exclusion: 0 = off, 1 = verified hidden from
+    // capture, 2 = capture hiding failed (tile may appear in screen capture).
+    in-out property <int> stealth-state: 0;
     // Tile-player speed follows the process-global read speed across tiles.
     in-out property <string> speak-speed-label: "1.0x";
     // Bound to the follow-up LineEdit so do-submit() can read + clear it.
@@ -604,6 +607,30 @@ export component TileWindow inherits Window {
                                 text: root.source-label;
                                 font-size: Metrics.font-caption;
                                 color: Theme.text-muted;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+                if root.stealth-state != 0 : VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    max-width: 140px;
+                    Rectangle {
+                        background: root.stealth-state == 2 ? Theme.tint(Theme.warning) : transparent;
+                        border-color: root.stealth-state == 2 ? Theme.on-tint(Theme.warning) : Theme.border-strong;
+                        border-width: 1px;
+                        border-radius: Metrics.radius-field;
+                        height: 20px;
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            Text {
+                                text: root.stealth-state == 2 ? @tr("visible in capture") : @tr("stealth");
+                                font-size: Metrics.font-caption;
+                                font-weight: root.stealth-state == 2 ? 700 : 400;
+                                color: root.stealth-state == 2 ? Theme.on-tint(Theme.warning) : Theme.text-muted;
                                 vertical-alignment: center;
                                 overflow: elide;
                             }
@@ -841,7 +868,8 @@ export component TileWindow inherits Window {
                         color: Theme.text-primary;
                         wrap: word-wrap;
                         overflow: elide;
-                        max-height: 5 * 16px;
+                        // Keep at least two answer lines visible in minimum-height tiles (360×200).
+                        max-height: root.height <= 240px ? 2 * 16px : 5 * 16px;
                     }
                 }
             }

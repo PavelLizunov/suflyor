@@ -63,6 +63,29 @@ RowLayout {
       verticalAlignment: Text.AlignVCenter
     }
   }
+  Rectangle {
+    readonly property int stealthState: root.view.p("stealth-state", 0)
+    visible: stealthState !== 0
+    Layout.minimumWidth: 0
+    Layout.preferredWidth: Math.max(0, Math.min(stealthLabel.implicitWidth + Commons.Style.spacing.lg * 2, Commons.Style.space(140)))
+    implicitHeight: Commons.Style.space(22)
+    color: stealthState === 2 ? Commons.Util.alpha(Commons.Color.urgent, Commons.Style.selectedFillAlpha) : "transparent"
+    border.color: stealthState === 2 ? Commons.Color.urgent : Commons.Style.normalBorderColor
+    radius: Commons.Style.cornerRadius
+    Label {
+      id: stealthLabel
+      anchors.fill: parent
+      anchors.leftMargin: Commons.Style.spacing.lg
+      anchors.rightMargin: Commons.Style.spacing.lg
+      text: root.view.service ? root.view.service.tr(parent.stealthState === 2 ? "visible in capture" : "stealth", []) : ""
+      color: parent.stealthState === 2 ? Commons.Color.urgent : Commons.Color.muted
+      font.pixelSize: Commons.Style.font.caption
+      font.bold: parent.stealthState === 2
+      elide: Text.ElideRight
+      wrapMode: Text.NoWrap
+      verticalAlignment: Text.AlignVCenter
+    }
+  }
   RowLayout {
     id: buttons
     objectName: "tile-header-actions"

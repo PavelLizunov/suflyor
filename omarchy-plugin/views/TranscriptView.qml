@@ -193,7 +193,9 @@ Item {
         Layout.fillWidth: true
         Layout.fillHeight: !root.p("empty", false)
         Layout.preferredHeight: root.p("empty", false) ? 0 : Commons.Style.space(200)
-        Layout.minimumHeight: 0
+        // Keep neighboring transcript lines readable even when the memory draft
+        // opens in a short window (e.g. 630×405 with large font).
+        Layout.minimumHeight: root.p("empty", false) ? 0 : Math.min(Commons.Style.space(96), Math.max(Commons.Style.space(48), root.height * 0.24))
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         // Model updates replace the wire array (marks, search and speaker names).

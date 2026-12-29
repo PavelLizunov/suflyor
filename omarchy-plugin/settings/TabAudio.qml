@@ -40,27 +40,24 @@ Column {
       text: root.service ? root.service.tr("Pick the microphone. The list comes from PipeWire.", []) : ""
       font.pixelSize: Style.font.body
     }
-    C.SettingsFieldRow {
-      C.SettingsComboBox {
-        Layout.fillWidth: true
-        Layout.minimumWidth: 0
-        Accessible.name: root.service ? root.service.tr("Microphone device", []) : ""
-        model: root.deviceNames("mic-devices")
-        currentIndex: root.win ? root.win.prop("mic-device-index", 0) : 0
-        enabled: root.devicesReady
-        onSelected: function(index) {
-          if (!root.win || !root.service) return
-          root.service.client.set(root.win.winId, "mic-device-index", index)
-          root.service.client.call(root.win.winId, "mic-device-index-selected", [index])
-        }
+    // Keep the microphone picker full-width so narrow screens never collapse
+    // the selected device name down to just the dropdown arrow.
+    C.SettingsComboBox {
+      Accessible.name: root.service ? root.service.tr("Microphone device", []) : ""
+      model: root.deviceNames("mic-devices")
+      currentIndex: root.win ? root.win.prop("mic-device-index", 0) : 0
+      enabled: root.devicesReady
+      onSelected: function(index) {
+        if (!root.win || !root.service) return
+        root.service.client.set(root.win.winId, "mic-device-index", index)
+        root.service.client.call(root.win.winId, "mic-device-index-selected", [index])
       }
-      C.SettingsButton {
-        compact: true
-        iconName: "refresh"
-        text: root.service ? root.service.tr(root.loading ? "Loading audio devices..." : "Refresh devices", []) : ""
-        enabled: !root.loading
-        onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "audio-devices-refresh", [])
-      }
+    }
+    C.SettingsButton {
+      iconName: "refresh"
+      text: root.service ? root.service.tr(root.loading ? "Loading audio devices..." : "Refresh devices", []) : ""
+      enabled: !root.loading
+      onClicked: if (root.win && root.service) root.service.client.call(root.win.winId, "audio-devices-refresh", [])
     }
     C.WrapBlock {
       spacing: Style.space(6)

@@ -28,11 +28,36 @@ int32_t suflyor_macos_configure_floating_window(void *raw_view) {
     window.collectionBehavior = behavior;
     window.opaque = NO;
     window.backgroundColor = [NSColor clearColor];
+    window.hasShadow = NO;
     window.hidesOnDeactivate = NO;
     window.movableByWindowBackground = NO;
     window.releasedWhenClosed = NO;
     window.ignoresMouseEvents = NO;
+    NSView *view = (__bridge NSView *)raw_view;
+    if (view.wantsLayer && view.layer != nil) {
+        view.layer.opaque = NO;
+    }
+    [window invalidateShadow];
     return 1;
+}
+
+int32_t suflyor_macos_hide_window(void *raw_view) {
+    NSWindow *window = suflyor_window_for_view(raw_view);
+    if (window == nil) {
+        return 0;
+    }
+    [window orderOut:nil];
+    return window.isVisible ? 0 : 1;
+}
+
+int32_t suflyor_macos_show_window(void *raw_view) {
+    NSWindow *window = suflyor_window_for_view(raw_view);
+    if (window == nil) {
+        return 0;
+    }
+    (void)suflyor_macos_configure_floating_window(raw_view);
+    [window orderFrontRegardless];
+    return window.isVisible ? 1 : 0;
 }
 
 int32_t suflyor_macos_begin_window_drag(void *raw_view) {
