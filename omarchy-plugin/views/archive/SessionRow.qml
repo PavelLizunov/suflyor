@@ -20,7 +20,7 @@ Rectangle {
   radius: Commons.Style.cornerRadius
   MouseArea {
     anchors.fill: parent
-    onClicked: root.view.call(root.view.managing ? "storage-select" : "result-activated", [root.rowIndex])
+    onClicked: root.view.call(root.view.managing ? "storage-select" : "result-activated", [root.rowIndex, root.row.id])
   }
   ColumnLayout {
     id: content
@@ -96,13 +96,13 @@ Rectangle {
         visible: !!root.row["has-recordings"]
         iconText: "\uf04b"
         text: root.view.service ? root.view.service.tr("Play recording", []) : ""
-        onClicked: root.view.call("play-recording-requested", [root.rowIndex])
+        onClicked: root.view.call("play-recording-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-transcript"]
         iconText: "\uf075"
         text: root.view.tr("Transcript")
-        onClicked: root.view.call("transcript-requested", [root.rowIndex])
+        onClicked: root.view.call("transcript-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: root.canRename && !!root.row["has-transcript"]
@@ -124,7 +124,7 @@ Rectangle {
         iconText: "\uf1f8"
         foreground: Commons.Color.urgent
         label: root.view.service ? root.view.service.tr("Delete session", []) : ""
-        onClicked: root.view.call("delete-requested", [root.rowIndex])
+        onClicked: root.view.call("delete-requested", [root.rowIndex, root.row.id])
       }
     }
     RowLayout {
@@ -135,19 +135,19 @@ Rectangle {
         iconText: root.row["has-summary"] ? "\uf15c" : "\uf021"
         text: root.view.service ? root.view.service.tr(root.row["has-summary"] ? "Open summary" : "Create summary", []) : ""
         foreground: Commons.Color.accent
-        onClicked: root.view.call(root.row["has-summary"] ? "view-summary-requested" : "retranscribe-requested", [root.rowIndex])
+        onClicked: root.view.call(root.row["has-summary"] ? "view-summary-requested" : "retranscribe-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-summary"]
         iconText: "\uf021"
         text: root.view.service ? root.view.service.tr("Recreate", []) : ""
-        onClicked: root.view.call("retranscribe-requested", [root.rowIndex])
+        onClicked: root.view.call("retranscribe-requested", [root.rowIndex, root.row.id])
       }
       Action {
         visible: !!root.row["has-debrief"]
         iconText: "\uf086"
         text: root.view.service ? root.view.service.tr("Coaching", []) : ""
-        onClicked: root.view.call("view-debrief-requested", [root.rowIndex])
+        onClicked: root.view.call("view-debrief-requested", [root.rowIndex, root.row.id])
       }
     }
     Tile.Label {

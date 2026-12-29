@@ -18,6 +18,12 @@ static RETRANSCRIBE_BUSY: AtomicBool = AtomicBool::new(false);
 // Session archive (Phase 3a) — browse + FTS-search the SQLite catalog.
 // ============================================================================
 
+// Search can reorder the rows before a click from a remote view arrives.
+// Bind both the request and confirmation to what the user actually saw.
+fn displayed(win: &ArchiveWindow, idx: i32, sid: &str) -> Option<ArchiveRow> {
+    archive_row_at(&win.get_results(), idx).filter(|row| !sid.is_empty() && row.id.as_str() == sid)
+}
+
 fn current_active_session_id(slint_rt: &SharedSlintRuntime) -> Option<String> {
     slint_replay::runtime_state::lock(slint_rt)
         .journal
@@ -238,7 +244,7 @@ pub(in super::super) fn open_archive(
                 }
             }
             p.set_results(ModelRc::new(VecModel::from(rows)));
-            p.invoke_storage_select(-1);
+            p.invoke_storage_select(-1, SharedString::default());
         });
     }
 
@@ -250,12 +256,11 @@ pub(in super::super) fn open_archive(
         let tiles_c = tiles_ref.clone();
         let state_c = state.clone();
         let wov = weak_overlay.clone();
-        win.on_result_activated(move |idx| {
+        win.on_result_activated(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
@@ -331,18 +336,14 @@ pub(in super::super) fn open_archive(
         let store_t = store.clone();
         let tslot = transcript_slot.clone();
         let rt_t = rt_handle.clone();
-        let open = Rc::new(move |idx, play| {
+        let open = Rc::new(move |idx, shown: SharedString, play| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             let (session, utts) = {
                 let slot = lock_store(&store_t);
                 let Some(st) = slot.as_ref() else { return };
@@ -364,8 +365,8 @@ pub(in super::super) fn open_archive(
             }
         });
         let view = open.clone();
-        win.on_transcript_requested(move |idx| view(idx, false));
-        win.on_play_recording_requested(move |idx| open(idx, true));
+        win.on_transcript_requested(move |idx, shown| view(idx, shown, false));
+        win.on_play_recording_requested(move |idx, shown| open(idx, shown, true));
     }
 
     // v0.14.0 — "↻ Summary": re-transcribe a session's saved recordings OFFLINE
@@ -566,19 +567,15 @@ pub(in super::super) fn open_archive(
         let weak = win.as_weak();
         let events_c = events.clone();
         let cfg_c = cfg.clone();
-        win.on_view_summary_requested(move |idx| {
+        win.on_view_summary_requested(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            p.set_notice(SharedString::default());
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
+            p.set_notice(SharedString::default());
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             match overlay_backend::conspect::load(&sid).and_then(|c| c.final_summary) {
                 Some(text) if !text.trim().is_empty() => {
                     let (stealth, ui_is_ru) = {
@@ -618,18 +615,14 @@ pub(in super::super) fn open_archive(
         let weak = win.as_weak();
         let events_c = events.clone();
         let cfg_c = cfg.clone();
-        win.on_view_debrief_requested(move |idx| {
+        win.on_view_debrief_requested(move |idx, shown| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            let results = p.get_results();
-            let Some(row) = archive_row_at(&results, idx) else {
+            let Some(row) = displayed(&p, idx, &shown) else {
                 return;
             };
             let sid = row.id.to_string();
-            if sid.is_empty() {
-                return;
-            }
             if let Some(text) =
                 overlay_backend::conspect::load_debrief(&sid).filter(|t| !t.trim().is_empty())
             {
@@ -751,7 +744,7 @@ fn publish_initial(p: &ArchiveWindow, initial: Option<(Vec<ArchiveRow>, usize)>)
     let query = p.get_query();
     if query.trim().is_empty() {
         p.set_results(ModelRc::new(VecModel::from(rows)));
-        p.invoke_storage_select(-1);
+        p.invoke_storage_select(-1, SharedString::default());
     } else {
         p.invoke_query_changed(query);
     }

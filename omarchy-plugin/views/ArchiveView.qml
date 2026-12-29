@@ -85,7 +85,11 @@ Item {
             root.call("query-changed", [text])
             root.set("selected-index", 0)
           }
-          onAccepted: if (!root.managing && root.p("results", []).length > 0) root.call("result-activated", [root.p("selected-index", 0)])
+          onAccepted: {
+            const i = root.p("selected-index", 0)
+            const row = results.rows[i]
+            if (!root.managing && row) root.call("result-activated", [i, row.id])
+          }
         }
         Ui.Button {
           text: root.tr(root.managing ? "Done" : "Manage recordings")
@@ -94,7 +98,7 @@ Item {
             root.set("storage-open", !root.managing)
             root.call("rename-cancelled")
             root.set("notice", "")
-            root.call("storage-select", [-1])
+            root.call("storage-select", [-1, ""])
           }
         }
       }
@@ -110,8 +114,8 @@ Item {
           validator: IntValidator { bottom: 1; top: 300 }
           onTextEdited: root.set("storage-limit", text)
         }
-        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2]) }
-        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1]) }
+        Ui.Button { visible: search.text === ""; text: root.tr("Select latest"); onClicked: root.call("storage-select", [-2, ""]) }
+        Ui.Button { text: root.tr("Clear selection"); onClicked: root.call("storage-select", [-1, ""]) }
       }
       GridLayout {
         visible: root.managing && !root.working

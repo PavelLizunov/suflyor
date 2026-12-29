@@ -126,17 +126,20 @@ export component ArchiveWindow inherits Window {
     in-out property <[string]> storage-labels;
     in-out property <string> storage-summary;
     in-out property <string> storage-confirmation;
-    callback storage-select(int);
+    // Row actions carry the displayed ID as well as the index. A remote click
+    // may arrive after a search has replaced the results at that position.
+    // The list-wide selection commands (-1 and -2) have no row ID.
+    callback storage-select(int, string);
     callback storage-prepare(int);
     callback storage-confirm(bool);
     callback query-changed(string);
-    callback result-activated(int);
-    callback retranscribe-requested(int);
+    callback result-activated(int, string);
+    callback retranscribe-requested(int, string);
     // A row WITH a saved summary opens it READ-ONLY (re-shown as a tile, no AI
     // call) via this; regeneration stays the (confirmed) retranscribe-requested.
-    callback view-summary-requested(int);
+    callback view-summary-requested(int, string);
     // D — re-show the saved post-meeting debrief (coaching) READ-ONLY as a tile.
-    callback view-debrief-requested(int);
+    callback view-debrief-requested(int, string);
     // v0.22.0 — rename: ✎ opens the field (Rust sets renaming-index + rename-text
     // from the current name); ✓ / Enter confirms; ✗ cancels. Regen re-asks the
     // displayed provider for a suggestion, never saving it automatically.
@@ -146,7 +149,7 @@ export component ArchiveWindow inherits Window {
     callback regen-name-requested(int, string, bool);
     // ТЗ2a — 🗑 delete: Rust validates (active-session guard), then shows the in-app
     // confirm overlay below. F2: a native modal crashed nested in the event loop.
-    callback delete-requested(int);
+    callback delete-requested(int, string);
     // F2 — in-app delete confirmation. Rust sets confirm-delete-index (+ -title) to
     // show the overlay; its buttons fire delete-confirmed(idx) / delete-cancelled.
     in-out property <int> confirm-delete-index: -1;
@@ -161,8 +164,8 @@ export component ArchiveWindow inherits Window {
     callback resummary-confirmed(int);
     callback resummary-cancelled();
     // ТЗ1 — 📄 opens the structured read-only transcript window for this session.
-    callback transcript-requested(int);
-    callback play-recording-requested(int);
+    callback transcript-requested(int, string);
+    callback play-recording-requested(int, string);
     callback close-requested();
     // v0.17.1 — frameless window drag by the header (mirrors the tile drag:
     // pointer-down records the anchor, moved-while-pressed moves the HWND).
@@ -235,8 +238,8 @@ export component ArchiveWindow inherits Window {
                             root.selected-index = 0;
                         }
                         accepted => {
-                            if (!root.storage-open && root.results.length > 0) {
-                                root.result-activated(root.selected-index);
+                            if (!root.storage-open && root.selected-index >= 0 && root.selected-index < root.results.length) {
+                                root.result-activated(root.selected-index, root.results[root.selected-index].id);
                             }
                         }
                     }
@@ -247,7 +250,7 @@ export component ArchiveWindow inherits Window {
                             root.storage-open = !root.storage-open;
                             root.rename-cancelled();
                             root.notice = "";
-                            root.storage-select(-1);
+                            root.storage-select(-1, "");
                         }
                     }
                 }
@@ -257,8 +260,8 @@ export component ArchiveWindow inherits Window {
                         spacing: Metrics.space-sm;
                         Text { text: root.storage-summary; color: Theme.text-secondary; horizontal-stretch: 1; wrap: word-wrap; vertical-alignment: center; }
                         if root.query == "" : LineEdit { width: 48px; text <=> root.storage-limit; input-type: number; accessible-label: @tr("Number of sessions"); }
-                        if root.query == "" : Button { text: @tr("Select latest"); clicked => { root.storage-select(-2); } }
-                        Button { text: @tr("Clear selection"); clicked => { root.storage-select(-1); } }
+                        if root.query == "" : Button { text: @tr("Select latest"); clicked => { root.storage-select(-2, ""); } }
+                        Button { text: @tr("Clear selection"); clicked => { root.storage-select(-1, ""); } }
                     }
                     HorizontalLayout {
                         spacing: Metrics.space-sm;
@@ -368,8 +371,8 @@ export component ArchiveWindow inherits Window {
                             TouchArea {
                                 enabled: !root.storage-busy && root.storage-confirmation == "";
                                 clicked => {
-                                    if root.storage-open { root.storage-select(i); }
-                                    else { root.result-activated(i); }
+                                    if root.storage-open { root.storage-select(i, row.id); }
+                                    else { root.result-activated(i, row.id); }
                                 }
                             }
 
@@ -442,12 +445,12 @@ export component ArchiveWindow inherits Window {
                                         if row.has-recordings : RowIcon {
                                             icon: @image-url("../assets/icons/play.svg");
                                             a11y: @tr("Play recording");
-                                            clicked => { root.play-recording-requested(i); }
+                                            clicked => { root.play-recording-requested(i, row.id); }
                                         }
                                         if row.has-transcript : RowIcon {
                                             icon: @image-url("../assets/icons/bubble.svg");
                                             a11y: @tr("View transcript");
-                                            clicked => { root.transcript-requested(i); }
+                                            clicked => { root.transcript-requested(i, row.id); }
                                         }
                                         if root.renaming-index < 0 : RowIcon {
                                             icon: @image-url("../assets/icons/pencil.svg");
@@ -463,7 +466,7 @@ export component ArchiveWindow inherits Window {
                                         RowIcon {
                                             icon: @image-url("../assets/icons/trash.svg");
                                             a11y: @tr("Delete session");
-                                            clicked => { root.delete-requested(i); }
+                                            clicked => { root.delete-requested(i, row.id); }
                                         }
                                     }
                                 }
@@ -516,9 +519,9 @@ export component ArchiveWindow inherits Window {
                                         pill-ta := TouchArea {
                                             clicked => {
                                                 if (row.has-summary) {
-                                                    root.view-summary-requested(i);
+                                                    root.view-summary-requested(i, row.id);
                                                 } else {
-                                                    root.retranscribe-requested(i);
+                                                    root.retranscribe-requested(i, row.id);
                                                 }
                                             }
                                         }
@@ -547,7 +550,7 @@ export component ArchiveWindow inherits Window {
                                             }
                                         }
                                         redo-ta := TouchArea {
-                                            clicked => { root.retranscribe-requested(i); }
+                                            clicked => { root.retranscribe-requested(i, row.id); }
                                         }
                                     }
                                     // D — "Коучинг": re-show the saved post-meeting
@@ -570,7 +573,7 @@ export component ArchiveWindow inherits Window {
                                             }
                                         }
                                         debrief-ta := TouchArea {
-                                            clicked => { root.view-debrief-requested(i); }
+                                            clicked => { root.view-debrief-requested(i, row.id); }
                                         }
                                     }
                                     }

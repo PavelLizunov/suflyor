@@ -94,7 +94,7 @@ pub(super) fn current(store: &StoreSlot, query: &str, index: i32, id: &str) -> b
 }
 
 enum Input {
-    Request(i32),
+    Request(i32, SharedString),
     Confirm(i32),
     Cancel,
 }
@@ -111,7 +111,7 @@ pub(super) fn wire(
     let weak = win.as_weak();
     let handle = Rc::new(move |action: Action, input: Input| {
         let Some(w) = weak.upgrade() else { return };
-        let (index, reviewed) = match input {
+        let (index, shown, reviewed) = match input {
             Input::Cancel => {
                 let matches = review
                     .pending
@@ -123,11 +123,11 @@ pub(super) fn wire(
                 }
                 return;
             }
-            Input::Request(index) => {
+            Input::Request(index, shown) => {
                 if review.pending.borrow().is_some() {
                     return;
                 }
-                (index, None)
+                (index, shown, false)
             }
             Input::Confirm(token) => {
                 // Consume *before* checking storage, busy latches or active id.
@@ -135,7 +135,7 @@ pub(super) fn wire(
                 let Some(p) = review.take(&w, action, token) else {
                     return;
                 };
-                (p.index, Some(p.id))
+                (p.index, p.id, true)
             }
         };
         if w.get_unavailable()
@@ -146,17 +146,10 @@ pub(super) fn wire(
         {
             return;
         }
-        let Some(row) = archive_row_at(&w.get_results(), index) else {
+        let Some(row) = displayed(&w, index, &shown) else {
             return;
         };
         let id = row.id.as_str();
-        if id.is_empty()
-            || reviewed
-                .as_ref()
-                .is_some_and(|expected| expected != &row.id)
-        {
-            return;
-        }
         w.set_notice(SharedString::default());
         if !current(&store, &w.get_query(), index, id) {
             w.invoke_query_changed(w.get_query());
@@ -180,7 +173,7 @@ pub(super) fn wire(
             }
             return;
         }
-        let action = if reviewed.is_some() {
+        let action = if reviewed {
             action
         } else if action == Action::Delete || has_summary(id) {
             review.ask(&w, action, index, row);
@@ -215,7 +208,7 @@ pub(super) fn wire(
     });
     for action in [Action::Delete, Action::Rebuild] {
         let h = handle.clone();
-        let request = move |index| h(action, Input::Request(index));
+        let request = move |index, shown| h(action, Input::Request(index, shown));
         let h = handle.clone();
         let confirm = move |token| h(action, Input::Confirm(token));
         let h = handle.clone();
@@ -291,21 +284,27 @@ pub(super) mod tests {
     }
 
     #[cfg(feature = "remote-ui")]
-    fn call(w: &ArchiveWindow, name: &str, arg: Option<i32>) {
+    fn call(w: &ArchiveWindow, name: &str, arg: Option<i32>, shown: Option<&str>) {
         let id = slint_replay::remote_ui::native_id(w.window()).unwrap();
+        let mut args: Vec<_> = arg.into_iter().map(serde_json::Value::from).collect();
+        if let Some(id) = shown {
+            args.push(id.into());
+        }
         slint_replay::remote_ui::dispatch(&serde_json::json!({
             "t": "call", "name": name, "win": format!("ArchiveWindow-{id}"),
-            "args": arg.into_iter().collect::<Vec<_>>(),
+            "args": args,
         }));
     }
 
     #[cfg(not(feature = "remote-ui"))]
-    fn call(w: &ArchiveWindow, name: &str, arg: Option<i32>) {
+    fn call(w: &ArchiveWindow, name: &str, arg: Option<i32>, shown: Option<&str>) {
         match name {
-            "delete-requested" => w.invoke_delete_requested(arg.unwrap()),
+            "delete-requested" => w.invoke_delete_requested(arg.unwrap(), shown.unwrap().into()),
             "delete-confirmed" => w.invoke_delete_confirmed(arg.unwrap()),
             "delete-cancelled" => w.invoke_delete_cancelled(),
-            "retranscribe-requested" => w.invoke_retranscribe_requested(arg.unwrap()),
+            "retranscribe-requested" => {
+                w.invoke_retranscribe_requested(arg.unwrap(), shown.unwrap().into())
+            }
             "resummary-confirmed" => w.invoke_resummary_confirmed(arg.unwrap()),
             "resummary-cancelled" => w.invoke_resummary_cancelled(),
             _ => panic!("unexpected callback {name}"),
@@ -357,14 +356,25 @@ pub(super) mod tests {
         assert_eq!(w.get_results().row_data(0).unwrap().id.as_str(), "A");
         assert_eq!(w.get_summary().as_str(), "2");
         assert!(!current(&store, "bet", 0, "A"));
-        assert!(names::displayed(&w, 0, "A").is_some());
+        assert!(displayed(&w, 0, "A").is_some());
         // The Omarchy view may still be displaying A when a search has
         // already put B at the same index in the host model.
         w.set_query("bet".into());
         w.invoke_query_changed(w.get_query());
-        assert!(names::displayed(&w, 0, "A").is_none());
-        assert!(names::displayed(&w, 0, "").is_none());
-        assert!(names::displayed(&w, 0, "B").is_some());
+        assert!(displayed(&w, 0, "A").is_none());
+        assert!(displayed(&w, 0, "").is_none());
+        assert!(displayed(&w, 0, "B").is_some());
+        // A new summary normally starts immediately. Neither a stale request
+        // nor an empty ID may select B or open a confirmation about it.
+        saved.set(false);
+        for stale in ["A", ""] {
+            call(&w, "retranscribe-requested", Some(0), Some(stale));
+            call(&w, "delete-requested", Some(0), Some(stale));
+            assert_eq!(w.get_confirm_delete_index(), -1);
+            assert_eq!(w.get_confirm_resummary_index(), -1);
+            assert!(calls.borrow().is_empty());
+        }
+        saved.set(true);
         w.set_query("alp".into());
         w.invoke_query_changed(w.get_query());
 
@@ -422,12 +432,12 @@ pub(super) mod tests {
                 _ => w.get_confirm_resummary_index(),
             };
             let ask = || {
-                call(&w, request, Some(0));
+                call(&w, request, Some(0), Some("A"));
                 let id = token();
                 assert!(id >= 0);
                 id
             };
-            let confirm = |id| call(&w, confirm_event, Some(id));
+            let confirm = |id| call(&w, confirm_event, Some(id), None);
             insert(&store, "B", 2, "beta");
             insert(&store, "A", 10, "alpha");
             show("");
@@ -462,11 +472,11 @@ pub(super) mod tests {
             confirm(t);
             show("alp");
             let stale = ask();
-            call(&w, cancel, None);
+            call(&w, cancel, None, None);
             confirm(stale);
             let t = ask();
             confirm(stale);
-            call(&w, other, Some(t));
+            call(&w, other, Some(t), None);
             assert_eq!(token(), t);
             let reject_while_busy = |latch: &AtomicBool, id| {
                 let busy = try_acquire_busy(latch).unwrap();
@@ -487,7 +497,7 @@ pub(super) mod tests {
             let t = ask();
             active.replace(Some("A".into()));
             confirm(t);
-            call(&w, request, Some(0));
+            call(&w, request, Some(0), Some("A"));
             assert_eq!(token(), -1);
             active.replace(None);
             confirm(t);
@@ -499,7 +509,7 @@ pub(super) mod tests {
             assert_eq!(calls.take(), vec![(action, "A".to_string())]);
         }
         saved.set(false);
-        call(&w, "retranscribe-requested", Some(0));
+        call(&w, "retranscribe-requested", Some(0), Some("A"));
         assert_eq!(w.get_confirm_resummary_index(), -1);
         assert_eq!(calls.take(), vec![(Action::Create, "A".to_string())]);
     }

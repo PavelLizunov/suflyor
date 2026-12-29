@@ -104,15 +104,17 @@ pub(super) fn wire(
 ) {
     let selection = Rc::new(RefCell::new(Selection::default()));
     let (weak, list, rt_sel) = (win.as_weak(), selection.clone(), slint_rt.clone());
-    win.on_storage_select(move |index| {
+    win.on_storage_select(move |index, shown| {
         let Some(w) = weak.upgrade() else { return };
         if w.get_storage_busy() {
+            return;
+        }
+        if index >= 0 && displayed(&w, index, &shown).is_none() {
             return;
         }
         let mut s = list.borrow_mut();
         s.pending = None;
         w.set_storage_confirmation("".into());
-        let rows = w.get_results();
         if index < 0 {
             s.chosen.clear();
             s.sizes.clear();
@@ -124,7 +126,7 @@ pub(super) fn wire(
                 } else {
                     0
                 };
-                for row in rows.iter() {
+                for row in w.get_results().iter() {
                     let id = row.id.to_string();
                     if live.as_deref() == Some(id.as_str()) || s.sizes.contains_key(&id) {
                         continue;
@@ -138,8 +140,8 @@ pub(super) fn wire(
                     s.sizes.insert(id, size);
                 }
             }
-        } else if let Some(row) = archive_row_at(&rows, index) {
-            let id = row.id.to_string();
+        } else {
+            let id = shown.to_string();
             if s.sizes.contains_key(&id) && !s.chosen.remove(&id) {
                 s.chosen.insert(id);
             }
