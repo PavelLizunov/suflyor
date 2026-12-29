@@ -181,6 +181,9 @@ pub fn try_preview(
         if !permit.confirm_preview() || tx.is_closed() {
             return;
         }
+        // An interactive request arriving while we wait for headers must
+        // retain its own performance counters, just as in stream_plain.
+        let request_id = begin_request();
         let deliver = async {
             if !eligible(&endpoint)
                 || !tokio::task::spawn_blocking(move || server.current())
@@ -189,6 +192,8 @@ pub fn try_preview(
             {
                 return;
             }
+            let _done = local_server::request_started(&endpoint.base_url, &messages);
+            let generation = crate::guided_setup::p100::current_live_generation();
             let response = match early {
                 Some(response) => response,
                 None => match sending.await {
@@ -196,14 +201,13 @@ pub fn try_preview(
                     None => return,
                 },
             };
-            let _done = local_server::request_started(&endpoint.base_url, &messages);
-            let generation = crate::guided_setup::p100::current_live_generation();
-            log::debug!("AI confirmed local preview");
+            #[cfg(feature = "setup-ui-test")]
+            log::info!("AI confirmed local preview");
             if parse_response(
                 response,
                 endpoint,
                 tx.clone(),
-                begin_request(),
+                request_id,
                 started,
                 generation,
             )

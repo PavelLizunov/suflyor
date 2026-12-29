@@ -698,7 +698,8 @@ pub fn spawn_live(
                         && !forced_by_size
                         && utt.work.wait_for_continuation(utt.silent_run_ms)
                     {
-                        log::debug!(
+                        #[cfg(feature = "setup-ui-test")]
+                        log::info!(
                             "STT waiting for continuation after {} ms",
                             utt.silent_run_ms
                         );

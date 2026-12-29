@@ -100,7 +100,8 @@ impl Plan {
             drop(permit);
             let cost = start.elapsed().as_millis() as u64;
             last_cost.store(cost, Ordering::Relaxed);
-            log::debug!("STT predecode cost={cost} ms cancelled={}", tx.is_closed());
+            #[cfg(feature = "setup-ui-test")]
+            log::info!("STT predecode cost={cost} ms cancelled={}", tx.is_closed());
             let Ok(text) = result else { return };
             if tx.is_closed() {
                 return;
@@ -284,7 +285,8 @@ impl Work {
             return Ok(text);
         }
         if let Some(text) = self.confirmed(&audio, metadata).await {
-            log::debug!("STT reused identical recognition");
+            #[cfg(feature = "setup-ui-test")]
+            log::info!("STT reused identical recognition");
             return Ok(text);
         }
         tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
