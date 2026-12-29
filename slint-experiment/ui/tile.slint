@@ -1016,10 +1016,7 @@ export component TileWindow inherits Window {
                         // conversation renderer, but looks like a chat bubble
                         // instead of source code.
                         if block.kind == 5 && block.lang == "user" : Rectangle {
-                            // Keep at least two answer lines visible below the user bubble
-                            // when the tile is resized down to minimum height (360×200).
-                            height: root.height <= 240px ? min(user-layout.preferred-height, 54px) : user-layout.preferred-height;
-                            clip: root.height <= 240px;
+                            height: user-layout.preferred-height;
                             vertical-stretch: 0;
                             background: Theme.accent.with-alpha(0.14);
                             border-radius: 7px;
@@ -1040,6 +1037,8 @@ export component TileWindow inherits Window {
                                     font-size: Metrics.font-body;
                                     text-color: Theme.text-primary;
                                     wrap: word-wrap;
+                                    // Keep answer lines visible below the user bubble on minimum-height tiles (360×200).
+                                    max-height: root.height <= 240px ? 2 * 16px : 100000px;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
                                     selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                 }
