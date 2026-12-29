@@ -72,6 +72,43 @@ pub(super) fn withdrawn(text: &str) -> bool {
     )
 }
 
+fn replaces_question(lower: &str) -> bool {
+    // Only the stop command may lose its comma. Keep "no new question"
+    // and similar statements distinct from "no, new question".
+    let Some((lead, rest)) = lower
+        .split_once(' ')
+        .filter(|(word, _)| matches!(*word, "стоп" | "топ"))
+        .or_else(|| lower.split_once([',', '.', '!', ':']))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    // At a capture boundary GigaAM sometimes drops the initial /s/ of
+    // "стоп". "Топ" is a word in its own right: require both the complete
+    // replacement cue and a new, explicit question in that same turn.
+    if lead == "топ" {
+        return rest
+            .strip_prefix("другой вопрос")
+            .and_then(|tail| tail.strip_prefix(['.', '!', ':']))
+            .and_then(|question| question.trim().strip_suffix('?'))
+            .is_some_and(|question| question.starts_with(char::is_alphabetic));
+    }
+    if !matches!(lead, "стоп" | "нет" | "stop" | "no") {
+        return false;
+    }
+    [
+        "другой вопрос",
+        "новый вопрос",
+        "different question",
+        "new question",
+    ]
+    .iter()
+    .any(|marker| {
+        rest.strip_prefix(marker)
+            .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', ',', '!', ':']))
+    })
+}
+
 /// A completed question is valid until a subsequent confirmed utterance
 /// explicitly revises it. A mere "no", a mic interjection or a second
 /// independent question is not a correction.
@@ -88,23 +125,8 @@ fn corrects_previous(text: &str) -> bool {
             return true;
         }
     }
-    if let Some((lead, rest)) = lower.split_once([',', '.', '!', ':']) {
-        let rest = rest.trim_start();
-        if matches!(lead, "стоп" | "нет" | "stop" | "no")
-            && [
-                "другой вопрос",
-                "новый вопрос",
-                "different question",
-                "new question",
-            ]
-            .iter()
-            .any(|marker| {
-                rest.strip_prefix(marker)
-                    .is_some_and(|tail| tail.is_empty() || tail.starts_with(['.', ',', '!', ':']))
-            })
-        {
-            return true;
-        }
+    if replaces_question(&lower) {
+        return true;
     }
     let mut statement = lower.as_str();
     for word in ["нет,", "нет.", "извините,", "no,", "sorry,"] {
@@ -334,6 +356,9 @@ mod tests {
             "Sorry, I meant the second example.",
             "I misspoke. How about seven?",
             "Стоп, другой вопрос. Какая столица Италии?",
+            "Стоп другой вопрос. Какая столица Италии?",
+            "Топ, другой вопрос. какая столица Италии?",
+            "Топ другой вопрос. Какая столица Италии?",
             "Стоп! Новый вопрос: что такое индекс?",
             "Нет, другой вопрос. Сколько минут в часе?",
             "Этот вопрос уже разобрали. Где ответ?",
@@ -351,6 +376,15 @@ mod tests {
             "Другой вопрос. Какая столица Германии?",
             "Нет, нельзя оставлять в памяти. Что тогда?",
             "Стоп, другой вопрос был про время?",
+            "Топ, другой вопрос стоит первым в рейтинге?",
+            "Топ, другой вопрос.",
+            "Топ, другой вопрос. Это название списка.",
+            "Топ, другой вопрос. ?",
+            "Топ, другой вопрос?",
+            "Что такое топ?",
+            "Почему написано «Топ, другой вопрос. Какая столица Италии?»",
+            "Нет другой вопрос. Какая столица Германии?",
+            "No new question. Can you finish the last one?",
             "«Стоп, другой вопрос». Что значит эта фраза?",
             "Не отвечайте, пока не посчитаете. Сколько?",
             "Another question. What about Tuesday?",
@@ -362,6 +396,16 @@ mod tests {
 
     #[test]
     fn a_replacement_invalidates_a_delayed_task_and_queued_frame_but_a_followup_does_not() {
+        for replacement in [
+            "Стоп, другой вопрос. Какая столица Италии?",
+            "Топ, другой вопрос. какая столица Италии?",
+            "Топ другой вопрос. Какая столица Италии?",
+        ] {
+            check_replacement(replacement);
+        }
+    }
+
+    fn check_replacement(replacement: &str) {
         let mut state = SlintRuntime::default();
         let delayed = revision(&mut state);
         let queued = overlay_backend::events::TileScope {
@@ -374,18 +418,16 @@ mod tests {
             text: text.into(),
             timestamp_ms: 0,
         };
-        revise_pending(&mut state, &line("Какой город является столицей Германии?"));
+        revise_pending(&mut state, &line("Другой вопрос. Какая столица Германии?"));
         let second = begin_turn(&mut state);
         assert!(first.has_changed().unwrap_or_default());
         assert!(!retracted(Some(&delayed)) && queued.is_current());
-        revise_pending(
-            &mut state,
-            &line("Стоп, другой вопрос. Какая столица Италии?"),
-        );
+        revise_pending(&mut state, &line(replacement));
         let current = revision(&mut state);
+        let next = begin_turn(&mut state);
         assert!(retracted(Some(&second)) && retracted(Some(&delayed)));
         assert!(!queued.is_current());
-        assert!(!retracted(Some(&current)));
+        assert!(!retracted(Some(&current)) && !retracted(Some(&next)));
         state.cancel_session_requests();
         assert!(retracted(Some(&current)));
     }

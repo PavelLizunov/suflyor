@@ -8,6 +8,17 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-243 A clipped stop word leaves a replaced question active   Severity: P2   Status: Candidate
+
+The same audio (“Стоп, другой вопрос. Какая столица Италии?”) produced
+“Стоп, другой вопрос” on 8220efdd but “Топ, другой вопрос” on 5547ec63.
+With the initial model calculation delayed 6.6 s, both questions had been
+transcribed when the old “300 seconds” reached the screen on 5547ec63.
+Recognize the clipped word only in an initial replacement command followed
+by the new question. Check several capture alignments, ordinary follow-ups,
+quoted phrases and questions about a ranking. The delayed request and any
+queued frame must expire together, while the replacement remains valid.
+
 ### D-242 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
 
 On 8220efdd the first calculation was held for 6.6 s. After a 1.2 s pause
