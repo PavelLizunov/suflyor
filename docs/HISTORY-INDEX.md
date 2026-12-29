@@ -236,3 +236,4 @@ commit remains reachable through this closeout branch and its merge ancestry.
 | docs/audit-2026-12-28-omarchy-models/ | 4cad3ba12e63642e2e4c24ba90ec808c9f830f6d | Model picker verification |
 | docs/audit-2026-12-28-term-reading/ | db04e99a6ea10d4d162a1eaa07e832b570462ba6 | Lecture and archive checks |
 | docs/audit-2026-12-29-perf-all/ | 8b404ee35dfcdcc3ebd0a8c5efa83023ad870426 | Cross-platform performance checks |
+| docs/audit-2026-12-29-live-answer/ | 6799f6e2ac4ef946f7060d669ece91e95e2b6e3e | Live answer latency experiments |
