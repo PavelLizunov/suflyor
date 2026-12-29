@@ -34,6 +34,44 @@ pub(super) fn format(c: &Config) -> backend_runtime::FastAnswerFormat {
     }
 }
 
+/// A short answer model may still answer the question before "never mind".
+/// Only honor an explicit, complete withdrawal at the end of the utterance.
+/// A new question after it, quoted words and ordinary negations must survive.
+pub(super) fn withdrawn(text: &str) -> bool {
+    let last = text.rsplit('?').next().unwrap_or_default();
+    let normalized = last
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let tail = ["нет ", "ладно ", "no ", "actually "]
+        .iter()
+        .find_map(|prefix| normalized.strip_prefix(prefix))
+        .unwrap_or(&normalized);
+    let intent = [" спасибо", " thanks", " thank you"]
+        .iter()
+        .find_map(|suffix| tail.strip_suffix(suffix))
+        .unwrap_or(tail);
+    matches!(
+        intent,
+        "снимаю вопрос"
+            | "вопрос снимаю"
+            | "вопрос снят"
+            | "этот вопрос уже разобрали"
+            | "мы это уже разобрали"
+            | "не надо отвечать"
+            | "не отвечайте"
+            | "не отвечай"
+            | "ответ не нужен"
+            | "never mind"
+            | "nevermind"
+            | "scratch that"
+            | "ignore that question"
+            | "forget that question"
+    )
+}
+
 /// A completed question is valid until a subsequent confirmed utterance
 /// explicitly revises it. A mere "no", a mic interjection or a second
 /// independent question is not a correction.
@@ -63,14 +101,22 @@ fn corrects_previous(text: &str) -> bool {
         || statement.starts_with("i meant ")
 }
 
+/// Do this in transcript order, even when the new line just cancels and
+/// therefore won't request an answer. Only trial answers own this sender.
+pub(super) fn revise_pending(state: &mut SlintRuntime, line: &TranscriptLine) {
+    if state.live_answer_turn.is_some()
+        && line.source == AudioSource::System
+        && (corrects_previous(&line.text) || (!line.text.contains('?') && withdrawn(&line.text)))
+    {
+        state.live_answer_turn = None;
+    }
+}
+
 pub(super) type Turn = tokio::sync::watch::Receiver<()>;
 
 /// Normal change: finish the current line. Closed: discard the old answer
 /// even if its model already produced text or has no tokens ready yet.
-pub(super) fn begin_turn(state: &mut SlintRuntime, text: &str) -> Turn {
-    if corrects_previous(text) {
-        state.live_answer_turn = None;
-    }
+pub(super) fn begin_turn(state: &mut SlintRuntime) -> Turn {
     let sender = state
         .live_answer_turn
         .get_or_insert_with(|| tokio::sync::watch::channel(()).0);
@@ -108,7 +154,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         let source = AudioSource::System;
         let (endpoint, trigger, context, language, coaching, rule) = {
             let Some(c) = cfg.try_read() else { return };
-            if !allowed(&c) {
+            if !allowed(&c) || withdrawn(&preview.text) {
                 return;
             }
             let Some(trigger) = auto_tile_trigger(&preview.text, false, &c.trigger_keywords) else {
@@ -197,6 +243,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_complete_withdrawal_can_suppress_the_answer() {
+        for text in [
+            "Сколько секунд в пяти минутах? Нет, этот вопрос уже разобрали. Спасибо.",
+            "Как запустить быстрее? Нет, вопрос снимаю.",
+            "Вопрос снят.",
+            "What is the capital of Italy? Actually, never mind. Thanks!",
+        ] {
+            assert!(withdrawn(text), "{text}");
+        }
+        for text in [
+            "Как запустить быстрее, если нельзя держать в памяти?",
+            "Мы это уже разобрали?",
+            "Я сказал «не отвечайте».",
+            "Нет, этот вопрос уже разобрали. Сколько в семи минутах?",
+            "Столица Германии? Нет, лучше назови столицу Италии.",
+            "What does 'never mind' mean?",
+            "How about tomorrow? Never mind. What about Monday?",
+        ] {
+            assert!(!withdrawn(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_standalone_withdrawal_can_retract_only_a_pending_system_answer() {
+        let mut state = SlintRuntime::default();
+        let pending = begin_turn(&mut state);
+        let line = |source, text: &str| TranscriptLine {
+            source,
+            text: text.into(),
+            timestamp_ms: 0,
+        };
+        revise_pending(&mut state, &line(AudioSource::Mic, "Вопрос снят."));
+        revise_pending(
+            &mut state,
+            &line(AudioSource::System, "Ещё вопрос? Нет, вопрос снят."),
+        );
+        assert!(!retracted(Some(&pending)));
+        revise_pending(&mut state, &line(AudioSource::System, "Нет, вопрос снят."));
+        assert!(retracted(Some(&pending)));
+    }
+
+    #[test]
     fn only_a_clear_correction_at_the_start_retracts_a_previous_answer() {
         for text in [
             "Нет, я оговорился. Сколько секунд в семи минутах?",
@@ -220,8 +308,8 @@ mod tests {
     #[tokio::test]
     async fn a_correction_retracts_waiting_and_buffered_turns_without_closing_the_new_one() {
         let mut state = SlintRuntime::default();
-        let first = begin_turn(&mut state, "Сколько секунд в пяти минутах?");
-        let second = begin_turn(&mut state, "Какая столица Германии?");
+        let first = begin_turn(&mut state);
+        let second = begin_turn(&mut state);
         assert!(first.has_changed().unwrap_or_default());
         assert!(!retracted(Some(&first)));
         let cancel = until_retracted(Some(&second), std::future::pending::<()>());
@@ -229,7 +317,15 @@ mod tests {
         assert!(tokio::time::timeout(Duration::from_millis(5), &mut cancel)
             .await
             .is_err());
-        let next = begin_turn(&mut state, "Я оговорился. Какая столица Франции?");
+        revise_pending(
+            &mut state,
+            &TranscriptLine {
+                source: AudioSource::System,
+                text: "Я оговорился. Какая столица Франции?".into(),
+                timestamp_ms: 0,
+            },
+        );
+        let next = begin_turn(&mut state);
         assert!(matches!(
             tokio::time::timeout(Duration::from_secs(1), cancel).await,
             Ok(None)

@@ -1207,6 +1207,7 @@ async fn transcript_forwarder(
             if !s.accepts_audio(line.source) {
                 continue;
             }
+            draft::revise_pending(&mut s, &line);
             let detect = detector_allows(line.source, c.detector_skip_mic);
             s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
@@ -1636,14 +1637,19 @@ async fn maybe_spawn_auto_tile(
     };
     let normalized_full = overlay_backend::text::collapse_ws(&text.to_lowercase());
     let concise = format == backend_runtime::FastAnswerFormat::Concise;
+    // Keep the confirmed transcript and detector decision. Never start or
+    // promote an answer that the speaker explicitly withdrew in that line.
+    if concise && draft::withdrawn(&text) {
+        return;
+    }
     let (admission, turn) = {
         let mut state = lock(&rt);
         if state.session_gen != session_gen || state.paused {
             return;
         }
         let admission = admit_question(&mut state, &normalized_full, Instant::now(), cap);
-        let turn = (concise && admission == Admission::Accepted)
-            .then(|| draft::begin_turn(&mut state, &text));
+        let turn =
+            (concise && admission == Admission::Accepted).then(|| draft::begin_turn(&mut state));
         (admission, turn)
     };
     let allowed = || allowed() && !draft::retracted(turn.as_ref());
@@ -3583,8 +3589,8 @@ data: [DONE]\n\n";
     #[tokio::test]
     async fn auto_tile_answer_releases_the_next_question_only_after_a_finished_line() {
         let rt: SharedSlintRuntime = Arc::default();
-        let first = draft::begin_turn(&mut lock(&rt), "First?");
-        let second = draft::begin_turn(&mut lock(&rt), "Next?");
+        let first = draft::begin_turn(&mut lock(&rt));
+        let second = draft::begin_turn(&mut lock(&rt));
         let endpoint = sse_endpoint("http://127.0.0.1:0".into());
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         for (turn, handed_off) in [(Some(first), true), (Some(second), false), (None, false)] {
