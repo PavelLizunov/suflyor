@@ -44,6 +44,10 @@ class NativeGateTests(unittest.TestCase):
         self.git("add", "--", relative)
 
     def powershell(self, *args, env=None, expected=0):
+        # The CI parent runs pwsh, but the gate uses Windows PowerShell 5.1.
+        # Resolve Get-FileHash from its own Utility module, not the parent's.
+        env = (os.environ if env is None else env).copy()
+        env["PSMODULEPATH"] = str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/Modules")
         result = subprocess.run(
             ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", *args],
             cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
