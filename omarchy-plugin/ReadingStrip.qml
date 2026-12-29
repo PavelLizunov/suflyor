@@ -37,14 +37,13 @@ PanelWindow {
 
   function maybeRestoreScroll() {
     if (pendingRestoreY < 0) return
+    if (stack.implicitHeight <= 0 || feed.height <= 0) return
     const maxY = Math.max(0, stack.implicitHeight - feed.height)
-    if (stack.implicitHeight <= 0) return
+    if (maxY <= 0) return
     restoringScroll = true
     feed.contentY = Math.min(pendingRestoreY, maxY)
     restoringScroll = false
-    if (maxY >= pendingRestoreY - 1 || (service && service.client.ready && stack.implicitHeight > feed.height)) {
-      if (maxY >= pendingRestoreY - 1) pendingRestoreY = -1
-    }
+    if (maxY >= pendingRestoreY - 1) pendingRestoreY = -1
   }
 
   onLatestSeqChanged: {
@@ -91,9 +90,10 @@ PanelWindow {
     visible: panel.readable
     RowLayout {
       Layout.fillWidth: true
+      spacing: Commons.Style.spacing.xs
       Tile.Label {
         visible: !panel.hasUnreadAbove || panel.width >= Commons.Style.space(220)
-        Layout.fillWidth: true
+        Layout.fillWidth: !panel.hasUnreadAbove
         Layout.minimumWidth: 0
         text: "Suflyor"
         font.bold: true
@@ -105,7 +105,9 @@ PanelWindow {
         visible: panel.hasUnreadAbove
         Layout.fillWidth: true
         Layout.minimumWidth: 0
+        implicitWidth: unreadRow.implicitWidth + Commons.Style.spacing.sm * 2
         implicitHeight: Commons.Style.space(30)
+        clip: true
         radius: Commons.Style.cornerRadius
         color: Commons.Style.selectedAccentFill
         border.width: 1
@@ -117,6 +119,7 @@ PanelWindow {
         Keys.onReturnPressed: panel.jumpToTop()
         Keys.onSpacePressed: panel.jumpToTop()
         RowLayout {
+          id: unreadRow
           anchors.fill: parent
           anchors.leftMargin: Commons.Style.spacing.sm
           anchors.rightMargin: Commons.Style.spacing.sm
@@ -143,6 +146,7 @@ PanelWindow {
         }
       }
       Tile.ActionButton {
+        compact: true
         iconText: "\uf00d"
         label: panel.tr("Floating tiles")
         onClicked: panel.service.setStrip(0)
@@ -164,6 +168,7 @@ PanelWindow {
       contentWidth: width
       contentHeight: stack.implicitHeight
       property real lastHeight: 0
+      onHeightChanged: if (panel.pendingRestoreY >= 0) Qt.callLater(panel.maybeRestoreScroll)
       onContentYChanged: {
         if (!panel.restoringScroll && panel.pendingRestoreY < 0 && panel.latestSeq >= 0 && panel.service) {
           panel.service.savedStripScroll = ({ seq: panel.latestSeq, contentY: contentY })

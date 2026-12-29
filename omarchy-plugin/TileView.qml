@@ -16,8 +16,9 @@ Item {
   function maybeRestoreScroll() {
     if (pendingRestoreY < 0 || !answer || !answer.contentItem) return
     const fl = answer.contentItem
+    if (fl.contentHeight <= 0 || fl.height <= 0) return
     const maxY = Math.max(0, fl.contentHeight - fl.height)
-    if (fl.contentHeight <= 0) return
+    if (maxY <= 0) return
     restoringScroll = true
     fl.contentY = Math.min(pendingRestoreY, maxY)
     restoringScroll = false
@@ -175,6 +176,9 @@ Item {
             }
           }
           function onContentHeightChanged() {
+            if (root.pendingRestoreY >= 0) Qt.callLater(root.maybeRestoreScroll)
+          }
+          function onHeightChanged() {
             if (root.pendingRestoreY >= 0) Qt.callLater(root.maybeRestoreScroll)
           }
         }
