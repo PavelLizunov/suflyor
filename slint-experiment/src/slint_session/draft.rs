@@ -73,20 +73,22 @@ pub(super) fn withdrawn(text: &str) -> bool {
 }
 
 fn replaces_question(lower: &str) -> bool {
+    // At a capture boundary GigaAM can lose a consonant or repeat
+    // sounds in "стоп". Only accept observed spellings in this command.
+    // Fuzzy matching would also cancel e.g. "стол" or "сто".
+    let uncertain = |word: &str| matches!(word, "топ" | "ттоп" | "стооп" | "ттооп" | "соп");
     // Only the stop command may lose its comma. Keep "no new question"
     // and similar statements distinct from "no, new question".
     let Some((lead, rest)) = lower
         .split_once(' ')
-        .filter(|(word, _)| matches!(*word, "стоп" | "топ"))
+        .filter(|(word, _)| *word == "стоп" || uncertain(word))
         .or_else(|| lower.split_once([',', '.', '!', ':']))
     else {
         return false;
     };
     let rest = rest.trim_start();
-    // At a capture boundary GigaAM sometimes drops the initial /s/ of
-    // "стоп". "Топ" is a word in its own right: require both the complete
-    // replacement cue and a new, explicit question in that same turn.
-    if lead == "топ" {
+    // Require both the entire replacement cue and a new, explicit question.
+    if uncertain(lead) {
         return rest
             .strip_prefix("другой вопрос")
             .and_then(|tail| tail.strip_prefix(['.', '!', ':']))
@@ -379,6 +381,12 @@ mod tests {
             "Топ, другой вопрос стоит первым в рейтинге?",
             "Топ, другой вопрос.",
             "Топ, другой вопрос. Это название списка.",
+            "Ттоп, другой вопрос стоит первым в рейтинге?",
+            "Соп, другой вопрос был про время?",
+            "Ттооп, другой вопрос. Список столиц.",
+            "Сто, другой вопрос. Какая столица Италии?",
+            "Стол, другой вопрос. Какая столица Италии?",
+            "«Стооп, другой вопрос. Какая столица Италии?»",
             "Топ, другой вопрос. ?",
             "Топ, другой вопрос?",
             "Что такое топ?",
@@ -400,6 +408,10 @@ mod tests {
             "Стоп, другой вопрос. Какая столица Италии?",
             "Топ, другой вопрос. какая столица Италии?",
             "Топ другой вопрос. Какая столица Италии?",
+            "Ттоп, другой вопрос. какакая столица Италии?",
+            "Стооп, другой вопрос. какая столица Италии?",
+            "Ттооп, другой вопрос. какая столица Италии?",
+            "Соп, другой вопрос. Какая столица Италии?",
         ] {
             check_replacement(replacement);
         }

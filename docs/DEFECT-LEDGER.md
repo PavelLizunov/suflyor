@@ -18,6 +18,12 @@ Recognize the clipped word only in an initial replacement command followed
 by the new question. Check several capture alignments, ordinary follow-ups,
 quoted phrases and questions about a ranking. The delayed request and any
 queued frame must expire together, while the replacement remains valid.
+The first fix (99eaba16) missed three of 21 acoustic alignments of that same
+utterance. GigaAM doubled a consonant twice and a vowel once. Both control
+utterances were identical across all 21 alignments.
+At half-millisecond spacing the same recording also produced "Соп" and
+"Ттооп". Restrict the observed spellings to the full command and an explicit
+question. A general edit-distance check could also accept "сто" and "стол".
 
 ### D-242 A delayed local answer surfaces after a spoken retraction   Severity: P2   Status: Candidate
 
