@@ -228,6 +228,12 @@ commit remains reachable through this closeout branch and its merge ancestry.
 |---|---|---|
 | docs/audit-2026-12-20-profile-dictation/ | dffb42302ca815ba58de98bf2e22183fdacb09d3 | RC review closeout |
 
+## Linux microphone startup (2026-12-29)
+
+| Path before removal | Revision that holds it | Removed in |
+|---|---|---|
+| docs/audit-2026-12-29-first-action/ | 975413265b09f025a809c6d76eed0d12d997233f | Linux first question, PR #420 |
+
 ## Audit 395 regression checks (2026-12-27)
 
 | Path before removal | Revision that holds it | Removed in |

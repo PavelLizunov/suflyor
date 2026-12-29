@@ -18,6 +18,7 @@ Item {
   readonly property bool connected: !!client.sock && client.sock.connected
   // True after the daemon has sent every open window following `hello`.
   property bool ready: false
+  signal connectionFailed()
 
   // id -> RemoteWindow. Reassigned on open/close so `windowList` bindings update.
   property var windows: ({})
@@ -186,6 +187,8 @@ Item {
           client.handle(message)
         }
       }
+
+      onError: if (socket === client.sock && !connected) client.connectionFailed()
 
       onConnectionStateChanged: {
         if (socket !== client.sock) return

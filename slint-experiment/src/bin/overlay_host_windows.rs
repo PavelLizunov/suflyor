@@ -371,6 +371,21 @@ fn main() -> Result<(), slint::PlatformError> {
     run_overlay_host().or_else(app_bootstrap::recover_renderer_initialization)
 }
 
+// Only a requested local model can race the normal delayed preparation.
+// Both paths use the same guarded cache, including on simultaneous requests.
+#[cfg(target_os = "linux")]
+fn prepare_ptt_recognition(c: &config::Config, rt: &tokio::runtime::Handle) {
+    if c.stt_provider != "gigaam" || c.deep_lock {
+        return;
+    }
+    let backend = c.stt_backend();
+    rt.spawn(async move {
+        if let Err(error) = stt::warm_local_at_startup(backend).await {
+            diag!("PTT speech preparation skipped: {error}");
+        }
+    });
+}
+
 fn wants_llama(c: &config::Config) -> bool {
     c.ai_provider == "local"
         && !c.deep_lock
@@ -1016,6 +1031,11 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
         })
     };
 
+    // One notification for all holds made during the first managed load.
+    // Close it before optional updates and unrelated lifecycle work.
+    #[cfg(target_os = "linux")]
+    let (boot_tx, boot_rx) = tokio::sync::watch::channel(false);
+
     // ===== Local-AI boot + watchdog (E10.5, hardened 2026-06-13) =====
     // The local servers ARE the user's AI/STT brain. Previously boot did a
     // fire-and-forget `ensure_servers` launch: if llama-server crashed on spawn
@@ -1178,6 +1198,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                                     });
                                 }
                             }
+                            #[cfg(target_os = "linux")]
+                            if serving.is_some() {
+                                boot_tx.send_replace(true);
+                            }
                             if !started.is_empty() {
                                 state_w
                                     .lock()
@@ -1191,6 +1215,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+            #[cfg(target_os = "linux")]
+            drop(boot_tx);
             // Strata as the local engine: start it once at boot. It needs the
             // whole GPU, so it runs only while the saved local URL is its own.
             {
@@ -2598,6 +2624,34 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     }
     let ptt_state: Rc<RefCell<Option<PttRec>>> = Rc::new(RefCell::new(None));
 
+    // A recorder started on a worker may deliver its first PCM after release
+    // or after a new hold. Only the exact active press owns the indicator.
+    #[cfg(target_os = "linux")]
+    fn recording_indicator(
+        ui: slint::Weak<OverlayBarWindow>,
+        active: Rc<RefCell<Option<PttRec>>>,
+        id: Arc<AtomicBool>,
+    ) -> tokio::sync::oneshot::Sender<()> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _task = slint::spawn_local(async move {
+            if rx.await.is_err() || id.load(Ordering::Acquire) {
+                return;
+            }
+            let mic = active
+                .borrow()
+                .as_ref()
+                .and_then(|rec| Arc::ptr_eq(&rec.stop, &id).then_some(rec.is_mic));
+            if let (Some(mic), Some(bar)) = (mic, ui.upgrade()) {
+                if mic {
+                    bar.set_mic_recording(true);
+                } else {
+                    bar.set_sys_recording(true);
+                }
+            }
+        });
+        tx
+    }
+
     // Only next_event() fills this queue. Drain it once after processing the
     // whole socket batch, so a compositor reload can still cancel a queued
     // press before recording starts. No separate wake-up or extra key delay.
@@ -3047,6 +3101,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 is_mic: true,
                 stop: stop.clone(),
             });
+            #[cfg(target_os = "linux")]
+            let ready = recording_indicator(weak.clone(), ptt_state.clone(), stop.clone());
+            #[cfg(not(target_os = "linux"))]
             if let Some(o) = weak.upgrade() {
                 o.set_mic_recording(true);
             }
@@ -3060,6 +3117,19 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let pcm = session
                     .record(stop, move |signal| {
                         let _mic = mic_guard;
+                        #[cfg(target_os = "linux")]
+                        {
+                            audio::record_source_with_ready(
+                                audio::AudioSource::Mic,
+                                mic_dev,
+                                sys_dev,
+                                signal,
+                                || {
+                                    let _ = ready.send(());
+                                },
+                            )
+                        }
+                        #[cfg(not(target_os = "linux"))]
                         audio::record_source_until_stop(
                             audio::AudioSource::Mic,
                             mic_dev,
@@ -3070,6 +3140,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                     .await;
                 let _ = tx.send((audio::AudioSource::Mic, id, session, pcm));
             });
+            #[cfg(target_os = "linux")]
+            prepare_ptt_recognition(&cfg_p.read(), &record_rt);
             eprintln!("[overlay-host] PTT mic — recording (hold)…");
         });
     }
@@ -3114,6 +3186,9 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 is_mic: false,
                 stop: stop.clone(),
             });
+            #[cfg(target_os = "linux")]
+            let ready = recording_indicator(weak.clone(), ptt_state.clone(), stop.clone());
+            #[cfg(not(target_os = "linux"))]
             if let Some(o) = weak.upgrade() {
                 o.set_sys_recording(true);
             }
@@ -3127,21 +3202,44 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 let pcm = session
                     .record(stop, move |signal| match input {
                         SystemAudioInput::Session(collector) => {
+                            #[cfg(target_os = "linux")]
+                            let mut ready = Some(ready);
                             while !signal.load(Ordering::Acquire) {
+                                #[cfg(target_os = "linux")]
+                                if let Some(notify) = ready.take_if(|_| collector.has_samples()) {
+                                    let _ = notify.send(());
+                                }
                                 std::thread::sleep(Duration::from_millis(20));
                             }
                             Ok(collector.finish().unwrap_or_default())
                         }
-                        SystemAudioInput::Standalone(_guard) => audio::record_source_until_stop(
-                            audio::AudioSource::System,
-                            mic_dev,
-                            sys_dev,
-                            signal,
-                        ),
+                        SystemAudioInput::Standalone(_guard) => {
+                            #[cfg(target_os = "linux")]
+                            {
+                                audio::record_source_with_ready(
+                                    audio::AudioSource::System,
+                                    mic_dev,
+                                    sys_dev,
+                                    signal,
+                                    || {
+                                        let _ = ready.send(());
+                                    },
+                                )
+                            }
+                            #[cfg(not(target_os = "linux"))]
+                            audio::record_source_until_stop(
+                                audio::AudioSource::System,
+                                mic_dev,
+                                sys_dev,
+                                signal,
+                            )
+                        }
                     })
                     .await;
                 let _ = tx.send((audio::AudioSource::System, id, session, pcm));
             });
+            #[cfg(target_os = "linux")]
+            prepare_ptt_recognition(&cfg_p.read(), &record_rt);
         });
     }
     {
@@ -3235,6 +3333,8 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
                 }
                 fire_ptt_ask(
                     (session, source, pcm),
+                    #[cfg(target_os = "linux")]
+                    boot_rx.clone(),
                     &bridge_p,
                     &events_p,
                     &cfg_p,
@@ -5266,6 +5366,54 @@ mod mic_guard_tests {
             c.ai_local_ownership = super::config::LocalServerOwnership::External;
             assert!(!super::wants_llama(&c) && !super::wants_strata(&c));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn only_unlocked_gigaam_prepares_speech_on_press() {
+        // The runtime is never driven. Count queued jobs without touching a model.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for (provider, deep_lock, expected) in [
+            ("cloud", false, 0),
+            ("whisper", false, 0),
+            ("gigaam", true, 0),
+            ("gigaam", false, 1),
+        ] {
+            let cfg = super::config::Config {
+                stt_provider: provider.into(),
+                deep_lock,
+                ..Default::default()
+            };
+            super::prepare_ptt_recognition(&cfg, rt.handle());
+            assert_eq!(rt.metrics().num_alive_tasks(), expected, "{provider}");
+        }
+    }
+
+    #[test]
+    fn pending_managed_selection_distinguishes_route_changes_from_unrelated_edits() {
+        use super::config::{Config, LocalServerOwnership};
+        let before = Config {
+            ai_provider: "local".into(),
+            ai_local_model: "voice.gguf".into(),
+            ai_local_base_url: "http://127.0.0.1:8080/v1".into(),
+            ai_local_ownership: LocalServerOwnership::Auto,
+            ..Default::default()
+        };
+        let mut current = before.clone();
+        current.ui_language = "en".into();
+        assert!(super::wants_llama(&current));
+        assert!(super::same_model_selection(&current, &before));
+        current.ai_local_base_url = "http://localhost:8080/v1".into();
+        assert!(!super::same_model_selection(&current, &before));
+        current.ai_local_base_url = before.ai_local_base_url.clone();
+        current.ai_local_ownership = LocalServerOwnership::External;
+        assert!(!super::same_model_selection(&current, &before));
+        assert!(!super::wants_llama(&current));
+        current = before.clone();
+        current.ai_local_custom_gguf = "other.gguf".into();
+        assert!(!super::same_model_selection(&current, &before));
     }
 
     #[test]

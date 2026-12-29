@@ -498,23 +498,37 @@ fn record(
     sys: Option<String>,
     stop: Arc<AtomicBool>,
     duration: Duration,
+    ready: impl FnOnce(),
 ) -> Result<Vec<i16>> {
     if stop.load(Ordering::Acquire) || duration.is_zero() {
         return Ok(Vec::new());
     }
     let selected = if source == AudioSource::Mic { mic } else { sys };
-    let (_, route) = resolve(source, selected.as_deref())?;
+    let route = if source == AudioSource::Mic
+        && selected
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+    {
+        // Ask the server to resolve its default atomically when the stream opens.
+        "@DEFAULT_SOURCE@".to_owned()
+    } else {
+        resolve(source, selected.as_deref())?.1
+    };
     if stop.load(Ordering::Acquire) {
         return Ok(Vec::new());
     }
     let mut capture = Capture::open(route)?;
     let start = Instant::now();
     let mut recording_started = None;
+    let mut ready = Some(ready);
     let mut samples = Vec::new();
     while !stop.load(Ordering::Acquire) {
         capture.read(&mut samples)?;
         if !samples.is_empty() && recording_started.is_none() {
             recording_started = Some(Instant::now());
+            if let Some(notify) = ready.take() {
+                notify();
+            }
         }
         if let Some(active) = recording_started {
             if active.elapsed() >= duration.min(MAX_RECORDING) {
@@ -534,8 +548,20 @@ pub fn record_source_until_stop(
     sys: Option<String>,
     stop: Arc<AtomicBool>,
 ) -> Result<Vec<i16>> {
-    record(source, mic, sys, stop, MAX_RECORDING)
+    record(source, mic, sys, stop, MAX_RECORDING, || {})
 }
+
+/// Only notify once a real sample from the requested source is buffered.
+pub fn record_source_with_ready(
+    source: AudioSource,
+    mic: Option<String>,
+    sys: Option<String>,
+    stop: Arc<AtomicBool>,
+    ready: impl FnOnce(),
+) -> Result<Vec<i16>> {
+    record(source, mic, sys, stop, MAX_RECORDING, ready)
+}
+
 pub fn record_sys_blocking(duration_ms: u64, device: Option<String>) -> Result<Vec<i16>> {
     record(
         AudioSource::System,
@@ -543,6 +569,7 @@ pub fn record_sys_blocking(duration_ms: u64, device: Option<String>) -> Result<V
         device,
         Arc::new(AtomicBool::new(false)),
         Duration::from_millis(duration_ms),
+        || {},
     )
 }
 pub fn record_mic_blocking(duration_ms: u64, device: Option<String>) -> Result<Vec<i16>> {
@@ -552,6 +579,7 @@ pub fn record_mic_blocking(duration_ms: u64, device: Option<String>) -> Result<V
         None,
         Arc::new(AtomicBool::new(false)),
         Duration::from_millis(duration_ms),
+        || {},
     )
 }
 #[must_use]

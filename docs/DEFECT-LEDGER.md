@@ -8,7 +8,7 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Linux voice startup, 2026-12-29
 
-### D-250 First hold reaches managed llama during its cold start   Severity: **P1**   Status: Reproduced
+### D-250 First hold reaches managed llama during its cold start   Severity: **P1**   Status: Candidate
 
 On Linux 49e2028d using the managed 12B QAT model, GigaAM correctly
 transcribed the first arithmetic question at 3.303 s. The answer tile
@@ -18,7 +18,11 @@ remained in the failed state until exit. Keep speech capture and
 transcription usable while the app starts the local model. A cancelled
 request or a changed route must not be sent later.
 
-### D-249 Both Linux hold controls indicate recording before the device opens   Severity: **P1**   Status: Reproduced
+The candidate in #420 keeps capture and recognition available during
+startup. Two cold requests with a managed model received correct answers.
+Closing the tile or changing the selected route produced no submission.
+
+### D-249 Both Linux hold controls indicate recording before the device opens   Severity: **P1**   Status: Candidate
 
 On d01f3e51 the microphone press marks the input as recording before
 the device has opened. A 3 ms lead-in lost the first 12 ms of speech.
@@ -35,6 +39,9 @@ in an active meeting with a working microphone and an absent pinned
 output. Attaching a collector does not prove it has received system
 audio. Check for samples from the same meeting and repeat with a
 working output. A microphone chunk must never satisfy this check.
+
+The candidate in #420 waits for the first samples from the selected
+source. A completed hold or a different meeting cannot acknowledge it.
 
 ### D-248 Native Russian Linux bar clips the right edge of Quit after an answer   Severity: P3   Status: Reproduced
 
