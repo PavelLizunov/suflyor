@@ -2,32 +2,17 @@
 //! channel. The normal transcript consumer is the only possible claimant.
 use super::*;
 use overlay_backend::{config::Config, local_ai};
-use tokio::sync::watch;
 
-pub(crate) struct Proposal {
-    commit: watch::Receiver<Option<u64>>,
-    prepared: ai::PreparedLiveRequest,
-}
-
-impl Proposal {
-    fn revoked(&self) -> bool {
-        self.prepared.expired()
-            || self.commit.has_changed().is_err() && self.commit.borrow().is_none()
-    }
-
-    pub(super) fn take(
-        state: &mut SlintRuntime,
-        source: AudioSource,
-        segment: u64,
-    ) -> Option<ai::PreparedLiveRequest> {
-        // Even an intervening mic transcript invalidates the context snapshot.
-        let p = state.pending_preview.take()?;
-        if source == AudioSource::System && *p.commit.borrow() == Some(segment) {
-            Some(p.prepared)
-        } else {
-            None
-        }
-    }
+pub(super) fn take(
+    state: &mut SlintRuntime,
+    source: AudioSource,
+    segment: u64,
+) -> Option<ai::PreparedLiveRequest> {
+    // Even an intervening mic transcript invalidates the context snapshot.
+    state
+        .pending_preview
+        .take()
+        .filter(|p| source == AudioSource::System && p.segment() == Some(segment))
 }
 
 pub(super) fn allowed(c: &Config) -> bool {
@@ -72,7 +57,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
             if !s.accepts_request(generation) || !s.accepts_audio(source) {
                 return;
             }
-            s.pending_preview.take_if(|p| p.revoked());
+            s.pending_preview.take_if(|p| p.expired());
             if s.pending_preview.is_some() || s.active_semantic().is_some() {
                 return;
             }
@@ -111,7 +96,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         {
             return;
         }
-        s.pending_preview = Some(Proposal { commit, prepared });
+        s.pending_preview = Some(prepared);
     })
 }
 

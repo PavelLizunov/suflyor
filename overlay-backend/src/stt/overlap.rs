@@ -98,7 +98,7 @@ impl Plan {
             let open = incomplete_tail(&text);
             incomplete.store(open, Ordering::Release);
             // Context lookup or a busy answer model must not delay the transcript.
-            if tx.send(text.clone()).is_ok() && !open && !commit.has_changed().unwrap_or(true) {
+            if tx.send(text.clone()).is_ok() && !open && matches!(commit.has_changed(), Ok(false)) {
                 if let Some(offer) = offer {
                     offer(Preview { text, commit });
                 }
@@ -184,6 +184,7 @@ struct Early {
 pub(super) struct Work {
     early: Option<Early>,
     attempts: u8,
+    open_clause: bool,
 }
 
 impl Work {
@@ -191,20 +192,22 @@ impl Work {
         self.early = None;
     }
 
-    pub(super) fn extend(&mut self, chunk: &AudioChunk) {
-        if self.early.is_some() && chunk.pcm_i16.iter().any(|&s| s != 0) {
+    pub(super) fn extend(&mut self, samples: &[i16], quiet_ms: u64) {
+        // A soft onset can break digital silence a block before it crosses
+        // the VAD threshold. Revoke the prediction immediately, but retain the
+        // evidence of an open clause until real voice resumes or we time out.
+        if quiet_ms == 0 {
+            self.open_clause = false;
+        } else if let Some(e) = &self.early {
+            self.open_clause |= e.incomplete.load(Ordering::Acquire);
+        }
+        if self.early.is_some() && samples.iter().any(|&s| s != 0) {
             self.cancel();
         }
     }
 
-    pub(super) fn wait_for_continuation(&self, quiet_ms: u64, audio: &[i16]) -> bool {
-        (VAD_HANG_MS..2000).contains(&quiet_ms)
-            && self.early.as_ref().is_some_and(|e| {
-                e.incomplete.load(Ordering::Acquire)
-                    && audio
-                        .strip_prefix(e.predicted.as_slice())
-                        .is_some_and(|extra| extra.iter().all(|&s| s == 0))
-            })
+    pub(super) fn wait_for_continuation(&self, quiet_ms: u64) -> bool {
+        self.open_clause && (VAD_HANG_MS..2000).contains(&quiet_ms)
     }
 
     async fn confirmed(self, audio: &[i16], metadata: TranscriptMetadata) -> Option<String> {
@@ -290,6 +293,7 @@ mod tests {
             Work {
                 early: Some(early),
                 attempts: 1,
+                open_clause: false,
             },
             tx,
             decision,
@@ -307,20 +311,27 @@ mod tests {
     }
 
     #[test]
-    fn only_extend_an_open_clause_for_a_bounded_time() {
-        let (work, _, _) = pending();
-        let pcm = [52, -12, 0, 0, 0];
-        assert!(!work.wait_for_continuation(800, &pcm));
-        work.early
-            .as_ref()
-            .unwrap()
-            .incomplete
-            .store(true, Ordering::Release);
-        assert!(work.wait_for_continuation(800, &pcm[..4]));
-        assert!(work.wait_for_continuation(1600, &pcm));
-        assert!(!work.wait_for_continuation(2000, &pcm));
-        assert!(!work.wait_for_continuation(800, &pcm[..3]));
-        assert!(!work.wait_for_continuation(800, &[52, -12, 0, 0, -1]));
+    fn quiet_onset_revokes_prediction_without_splitting_the_open_clause() {
+        for onset_ms in [600, 800, 1200, 1600, 1800] {
+            let (mut work, sender, decision) = pending();
+            assert!(!work.wait_for_continuation(800));
+            work.early
+                .as_ref()
+                .unwrap()
+                .incomplete
+                .store(true, Ordering::Release);
+            for ms in (400..onset_ms).step_by(200) {
+                work.extend(&[0, 0], ms);
+                assert_eq!(work.wait_for_continuation(ms), ms >= VAD_HANG_MS);
+            }
+            work.extend(&[0, 1], onset_ms);
+            assert!(sender.is_closed());
+            assert!(decision.borrow().is_none());
+            assert!(work.wait_for_continuation(onset_ms.max(VAD_HANG_MS)));
+            assert!(!work.wait_for_continuation(2000));
+            work.extend(&[200, 20], 0);
+            assert!(!work.wait_for_continuation(800));
+        }
     }
 
     #[tokio::test]
@@ -359,11 +370,11 @@ mod tests {
                 pcm_i16: vec![0, 0],
                 timestamp_ms: 800,
             };
-            work.extend(&chunk);
+            work.extend(&chunk.pcm_i16, 800);
             assert!(!tx.is_closed());
             if more {
                 chunk.pcm_i16[1] = -1;
-                work.extend(&chunk);
+                work.extend(&chunk.pcm_i16, 800);
             } else {
                 drop(work);
             }
@@ -371,5 +382,82 @@ mod tests {
             assert!(decision.borrow().is_none());
             assert!(tx.send("late answer".into()).is_err());
         }
+    }
+    /// Exercise the actual ORT session. The QA runner supplies a public model
+    /// directory and a synthetic 16 kHz mono question, never user recordings.
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[tokio::test]
+    #[ignore = "requires SUFLYOR_TEST_GIGAAM and SUFLYOR_TEST_QUESTION"]
+    async fn real_decode_yields_to_an_interruption_and_the_next_question() {
+        use std::time::{Duration, Instant};
+        use tokio::sync::Semaphore;
+        let model = shared_gigaam_model(&std::env::var("SUFLYOR_TEST_GIGAAM").unwrap()).unwrap();
+        let mut wav =
+            hound::WavReader::open(std::env::var("SUFLYOR_TEST_QUESTION").unwrap()).unwrap();
+        assert_eq!(wav.spec().sample_rate, TARGET_SAMPLE_RATE);
+        assert_eq!(wav.spec().channels, 1);
+        let mut audio: Vec<_> = wav.samples::<i16>().map(|v| v.unwrap()).collect();
+        audio.extend_from_slice(&[0; 3200]);
+        let mut utterance = Utterance {
+            samples: audio.clone(),
+            had_voice: true,
+            silent_run_ms: 200,
+            ..Default::default()
+        };
+        audio.extend_from_slice(&[0; 9600]);
+        let reference = gigaam_transcribe(&model, &audio).unwrap();
+        assert!(!reference.is_empty());
+        let (offered, mut previews) = mpsc::unbounded_channel();
+        let plan = Plan {
+            enabled: true,
+            offer: Some(Arc::new(move |p| {
+                offered.send(p).unwrap();
+            })),
+            last_cost_ms: Arc::default(),
+        };
+        let slots = Arc::new(Semaphore::new(1));
+        let busy = slots.clone().try_acquire_owned().unwrap();
+        let start = |utt: &mut Utterance| plan.try_begin(utt, &model, &slots, &[0; 3200]);
+        start(&mut utterance);
+        assert!(utterance.work.early.is_none());
+        drop(busy);
+        plan.last_cost_ms.store(501, Ordering::Relaxed);
+        start(&mut utterance);
+        assert!(utterance.work.early.is_none());
+        plan.last_cost_ms.store(0, Ordering::Relaxed);
+        start(&mut utterance);
+        let began = Instant::now();
+        while model.try_lock().is_ok() {
+            assert!(began.elapsed() < Duration::from_secs(3));
+            tokio::task::yield_now().await;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        assert_eq!(slots.available_permits(), 0);
+        let cancelled_at = Instant::now();
+        utterance.work.extend(&[0, 1], 400);
+        let available = tokio::time::timeout(Duration::from_secs(2), slots.acquire())
+            .await
+            .unwrap()
+            .unwrap();
+        eprintln!(
+            "ORT slot released in {:?} after cancelling",
+            cancelled_at.elapsed()
+        );
+        drop(available);
+        assert!(previews.try_recv().is_err());
+        start(&mut utterance);
+        let mut next = tokio::time::timeout(Duration::from_secs(3), previews.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(next.commit.borrow().is_none());
+        assert_eq!(reference, next.text);
+        assert_eq!(
+            utterance.work.confirmed(&audio, metadata()).await,
+            Some(reference)
+        );
+        next.commit.changed().await.unwrap();
+        assert_eq!(*next.commit.borrow(), Some(42));
+        assert_eq!(slots.available_permits(), 1);
     }
 }

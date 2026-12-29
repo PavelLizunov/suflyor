@@ -689,16 +689,14 @@ pub fn spawn_live(
                 utterance_flush_decision(dur_sec, utt.silent_run_ms, utt.had_voice, cap_sec);
             if plan.active() && chunk.source == AudioSource::System {
                 if let Some(model) = &gigaam {
-                    utt.work.extend(&chunk);
+                    utt.work.extend(&chunk.pcm_i16, utt.silent_run_ms);
                     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
                     if !mic_active && !should_flush {
                         plan.try_begin(utt, model, &slots, &chunk.pcm_i16);
                     }
                     if should_flush
                         && !forced_by_size
-                        && utt
-                            .work
-                            .wait_for_continuation(utt.silent_run_ms, &utt.samples)
+                        && utt.work.wait_for_continuation(utt.silent_run_ms)
                     {
                         log::debug!(
                             "STT waiting for continuation after {} ms",

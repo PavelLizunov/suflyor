@@ -9,6 +9,7 @@ use tokio::sync::{oneshot, watch};
 pub struct PreparedLiveRequest {
     endpoint: AiEndpoint,
     body: Value,
+    decision: watch::Receiver<Option<u64>>,
     activate: oneshot::Sender<mpsc::Sender<AiEvent>>,
 }
 
@@ -33,6 +34,17 @@ fn request(endpoint: &AiEndpoint, messages: &[ChatMessage], limit: u32) -> Optio
 impl PreparedLiveRequest {
     pub fn expired(&self) -> bool {
         self.activate.is_closed()
+            || (self.decision.has_changed().is_err() && self.segment().is_none())
+    }
+
+    pub fn segment(&self) -> Option<u64> {
+        *self.decision.borrow()
+    }
+
+    fn matches(&self, endpoint: &AiEndpoint, messages: &[ChatMessage], limit: u32) -> bool {
+        self.segment().is_some()
+            && self.endpoint == *endpoint
+            && request(endpoint, messages, limit).is_some_and(|body| self.body == body)
     }
 
     /// Compare the complete serialized input, including sampler policy, context,
@@ -43,10 +55,7 @@ impl PreparedLiveRequest {
         messages: &[ChatMessage],
         limit: u32,
     ) -> Option<mpsc::Receiver<AiEvent>> {
-        if self.endpoint != *endpoint
-            || !eligible(endpoint)
-            || self.body != request(endpoint, messages, limit)?
-        {
+        if !eligible(endpoint) || !self.matches(endpoint, messages, limit) {
             return None;
         }
         let (tx, rx) = mpsc::channel(64);
@@ -57,15 +66,20 @@ impl PreparedLiveRequest {
 
 // Verify the actual listener *after* connect but before reqwest sends any
 // request bytes. Never use configured proxies, remote addresses or redirects.
-fn client(server: LiveLlama) -> Option<reqwest::Client> {
-    let check = tower::ServiceBuilder::new().and_then(move |socket| async move {
-        if tokio::task::spawn_blocking(move || server.current())
-            .await
-            .unwrap_or(false)
-        {
-            Ok(socket)
-        } else {
-            Err(tower::BoxError::from("local model unavailable"))
+fn client(
+    owns_listener: impl Fn() -> bool + Send + Sync + Clone + 'static,
+) -> Option<reqwest::Client> {
+    let check = tower::ServiceBuilder::new().and_then(move |socket| {
+        let owns_listener = owns_listener.clone();
+        async move {
+            if tokio::task::spawn_blocking(owns_listener)
+                .await
+                .unwrap_or(false)
+            {
+                Ok(socket)
+            } else {
+                Err(tower::BoxError::from("local model unavailable"))
+            }
         }
     });
     reqwest::Client::builder()
@@ -101,7 +115,7 @@ pub fn try_preview(
     let server = LiveLlama::recorded()?;
     let (permit, preempted) = crate::ai::queue::try_preview()?;
     let body = request(&endpoint, &messages, limit)?;
-    let http = client(server)?
+    let http = client(move || server.current())?
         .post(format!("{LLAMA_BASE_URL}/chat/completions"))
         .timeout(Duration::from_secs(120))
         .json(&body);
@@ -109,6 +123,7 @@ pub fn try_preview(
     let offer = PreparedLiveRequest {
         endpoint: endpoint.clone(),
         body,
+        decision: decision.clone(),
         activate,
     };
     tokio::spawn(async move {
@@ -186,4 +201,164 @@ pub fn try_preview(
         }
     });
     Some(offer)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+    use super::*;
+    use crate::ai::MessageContent;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    fn endpoint() -> AiEndpoint {
+        AiEndpoint {
+            protocol: AiProtocol::OpenAiCompatible,
+            base_url: LLAMA_BASE_URL.into(),
+            bearer: String::new(),
+            model: "test".into(),
+            is_local: true,
+            reasoning_effort: None,
+            local_policy: None,
+        }
+    }
+
+    fn input(context: &str, text: &str) -> Vec<ChatMessage> {
+        [("system", context), ("user", text)]
+            .into_iter()
+            .map(|(role, text)| ChatMessage {
+                role: role.into(),
+                content: MessageContent::Text(text.into()),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn local_or_unmetered_does_not_establish_ownership() {
+        let mut ep = endpoint();
+        for url in [
+            "http://127.0.0.1:9999/v1",
+            "https://example.invalid/v1",
+            "http://localhost:8080/v1",
+        ] {
+            ep.base_url = url.into();
+            assert!(!eligible(&ep));
+        }
+        ep = endpoint();
+        ep.protocol = AiProtocol::SubscriptionAnswers;
+        assert!(ep.is_cost_free());
+        assert!(!eligible(&ep));
+        ep = endpoint();
+        ep.bearer = "unused".into();
+        assert!(!eligible(&ep));
+        ep = endpoint();
+        ep.is_local = false;
+        assert!(!eligible(&ep));
+    }
+
+    #[test]
+    fn exact_input_alone_cannot_activate_and_changes_invalidate_confirmation() {
+        let (claim, decision) = watch::channel(None);
+        let (activate, mut rx) = oneshot::channel();
+        let original = input("English", "Can I leave it open?");
+        let prepared = PreparedLiveRequest {
+            endpoint: endpoint(),
+            body: request(&endpoint(), &original, 256).unwrap(),
+            decision,
+            activate,
+        };
+        assert!(!prepared.matches(&endpoint(), &original, 256));
+        assert!(rx.try_recv().is_err());
+        claim.send_replace(Some(8));
+        drop(claim);
+        assert!(!prepared.expired());
+        assert_eq!(prepared.segment(), Some(8));
+        assert!(prepared.matches(&endpoint(), &original, 256));
+        assert!(!prepared.matches(&endpoint(), &original, 128));
+        for other in [
+            input("English", "I cannot leave it open"),
+            input("Russian", "Can I leave it open?"),
+        ] {
+            assert!(!prepared.matches(&endpoint(), &other, 256));
+        }
+        let mut model = endpoint();
+        model.model = "new".into();
+        assert!(!prepared.matches(&model, &original, 256));
+        drop(prepared);
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Closed)
+        ));
+    }
+
+    #[tokio::test]
+    async fn closed_or_confirmed_watch_is_not_ambiguous() {
+        let (claim, decision) = watch::channel(None);
+        drop(claim);
+        tokio::time::timeout(Duration::from_secs(1), revoked(decision))
+            .await
+            .unwrap();
+        let (claim, decision) = watch::channel(None);
+        claim.send_replace(Some(42));
+        drop(claim);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), revoked(decision))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_ownership_check_writes_no_request_bytes() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let listener = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            stream.read(&mut [0u8; 512]).unwrap()
+        });
+        let result = client(|| false)
+            .unwrap()
+            .post(format!("http://{addr}/"))
+            .timeout(Duration::from_secs(3))
+            .body("test")
+            .send()
+            .await;
+        assert!(result.is_err());
+        assert_eq!(listener.join().unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn local_redirect_cannot_forward_unconfirmed_speech() {
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = socket.local_addr().unwrap();
+        let other = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = other.local_addr().unwrap();
+        let listener = std::thread::spawn(move || {
+            let (mut stream, _) = socket.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request).unwrap();
+            write!(stream,"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let result = client(|| true)
+            .unwrap()
+            .post(format!("http://{addr}/"))
+            .timeout(Duration::from_secs(3))
+            .body("test")
+            .send()
+            .await
+            .unwrap();
+        listener.join().unwrap();
+        assert_eq!(result.status(), 307);
+        other.set_nonblocking(true).unwrap();
+        assert_eq!(
+            other.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
 }

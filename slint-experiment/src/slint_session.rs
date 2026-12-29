@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub(crate) mod draft;
+mod draft;
 
 const SESSION_SYSTEM_COLLECTOR_MAX_SAMPLES: usize = audio::TARGET_SAMPLE_RATE as usize * 30;
 const AUTO_TILE_MAX_TOKENS: u32 = 4096;
@@ -1127,7 +1127,7 @@ async fn transcript_forwarder(
             if s.session_gen != session_gen {
                 break;
             }
-            let proposal = draft::Proposal::take(&mut s, line.source, segment_id);
+            let proposal = draft::take(&mut s, line.source, segment_id);
             if !s.accepts_audio(line.source) {
                 continue;
             }
