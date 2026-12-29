@@ -25,7 +25,6 @@ const GIGAAM_UNSUPPORTED: &str = "local GigaAM STT is not supported on this plat
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod gigaam_v4;
 pub mod overlap;
-mod silent_tail;
 
 /// Isolate the transcribe-rs dependency on supported desktop platforms.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -118,6 +117,20 @@ mod gigaam_shim {
 
     impl Model {
         /// One transcription. `samples` is f32 mono 16 kHz in [-1, 1].
+        pub(super) fn cancellable(
+            &mut self,
+            samples: &[f32],
+            options: &ort::session::RunOptions,
+        ) -> anyhow::Result<String> {
+            match self {
+                Self::V3(model) => model
+                    .transcribe_with_run_options(samples, Some(options))
+                    .map(|r| r.text)
+                    .map_err(|e| anyhow::anyhow!("GigaAM transcribe: {e}")),
+                Self::V4(model) => model.recognize(samples, Some(options)),
+            }
+        }
+
         pub(super) fn transcribe_f32(&mut self, samples: &[f32]) -> anyhow::Result<String> {
             match self {
                 Self::V3(model) => model
@@ -596,6 +609,7 @@ pub fn spawn_live(
             // Drain remaining input so the upstream recorder can finish
             // teeing the capture tail, without restarting stopped-session STT.
             if tx.is_closed() {
+                buffers.clear();
                 continue;
             }
             // Health: bump audio-frame timestamp. Chunks arrive every ~200ms
@@ -623,8 +637,16 @@ pub fn spawn_live(
                     chunk.source
                 );
             }
-            let utt = buffers.entry(chunk.source).or_default();
             let rms = rms_i16(&chunk.pcm_i16);
+            if plan.active() && chunk.source == AudioSource::Mic && rms >= VAD_RMS_THRESHOLD {
+                // Never make the microphone wait behind work on a possible pause.
+                if let Some(system) = buffers.get_mut(&AudioSource::System) {
+                    system.work.cancel();
+                }
+            }
+            let mic_active =
+                plan.active() && buffers.get(&AudioSource::Mic).is_some_and(|m| m.had_voice);
+            let utt = buffers.entry(chunk.source).or_default();
             // Every ~5s log the max RMS we saw — helps diagnose silent/missing capture.
             let entry = max_rms_log.entry(chunk.source).or_insert((0.0, 0));
             if rms > entry.0 {
@@ -665,16 +687,23 @@ pub fn spawn_live(
             let cap_sec = utterance_cap_sec(chunk.source);
             let (mut should_flush, forced_by_size) =
                 utterance_flush_decision(dur_sec, utt.silent_run_ms, utt.had_voice, cap_sec);
-            if chunk.source == AudioSource::System {
+            if plan.active() && chunk.source == AudioSource::System {
                 if let Some(model) = &gigaam {
-                    plan.observe(utt, model, &slots, should_flush, &chunk.pcm_i16);
+                    utt.work.extend(&chunk);
+                    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                    if !mic_active && !should_flush {
+                        plan.try_begin(utt, model, &slots, &chunk.pcm_i16);
+                    }
                     if should_flush
                         && !forced_by_size
                         && utt
                             .work
                             .wait_for_continuation(utt.silent_run_ms, &utt.samples)
                     {
-                        log::info!("live-bench holding open clause at {} ms", utt.silent_run_ms);
+                        log::debug!(
+                            "STT waiting for continuation after {} ms",
+                            utt.silent_run_ms
+                        );
                         should_flush = false;
                     }
                 }
@@ -759,8 +788,9 @@ pub fn spawn_live(
                             sample_count,
                             dur_sec
                         );
+                        #[cfg(feature = "setup-ui-test")]
                         log::info!(
-                            "live-bench flush segment={} speech_end={} flush={}",
+                            "STT boundary segment={} speech_end={} flush={}",
                             metadata.segment_id,
                             metadata.speech_end_ts_ms,
                             chunk.timestamp_ms
@@ -1266,11 +1296,15 @@ async fn finish_transcript(
     }
 }
 
+fn float_samples(pcm: &[i16]) -> Vec<f32> {
+    pcm.iter().map(|&s| f32::from(s) / 32768.0).collect()
+}
+
 /// Run one in-process GigaAM transcription (called on a blocking thread).
 /// Converts i16 PCM (16 kHz mono) to f32 in [-1, 1] then runs the shared model
 /// under its mutex. GigaAM is Russian-specialised and takes no prompt.
 fn gigaam_transcribe(model: &Arc<Mutex<gigaam_shim::Model>>, pcm: &[i16]) -> Result<String> {
-    let f32s: Vec<f32> = pcm.iter().map(|&s| f32::from(s) / 32768.0).collect();
+    let f32s = float_samples(pcm);
     // Recover from a poisoned mutex instead of erroring out: a single ORT
     // panic on one utterance must not brick STT for the rest of the session
     // (the model's internal state is re-entrant per transcribe call).

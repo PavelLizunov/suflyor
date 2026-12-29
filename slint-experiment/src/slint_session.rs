@@ -136,6 +136,7 @@ async fn stream_auto_tile_answer(
         {
             return Ok((String::new(), "cancelled".into()));
         }
+        let from_preview = ask.prepared.is_some();
         let rx = if let Some(rx) = ask.prepared.take() {
             rx
         } else if ai::tools::web_enabled() {
@@ -154,13 +155,7 @@ async fn stream_auto_tile_answer(
             )
         };
         let mut answer = String::new();
-        let mut repaint = AUTO_TILE_STREAM_PUSH;
-        if cfg!(feature = "ui-mcp")
-            && std::env::var("SUFLYOR_QA_LIVE_REDRAW").as_deref() == Ok("25")
-        {
-            repaint = Duration::from_millis(25);
-        }
-        let mut frames = backend_runtime::StreamFrames::new(rx, repaint);
+        let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
         let outcome = loop {
             if label.is_some_and(|label| !events.tile_request_open(label)) {
                 return Ok((String::new(), "cancelled".into()));
@@ -223,6 +218,11 @@ async fn stream_auto_tile_answer(
                 None => break Err("AI stream ended without an answer".to_string()),
             }
         };
+        // A revoked/failed local preparation isn't a real provider attempt.
+        // Fall through immediately without consuming a retry or its backoff.
+        if from_preview && answer.is_empty() {
+            continue;
+        }
         match outcome {
             Ok(reason) => return Ok((answer, reason)),
             Err(message) => {
@@ -774,7 +774,7 @@ fn start_session_inner(
                 language,
                 whisper_prompt,
                 health.clone(),
-                draft::make_offer(&rt, &cfg),
+                Some(draft::make_offer(&rt, &cfg)),
             );
             lock(&rt).capture = Some(capture_handle);
             stt_rx
@@ -1027,6 +1027,9 @@ fn forward_audio_chunks(
                 // A probe or push-to-talk hold is separate from continuous recognition.
                 collect_system_audio(&mut state, &chunk);
                 if !state.accepts_audio(chunk.source) {
+                    if chunk.source == AudioSource::System {
+                        state.pending_preview = None;
+                    }
                     continue;
                 }
                 if let Some(recorder) = recorder.as_ref() {
@@ -1118,19 +1121,20 @@ async fn transcript_forwarder(
             text: ev.text.clone(),
             timestamp_ms: ev.timestamp_ms,
         };
-        let legacy_detect = {
+        let (legacy_detect, proposal) = {
             let c = cfg.read();
             let mut s = lock(&rt);
             if s.session_gen != session_gen {
                 break;
             }
+            let proposal = draft::Proposal::take(&mut s, line.source, segment_id);
             if !s.accepts_audio(line.source) {
                 continue;
             }
             let detect = detector_allows(line.source, c.detector_skip_mic);
             s.update_semantic_mic_gate(c.detector_skip_mic);
             push_transcript_line(&mut s, line.clone());
-            if let Some(queue) = &s.semantic_session {
+            let legacy = if let Some(queue) = &s.semantic_session {
                 queue.submit(ev, detect);
                 false
             } else if let Some(auto) = &s.auto_semantic {
@@ -1149,7 +1153,8 @@ async fn transcript_forwarder(
                 }
             } else {
                 detect
-            }
+            };
+            (legacy, proposal)
         };
         // v0.22.0 — drive the background session-namer: first-shot once enough
         // transcript lands, then throttled re-gen as the topic grows (local-only;
@@ -1230,9 +1235,6 @@ async fn transcript_forwarder(
         // disable self-triggered tiles. The actual ask runs as a
         // tokio task so it doesn't block the forwarder loop.
         if legacy_detect {
-            let proposal = lock(&rt)
-                .pending_preview
-                .take_if(|p| p.confirms(line.source, segment_id));
             tokio::spawn(maybe_spawn_auto_tile(
                 events.clone(),
                 cfg.clone(),
@@ -1374,8 +1376,34 @@ fn live_result_allowed(s: &SlintRuntime, generation: u64, source: AudioSource, e
             .is_some_and(|session| session.is_current(epoch))
 }
 
+fn recent_for_auto(history: &std::collections::VecDeque<TranscriptLine>) -> Vec<String> {
+    backend_runtime::select_conversation_lines(history, 8)
+        .into_iter()
+        .map(|line| {
+            let source = match line.source {
+                AudioSource::System => "СОБЕСЕДНИК",
+                AudioSource::Mic => "ПОЛЬЗОВАТЕЛЬ",
+            };
+            format!("[{source}] {}", line.text)
+        })
+        .collect()
+}
+
+fn auto_messages(system_prompt: String, prompt: String) -> Vec<ai::ChatMessage> {
+    vec![
+        ai::ChatMessage {
+            role: "system".into(),
+            content: ai::MessageContent::Text(system_prompt),
+        },
+        ai::ChatMessage {
+            role: "user".into(),
+            content: ai::MessageContent::Text(prompt),
+        },
+    ]
+}
+
 struct AutoInput {
-    proposal: Option<draft::Proposal>,
+    proposal: Option<ai::PreparedLiveRequest>,
     text: String,
     source: AudioSource,
     // Some only for a ready, already classified question.
@@ -1541,19 +1569,7 @@ async fn maybe_spawn_auto_tile(
     // ===== Prompt inputs + QA cache key =====
     // Collect every prompt-affecting input before lookup so a cached answer cannot
     // outlive transcript grounding, approved memory, coaching, or provider profile.
-    let recent_transcript: Vec<String> = {
-        let s = lock(&rt);
-        backend_runtime::select_conversation_lines(&s.transcript, 8)
-            .into_iter()
-            .map(|line| {
-                let source = match line.source {
-                    AudioSource::System => "СОБЕСЕДНИК",
-                    AudioSource::Mic => "ПОЛЬЗОВАТЕЛЬ",
-                };
-                format!("[{source}] {}", line.text)
-            })
-            .collect()
-    };
+    let recent_transcript = recent_for_auto(&lock(&rt).transcript);
     let live_coaching = cfg.read().live_coaching_tiles_enabled;
     let effective_context =
         overlay_backend::memory::context_for_meeting(&meeting_context, Some(text.as_str()));
@@ -1718,17 +1734,12 @@ async fn maybe_spawn_auto_tile(
     } else {
         ai::local_server::clear_hot_prompt();
     }
-    let prepared = proposal.and_then(|p| p.promote(&endpoint, &system_prompt, &prompt, fast));
-    let messages = vec![
-        ai::ChatMessage {
-            role: "system".into(),
-            content: ai::MessageContent::Text(system_prompt),
-        },
-        ai::ChatMessage {
-            role: "user".into(),
-            content: ai::MessageContent::Text(prompt),
-        },
-    ];
+    let messages = auto_messages(system_prompt, prompt);
+    let prepared = proposal.and_then(|p| {
+        (fast && draft::allowed(&cfg.read()))
+            .then(|| p.confirm(&endpoint, &messages, max_tokens))
+            .flatten()
+    });
     // Open the tile now and stream the answer into it: on a call the first
     // words must show in a second or two, not after the whole answer is
     // written (about 10 s for 500 tokens on a local model).

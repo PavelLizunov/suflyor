@@ -4220,6 +4220,7 @@ dependencies = [
  "tempfile",
  "tiny_http",
  "tokio",
+ "tower",
  "transcribe-rs",
  "url",
  "wasapi",

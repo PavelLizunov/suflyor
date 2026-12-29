@@ -1474,6 +1474,25 @@ fn pid_matches_owned_record(root: &Path, port: &str, pid: u32) -> bool {
         .is_some_and(|rec| rec.pid == pid && process_start_time_token(pid) == Some(rec.start_time))
 }
 
+/// Identity of one managed server launch, not just a configured URL.
+/// The connector revalidates the listener after connecting and before any
+/// unconfirmed text can be written. A restart invalidates the old identity.
+#[derive(Clone, Copy)]
+pub(crate) struct LiveLlama(OwnedProcessRecord);
+
+impl LiveLlama {
+    pub(crate) fn recorded() -> Option<Self> {
+        load_owned_process(&default_root(), LLAMA_PORT).map(Self)
+    }
+
+    pub(crate) fn current(self) -> bool {
+        let rec = self.0;
+        load_owned_process(&default_root(), LLAMA_PORT) == Some(rec)
+            && process_start_time_token(rec.pid) == Some(rec.start_time)
+            && pid_solely_owns_port(rec.pid, 8080)
+    }
+}
+
 /// True only when Suflyor has a confirmed live `llama-server` launch record
 /// (matching PID and process creation time) for `:8080`.
 #[must_use]
