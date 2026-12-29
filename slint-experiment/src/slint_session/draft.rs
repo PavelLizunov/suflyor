@@ -25,91 +25,75 @@ pub(super) fn allowed(c: &Config) -> bool {
         && local_ai::supports_live_preview(c)
 }
 
-// These profiles are compared only under the isolated QA build.
-const LEAD: &str = "- Первая строка — **ответ до 10 слов**. Если спрашивают «как», предложи одно действие с учётом условия. Если «сколько», сразу назови число и единицу. Учитывай последнюю поправку. Не повторяй вопрос.";
-const MULTIPLE: &str = "Если в последней реплике два самостоятельных вопроса, кратко ответь на оба в первой строке. При исправлении дай только уточнённый ответ.";
-const ONE_LINE: &str = "- Если достаточно короткого факта, числа или названия, на этом остановись. В других случаях добавь 2–3 коротких пункта по делу и последнюю строку «Термины: » с 2–3 терминами через запятую.";
-pub(super) fn lead(c: &Config) -> Option<&'static str> {
-    if !cfg!(feature = "ui-mcp") || !allowed(c) || !stt::overlap::enabled_for(&c.stt_backend()) {
-        return None;
-    }
-    match std::env::var("SUFLYOR_QA_LEAD").as_deref() {
-        Ok("limit") => Some("limit"),
-        Ok("pair") => Some("pair"),
-        Ok("compact") => Some("compact"),
-        Ok("single") => Some("single"),
-        Ok("several") => Some("several"),
-        _ => None,
-    }
-}
-
-pub(super) fn with_lead(system: String, lead: Option<&str>) -> String {
-    let Some(lead) = lead else { return system };
-    let old = backend_runtime::FAST_ANSWER_FORMAT;
-    let format = match lead {
-        "single" | "compact" => format!("Формат быстрого ответа:\n{LEAD}\n{ONE_LINE}"),
-        _ => old.replacen(old.lines().nth(1).unwrap_or_default(), LEAD, 1),
-    };
-    let system = system.replacen(old, &format, 1);
-    if lead == "several" {
-        format!("{system}\n{MULTIPLE}")
+pub(super) fn format(c: &Config) -> backend_runtime::FastAnswerFormat {
+    use backend_runtime::FastAnswerFormat;
+    if c.stt_provider == "gigaam" && stt::overlap::enabled_for(&c.stt_backend()) && allowed(c) {
+        FastAnswerFormat::Concise
     } else {
-        system
+        FastAnswerFormat::Standard
     }
 }
 
-/// Two question marks are also common in corrections. Only combine two
-/// direct, adjacent questions which stand on their own without punctuation.
-fn adjacent_questions(text: &str, last: &str) -> bool {
-    let Some((a, b)) = text.trim().split_once('?') else {
-        return false;
-    };
-    if b.trim() != last {
-        return false;
-    }
-    let Some(b) = last.strip_suffix('?') else {
-        return false;
-    };
-    let direct = |part: &str| {
-        let part = part.trim();
-        let lower = part.to_lowercase();
-        !part.contains(['?', '.', ';', '!', ',', ':', '\n', '\r'])
-            && backend_runtime::strip_filler_prefix(&lower) == lower
-            && backend_runtime::extract_question_candidate(part).as_deref() == Some(part)
-    };
-    direct(a)
-        && direct(b)
-        && a.starts_with(|c: char| c.is_ascii_alphabetic())
-            == b.starts_with(|c: char| c.is_ascii_alphabetic())
-}
-
-pub(super) fn with_question(
-    user: String,
-    text: &str,
-    trigger: &backend_runtime::Trigger,
-    lead: Option<&str>,
-) -> String {
-    let backend_runtime::Trigger::Question(last) = trigger else {
-        return user;
-    };
-    if matches!(lead, Some("pair" | "compact" | "single")) && adjacent_questions(text, last) {
-        if let Some(block) = user.strip_suffix(&format!("\nВопрос: \"{last}\"")) {
-            return format!("{block}\n{MULTIPLE}");
+/// A completed question is valid until a subsequent confirmed utterance
+/// explicitly revises it. A mere "no", a mic interjection or a second
+/// independent question is not a correction.
+fn corrects_previous(text: &str) -> bool {
+    let lower = text.trim_start().to_lowercase();
+    let mut statement = lower.as_str();
+    for word in ["нет,", "нет.", "извините,", "no,", "sorry,"] {
+        if let Some(rest) = statement.strip_prefix(word) {
+            statement = rest.trim_start();
+            break;
         }
     }
-    if lead == Some("single")
-        && user
-            == format!(
-                "{}```\n[СОБЕСЕДНИК] {text}\n```\nВопрос: \"{text}\"",
-                backend_runtime::FAST_USER_HEAD
-            )
-    {
-        return format!(
-            "{}```\n[СОБЕСЕДНИК] {text}\n```",
-            backend_runtime::FAST_USER_HEAD
-        );
+    [
+        "я оговорился",
+        "я оговорилась",
+        "я ошибся",
+        "я ошиблась",
+        "i misspoke",
+    ]
+    .iter()
+    .any(|marker| {
+        statement
+            .strip_prefix(marker)
+            .is_some_and(|tail| tail.starts_with(['.', ',', '!', ':']))
+    }) || statement.starts_with("я имел в виду ")
+        || statement.starts_with("я имела в виду ")
+        || statement.starts_with("i meant ")
+}
+
+pub(super) type Turn = tokio::sync::watch::Receiver<()>;
+
+/// Normal change: finish the current line. Closed: discard the old answer
+/// even if its model already produced text or has no tokens ready yet.
+pub(super) fn begin_turn(state: &mut SlintRuntime, text: &str) -> Turn {
+    if corrects_previous(text) {
+        state.live_answer_turn = None;
     }
-    user
+    let sender = state
+        .live_answer_turn
+        .get_or_insert_with(|| tokio::sync::watch::channel(()).0);
+    sender.send_replace(());
+    sender.subscribe()
+}
+
+pub(super) fn retracted(turn: Option<&Turn>) -> bool {
+    turn.is_some_and(|rx| rx.has_changed().is_err())
+}
+
+pub(super) async fn until_retracted<T>(
+    turn: Option<&Turn>,
+    stream: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    let Some(mut updates) = turn.cloned() else {
+        return Some(stream.await);
+    };
+    tokio::select! {
+        biased;
+        _ = async { while updates.changed().await.is_ok() {} } => None,
+        result = stream => Some(result),
+    }
 }
 
 pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::overlap::Offer {
@@ -136,7 +120,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
                 c.meeting_context.clone(),
                 c.response_language.clone(),
                 c.live_coaching_tiles_enabled,
-                lead(&c),
+                format(&c),
             )
         };
         let normalized = overlay_backend::text::collapse_ws(&preview.text.to_lowercase());
@@ -182,16 +166,13 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         else {
             return;
         };
-        let (system, user) = backend_runtime::build_fast_auto_tile_prompts(
-            &trigger, &recent, &context, &language, coaching,
+        let (system, user) = backend_runtime::build_fast_auto_tile_prompts_with_format(
+            rule, &trigger, &recent, &context, &language, coaching,
         );
         let commit = preview.commit;
         let Some(prepared) = ai::try_preview(
             endpoint,
-            auto_messages(
-                with_lead(system, rule),
-                with_question(user, &preview.text, &trigger, rule),
-            ),
+            auto_messages(system, user),
             AUTO_TILE_MAX_TOKENS_FAST,
             commit.clone(),
             scope,
@@ -216,28 +197,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn adjacent_questions_do_not_include_retractions_or_language_changes() {
-        let check = |text| {
-            let last = backend_runtime::extract_question_candidate(text).unwrap_or_default();
-            adjacent_questions(text, &last)
-        };
-        assert!(check("Какая столица Франции? Какая столица Германии?"));
-        assert!(check("What is the capital of Italy? Where is Berlin?"));
-        assert!(check(
-            "Какое число идёт после четырёх? Сколько секунд в двух минутах?"
-        ));
-        for line in [
-            "Какая столица Франции? Нет, я ошибся. Какая столица Германии?",
-            "Какая столица Франции? Ой какая столица Германии?",
-            "Сколько секунд в пяти минутах? Нет, я хотел спросить, сколько в семи?",
-            "Сколько секунд в пяти минутах? Нет, спасибо.",
-            "Сколько секунд в пяти минутах? А в семи?",
-            "Сколько секунд в пяти минутах? Сколько в семи? А в десяти?",
-            "Как называется столица Италии? What is the capital of Spain?",
-            "Как ускорить запуск программы, если её нельзя оставлять в памяти?",
+    fn only_a_clear_correction_at_the_start_retracts_a_previous_answer() {
+        for text in [
+            "Нет, я оговорился. Сколько секунд в семи минутах?",
+            "Я ошиблась, речь о другом числе.",
+            "Sorry, I meant the second example.",
+            "I misspoke. How about seven?",
         ] {
-            assert!(!check(line), "{line}");
+            assert!(corrects_previous(text), "{text}");
         }
+        for text in [
+            "Сколько секунд в пяти минутах? Нет, я оговорился. А в семи?",
+            "Я ошибся с выбором индекса. Как исправить?",
+            "Нет, какая столица Германии?",
+            "What does I meant mean?",
+            "I meantimes",
+        ] {
+            assert!(!corrects_previous(text), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_correction_retracts_waiting_and_buffered_turns_without_closing_the_new_one() {
+        let mut state = SlintRuntime::default();
+        let first = begin_turn(&mut state, "Сколько секунд в пяти минутах?");
+        let second = begin_turn(&mut state, "Какая столица Германии?");
+        assert!(first.has_changed().unwrap_or_default());
+        assert!(!retracted(Some(&first)));
+        let cancel = until_retracted(Some(&second), std::future::pending::<()>());
+        tokio::pin!(cancel);
+        assert!(tokio::time::timeout(Duration::from_millis(5), &mut cancel)
+            .await
+            .is_err());
+        let next = begin_turn(&mut state, "Я оговорился. Какая столица Франции?");
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(1), cancel).await,
+            Ok(None)
+        ));
+        assert_eq!(until_retracted(Some(&first), async { 300 }).await, None);
+        assert_eq!(until_retracted(Some(&next), async { 420 }).await, Some(420));
+        assert_eq!(until_retracted(None, async { 123 }).await, Some(123));
+        state.cancel_session_requests();
+        assert!(retracted(Some(&next)));
     }
 
     #[test]

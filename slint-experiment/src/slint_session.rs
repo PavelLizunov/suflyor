@@ -67,14 +67,15 @@ fn prime_live_prompt(cfg: &SharedConfig) {
             return;
         }
         let endpoint = c.ai_endpoint(false);
-        let (system, _) = backend_runtime::build_fast_auto_tile_prompts(
+        let (system, _) = backend_runtime::build_fast_auto_tile_prompts_with_format(
+            draft::format(&c),
             &backend_runtime::Trigger::Question(String::new()),
             &[],
             "",
             &c.response_language,
             c.live_coaching_tiles_enabled,
         );
-        (endpoint, draft::with_lead(system, draft::lead(&c)))
+        (endpoint, system)
     };
     let base_url = endpoint.base_url.clone();
     ai::local_server::set_hot_prompt(endpoint, system, backend_runtime::FAST_USER_HEAD);
@@ -115,7 +116,7 @@ struct AutoTileAsk {
     max_tokens: u32,
     no_think: bool,
     prepared: Option<tokio::sync::mpsc::Receiver<ai::AiEvent>>,
-    turn: Option<u64>,
+    turn: Option<draft::Turn>,
 }
 
 const NEXT_QUESTION: &str = "next_question";
@@ -226,7 +227,12 @@ async fn stream_auto_tile_answer(
                 if !state.accepts_request(session_gen) {
                     return Ok((String::new(), "cancelled".into()));
                 }
-                ask.turn.is_some_and(|turn| turn != state.live_answer_turn)
+                if draft::retracted(ask.turn.as_ref()) {
+                    return Ok((String::new(), "cancelled".into()));
+                }
+                ask.turn
+                    .as_ref()
+                    .is_some_and(|turn| turn.has_changed().unwrap_or_default())
             };
             let next = match received {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
@@ -1563,7 +1569,7 @@ async fn maybe_spawn_auto_tile(
         stealth,
         is_mlx,
         fast,
-        lead,
+        format,
     ) = {
         let c = cfg.read();
         (
@@ -1577,9 +1583,11 @@ async fn maybe_spawn_auto_tile(
             c.stealth_enabled,
             c.ai_provider == "mlx",
             auto_tile_fast(&c),
-            (source == AudioSource::System)
-                .then(|| draft::lead(&c))
-                .flatten(),
+            if source == AudioSource::System && epoch.is_none() {
+                draft::format(&c)
+            } else {
+                backend_runtime::FastAnswerFormat::Standard
+            },
         )
     };
     if endpoint.requires_bearer() && endpoint.bearer.trim().is_empty() {
@@ -1627,13 +1635,18 @@ async fn maybe_spawn_auto_tile(
         MAX_TILES_PER_MIN
     };
     let normalized_full = overlay_backend::text::collapse_ws(&text.to_lowercase());
-    let admission = {
+    let concise = format == backend_runtime::FastAnswerFormat::Concise;
+    let (admission, turn) = {
         let mut state = lock(&rt);
         if state.session_gen != session_gen || state.paused {
             return;
         }
-        admit_question(&mut state, &normalized_full, Instant::now(), cap)
+        let admission = admit_question(&mut state, &normalized_full, Instant::now(), cap);
+        let turn = (concise && admission == Admission::Accepted)
+            .then(|| draft::begin_turn(&mut state, &text));
+        (admission, turn)
     };
+    let allowed = || allowed() && !draft::retracted(turn.as_ref());
     match admission {
         Admission::Duplicate => return,
         Admission::Limited => {
@@ -1664,8 +1677,8 @@ async fn maybe_spawn_auto_tile(
     use std::hash::{Hash, Hasher};
     let mut keyword_hasher = std::collections::hash_map::DefaultHasher::new();
     trigger_keywords.hash(&mut keyword_hasher);
-    if let Some(rule) = lead {
-        rule.hash(&mut keyword_hasher);
+    if concise {
+        format.hash(&mut keyword_hasher);
     }
     let kw_hash = keyword_hasher.finish();
     let cache_key: String = format!(
@@ -1767,7 +1780,8 @@ async fn maybe_spawn_auto_tile(
 
     // ===== Build prompts + AI call =====
     let (system_prompt, prompt) = if fast {
-        backend_runtime::build_fast_auto_tile_prompts(
+        backend_runtime::build_fast_auto_tile_prompts_with_format(
+            format,
             &trigger,
             &recent_transcript,
             &effective_context,
@@ -1784,8 +1798,6 @@ async fn maybe_spawn_auto_tile(
             is_mlx,
         )
     };
-    let system_prompt = draft::with_lead(system_prompt, lead);
-    let prompt = draft::with_question(prompt, &text, &trigger, lead);
     let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;
@@ -1854,36 +1866,23 @@ async fn maybe_spawn_auto_tile(
         label: None,
         pending: Some(&open),
     };
-    let wait_for_text = cfg!(feature = "ui-mcp")
-        && lead.is_some()
-        && std::env::var("SUFLYOR_QA_VIEW").as_deref() == Ok("1");
-    if !wait_for_text {
+    if !concise {
         tile.open();
     }
-    let turn = if wait_for_text && std::env::var("SUFLYOR_QA_HANDOFF").as_deref() == Ok("1") {
-        let mut state = lock(&rt);
-        if !state.accepts_request(session_gen) {
-            return;
-        }
-        state.live_answer_turn = state.live_answer_turn.wrapping_add(1);
-        Some(state.live_answer_turn)
-    } else {
-        None
-    };
     let ask = AutoTileAsk {
         messages,
         max_tokens,
         no_think: fast,
         prepared,
-        turn,
+        turn: turn.clone(),
     };
     // Background work in the AI queue: a wanted question goes first, and a
     // newer auto-tile question replaces this one while it waits.
-    let streamed = ai::with_priority(
+    let stream = ai::with_priority(
         ai::AiPriority::AutoTile,
         stream_auto_tile_answer(&endpoint, ask, &events, &mut tile, &rt, session_gen),
-    )
-    .await;
+    );
+    let streamed = draft::until_retracted(turn.as_ref(), stream).await;
     let stream_label = tile.label;
     let drop_placeholder = |events: &Arc<dyn RuntimeEvents>| {
         if let Some(label) = &stream_label {
@@ -1892,6 +1891,10 @@ async fn maybe_spawn_auto_tile(
                 serde_json::json!({ "label": label }),
             );
         }
+    };
+    let Some(streamed) = streamed else {
+        drop_placeholder(&events);
+        return;
     };
     let (answer, finish_reason) = match streamed {
         Ok((_, reason))
@@ -2026,7 +2029,7 @@ async fn maybe_spawn_auto_tile(
     let visible = visible_auto_answer(&answer, fast);
     let (total_usd, show_answer) = {
         let mut s = lock(&rt);
-        if !s.accepts_request(session_gen) {
+        if !s.accepts_request(session_gen) || draft::retracted(turn.as_ref()) {
             drop(s);
             drop_placeholder(&events);
             return;
@@ -2072,8 +2075,8 @@ async fn maybe_spawn_auto_tile(
         purpose: "auto_tile",
         model,
         latency_ms,
-        // The provider's real reason ("stop", "length" = truncated, …) from
-        // the stream's Done event (audit D4; previously hardcoded).
+        // Provider finish reason, or "next_question" for a completed
+        // local line handed off early. Partial replies are never cached.
         finish_reason: &finish_reason,
         text: &answer,
         output_tokens_est,
@@ -3580,10 +3583,11 @@ data: [DONE]\n\n";
     #[tokio::test]
     async fn auto_tile_answer_releases_the_next_question_only_after_a_finished_line() {
         let rt: SharedSlintRuntime = Arc::default();
-        lock(&rt).live_answer_turn = 2;
+        let first = draft::begin_turn(&mut lock(&rt), "First?");
+        let second = draft::begin_turn(&mut lock(&rt), "Next?");
         let endpoint = sse_endpoint("http://127.0.0.1:0".into());
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
-        for turn in [Some(1), Some(2), None] {
+        for (turn, handed_off) in [(Some(first), true), (Some(second), false), (None, false)] {
             let (tx, rx) = tokio::sync::mpsc::channel(8);
             for part in ["**4", "20 секунд", ".**\n\n-", " Пояснение."] {
                 tx.try_send(ai::AiEvent::Delta { text: part.into() })
@@ -3602,7 +3606,7 @@ data: [DONE]\n\n";
                 stream_auto_tile_answer(&endpoint, ask, &events, &mut open_tile("first"), &rt, 0)
                     .await
                     .unwrap();
-            if turn == Some(1) {
+            if handed_off {
                 assert_eq!(answer, "**420 секунд.**");
                 assert_eq!(reason, NEXT_QUESTION);
             } else {
