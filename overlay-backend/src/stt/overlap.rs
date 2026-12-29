@@ -101,6 +101,8 @@ impl Plan {
         let options = Arc::new(options);
         let predicted = Arc::new(pcm);
         let (tx, rx) = oneshot::channel();
+        #[cfg(test)]
+        let (locked, entered) = oneshot::channel();
         let (claim, commit) = watch::channel(None);
         let hold_ms = Arc::new(AtomicU64::new(0));
         utt.work.attempts += 1;
@@ -110,6 +112,8 @@ impl Plan {
             hold_ms: hold_ms.clone(),
             claim,
             rx,
+            #[cfg(test)]
+            entered,
             _cancel: CancelRun(options.clone()),
         });
         let model = model.clone();
@@ -121,7 +125,11 @@ impl Plan {
             }
             let start = std::time::Instant::now();
             let result = match model.try_lock() {
-                Ok(mut model) => model.cancellable(&float_samples(&predicted), &options),
+                Ok(mut model) => {
+                    #[cfg(test)]
+                    let _ = locked.send(());
+                    model.cancellable(&float_samples(&predicted), &options)
+                }
                 Err(_) => return,
             };
             drop(permit);
@@ -254,6 +262,8 @@ struct Early {
     hold_ms: Arc<AtomicU64>,
     claim: watch::Sender<Option<u64>>,
     rx: oneshot::Receiver<String>,
+    #[cfg(test)]
+    entered: oneshot::Receiver<()>,
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     _cancel: CancelRun,
 }
@@ -469,6 +479,7 @@ mod tests {
             hold_ms: Arc::default(),
             rx,
             claim,
+            entered: oneshot::channel().1,
             #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
             _cancel: CancelRun(Arc::new(ort::session::RunOptions::new().unwrap())),
         };
@@ -667,11 +678,13 @@ mod tests {
         assert!(utterance.work.early.is_none());
         plan.last_cost_ms.store(0, Ordering::Relaxed);
         start(&mut utterance);
-        let began = Instant::now();
-        while model.try_lock().is_ok() {
-            assert!(began.elapsed() < Duration::from_secs(3));
-            tokio::task::yield_now().await;
-        }
+        // Polling try_lock here can itself make the non-blocking worker
+        // yield. Synchronize with the real lock acquisition instead.
+        let entered = &mut utterance.work.early.as_mut().unwrap().entered;
+        tokio::time::timeout(Duration::from_secs(3), entered)
+            .await
+            .unwrap()
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert_eq!(slots.available_permits(), 0);
         let cancelled_at = Instant::now();
@@ -704,6 +717,7 @@ mod tests {
         // Simulate playback between the ingestion gate and a late recognition
         // result. Keep the buffer live and wait until every offerer has exited.
         utterance.work = Work::default();
+        plan.last_cost_ms.store(0, Ordering::Relaxed);
         crate::tts::set_host_playback_active(true);
         start(&mut utterance);
         drop(plan);
