@@ -821,7 +821,7 @@ impl SemanticEngine {
                 return Ok((analysis, TargetSource::TopicRule));
             }
         }
-        let (target, query) = if intent == Intent::FollowUp && !candidates.is_empty() {
+        let (target, source) = if intent == Intent::FollowUp && !candidates.is_empty() {
             (
                 self.query_target(&state, &candidates).await?,
                 TargetSource::Model,
@@ -839,7 +839,7 @@ impl SemanticEngine {
         };
         Ok((
             route(mode, input, context, intent, probability, target),
-            query,
+            source,
         ))
     }
 
@@ -918,6 +918,99 @@ mod tests {
             last_updated_ms,
             busy: false,
         }
+    }
+
+    #[test]
+    fn queue_choice_preserves_ready_question_and_requires_a_confident_tile() {
+        let tiles = [tile(1, 10), tile(2, 20)];
+        let candidates = tile_candidates(&tiles);
+        let normalizer = TermNormalizer::default();
+        let input = AnalysisInput {
+            context: vec![],
+            target: vec![segment(7, "Why are concurrent inserts slow?")],
+        };
+        assert_eq!(hybrid_step(&input, false, &normalizer), HybridStep::Ready);
+        let mut result = analyze_rules(&input, &tiles, "", &normalizer).unwrap();
+        let lookup = |a: &Analysis, source| queue_lookup(a, source, &candidates, &normalizer);
+        assert_eq!(
+            lookup(&result, TargetSource::Default),
+            Some(QueueLookup::Choose)
+        );
+        assert_eq!(
+            queue_lookup(&result, TargetSource::Default, &[], &normalizer),
+            None
+        );
+        assert_eq!(lookup(&result, TargetSource::TopicRule), None);
+        for (probability, expected) in [
+            (0.549, SuggestedTarget::Unresolved { probability: 0.549 }),
+            (0.55, SuggestedTarget::for_tile(&tiles[0], 0.55)),
+        ] {
+            apply_queue_target(
+                &mut result,
+                QueueLookup::Choose,
+                SuggestedTarget::for_tile(&tiles[0], probability),
+            );
+            assert_eq!(result.suggested_target, expected);
+            assert_eq!(result.questions[0].suggested_target, expected);
+            assert_eq!(result.questions[0].source_segment_ids, [7]);
+            assert_eq!(result.questions[0].text, input.original());
+            assert!(result.is_complete && result.review_only_questions.is_empty());
+            assert_eq!(result.intent, Intent::Question);
+            assert_eq!(lookup(&result, TargetSource::Model), None);
+        }
+        assert_eq!(lookup(&result, TargetSource::TopicRule), None);
+        result.questions.push(result.questions[0].clone());
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+        result
+            .review_only_questions
+            .push(result.questions.pop().unwrap());
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+        result.questions.clear();
+        assert_eq!(lookup(&result, TargetSource::Default), None);
+    }
+
+    #[test]
+    fn a_tied_topic_requires_independent_agreement_with_the_previous_turn() {
+        let mut first = tile(1, 10);
+        first.title = "Database backup".into();
+        let mut second = tile(2, 20);
+        second.title = "Photo backup".into();
+        let normalizer = TermNormalizer::default();
+        let lookup = |a: &Analysis| {
+            queue_lookup(a, TargetSource::TopicRule, &[&first, &second], &normalizer)
+        };
+        let input = AnalysisInput {
+            context: vec![segment(2, "Database backup or photo backup?")],
+            target: vec![segment(3, "How do we restore the backup?")],
+        };
+        let unresolved = SuggestedTarget::Unresolved { probability: 1.0 };
+        let mut result = with_single_target(
+            route(
+                RoutingMode::Hybrid,
+                &input,
+                &input.context,
+                Intent::FollowUp,
+                0.95,
+                SuggestedTarget::NewTile { probability: 1.0 },
+            ),
+            unresolved.clone(),
+        )
+        .unwrap();
+        assert_eq!(lookup(&result), None);
+        result.context_segments[0].text = "Database backup".into();
+        assert_eq!(lookup(&result), Some(QueueLookup::Confirm(1)));
+        let choice = lookup(&result).unwrap();
+        apply_queue_target(
+            &mut result,
+            choice,
+            SuggestedTarget::for_tile(&second, 0.99),
+        );
+        assert_eq!(result.suggested_target, unresolved);
+        let choice = lookup(&result).unwrap();
+        let target = SuggestedTarget::for_tile(&first, 0.9);
+        apply_queue_target(&mut result, choice, target.clone());
+        assert_eq!(result.questions[0].suggested_target, target);
+        assert_eq!(lookup(&result), None);
     }
 
     #[test]

@@ -706,7 +706,7 @@ async fn run(
         &options.trigger_keywords,
         &options.meeting_context,
     ));
-    let trigger_keywords: Arc<str> = options.trigger_keywords.as_str().into();
+    let trigger_keywords: Arc<str> = options.trigger_keywords.into();
     let mut buffer = TranscriptBuffer::default();
     let mut recovery = Recovery::default();
     let mut startup = matches!(options.detector, LiveDetectorKind::LocalModel { .. })
@@ -769,7 +769,7 @@ async fn run(
                             &mut buffer,
                             &mut state,
                             work,
-                            &options.trigger_keywords,
+                            &trigger_keywords,
                             &normalizer,
                             false,
                         );
@@ -804,7 +804,7 @@ async fn run(
                             &mut buffer,
                             &mut state,
                             work,
-                            &options.trigger_keywords,
+                            &trigger_keywords,
                             &normalizer,
                             true,
                         );
@@ -857,7 +857,7 @@ async fn run(
                             if resident.is_some() { recovery.attempts = 0; }
                             apply_analysis(&mut buffer, &mut state, work, analysis, DecisionSource::TDecision);
                         }
-                        Err(_) => publish_rules(&mut buffer, &mut state, work, &options.trigger_keywords, &normalizer, true),
+                        Err(_) => publish_rules(&mut buffer, &mut state, work, &trigger_keywords, &normalizer, true),
                     }
                     state.waiting_for_continuation = buffer.open.iter().any(Option::is_some);
                 }
@@ -1048,6 +1048,84 @@ mod tests {
         assert_eq!(joined.unwrap().input.target.len(), 2);
         assert!(state.questions.is_empty() && buffer.history.is_empty());
         assert!(buffer.deadline(&state).is_none());
+    }
+
+    #[test]
+    fn only_queue_delivery_requests_a_destination() {
+        let mut config = Config::default();
+        assert!(!LiveOptions::from_config(&config, 2).route_ready_questions);
+        config.semantic_output_mode = "question_queue".into();
+        assert!(LiveOptions::from_config(&config, 2).route_ready_questions);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires T_DECISION_TEST_SERVER and T_DECISION_TEST_MODEL (prepared 0.8B)"]
+    async fn live_queue_selects_the_matching_conversation_once() {
+        let (session, mut rx) =
+            LiveSemanticSession::start_observed(options(LiveDetectorKind::LocalModel {
+                executable: std::env::var_os("T_DECISION_TEST_SERVER").unwrap().into(),
+                model: std::env::var_os("T_DECISION_TEST_MODEL").unwrap().into(),
+                expected_patched_sha256: super::super::models::SMALL_MODEL.patched_sha256.into(),
+                threads: 2,
+                gpu_offload: true,
+            }));
+        until(&session, STARTUP_TIMEOUT, |s| s.status == LiveStatus::Ready).await;
+        let bus = OpenTileSummary {
+            tile_id: 7,
+            convo_id: 20,
+            tile_number: 1,
+            title: "Автобус до вокзала".into(),
+            excerpt: String::new(),
+            last_updated_ms: 300,
+            busy: false,
+        };
+        let tram = OpenTileSummary {
+            tile_id: 8,
+            convo_id: 21,
+            tile_number: 2,
+            title: "Трамвай до вокзала".into(),
+            last_updated_ms: 900,
+            ..bus.clone()
+        };
+        session.set_open_tiles(vec![bus.clone(), tram]);
+        session.submit(
+            event(
+                1,
+                "На вокзал идут и автобус, и трамвай.",
+                FlushReason::Silence,
+            ),
+            false,
+        );
+        let text = "А где у нас остановка автобуса?";
+        session.submit(event(2, text, FlushReason::Silence), true);
+        session.submit(event(2, text, FlushReason::Silence), true);
+        let snapshot = until(&session, Duration::from_secs(15), |s| {
+            !s.questions.is_empty()
+        })
+        .await;
+        assert_eq!(snapshot.metrics.duplicates, 1);
+        assert_eq!(snapshot.questions.len(), 1);
+        assert_eq!(rx.try_recv().unwrap().ready, [text]);
+        assert!(rx.try_recv().is_err());
+        let id = snapshot.questions[0].id;
+        let selected = || session.select(id).unwrap().preview.question;
+        assert!(matches!(
+            selected().suggested_target,
+            SuggestedTarget::Tile {
+                tile_id: 7,
+                convo_id: 20,
+                ..
+            }
+        ));
+        session.set_open_tiles(vec![OpenTileSummary {
+            convo_id: 22,
+            ..bus
+        }]);
+        assert!(matches!(
+            selected().suggested_target,
+            SuggestedTarget::Unresolved { .. }
+        ));
+        assert_eq!(selected().text, text);
     }
 
     #[tokio::test]
