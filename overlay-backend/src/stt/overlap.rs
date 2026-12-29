@@ -14,6 +14,7 @@ pub type Offer = Arc<dyn Fn(Preview) + Send + Sync>;
 pub(super) struct Plan {
     enabled: bool,
     offer: Option<Offer>,
+    verify_room_tone: bool,
     last_cost_ms: Arc<AtomicU64>,
 }
 
@@ -22,6 +23,9 @@ impl Plan {
         Self {
             enabled: std::env::var("SUFLYOR_LIVE_OVERLAP").as_deref() == Ok("1")
                 && std::thread::available_parallelism().is_ok_and(|n| n.get() >= 4),
+            verify_room_tone: cfg!(feature = "setup-ui-test")
+                && std::env::var("SUFLYOR_QA_ROOM_TONE").as_deref() == Ok("1")
+                && offer.is_some(),
             offer,
             last_cost_ms: Arc::default(),
         }
@@ -46,7 +50,12 @@ impl Plan {
         {
             return;
         }
-        let Some(size) = predicted_len(utt.samples.len(), utt.silent_run_ms, last) else {
+        let Some(size) = predicted_len(
+            utt.samples.len(),
+            utt.silent_run_ms,
+            last,
+            self.verify_room_tone,
+        ) else {
             return;
         };
         // No queue, no second model. A real recognition always comes first.
@@ -70,6 +79,7 @@ impl Plan {
         utt.work.attempts += 1;
         utt.work.early = Some(Early {
             predicted: predicted.clone(),
+            verify_room_tone: self.verify_room_tone,
             incomplete: incomplete.clone(),
             claim,
             rx,
@@ -107,11 +117,22 @@ impl Plan {
     }
 }
 
-fn predicted_len(heard: usize, quiet_ms: u64, last: &[i16]) -> Option<usize> {
+// A quiet background can still contain new speech. It can only authorize
+// an early *guess*, never reuse of the decoded audio.
+fn background(samples: &[i16]) -> bool {
+    rms_i16(samples) < VAD_RMS_THRESHOLD * 0.4
+}
+
+fn predicted_len(
+    heard: usize,
+    quiet_ms: u64,
+    last: &[i16],
+    verify_room_tone: bool,
+) -> Option<usize> {
     if !(200..VAD_HANG_MS).contains(&quiet_ms)
         || last.is_empty()
         || last.len() > heard
-        || last.iter().any(|&s| s != 0)
+        || (last.iter().any(|&s| s != 0) && !(verify_room_tone && background(last)))
     {
         return None;
     }
@@ -173,6 +194,7 @@ impl Drop for CancelRun {
 
 struct Early {
     predicted: Arc<Vec<i16>>,
+    verify_room_tone: bool,
     incomplete: Arc<AtomicBool>,
     claim: watch::Sender<Option<u64>>,
     rx: oneshot::Receiver<String>,
@@ -201,7 +223,9 @@ impl Work {
         } else if let Some(e) = &self.early {
             self.open_clause |= e.incomplete.load(Ordering::Acquire);
         }
-        if self.early.is_some() && samples.iter().any(|&s| s != 0) {
+        if self.early.as_ref().is_some_and(|e| {
+            samples.iter().any(|&s| s != 0) && !(e.verify_room_tone && background(samples))
+        }) {
             self.cancel();
         }
     }
@@ -224,11 +248,32 @@ impl Work {
     }
 
     pub(super) async fn finish(
-        self,
+        mut self,
         model: SharedGigaamModel,
         audio: Vec<i16>,
         metadata: TranscriptMetadata,
     ) -> Result<String> {
+        if self.early.as_ref().is_some_and(|e| {
+            e.verify_room_tone
+                && metadata.source == AudioSource::System
+                && metadata.flush_reason == FlushReason::Silence
+                && e.predicted.len() == audio.len()
+                && e.predicted.as_slice() != audio
+        }) {
+            let early = self.early.take();
+            let text = tokio::task::spawn_blocking(move || gigaam_transcribe(&model, &audio))
+                .await
+                .context("gigaam task join")??;
+            if let Some(e) = early {
+                if e.rx.await.is_ok_and(|prior| prior == text) {
+                    e.claim.send_replace(Some(metadata.segment_id));
+                    log::info!("STT full audio confirmed local hypothesis");
+                } else {
+                    log::info!("STT full audio superseded local hypothesis");
+                }
+            }
+            return Ok(text);
+        }
         if let Some(text) = self.confirmed(&audio, metadata).await {
             log::debug!("STT reused identical recognition");
             return Ok(text);
@@ -264,7 +309,7 @@ mod tests {
 
     #[test]
     fn skip_noise_short_silence_and_forced_cuts() {
-        assert_eq!(predicted_len(32000, 200, &[0; 3200]), Some(41600));
+        assert_eq!(predicted_len(32000, 200, &[0; 3200], false), Some(41600));
         for (n, ms, sample) in [
             (32000, 0, 0),
             (32000, 199, 0),
@@ -274,7 +319,7 @@ mod tests {
             (150400, 200, 0),
             (usize::MAX, 200, 0),
         ] {
-            assert_eq!(predicted_len(n, ms, &[sample]), None);
+            assert_eq!(predicted_len(n, ms, &[sample], false), None);
         }
     }
 
@@ -283,6 +328,7 @@ mod tests {
         let (claim, decision) = watch::channel(None);
         let early = Early {
             predicted: Arc::new(vec![52, -12, 0, 0]),
+            verify_room_tone: false,
             incomplete: Arc::default(),
             rx,
             claim,
@@ -410,6 +456,7 @@ mod tests {
         let (offered, mut previews) = mpsc::unbounded_channel();
         let plan = Plan {
             enabled: true,
+            verify_room_tone: false,
             offer: Some(Arc::new(move |p| {
                 offered.send(p).unwrap();
             })),
