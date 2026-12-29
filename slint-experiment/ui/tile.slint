@@ -1023,22 +1023,43 @@ export component TileWindow inherits Window {
                             border-width: 1px;
                             border-color: Theme.accent.with-alpha(0.55);
                             user-layout := VerticalLayout {
-                                padding: Metrics.space-sm;
+                                private property <bool> compact: root.height <= 240px;
+                                private property <bool> expanded: false;
+                                // SelectableText sizes itself to all wrapped lines. In a short
+                                // tile, preview one line and keep the original text expandable.
+                                padding: user-layout.compact ? Metrics.space-xs : Metrics.space-sm;
                                 spacing: Metrics.space-xs;
-                                Text {
+                                if user-layout.compact : HorizontalLayout {
+                                    spacing: Metrics.space-sm;
+                                    Text {
+                                        text: user-layout.expanded ? @tr("You") : block.display-text;
+                                        font-size: Metrics.font-body;
+                                        color: Theme.text-primary;
+                                        vertical-alignment: center;
+                                        wrap: no-wrap;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                    }
+                                    Button {
+                                        text: user-layout.expanded ? @tr("Collapse question") : @tr("Show question");
+                                        height: Metrics.control-lg;
+                                        horizontal-stretch: 0;
+                                        clicked => { user-layout.expanded = !user-layout.expanded; }
+                                    }
+                                }
+                                if !user-layout.compact : Text {
                                     text: @tr("You");
                                     font-size: Metrics.font-caption;
                                     font-weight: 700;
                                     color: Theme.accent;
                                 }
-                                SelectableText {
+                                if !user-layout.compact || user-layout.expanded : SelectableText {
                                     text: block.display-text;
                                     source-text: block.text;
                                     font-size: Metrics.font-body;
                                     text-color: Theme.text-primary;
                                     wrap: word-wrap;
-                                    // Keep answer lines visible below the user bubble on minimum-height tiles (360×200).
-                                    max-height: root.height <= 240px ? 2 * 16px : 100000px;
                                     capture(a, c) => { root.capture-selection(i, a, c); }
                                     selection-changed(selected) => { root.body-selection-changed(i, selected); }
                                 }

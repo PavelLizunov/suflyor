@@ -694,6 +694,12 @@ msgstr "Обычный вид"
 msgid "You"
 msgstr "Вы"
 
+msgid "Show question"
+msgstr "Весь вопрос"
+
+msgid "Collapse question"
+msgstr "Свернуть вопрос"
+
 msgid "Local model supports images (vision)"
 msgstr "Локальная модель поддерживает изображения (vision)"
 
