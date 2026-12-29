@@ -4818,17 +4818,18 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
             }
         }
         overlay.on_compact_toggle_clicked(move || {
-            let now_compact = {
-                let mut c = cfg_for_compact.write();
-                c.compact_bar = !c.compact_bar;
-                let _ = overlay_backend::config::save(&c);
-                c.compact_bar
+            let Some(o) = weak_for_compact.upgrade() else {
+                return;
             };
-            diag!("[overlay-host] compact bar -> {now_compact}");
-            if let Some(o) = weak_for_compact.upgrade() {
-                o.set_compact_bar(now_compact);
-                apply_bar_size(&o, now_compact);
+            let now_compact = !o.get_compact_bar();
+            {
+                let mut c = cfg_for_compact.write();
+                c.compact_bar = now_compact;
+                let _ = overlay_backend::config::save(&c);
             }
+            diag!("[overlay-host] compact bar -> {now_compact}");
+            o.set_compact_bar(now_compact);
+            apply_bar_size(&o, now_compact);
         });
     }
 
