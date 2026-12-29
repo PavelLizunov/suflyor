@@ -315,9 +315,13 @@ pub fn push_transcript_line(rt: &mut SlintRuntime, line: TranscriptLine) {
         rt.session_name_at_len = rt.session_name_at_len.saturating_sub(1);
         rt.full_transcript_truncated = true;
     }
-    rt.transcript.push_back(line);
-    while rt.transcript.len() > TRANSCRIPT_MAX_LINES {
-        rt.transcript.pop_front();
+    push_rolling_line(&mut rt.transcript, line);
+}
+
+pub(crate) fn push_rolling_line(history: &mut VecDeque<TranscriptLine>, line: TranscriptLine) {
+    history.push_back(line);
+    while history.len() > TRANSCRIPT_MAX_LINES {
+        history.pop_front();
     }
 }
 

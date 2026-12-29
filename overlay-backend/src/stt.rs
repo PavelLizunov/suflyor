@@ -641,7 +641,7 @@ pub fn spawn_live(
             if plan.active() && chunk.source == AudioSource::Mic && rms >= VAD_RMS_THRESHOLD {
                 // Never make the microphone wait behind work on a possible pause.
                 if let Some(system) = buffers.get_mut(&AudioSource::System) {
-                    system.work.cancel();
+                    system.work.mic_interrupted();
                 }
             }
             let mic_active =

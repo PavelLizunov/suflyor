@@ -52,6 +52,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
                 c.live_coaching_tiles_enabled,
             )
         };
+        let normalized = overlay_backend::text::collapse_ws(&preview.text.to_lowercase());
         let (mut history, revision, scope) = {
             let mut s = lock(&rt);
             if !s.accepts_request(generation) || !s.accepts_audio(source) {
@@ -61,17 +62,30 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
             if s.pending_preview.is_some() || s.active_semantic().is_some() {
                 return;
             }
+            // The normal path alone can reserve a place or report a limit.
+            if admit_in_window(
+                &mut s.recent_questions.clone(),
+                &normalized,
+                Instant::now(),
+                MAX_TILES_PER_MIN,
+            ) != Admission::Accepted
+            {
+                return;
+            }
             (
                 s.transcript.clone(),
                 s.transcript_revision,
                 s.session_request_scope(),
             )
         };
-        history.push_back(TranscriptLine {
-            source,
-            text: preview.text.clone(),
-            timestamp_ms: 0,
-        });
+        crate::runtime_state::push_rolling_line(
+            &mut history,
+            TranscriptLine {
+                source,
+                text: preview.text.clone(),
+                timestamp_ms: 0,
+            },
+        );
         let recent = recent_for_auto(&history);
         let context = overlay_backend::memory::context_for_meeting(&context, Some(&preview.text));
         let (system, user) = backend_runtime::build_fast_auto_tile_prompts(
@@ -103,6 +117,54 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_preview_does_not_reserve_a_question_or_extend_either_history() {
+        let mut state = SlintRuntime::default();
+        let line = |text: &str| TranscriptLine {
+            source: AudioSource::System,
+            text: text.to_owned(),
+            timestamp_ms: 0,
+        };
+        for k in 0..crate::runtime_state::TRANSCRIPT_MAX_LINES {
+            push_transcript_line(&mut state, line(&format!("confirmed {k}")));
+        }
+        let revision = state.transcript_revision;
+        let mut preview = state.transcript.clone();
+        let mut recent = state.recent_questions.clone();
+        let now = Instant::now();
+        let next = "new question?";
+        crate::runtime_state::push_rolling_line(&mut preview, line(next));
+        assert_eq!(
+            admit_in_window(&mut recent, next, now, 1),
+            Admission::Accepted
+        );
+        assert_eq!(
+            admit_in_window(&mut recent, next, now, 1),
+            Admission::Duplicate
+        );
+        assert_eq!(
+            admit_in_window(&mut recent, "other?", now, 1),
+            Admission::Limited
+        );
+        assert!(state.recent_questions.is_empty());
+        assert!(state.qa_cache.is_empty());
+        assert!(state.last_answer.is_none() && state.last_question.is_none());
+        assert_eq!(state.transcript_revision, revision);
+        for public in [&state.transcript, &state.full_transcript] {
+            assert!(public.iter().all(|l| l.text.starts_with("confirmed")));
+        }
+        assert_eq!(
+            admit_question(&mut state, next, now, 1),
+            Admission::Accepted
+        );
+        push_transcript_line(&mut state, line(next));
+        assert_eq!(preview.len(), state.transcript.len());
+        assert_eq!(
+            recent_for_auto(&preview),
+            recent_for_auto(&state.transcript)
+        );
+    }
 
     #[test]
     fn explicitly_external_server_never_receives_a_preview() {

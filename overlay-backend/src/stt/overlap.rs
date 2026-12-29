@@ -102,7 +102,13 @@ impl Plan {
             last_cost.store(cost, Ordering::Relaxed);
             log::debug!("STT predecode cost={cost} ms cancelled={}", tx.is_closed());
             let Ok(text) = result else { return };
-            if is_likely_hallucination(&text) || tx.is_closed() {
+            if tx.is_closed() {
+                return;
+            }
+            if is_likely_hallucination(&text) {
+                // Identical audio will go through the normal output filter.
+                // Re-running the same recognition would only occupy the slot.
+                let _ = tx.send(text);
                 return;
             }
             let open = incomplete_tail(&text);
@@ -210,8 +216,11 @@ pub(super) struct Work {
 }
 
 impl Work {
-    pub(super) fn cancel(&mut self) {
-        self.early = None;
+    pub(super) fn mic_interrupted(&mut self) {
+        // A nod from the listener doesn't complete the speaker's clause.
+        if let Some(early) = self.early.take() {
+            self.open_clause |= early.incomplete.load(Ordering::Acquire);
+        }
     }
 
     pub(super) fn extend(&mut self, samples: &[i16], quiet_ms: u64) {
@@ -226,7 +235,7 @@ impl Work {
         if self.early.as_ref().is_some_and(|e| {
             samples.iter().any(|&s| s != 0) && !(e.verify_room_tone && background(samples))
         }) {
-            self.cancel();
+            self.early = None;
         }
     }
 
@@ -354,6 +363,22 @@ mod tests {
             timestamp_ms: 100,
             speech_end_ts_ms: 500,
         }
+    }
+
+    #[test]
+    fn a_mic_interruption_revokes_work_but_not_an_unfinished_clause() {
+        let (mut work, tx, decision) = pending();
+        work.early
+            .as_ref()
+            .unwrap()
+            .incomplete
+            .store(true, Ordering::Release);
+        work.mic_interrupted();
+        assert!(decision.has_changed().is_err());
+        assert!(tx.send("late".to_string()).is_err());
+        assert!(work.wait_for_continuation(800));
+        work.extend(&[81, 65], 0);
+        assert!(!work.wait_for_continuation(800));
     }
 
     #[test]

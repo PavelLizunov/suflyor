@@ -3,6 +3,8 @@
 use super::*;
 use crate::ai::local_server::{self, ServerKind};
 use crate::local_ai::{LiveLlama, LLAMA_BASE_URL};
+use std::future::Future;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 
@@ -97,6 +99,38 @@ async fn revoked(mut decision: watch::Receiver<Option<u64>>) {
     }
 }
 
+// Headers can arrive before the VAD boundary. Hold the unparsed response
+// privately, with cancellation active even while waiting for the caller.
+// When approval is first, the caller continues polling the same HTTP request.
+async fn wait_for_commit<T>(
+    mut sending: Pin<&mut impl Future<Output = Option<T>>>,
+    mut approved: oneshot::Receiver<mpsc::Sender<AiEvent>>,
+    decision: watch::Receiver<Option<u64>>,
+    session: &mut watch::Receiver<()>,
+    preempted: oneshot::Receiver<()>,
+) -> Option<(mpsc::Sender<AiEvent>, Option<T>)> {
+    let wait = async {
+        tokio::select! {
+            biased;
+            approval = &mut approved => Some((approval.ok()?, None)),
+            response = &mut sending => {
+                let response = response?;
+                Some((approved.await.ok()?, Some(response)))
+            }
+        }
+    };
+    let result = tokio::select! {
+        biased;
+        _ = session.changed() => return None,
+        _ = revoked(decision.clone()) => return None,
+        _ = preempted => return None,
+        _ = tokio::time::sleep(Duration::from_secs(2)) => return None,
+        result = wait => result?,
+    };
+    // Both the audio pipeline and the real request must have agreed.
+    decision.borrow().is_some().then_some(result)
+}
+
 /// Called from the local recognition worker. This never waits for a slot,
 /// calls tools, writes a journal, sends credentials or retries an HTTP request.
 pub fn try_preview(
@@ -119,7 +153,7 @@ pub fn try_preview(
         .post(format!("{LLAMA_BASE_URL}/chat/completions"))
         .timeout(Duration::from_secs(120))
         .json(&body);
-    let (activate, mut approved) = oneshot::channel::<mpsc::Sender<AiEvent>>();
+    let (activate, approved) = oneshot::channel::<mpsc::Sender<AiEvent>>();
     let offer = PreparedLiveRequest {
         endpoint: endpoint.clone(),
         body,
@@ -128,29 +162,20 @@ pub fn try_preview(
     };
     tokio::spawn(async move {
         let started = std::time::Instant::now();
-        let sending = http.send();
-        tokio::pin!(sending);
-        // Hold at most the response headers until approved. A slow server often
-        // hasn't sent them yet, so promotion must work in either order.
-        let wait = async {
-            tokio::select! {
-                biased;
-                approval = &mut approved => Some((approval.ok()?, None)),
-                response = &mut sending => {
-                    let response = response.ok()?;
-                    if !response.status().is_success() { return None; }
-                    Some((approved.await.ok()?, Some(response)))
-                }
-            }
+        let sending = async {
+            let response = http.send().await.ok()?;
+            response.status().is_success().then_some(response)
         };
-        let Some((tx, early)) = (tokio::select! {
-            biased;
-            _ = session.changed() => return,
-            _ = revoked(decision) => return,
-            _ = preempted => return,
-            _ = tokio::time::sleep(Duration::from_secs(2)) => return,
-            result = wait => result,
-        }) else {
+        tokio::pin!(sending);
+        let Some((tx, early)) = wait_for_commit(
+            sending.as_mut(),
+            approved,
+            decision,
+            &mut session,
+            preempted,
+        )
+        .await
+        else {
             return;
         };
         if !permit.confirm_preview() || tx.is_closed() {
@@ -167,8 +192,8 @@ pub fn try_preview(
             let response = match early {
                 Some(response) => response,
                 None => match sending.await {
-                    Ok(resp) if resp.status().is_success() => resp,
-                    _ => return,
+                    Some(resp) => resp,
+                    None => return,
                 },
             };
             let _done = local_server::request_started(&endpoint.base_url, &messages);
@@ -306,6 +331,63 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn late_approval_and_early_headers_cannot_resurrect_revoked_work() {
+        // The first poll must not publish, even with a complete response.
+        // Race the next poll against an already queued approval.
+        for headers_first in [false, true] {
+            for cause in ["continued", "stop", "preempt", "unconfirmed", "valid"] {
+                let (claim, decision) = watch::channel(None);
+                let (stop, mut session) = watch::channel(());
+                let (preempt, preempted) = oneshot::channel();
+                let (activate, approved) = oneshot::channel();
+                let (output, mut events) = mpsc::channel(1);
+                let response = async {
+                    if !headers_first {
+                        std::future::pending::<()>().await;
+                    }
+                    Some("private reply")
+                };
+                tokio::pin!(response);
+                let wait = wait_for_commit(
+                    response.as_mut(),
+                    approved,
+                    decision,
+                    &mut session,
+                    preempted,
+                );
+                tokio::pin!(wait);
+                tokio::select! {
+                    biased;
+                    _ = &mut wait => panic!("response escaped before approval"),
+                    _ = std::future::ready(()) => {}
+                }
+                if cause == "continued" {
+                    drop(claim);
+                } else if cause != "unconfirmed" {
+                    claim.send_replace(Some(7));
+                }
+                if cause == "stop" {
+                    drop(stop);
+                }
+                if cause == "preempt" {
+                    preempt.send(()).unwrap();
+                }
+                activate.send(output).unwrap();
+                let result = tokio::time::timeout(Duration::from_secs(1), wait)
+                    .await
+                    .unwrap();
+                if cause == "valid" {
+                    let (_, held) = result.unwrap();
+                    assert_eq!(held, headers_first.then_some("private reply"));
+                } else {
+                    assert!(result.is_none(), "{cause}");
+                }
+                assert!(events.try_recv().is_err());
+            }
+        }
     }
 
     #[tokio::test]

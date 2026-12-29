@@ -1418,7 +1418,15 @@ enum Admission {
 }
 
 fn admit_question(state: &mut SlintRuntime, key: &str, now: Instant, cap: usize) -> Admission {
-    let recent = &mut state.recent_questions;
+    admit_in_window(&mut state.recent_questions, key, now, cap)
+}
+
+fn admit_in_window(
+    recent: &mut std::collections::VecDeque<(String, Instant)>,
+    key: &str,
+    now: Instant,
+    cap: usize,
+) -> Admission {
     while recent
         .front()
         .is_some_and(|(_, ts)| now.saturating_duration_since(*ts) >= Duration::from_secs(60))
