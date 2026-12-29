@@ -25,9 +25,13 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn new(offer: Option<Offer>) -> Self {
+    pub(super) fn new(backend: &SttBackendCfg, offer: Option<Offer>) -> Self {
+        // A loopback Whisper URL may itself be a proxy. No HTTP or
+        // subscription recognizer is eligible, even with a local answer model.
+        let enabled = matches!(backend, SttBackendCfg::Gigaam { .. }) && enabled();
+        let offer = offer.filter(|_| enabled);
         Self {
-            enabled: enabled(),
+            enabled,
             verify_room_tone: cfg!(feature = "setup-ui-test")
                 && std::env::var("SUFLYOR_QA_ROOM_TONE").as_deref() == Ok("1")
                 && offer.is_some(),
@@ -48,16 +52,8 @@ impl Plan {
         slots: &Arc<tokio::sync::Semaphore>,
         last: &[i16],
     ) {
-        if !utt.had_voice || utt.silent_run_ms == 0 {
-            return;
-        }
-        // The final boundary still checks feedback independently. Avoid
-        // predicting answers to the app's own speech in the meantime.
-        if crate::tts::should_suppress_stt() {
-            utt.work = Work::default();
-            return;
-        }
-        if utt.work.early.is_some()
+        if !utt.had_voice
+            || utt.work.early.is_some()
             || utt.work.attempts >= 2
             || self.last_cost_ms.load(Ordering::Relaxed) > 500
         {
@@ -128,7 +124,13 @@ impl Plan {
             let open = incomplete_tail(&text);
             incomplete.store(open, Ordering::Release);
             // Context lookup or a busy answer model must not delay the transcript.
-            if tx.send(text.clone()).is_ok() && !open && matches!(commit.has_changed(), Ok(false)) {
+            // Playback can start while ORT is busy, before the next captured
+            // block gets a chance to drop the buffer at the ingestion gate.
+            if tx.send(text.clone()).is_ok()
+                && !open
+                && matches!(commit.has_changed(), Ok(false))
+                && !crate::tts::should_suppress_stt()
+            {
                 if let Some(offer) = offer {
                     offer(Preview { text, commit });
                 }
@@ -333,6 +335,30 @@ impl Early {
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
     use super::*;
+
+    #[test]
+    fn remote_and_local_http_recognizers_cannot_even_keep_the_draft_callback() {
+        for backend in [
+            SttBackendCfg::Cloud {
+                api_key: String::new(),
+                model: "test".into(),
+            },
+            SttBackendCfg::Subscription {
+                id: "test".into(),
+                processor: "test".into(),
+            },
+            SttBackendCfg::Whisper {
+                base_url: "http://127.0.0.1:8080/v1".into(),
+                bearer: String::new(),
+                model: "test".into(),
+            },
+        ] {
+            let plan = Plan::new(&backend, Some(Arc::new(|_| panic!("partial transcript"))));
+            assert!(!plan.active());
+            assert!(plan.offer.is_none());
+            assert!(!plan.verify_room_tone);
+        }
+    }
 
     #[test]
     fn an_open_clause_is_not_a_completed_question() {
@@ -609,15 +635,16 @@ mod tests {
         assert_eq!(*next.commit.borrow(), Some(42));
         assert_eq!(slots.available_permits(), 1);
 
-        // Exercise the real playback gate without emitting any sound.
-        let (active, sender, decision) = pending();
-        utterance.work = active;
+        // Simulate playback between the ingestion gate and a late recognition
+        // result. Keep the buffer live and wait until every offerer has exited.
+        utterance.work = Work::default();
         crate::tts::set_host_playback_active(true);
         start(&mut utterance);
-        start(&mut utterance);
+        drop(plan);
+        let leaked = tokio::time::timeout(Duration::from_secs(3), previews.recv()).await;
         crate::tts::set_host_playback_active(false);
-        assert!(sender.is_closed() && decision.has_changed().is_err());
-        assert!(utterance.work.early.is_none());
+        assert!(leaked.unwrap().is_none());
+        assert!(!utterance.work.early.unwrap().rx.is_empty());
         assert_eq!(slots.available_permits(), 1);
     }
 }

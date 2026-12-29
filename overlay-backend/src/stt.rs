@@ -536,7 +536,7 @@ pub fn spawn_live(
     health: std::sync::Arc<crate::health::HealthSignals>,
     offer: Option<overlap::Offer>,
 ) -> mpsc::Receiver<TranscriptEvent> {
-    let plan = overlap::Plan::new(offer);
+    let plan = overlap::Plan::new(&backend, offer);
     let (tx, rx) = mpsc::channel::<TranscriptEvent>(64);
 
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
