@@ -37,6 +37,22 @@ impl Store {
         Self::open_at(path, Self::default_path().as_deref() == Some(path))
     }
 
+    /// A tentative question must not create, migrate or repair a catalog.
+    /// A missing, locked or out-of-date snapshot simply skips the prediction.
+    /// The question itself never reaches SQLite.
+    pub(crate) fn approved_for_preview(path: &Path) -> Option<Vec<MemoryItem>> {
+        if !catalog_files::check_existing(path).ok()? {
+            return None;
+        }
+        let conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+        conn.busy_timeout(std::time::Duration::ZERO).ok()?;
+        if migrations::user_version(&conn).ok()? != migrations::LATEST_VERSION {
+            return None;
+        }
+        Self { conn }.list_memory_items("default", false, -1).ok()
+    }
+
     fn open_at(path: &Path, managed: bool) -> Result<Self> {
         catalog_files::create_dir(catalog_files::parent_dir(path), managed)
             .context("create catalog dir")?;
@@ -1348,6 +1364,52 @@ mod tests {
         store.approve_candidate(cid, 2).unwrap();
         let items = store.list_memory_items("default", false, -1).unwrap();
         assert_eq!(items[0].text, "refined");
+    }
+
+    #[test]
+    fn preview_reads_only_approved_items_and_never_bootstraps_the_catalog() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.sqlite");
+        assert!(Store::approved_for_preview(&path).is_none());
+        assert!(!path.exists());
+        let mut store = Store::open(&path).unwrap();
+        let active = store.insert_candidate(&new_cand("visible"), 1).unwrap();
+        store.approve_candidate(active, 2).unwrap();
+        store.insert_candidate(&new_cand("pending"), 3).unwrap();
+        let hidden = store.insert_candidate(&new_cand("archived"), 4).unwrap();
+        let id = store.approve_candidate(hidden, 5).unwrap();
+        store.archive_memory_item(id, 6).unwrap();
+        let version = || {
+            store
+                .conn
+                .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let before = version();
+        let items = Store::approved_for_preview(&path).unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].text, "visible");
+        assert_eq!(version(), before);
+        store.conn.execute_batch("PRAGMA user_version = 1").unwrap();
+        assert!(Store::approved_for_preview(&path).is_none());
+        assert_eq!(migrations::user_version(&store.conn).unwrap(), 1);
+        assert!(!path.with_extension("sqlite.bak").exists());
+    }
+
+    #[test]
+    fn live_preview_abandons_a_busy_catalog_without_waiting_for_the_writer() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("catalog.sqlite");
+        let store = Store::open(&path).unwrap();
+        store
+            .conn
+            .execute_batch("PRAGMA journal_mode = DELETE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let start = std::time::Instant::now();
+        assert!(Store::approved_for_preview(&path).is_none());
+        assert!(start.elapsed() < std::time::Duration::from_secs(1));
+        store.conn.execute_batch("ROLLBACK").unwrap();
+        assert!(Store::approved_for_preview(&path).unwrap().is_empty());
     }
 
     #[test]

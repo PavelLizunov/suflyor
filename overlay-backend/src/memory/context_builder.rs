@@ -147,18 +147,30 @@ fn rank_by_relevance(query: &str, items: &[MemoryItem]) -> Option<Vec<MemoryItem
 /// newest-first exactly as before (memory is always injected).
 #[must_use]
 pub fn context_for_meeting(base: &str, query: Option<&str>) -> String {
-    let block = match open_default_store() {
-        Ok(store) => {
-            let items = store
-                .list_memory_items("default", false, -1)
-                .unwrap_or_default();
-            match query.and_then(|q| rank_by_relevance(q, &items)) {
-                Some(relevant) => format_memory_block(&relevant),
-                None => format_memory_block(&items),
-            }
-        }
-        Err(_) => String::new(),
+    let items = open_default_store()
+        .and_then(|store| store.list_memory_items("default", false, -1))
+        .unwrap_or_default();
+    meeting_with_items(base, query, &items)
+}
+
+/// Speculative local work only. The final request reads its own current
+/// context and requires an exact match before taking over any generation.
+#[must_use]
+pub fn preview_context_for_meeting(base: &str, query: &str) -> Option<String> {
+    #[cfg(not(test))]
+    let items = {
+        use crate::persistence::Store;
+        Store::approved_for_preview(&Store::default_path()?)?
     };
+    // Unit tests never consult an actual user profile.
+    #[cfg(test)]
+    let items = Vec::new();
+    Some(meeting_with_items(base, Some(query), &items))
+}
+
+fn meeting_with_items(base: &str, query: Option<&str>, items: &[MemoryItem]) -> String {
+    let relevant = query.and_then(|q| rank_by_relevance(q, items));
+    let block = format_memory_block(relevant.as_deref().unwrap_or(items));
     merge_context(base, &block)
 }
 

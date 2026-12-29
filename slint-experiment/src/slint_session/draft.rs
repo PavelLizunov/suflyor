@@ -87,7 +87,11 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
             },
         );
         let recent = recent_for_auto(&history);
-        let context = overlay_backend::memory::context_for_meeting(&context, Some(&preview.text));
+        let Some(context) =
+            overlay_backend::memory::preview_context_for_meeting(&context, &preview.text)
+        else {
+            return;
+        };
         let (system, user) = backend_runtime::build_fast_auto_tile_prompts(
             &trigger, &recent, &context, &language, coaching,
         );
