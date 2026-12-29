@@ -117,6 +117,36 @@ struct AutoTileAsk {
     prepared: Option<tokio::sync::mpsc::Receiver<ai::AiEvent>>,
 }
 
+/// A queued local request must not cover an earlier answer with an empty
+/// window. Keep the existing event sequence once there is text to show.
+#[derive(Default)]
+struct StreamTile<'a> {
+    label: Option<String>,
+    pending: Option<&'a (dyn Fn() -> Option<String> + Sync)>,
+}
+
+impl StreamTile<'_> {
+    fn open(&mut self) {
+        if let Some(spawn) = self.pending.take() {
+            self.label = spawn();
+        }
+    }
+
+    fn label(&self) -> Option<&str> {
+        self.label.as_deref()
+    }
+
+    fn reveal(&mut self, answer: &str) {
+        if self.pending.is_some()
+            && backend_runtime::streaming_answer_text(answer)
+                .chars()
+                .any(char::is_alphanumeric)
+        {
+            self.open();
+        }
+    }
+}
+
 /// Stream an auto-tile answer, pushing the text so far into the tile `label`.
 /// Returns the answer and the provider's finish reason. A failure before any
 /// text arrived is retried after 1 s and 2 s, like the one-shot call this
@@ -125,14 +155,16 @@ async fn stream_auto_tile_answer(
     endpoint: &ai::AiEndpoint,
     mut ask: AutoTileAsk,
     events: &Arc<dyn RuntimeEvents>,
-    label: Option<&str>,
+    tile: &mut StreamTile<'_>,
     rt: &SharedSlintRuntime,
     session_gen: u64,
 ) -> Result<(String, String)> {
     let mut attempt = 1;
     loop {
         if !lock(rt).accepts_request(session_gen)
-            || label.is_some_and(|label| !events.tile_request_open(label))
+            || tile
+                .label()
+                .is_some_and(|label| !events.tile_request_open(label))
         {
             return Ok((String::new(), "cancelled".into()));
         }
@@ -157,7 +189,10 @@ async fn stream_auto_tile_answer(
         let mut answer = String::new();
         let mut frames = backend_runtime::StreamFrames::new(rx, AUTO_TILE_STREAM_PUSH);
         let outcome = loop {
-            if label.is_some_and(|label| !events.tile_request_open(label)) {
+            if tile
+                .label()
+                .is_some_and(|label| !events.tile_request_open(label))
+            {
                 return Ok((String::new(), "cancelled".into()));
             }
             // Wake up now and then so a stopped session closes the tile even
@@ -171,7 +206,10 @@ async fn stream_auto_tile_answer(
             let next = match received {
                 Ok(Some(backend_runtime::StreamUpdate::Event(event))) => Some(event),
                 Ok(Some(backend_runtime::StreamUpdate::Repaint)) => {
-                    if let Some(label) = label.filter(|label| events.tile_request_open(label)) {
+                    tile.reveal(&answer);
+                    if let Some(label) =
+                        tile.label().filter(|label| events.tile_request_open(label))
+                    {
                         events.emit(
                             AUTO_TILE_STREAM_CHANNEL,
                             serde_json::json!({ "label": label, "text": answer }),
@@ -185,7 +223,7 @@ async fn stream_auto_tile_answer(
             match next {
                 Some(ai::AiEvent::Delta { text }) => answer.push_str(&text),
                 Some(ai::AiEvent::Tool { name, detail }) => {
-                    if let Some(label) = label {
+                    if let Some(label) = tile.label() {
                         events.emit(
                             AUTO_TILE_STREAM_CHANNEL,
                             serde_json::json!({ "label": label, "text": answer, "tool": name, "detail": detail }),
@@ -225,7 +263,9 @@ async fn stream_auto_tile_answer(
                     && attempt < AUTO_TILE_AI_ATTEMPTS
                     && !ai::is_permanent_ai_error(&message)
                     && lock(rt).accepts_request(session_gen)
-                    && label.is_none_or(|label| events.tile_request_open(label));
+                    && tile
+                        .label()
+                        .is_none_or(|label| events.tile_request_open(label));
                 if !retry {
                     return Err(anyhow::anyhow!(message));
                 }
@@ -1714,7 +1754,7 @@ async fn maybe_spawn_auto_tile(
         )
     };
     let system_prompt = draft::with_lead(system_prompt, lead);
-    let prompt = draft::with_question(prompt, &text, lead);
+    let prompt = draft::with_question(prompt, &text, &trigger, lead);
     let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;
@@ -1756,35 +1796,39 @@ async fn maybe_spawn_auto_tile(
             .then(|| p.confirm(&endpoint, &messages, max_tokens))
             .flatten()
     });
-    // Open the tile now and stream the answer into it: on a call the first
-    // words must show in a second or two, not after the whole answer is
-    // written (about 10 s for 500 tokens on a local model).
-    let stream_label = match spawn(
-        TileSpec {
-            question: question_label.clone(),
-            answer: String::new(),
-            source: AUTO_TILE_STREAM_SOURCE.into(),
-            is_translation: false,
-            highlights: highlights_for_spec.clone(),
-            summary_session: None,
-        },
-        monitor_hint.clone(),
-        TileKind::Auto,
-    ) {
-        Ok(label) => Some(label),
-        Err(e) => {
-            log_warn(&format!("auto-tile placeholder spawn failed: {e}"));
-            None
+    let open = || {
+        if !allowed() {
+            return None;
+        }
+        match spawn(
+            TileSpec {
+                question: question_label.clone(),
+                answer: String::new(),
+                source: AUTO_TILE_STREAM_SOURCE.into(),
+                is_translation: false,
+                highlights: highlights_for_spec.clone(),
+                summary_session: None,
+            },
+            monitor_hint.clone(),
+            TileKind::Auto,
+        ) {
+            Ok(label) => Some(label),
+            Err(e) => {
+                log_warn(&format!("auto-tile placeholder spawn failed: {e}"));
+                None
+            }
         }
     };
-    let drop_placeholder = |events: &Arc<dyn RuntimeEvents>| {
-        if let Some(label) = &stream_label {
-            events.emit(
-                AUTO_TILE_DROP_CHANNEL,
-                serde_json::json!({ "label": label }),
-            );
-        }
+    let mut tile = StreamTile {
+        label: None,
+        pending: Some(&open),
     };
+    let wait_for_text = cfg!(feature = "ui-mcp")
+        && lead.is_some()
+        && std::env::var("SUFLYOR_QA_VIEW").as_deref() == Ok("1");
+    if !wait_for_text {
+        tile.open();
+    }
     let ask = AutoTileAsk {
         messages,
         max_tokens,
@@ -1795,16 +1839,18 @@ async fn maybe_spawn_auto_tile(
     // newer auto-tile question replaces this one while it waits.
     let streamed = ai::with_priority(
         ai::AiPriority::AutoTile,
-        stream_auto_tile_answer(
-            &endpoint,
-            ask,
-            &events,
-            stream_label.as_deref(),
-            &rt,
-            session_gen,
-        ),
+        stream_auto_tile_answer(&endpoint, ask, &events, &mut tile, &rt, session_gen),
     )
     .await;
+    let stream_label = tile.label;
+    let drop_placeholder = |events: &Arc<dyn RuntimeEvents>| {
+        if let Some(label) = &stream_label {
+            events.emit(
+                AUTO_TILE_DROP_CHANNEL,
+                serde_json::json!({ "label": label }),
+            );
+        }
+    };
     let (answer, finish_reason) = match streamed {
         Ok((_, reason))
             if reason == "cancelled"
@@ -3388,7 +3434,15 @@ mod tests {
         let events: Arc<dyn RuntimeEvents> = Arc::new(ClosableEvents(open.clone()));
         let rt: SharedSlintRuntime = Arc::default();
         let task = tokio::spawn(async move {
-            stream_auto_tile_answer(&endpoint, test_ask(), &events, Some("tile"), &rt, 0).await
+            stream_auto_tile_answer(
+                &endpoint,
+                test_ask(),
+                &events,
+                &mut open_tile("tile"),
+                &rt,
+                0,
+            )
+            .await
         });
         tokio::time::timeout(Duration::from_secs(5), ready)
             .await
@@ -3443,6 +3497,34 @@ data: [DONE]\n\n";
         assert_eq!(shown_question(&kw, "у нас etcd"), "etcd");
     }
 
+    fn open_tile(label: &str) -> StreamTile<'static> {
+        StreamTile {
+            label: Some(label.into()),
+            pending: None,
+        }
+    }
+
+    #[test]
+    fn auto_tile_answer_does_not_cover_a_previous_answer_with_empty_markup() {
+        let started = AtomicU64::new(0);
+        let spawn = || {
+            started.fetch_add(1, Ordering::SeqCst);
+            Some("second".into())
+        };
+        let mut tile = StreamTile {
+            label: None,
+            pending: Some(&spawn),
+        };
+        for s in ["", " ", "—", "**", "**—**", "Термины: сеть, очередь"] {
+            tile.reveal(s);
+            assert!(tile.label().is_none());
+        }
+        tile.reveal("**420");
+        tile.reveal("**420 секунд.");
+        assert_eq!(tile.label(), Some("second"));
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+    }
+
     fn test_ask() -> AutoTileAsk {
         AutoTileAsk {
             messages: Vec::new(),
@@ -3462,7 +3544,7 @@ data: [DONE]\n\n";
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
         let (text, reason) =
-            stream_auto_tile_answer(&endpoint, ask, &events, Some("current"), &rt, 0)
+            stream_auto_tile_answer(&endpoint, ask, &events, &mut open_tile("current"), &rt, 0)
                 .await
                 .unwrap();
         assert_eq!(text, "first answer");
@@ -3471,6 +3553,15 @@ data: [DONE]\n\n";
 
     #[tokio::test]
     async fn stopped_session_discards_buffered_local_words_even_after_restart() {
+        check_stopped_stream(open_tile("old")).await;
+        check_stopped_stream(StreamTile {
+            label: None,
+            pending: Some(&|| panic!("a stopped session revealed an answer")),
+        })
+        .await;
+    }
+
+    async fn check_stopped_stream(mut old_tile: StreamTile<'_>) {
         let recorder = Arc::new(RecordingEvents::default());
         let events: Arc<dyn RuntimeEvents> = recorder.clone();
         let rt: SharedSlintRuntime = Arc::default();
@@ -3478,7 +3569,7 @@ data: [DONE]\n\n";
         let (tx, rx) = tokio::sync::mpsc::channel(2);
         let mut ask = test_ask();
         ask.prepared = Some(rx);
-        let stream = stream_auto_tile_answer(&endpoint, ask, &events, Some("old"), &rt, 0);
+        let stream = stream_auto_tile_answer(&endpoint, ask, &events, &mut old_tile, &rt, 0);
         tokio::pin!(stream);
         tokio::select! {
             biased;
@@ -3517,7 +3608,7 @@ data: [DONE]\n\n";
             &sse_endpoint(url),
             test_ask(),
             &events,
-            Some("tile-7"),
+            &mut open_tile("tile-7"),
             &rt,
             0,
         )
@@ -3540,10 +3631,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(200, ""), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let (answer, reason) =
-            stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
+        let (answer, reason) = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "first answer");
         assert_eq!(reason, "stop");
     }
@@ -3554,10 +3651,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(503, "busy"), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let (answer, _) =
-            stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
-                .await
-                .unwrap();
+        let (answer, _) = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "first answer");
     }
 
@@ -3566,9 +3669,16 @@ data: [DONE]\n\n";
         let url = serve_sse(vec![(429, "busy"), (200, SSE_ANSWER)]);
         let events: Arc<dyn RuntimeEvents> = Arc::new(RecordingEvents::default());
         let rt: SharedSlintRuntime = Arc::default();
-        let error = stream_auto_tile_answer(&sse_endpoint(url), test_ask(), &events, None, &rt, 0)
-            .await
-            .unwrap_err();
+        let error = stream_auto_tile_answer(
+            &sse_endpoint(url),
+            test_ask(),
+            &events,
+            &mut StreamTile::default(),
+            &rt,
+            0,
+        )
+        .await
+        .unwrap_err();
         assert_eq!(
             error
                 .downcast_ref::<overlay_backend::RateLimit>()

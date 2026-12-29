@@ -63,9 +63,42 @@ pub(super) fn with_lead(system: String, lead: Option<&str>) -> String {
     }
 }
 
-pub(super) fn with_question(user: String, text: &str, lead: Option<&str>) -> String {
-    if matches!(lead, Some("pair" | "compact" | "single")) && text.matches('?').count() >= 2 {
-        if let Some((block, _)) = user.rsplit_once("\nВопрос: \"") {
+/// Two question marks are also common in corrections. Only combine two
+/// direct, adjacent questions which stand on their own without punctuation.
+fn adjacent_questions(text: &str, last: &str) -> bool {
+    let Some((a, b)) = text.trim().split_once('?') else {
+        return false;
+    };
+    if b.trim() != last {
+        return false;
+    }
+    let Some(b) = last.strip_suffix('?') else {
+        return false;
+    };
+    let direct = |part: &str| {
+        let part = part.trim();
+        let lower = part.to_lowercase();
+        !part.contains(['?', '.', ';', '!', ',', ':', '\n', '\r'])
+            && backend_runtime::strip_filler_prefix(&lower) == lower
+            && backend_runtime::extract_question_candidate(part).as_deref() == Some(part)
+    };
+    direct(a)
+        && direct(b)
+        && a.starts_with(|c: char| c.is_ascii_alphabetic())
+            == b.starts_with(|c: char| c.is_ascii_alphabetic())
+}
+
+pub(super) fn with_question(
+    user: String,
+    text: &str,
+    trigger: &backend_runtime::Trigger,
+    lead: Option<&str>,
+) -> String {
+    let backend_runtime::Trigger::Question(last) = trigger else {
+        return user;
+    };
+    if matches!(lead, Some("pair" | "compact" | "single")) && adjacent_questions(text, last) {
+        if let Some(block) = user.strip_suffix(&format!("\nВопрос: \"{last}\"")) {
             return format!("{block}\n{MULTIPLE}");
         }
     }
@@ -159,7 +192,7 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
             endpoint,
             auto_messages(
                 with_lead(system, rule),
-                with_question(user, &preview.text, rule),
+                with_question(user, &preview.text, &trigger, rule),
             ),
             AUTO_TILE_MAX_TOKENS_FAST,
             commit.clone(),
@@ -183,6 +216,31 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adjacent_questions_do_not_include_retractions_or_language_changes() {
+        let check = |text| {
+            let last = backend_runtime::extract_question_candidate(text).unwrap_or_default();
+            adjacent_questions(text, &last)
+        };
+        assert!(check("Какая столица Франции? Какая столица Германии?"));
+        assert!(check("What is the capital of Italy? Where is Berlin?"));
+        assert!(check(
+            "Какое число идёт после четырёх? Сколько секунд в двух минутах?"
+        ));
+        for line in [
+            "Какая столица Франции? Нет, я ошибся. Какая столица Германии?",
+            "Какая столица Франции? Ой какая столица Германии?",
+            "Сколько секунд в пяти минутах? Нет, я хотел спросить, сколько в семи?",
+            "Сколько секунд в пяти минутах? Нет, спасибо.",
+            "Сколько секунд в пяти минутах? А в семи?",
+            "Сколько секунд в пяти минутах? Сколько в семи? А в десяти?",
+            "Как называется столица Италии? What is the capital of Spain?",
+            "Как ускорить запуск программы, если её нельзя оставлять в памяти?",
+        ] {
+            assert!(!check(line), "{line}");
+        }
+    }
 
     #[test]
     fn a_preview_does_not_reserve_a_question_or_extend_either_history() {
