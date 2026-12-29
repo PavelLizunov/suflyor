@@ -1714,6 +1714,7 @@ async fn maybe_spawn_auto_tile(
         )
     };
     let system_prompt = draft::with_lead(system_prompt, lead);
+    let prompt = draft::with_question(prompt, &text, lead);
     let input_tokens_est = ((system_prompt.chars().count() + prompt.chars().count()) as u64) / 4;
     if !allowed() {
         return;

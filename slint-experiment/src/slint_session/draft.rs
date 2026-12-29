@@ -26,7 +26,10 @@ pub(super) fn allowed(c: &Config) -> bool {
         && local_ai::is_managed_llama_config(c)
 }
 
-// Content experiment for the QA build only.
+// These profiles are compared only under the isolated QA build.
+const LEAD: &str = "- Первая строка — **ответ до 10 слов**. Если спрашивают «как», предложи одно действие с учётом условия. Если «сколько», сразу назови число и единицу. Учитывай последнюю поправку. Не повторяй вопрос.";
+const MULTIPLE: &str = "Если в последней реплике два самостоятельных вопроса, кратко ответь на оба в первой строке. При исправлении дай только уточнённый ответ.";
+const ONE_LINE: &str = "- Если достаточно короткого факта, числа или названия, на этом остановись. В других случаях добавь 2–3 коротких пункта по делу и последнюю строку «Термины: » с 2–3 терминами через запятую.";
 pub(super) fn lead(c: &Config) -> Option<&'static str> {
     if !cfg!(feature = "ui-mcp")
         || !stt::overlap::enabled()
@@ -36,21 +39,49 @@ pub(super) fn lead(c: &Config) -> Option<&'static str> {
         return None;
     }
     match std::env::var("SUFLYOR_QA_LEAD").as_deref() {
-        Ok("direct") => Some("- В первой строке **сразу дай ответ** в 3–8 словах. Начни с числа и единицы, названия, факта или конкретного действия. Не переписывай условие вопроса."),
-        Ok("action") => Some("- В первой строке **жирным** дай ответ до 10 слов. Сначала результат, затем пояснение. На вопрос «как» начни с глагола действия. Когда спрашивают «сколько» — с числа и единицы."),
-        Ok("speak") => Some("- В первой строке **жирным** дай готовую фразу до 10 слов, с которой можно начать ответ. Сразу назови результат с единицей измерения, факт или конкретное действие. Соблюдай ограничения и последнюю поправку."),
-        Ok("plain") => Some("- Первая строка — **короткий ответ до 8 слов**. Сначала число с единицей измерения, название или конкретное действие, затем объяснение. Не повторяй вопрос. Соблюдай последнее условие."),
-        Ok("limit") => Some("- Первая строка — **ответ до 10 слов**. Если спрашивают «как», предложи одно действие с учётом условия. Если «сколько», сразу назови число и единицу. Учитывай последнюю поправку. Не повторяй вопрос."),
+        Ok("limit") => Some("limit"),
+        Ok("pair") => Some("pair"),
+        Ok("compact") => Some("compact"),
+        Ok("single") => Some("single"),
+        Ok("several") => Some("several"),
         _ => None,
     }
 }
 
 pub(super) fn with_lead(system: String, lead: Option<&str>) -> String {
-    if let (Some(lead), Some(rule)) = (lead, backend_runtime::FAST_ANSWER_FORMAT.lines().nth(1)) {
-        system.replacen(rule, lead, 1)
+    let Some(lead) = lead else { return system };
+    let old = backend_runtime::FAST_ANSWER_FORMAT;
+    let format = match lead {
+        "single" | "compact" => format!("Формат быстрого ответа:\n{LEAD}\n{ONE_LINE}"),
+        _ => old.replacen(old.lines().nth(1).unwrap_or_default(), LEAD, 1),
+    };
+    let system = system.replacen(old, &format, 1);
+    if lead == "several" {
+        format!("{system}\n{MULTIPLE}")
     } else {
         system
     }
+}
+
+pub(super) fn with_question(user: String, text: &str, lead: Option<&str>) -> String {
+    if matches!(lead, Some("pair" | "compact" | "single")) && text.matches('?').count() >= 2 {
+        if let Some((block, _)) = user.rsplit_once("\nВопрос: \"") {
+            return format!("{block}\n{MULTIPLE}");
+        }
+    }
+    if lead == Some("single")
+        && user
+            == format!(
+                "{}```\n[СОБЕСЕДНИК] {text}\n```\nВопрос: \"{text}\"",
+                backend_runtime::FAST_USER_HEAD
+            )
+    {
+        return format!(
+            "{}```\n[СОБЕСЕДНИК] {text}\n```",
+            backend_runtime::FAST_USER_HEAD
+        );
+    }
+    user
 }
 
 pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::overlap::Offer {
@@ -126,7 +157,10 @@ pub(super) fn make_offer(rt: &SharedSlintRuntime, cfg: &SharedConfig) -> stt::ov
         let commit = preview.commit;
         let Some(prepared) = ai::try_preview(
             endpoint,
-            auto_messages(with_lead(system, rule), user),
+            auto_messages(
+                with_lead(system, rule),
+                with_question(user, &preview.text, rule),
+            ),
             AUTO_TILE_MAX_TOKENS_FAST,
             commit.clone(),
             scope,
