@@ -130,6 +130,15 @@ fn corrects_previous(text: &str) -> bool {
     if replaces_question(&lower) {
         return true;
     }
+    // A pause may put the corrected value on a separate line. Require the
+    // whole cue and its replacement to distinguish "Ой, точнее можно?".
+    if lower
+        .strip_prefix("ой, точнее,")
+        .or_else(|| lower.strip_prefix("ой точнее,"))
+        .is_some_and(|tail| tail.trim_start().starts_with(char::is_alphanumeric))
+    {
+        return true;
+    }
     let mut statement = lower.as_str();
     for word in ["нет,", "нет.", "извините,", "no,", "sorry,"] {
         if let Some(rest) = statement.strip_prefix(word) {
@@ -353,6 +362,8 @@ mod tests {
     #[test]
     fn only_a_clear_correction_at_the_start_retracts_a_previous_answer() {
         for text in [
+            "Ой, точнее, в семи минутах.",
+            "Ой точнее, 7 минут.",
             "Нет, я оговорился. Сколько секунд в семи минутах?",
             "Я ошиблась, речь о другом числе.",
             "Sorry, I meant the second example.",
@@ -370,6 +381,9 @@ mod tests {
             assert!(corrects_previous(text), "{text}");
         }
         for text in [
+            "Ой, точнее можно?",
+            "Ой, точнее, ...",
+            "«Ой, точнее, в семи минутах». Что значит эта фраза?",
             "Сколько секунд в пяти минутах? Нет, я оговорился. А в семи?",
             "Я ошибся с выбором индекса. Как исправить?",
             "Нет, какая столица Германии?",
@@ -405,6 +419,7 @@ mod tests {
     #[test]
     fn a_replacement_invalidates_a_delayed_task_and_queued_frame_but_a_followup_does_not() {
         for replacement in [
+            "Ой, точнее, в семи минутах.",
             "Стоп, другой вопрос. Какая столица Италии?",
             "Топ, другой вопрос. какая столица Италии?",
             "Топ другой вопрос. Какая столица Италии?",

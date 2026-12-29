@@ -8,6 +8,15 @@ Severity: P0 data loss, security exposure or total failure; P1 wrong behaviour i
 
 ## Entries
 
+### D-247 A separate "ой, точнее" correction leaves the previous answer active   Severity: P2   Status: Candidate
+
+On f08d51d7 an isolated test of the actual correction predicate returned
+false for "Ой, точнее, в семи минутах." when received as a new transcript
+line. Revoke the pending system answer on that explicit cue with a
+replacement. A request for precision and quoted examples must survive.
+This concerns cancellation only. Reconstructing a complete question from
+two separate lines is outside this check.
+
 ### D-246 Live preparation depends on a model filename   Severity: P2   Status: Candidate
 
 On 5ee960b2 two checks require the exact 12B file and one requires one
