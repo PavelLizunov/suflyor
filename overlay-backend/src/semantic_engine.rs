@@ -577,6 +577,34 @@ pub fn analyze_rules(
     ))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetQuery {
+    Skipped,
+    Completed,
+}
+
+fn needs_queue_target(analysis: &Analysis, query: TargetQuery, tiles: &[OpenTileSummary]) -> bool {
+    query == TargetQuery::Skipped
+        && !tiles.is_empty()
+        && analysis.is_complete
+        && analysis.questions.len() == 1
+        && analysis.review_only_questions.is_empty()
+}
+
+fn set_queue_target(analysis: &mut Analysis, target: SuggestedTarget) {
+    let [question] = analysis.questions.as_mut_slice() else {
+        return;
+    };
+    let target = match target {
+        SuggestedTarget::Tile { probability, .. } if probability < TILE_CONFIDENCE => {
+            SuggestedTarget::Unresolved { probability }
+        }
+        other => other,
+    };
+    question.suggested_target = target.clone();
+    analysis.suggested_target = target;
+}
+
 /// Owns one local server and processes one classification request at a time.
 pub struct SemanticEngine {
     server: server::Server,
@@ -655,6 +683,42 @@ impl SemanticEngine {
     ) -> Result<Analysis> {
         self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
             .await
+            .map(|(analysis, _)| analysis)
+    }
+
+    /// Queue delivery can use an existing conversation even when the fast
+    /// path already accepted the question. Automatic delivery only needs text.
+    pub async fn analyze_queue(
+        &mut self,
+        input: &AnalysisInput,
+        open_tiles: &[OpenTileSummary],
+        normalizer: &TermNormalizer,
+        trigger_keywords: &str,
+        step: HybridStep,
+    ) -> Result<Analysis> {
+        let (mut analysis, query) = match step {
+            HybridStep::Ready => (
+                analyze_rules(input, open_tiles, trigger_keywords, normalizer)?,
+                TargetQuery::Skipped,
+            ),
+            HybridStep::Model => {
+                self.analyze_inner(input, open_tiles, normalizer, RoutingMode::Hybrid)
+                    .await?
+            }
+            HybridStep::Hold | HybridStep::Context => bail!("no queue question to analyze"),
+        };
+        if needs_queue_target(&analysis, query, open_tiles) {
+            // A fast question can omit context from the answer. The local
+            // choice still needs the original conversation to resolve "it".
+            if let Ok((state, _)) = input.classification_state(normalizer) {
+                let tiles = tile_candidates(open_tiles);
+                // A failed optional lookup must not suppress a ready question.
+                if let Ok(target) = self.query_target(&state, &tiles).await {
+                    set_queue_target(&mut analysis, target);
+                }
+            }
+        }
+        Ok(analysis)
     }
 
     /// Offline comparison needs the raw model, including on backchannels.
@@ -666,6 +730,7 @@ impl SemanticEngine {
     ) -> Result<Analysis> {
         self.analyze_inner(input, open_tiles, normalizer, RoutingMode::SingleDetector)
             .await
+            .map(|(analysis, _)| analysis)
     }
 
     async fn analyze_inner(
@@ -674,7 +739,7 @@ impl SemanticEngine {
         open_tiles: &[OpenTileSummary],
         normalizer: &TermNormalizer,
         mode: RoutingMode,
-    ) -> Result<Analysis> {
+    ) -> Result<(Analysis, TargetQuery)> {
         if self.request_in_flight {
             self.server.stop();
             bail!("previous semantic request was cancelled");
@@ -683,13 +748,16 @@ impl SemanticEngine {
         if mode == RoutingMode::Hybrid
             && text_rules::should_skip_model_inference(&input.original(), input.target.len() > 1)
         {
-            return Ok(route(
-                mode,
-                input,
-                &[],
-                Intent::Statement,
-                0.0,
-                SuggestedTarget::NewTile { probability: 1.0 },
+            return Ok((
+                route(
+                    mode,
+                    input,
+                    &[],
+                    Intent::Statement,
+                    0.0,
+                    SuggestedTarget::NewTile { probability: 1.0 },
+                ),
+                TargetQuery::Skipped,
             ));
         }
         let (state, context) = input.classification_state(normalizer)?;
@@ -712,30 +780,48 @@ impl SemanticEngine {
             if let Some(analysis) =
                 hybrid_followup(input, context, intent, probability, &candidates, normalizer)
             {
-                return Ok(analysis);
+                return Ok((analysis, TargetQuery::Skipped));
             }
         }
-        let target = if intent == Intent::FollowUp {
-            if candidates.is_empty() {
-                if text_rules::has_bare_reference(&input.original()) && context.is_empty() {
-                    SuggestedTarget::Unresolved { probability: 1.0 }
-                } else {
-                    SuggestedTarget::NewTile { probability: 1.0 }
-                }
-            } else {
-                self.request_in_flight = true;
-                self.calls += 1;
-                let target = tokio::time::timeout(
-                    self.request_timeout,
-                    self.server.classify_target_tile(&state, &candidates),
-                )
-                .await;
-                self.finish_request(target)?
-            }
+        let (target, query) = if intent == Intent::FollowUp && !candidates.is_empty() {
+            (
+                self.query_target(&state, &candidates).await?,
+                TargetQuery::Completed,
+            )
         } else {
-            SuggestedTarget::NewTile { probability: 1.0 }
+            let target = if intent == Intent::FollowUp
+                && context.is_empty()
+                && text_rules::has_bare_reference(&input.original())
+            {
+                SuggestedTarget::Unresolved { probability: 1.0 }
+            } else {
+                SuggestedTarget::NewTile { probability: 1.0 }
+            };
+            (target, TargetQuery::Skipped)
         };
-        Ok(route(mode, input, context, intent, probability, target))
+        Ok((
+            route(mode, input, context, intent, probability, target),
+            query,
+        ))
+    }
+
+    async fn query_target(
+        &mut self,
+        state: &str,
+        candidates: &[&OpenTileSummary],
+    ) -> Result<SuggestedTarget> {
+        if self.request_in_flight {
+            self.server.stop();
+            bail!("previous semantic request was cancelled");
+        }
+        self.request_in_flight = true;
+        self.calls += 1;
+        let target = tokio::time::timeout(
+            self.request_timeout,
+            self.server.classify_target_tile(state, candidates),
+        )
+        .await;
+        self.finish_request(target)
     }
 
     fn finish_request<Value>(

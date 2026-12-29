@@ -249,11 +249,17 @@ async fn main() -> Result<()> {
                     .analyze_model_only(&input, &window.open_tiles, &normalizer)
                     .await
             }
-            Some(model) if step == HybridStep::Model => {
+            Some(model) if matches!(step, HybridStep::Ready | HybridStep::Model) => {
                 // An isolated evaluation window ends in silence. Live sessions
                 // cancel this second pass if another fragment arrives first.
                 model
-                    .analyze(&input, &window.open_tiles, &normalizer)
+                    .analyze_queue(
+                        &input,
+                        &window.open_tiles,
+                        &normalizer,
+                        &window.trigger_keywords,
+                        step,
+                    )
                     .await
                     .map(|first| {
                         overlay_backend::semantic_engine::after_pause(&input, &first)

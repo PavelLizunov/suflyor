@@ -53,6 +53,8 @@ pub enum LiveDetectorKind {
 }
 
 pub struct LiveOptions {
+    /// Only queue delivery offers the user an existing conversation.
+    pub route_ready_questions: bool,
     pub detector: LiveDetectorKind,
     pub trigger_keywords: String,
     pub meeting_context: String,
@@ -79,6 +81,7 @@ impl LiveOptions {
             LiveDetectorKind::RulesOnly
         };
         Self {
+            route_ready_questions: config.semantic_uses_question_queue(),
             detector,
             trigger_keywords: config.trigger_keywords.clone(),
             meeting_context: config.meeting_context.clone(),
@@ -703,6 +706,7 @@ async fn run(
         &options.trigger_keywords,
         &options.meeting_context,
     ));
+    let trigger_keywords: Arc<str> = options.trigger_keywords.as_str().into();
     let mut buffer = TranscriptBuffer::default();
     let mut recovery = Recovery::default();
     let mut startup = matches!(options.detector, LiveDetectorKind::LocalModel { .. })
@@ -755,7 +759,12 @@ async fn run(
                     } else if step == HybridStep::Context {
                         state.report(&work.input, DecisionSource::RulesFast, vec![]);
                         buffer.remember(work.input.target);
-                    } else if step == HybridStep::Ready || state.status == LiveStatus::RulesOnly {
+                    } else if state.status == LiveStatus::RulesOnly
+                        || (step == HybridStep::Ready
+                            && (!options.route_ready_questions
+                                || state.open_tiles.is_empty()
+                                || resident.is_none()))
+                    {
                         publish_rules(
                             &mut buffer,
                             &mut state,
@@ -770,9 +779,23 @@ async fn run(
                             .to_vec();
                         let normalizer = normalizer.clone();
                         let epoch = state.epoch;
+                        let keywords = trigger_keywords.clone();
+                        let queue = options.route_ready_questions;
                         inference = Some(Box::pin(async move {
-                            let analysis =
-                                model.engine.analyze(&work.input, &tiles, &normalizer).await;
+                            let analysis = if queue {
+                                model
+                                    .engine
+                                    .analyze_queue(
+                                        &work.input,
+                                        &tiles,
+                                        &normalizer,
+                                        &keywords,
+                                        step,
+                                    )
+                                    .await
+                            } else {
+                                model.engine.analyze(&work.input, &tiles, &normalizer).await
+                            };
                             (model, epoch, work, analysis)
                         }));
                         break;
@@ -922,6 +945,7 @@ mod tests {
 
     fn options(detector: LiveDetectorKind) -> LiveOptions {
         LiveOptions {
+            route_ready_questions: true,
             detector,
             trigger_keywords: String::new(),
             meeting_context: String::new(),
