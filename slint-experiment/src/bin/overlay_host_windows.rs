@@ -2529,6 +2529,14 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
     // applied via grab_hwnd RIGHT AFTER show(), which fails (HWND not realized) —
     // so the capture overlay used to be visible on screen-share + in the taskbar.
     let capture_overlay: Rc<RefCell<Option<CaptureOverlay>>> = Rc::new(RefCell::new(None));
+    // On macOS only prepare the renderer for users who can take a screenshot.
+    // Never show the picker, request permission or capture a frame at launch.
+    #[cfg(target_os = "macos")]
+    if slint_replay::native::screen::has_screen_capture_access() {
+        if let Ok(picker) = CaptureOverlay::new() {
+            *capture_overlay.borrow_mut() = Some(picker);
+        }
+    }
     // Only Win32 needs to prime the window and its capture affinity.
     #[cfg(windows)]
     match CaptureOverlay::new() {
@@ -4020,8 +4028,10 @@ fn run_overlay_host() -> Result<(), slint::PlatformError> {
 
         const TILE_IDLE_ERROR_HEIGHT: f32 = 32.0;
         let menu_focus = Rc::new(RefCell::new(LockMenuFocusState::default()));
-        // The Omarchy shell references this window by type from startup.
-        #[cfg(feature = "remote-ui")]
+        // The Omarchy shell references this window by type from startup. On
+        // macOS the first click would otherwise compile a second set of GL
+        // shaders on the UI thread before the menu could open.
+        #[cfg(any(feature = "remote-ui", target_os = "macos"))]
         {
             *lock_menu.borrow_mut() = Some(create_bar_menu(&overlay, &menu_focus)?);
         }

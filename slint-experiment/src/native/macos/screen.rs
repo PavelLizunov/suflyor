@@ -96,12 +96,18 @@ pub fn cursor_position() -> Option<(i32, i32)> {
     (unsafe { suflyor_macos_cursor_position(&mut x, &mut y) } == 1).then_some((x, y))
 }
 
+/// Read existing permission without requesting access or taking a screenshot.
+#[must_use]
+pub fn has_screen_capture_access() -> bool {
+    unsafe { suflyor_macos_screen_capture_preflight() == 1 }
+}
+
 /// Check Screen Recording access and, only because the user explicitly asked
 /// for a capture, request it when needed. macOS requires a full app restart
 /// after a newly accepted request.
 #[must_use]
 pub fn request_screen_capture_access() -> ScreenCaptureAccess {
-    if unsafe { suflyor_macos_screen_capture_preflight() } == 1 {
+    if has_screen_capture_access() {
         ScreenCaptureAccess::Allowed
     } else if unsafe { suflyor_macos_screen_capture_request() } == 1 {
         ScreenCaptureAccess::RestartRequired
