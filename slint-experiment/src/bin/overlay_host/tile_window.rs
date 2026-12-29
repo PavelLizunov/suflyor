@@ -470,7 +470,7 @@ pub(crate) fn apply_tile_hwnd_with_monitor(tile: &TileWindow) {
             // exclusion is logged, never silently swallowed — the tile stays
             // capturable and the user must be able to diagnose it.
             if global_stealth() {
-                match set_stealth(hwnd, true) {
+                match set_stealth(hwnd, global_stealth()) {
                     Ok(()) => t.set_stealth_state(1),
                     Err(e) => {
                         diag!("[overlay-host] tile stealth apply failed (tile stays capturable): {e}");
