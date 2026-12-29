@@ -430,7 +430,11 @@ On `49e2028d`, a ready standalone question bypasses destination selection
 in the queue. In a synthetic bus/tram pair both questions start a new card.
 An unconditional second choice also breaks `db-04` and `db-05` in the
 routing corpus. Preserve explicit topic changes and keep a tie unresolved
-unless the previous turn identifies one topic and the model agrees.
+unless the previous turn identifies one of the tied topics and the model
+agrees. In a three-card review case, a previous mention of a bus station
+could otherwise override a tie between two backup topics. A stopped target
+server can also leave an offline run scoring default choices as successes.
+Reject that run while keeping live questions available.
 
 ### D-157 A model may inherit another engine's settings   Severity: P2   Status: Candidate
 

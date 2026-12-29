@@ -9,7 +9,7 @@ question. Use the original window, normalized terms and current candidate
 order. Keep the hybrid decision about readiness and intent. Reuse a target
 already requested from the model. An uncertain match below 0.55 must not
 attach to a conversation or suppress the question. Keep an explicit new
-topic separate. Never apply a shared guess to multiple questions.
+topic separate. Skip the extra lookup for multiple questions.
 
 Keep the configured model, rules-only behavior, forced cuts, review queue,
 pause cancellation, session invalidation and automatic answer policy intact.

@@ -614,8 +614,12 @@ fn queue_lookup(
             // A shared phrase ("second copy") can match both tiles. Only
             // reconsider a tie if the preceding turn singles one out.
             let previous = tail_chars(&analysis.context_segments.last()?.text, MAX_CONTEXT_CHARS);
-            text_rules::distinct_topic(&normalizer.normalize(previous), candidates)
-                .map(QueueLookup::Confirm)
+            text_rules::tied_topic(
+                &normalizer.normalize(&analysis.target_segments.last()?.text),
+                &normalizer.normalize(previous),
+                candidates,
+            )
+            .map(QueueLookup::Confirm)
         }
         TargetSource::TopicRule | TargetSource::Model => None,
     }
@@ -888,7 +892,7 @@ impl SemanticEngine {
         self.calls
     }
 
-    fn is_running(&mut self) -> bool {
+    pub fn is_running(&mut self) -> bool {
         self.server.is_running()
     }
 }
@@ -976,26 +980,28 @@ mod tests {
         let mut second = tile(2, 20);
         second.title = "Photo backup".into();
         let normalizer = TermNormalizer::default();
-        let lookup = |a: &Analysis| {
-            queue_lookup(a, TargetSource::TopicRule, &[&first, &second], &normalizer)
-        };
+        let mut third = tile(3, 30);
+        third.title = "Bus station".into();
+        let candidates = [&first, &second, &third];
+        let lookup =
+            |a: &Analysis| queue_lookup(a, TargetSource::TopicRule, &candidates, &normalizer);
         let input = AnalysisInput {
-            context: vec![segment(2, "Database backup or photo backup?")],
-            target: vec![segment(3, "How do we restore the backup?")],
+            context: vec![segment(2, "Bus station")],
+            target: vec![segment(3, "How does this backup work?")],
         };
         let unresolved = SuggestedTarget::Unresolved { probability: 1.0 };
-        let mut result = with_single_target(
-            route(
-                RoutingMode::Hybrid,
-                &input,
-                &input.context,
-                Intent::FollowUp,
-                0.95,
-                SuggestedTarget::NewTile { probability: 1.0 },
-            ),
-            unresolved.clone(),
+        let mut result = hybrid_followup(
+            &input,
+            &input.context,
+            Intent::Question,
+            0.95,
+            &candidates,
+            &normalizer,
         )
         .unwrap();
+        assert_eq!(result.suggested_target, unresolved);
+        assert_eq!(lookup(&result), None);
+        result.context_segments[0].text = "Database backup or photo backup?".into();
         assert_eq!(lookup(&result), None);
         result.context_segments[0].text = "Database backup".into();
         assert_eq!(lookup(&result), Some(QueueLookup::Confirm(1)));

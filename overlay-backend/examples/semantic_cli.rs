@@ -282,6 +282,14 @@ async fn main() -> Result<()> {
                 analysis
             }),
         };
+        // Live delivery can fall back to a new card after a failed lookup.
+        // An offline run without a working model is no longer comparable.
+        if let Some(model) = engine.as_mut() {
+            ensure!(
+                model.is_running(),
+                "semantic server stopped at line {line_number}"
+            );
+        }
         let calls = engine.as_ref().map_or(0, SemanticEngine::inference_calls) - before;
         scores.record(window, result, start.elapsed().as_millis(), calls);
     }
